@@ -220,4 +220,15 @@
 **CHANGES REQUESTED**
 
 ## Resolution
-Pending author response.
+
+- **B1** fixed in 2f4cd41: `ops::sort_keys` converts every key to one unit and checks it before sorting; `sort by` and `MEDIAN` (the only fallible sorts) return the first comparison error. Regression test `sorting_values_that_cannot_be_compared_is_an_error_not_a_crash` (both inputs). After the fuzz fixes below, `calc` ran 331 s (103,654 execs) clean; the earlier "120 s / 180 s clean" runs predate the stronger property and were simply lucky.
+- **B2** fixed in a8bd16a: `--rate` matches `(from, to)`; `rate EUR` to another currency → "`rate EUR` converts to USD (line 2); edit it by hand"; a rate to itself is refused with or without `--write`; the read-back (`read_back`, unit-tested) compares every value and cell and refuses new static errors. Tests `set_rate_targets_the_declared_pair`, `the_read_back_refuses_any_value_that_changed_besides_the_targets`.
+- **S1** fixed in ebafc32: values compared as JSON (exact fraction); the first byte picks `.vx` or Markdown and every unit is checked; `set` fuzzing recorded as not done in `fuzz/KNOWN.md`.
+- **S2** fixed in f397202: built-ins matched case-insensitively (user functions stay exact, as in eval). Test `set_recognises_built_in_functions_in_any_case`.
+- **S3** fixed in c50bd7b: the in-memory cell is built by `doc::literal_cell` (the reader's own path) from the written text, so `2026-02-30` in a date column or `abc` in a USD column is the real `type` error with and without `--write`. Test `set_reports_a_typed_column_error_with_and_without_write`.
+- **S4** fixed in 1ba9a70: `internal` added to §12.1's request-level codes.
+- **N1** fixed in bd65e8d: only unescaped `|` in a formula is escaped. Test `set_writes_a_formula_with_an_escaped_pipe_as_typed`.
+- **N2** fixed in 698210f: a control character in a `--rate` value gets "the value must not contain control characters".
+- **N3** fixed in 698210f: duplicate targets and duplicate `--rate` are refused with or without `--write`; SPEC §14.1 updated. Test `set_refuses_duplicate_targets_even_without_write`.
+- **N4** not changed: rule 3 is the signed-off design (§1.7/§1.8, SPEC §14.1); making it depend on evaluation success would be a user-visible deviation. Left for the human at PR review.
+- **N5** fixed in 9fba545: U+2028/U+2029 are escaped like the other controls (cells, diagnostics); SPEC §14.6 updated, the old test that asserted U+2029 stays raw was changed.

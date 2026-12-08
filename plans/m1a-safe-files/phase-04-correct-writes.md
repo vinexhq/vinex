@@ -136,15 +136,21 @@ wording and need the human's sign-off at PR review.
    "empty → blank"). Missing computed cells of a row `set --write` completes are filled
    with the values after the assignments. Two cell assignments to one cell say
    "`` `a` and `b` are the same cell ``"; the design only gave the message for values.
-7. **`--rate` with `--write`** matches the `rate EUR` declaration by its currency alone
-   (whatever it converts to) and refuses when `rate EUR` is declared more than once, or
-   when the same `--rate` is given twice; with no `rate EUR` and no reverse pair it says
-   "no `rate EUR` declaration to update". `--write` also refuses a `--rate` value with a
-   control character or line break.
+7. **`--rate` with `--write`** (revised after review B2) matches the `(from, to)` pair;
+   `rate EUR` converting to another currency is refused ("`` `rate EUR` converts to USD
+   (line 2); edit it by hand ``"), as is a rate from a currency to itself (also without
+   `--write`). With no such declaration and no reverse pair: "no `rate EUR = … USD`
+   declaration to update". `--write` refuses a `--rate` value with a line break or a
+   control character.
 8. **Value assignments with `--write`** also refuse control characters ("the value must
    not contain control characters"), separately from line breaks; and the read-back check
    refuses any target that doesn't read back as the value set ("`` `x` would not read back
-   from the file as the value given; nothing was written ``").
+   from the file as the value given; nothing was written ``"); after review B2 it also
+   refuses if any other value or cell would change ("writing would also change `y` (2 →
+   !div-zero); …") or the file would gain a static error.
+11. **After review:** duplicate targets and duplicate `--rate` are refused with or without
+    `--write` (N3); U+2028/U+2029 are escaped in output and cells (N5); sorting mixed or
+    incomparable keys (`sort by`, `MEDIAN`) is an error instead of a panic (B1).
 9. **Short-row warnings no longer hide cell errors** (calc fuzz finding): a cell error at
    column 1 of a short row was dropped as "already reported" because the warning was there.
 10. **The calc fuzz target compares errors by code, line and message**, not column: writing
