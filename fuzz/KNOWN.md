@@ -5,5 +5,5 @@ has a skip predicate in the harness that recognises its cause, so libFuzzer does
 rediscovering it; the owning milestone fixes the cause and removes the predicate and the row.
 Everything else found by fuzzing is fixed in M1a.
 
-| Finding | Cause | Input | Owner milestone | Skip predicate |
-|---------|-------|-------|-----------------|----------------|
+| Finding | Cause | Input | Owner milestone | Why it needs that milestone | Skip predicate |
+|---------|-------|-------|-----------------|-----------------------------|----------------|

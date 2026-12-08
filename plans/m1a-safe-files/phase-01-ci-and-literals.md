@@ -161,6 +161,7 @@ Recorded during implementation (none changes user-visible behaviour the design s
    four-backtick block) and case 36 starts a prose line with ```` ```vinex``` ```` (A8
    scenario 2). Case 27's header writes the string's pipe as `\|` (`s = k & "\n\|x"`): the
    §1.7 snippet's raw `|` would split the header cell; the value is the same either way.
+   The design's §1.7 snippet now uses `\|` too (review N7).
 3. **Loose spots left for the owning phase to pin:** case 39 accepts the parse error on the
    first block's last content line (2) or its closing fence (3) — §1.9 says "the block's
    last line"; case 32 checks that the vinex block's line starts with `rate EUR = 1.1 USD`
@@ -168,7 +169,11 @@ Recorded during implementation (none changes user-visible behaviour the design s
 4. **Case closures return `Result<Done, String>`** (`Done::Passed`, and on Windows
    `Done::NotApplicable` for Unix-only cases) instead of `Result<(), String>`, so a case that
    doesn't apply on a platform is neither "passing" nor "still failing" there.
-   `VINEX_SAFETY_VERBOSE=1` prints why each pending case fails.
+   `VINEX_SAFETY_VERBOSE=1` prints why each pending case fails. After review: a crash in
+   any command (panic, stack overflow, or an exit code other than 0–3) fails every case
+   (S1), and a pending case that fails only by timing out at 2 s is re-run with the 10 s
+   limit, so a fixed-but-slow case reports "now passes" (N8). While case 7 hangs, that
+   re-run makes `cargo test --test safety` take about 12 s.
 5. **Task splits for the 5-file budget:** Task 3 is three commits (num/parser/SPEC/tests;
    `doc.rs` + `functions.rs`; `main.rs` + `ops.rs`), Task 4 two (fuzz crate, perf script).
    The fuzz crate also commits `fuzz/Cargo.lock` and `fuzz/.gitignore`.
@@ -187,6 +192,9 @@ Recorded during implementation (none changes user-visible behaviour the design s
    builds and has a second musl entry built with `--features mimalloc` (Task 5).
 8. **Task 5 touches more files than listed:** the `mimalloc` feature needs `Cargo.toml`,
    `Cargo.lock` and `src/main.rs` (`#[global_allocator]` behind the feature).
-9. **Perf expectations:** locally (macOS arm64 release) the 1,000,000-row `prev()` chain
+9. **A `text` column doesn't shield a huge number (review N1, kept):** SPEC §9.3 parses a
+   cell as a number before text and §4.4 applies the limits to data cells, so
+   `| sku: text |` with `1e999999` is `!limit`; quote it (`"1e999999"`) to store text.
+10. **Perf expectations:** locally (macOS arm64 release) the 1,000,000-row `prev()` chain
    finished (5.8 s) instead of aborting; the design expected an abort until M1b. The CI
    numbers per OS are what count.
