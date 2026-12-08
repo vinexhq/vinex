@@ -235,17 +235,22 @@ fn value_of_a_huge_number_is_a_limit_error() {
 }
 
 #[test]
-fn set_with_a_huge_number_gives_a_limit_error() {
-    let p = temp_copy(
-        "huge-set.vx",
-        "# vinex 0.1\nx = 1\ntable t\n| item | price: USD |\n| ---- | ---------- |\n| a | 5 |\n",
-    );
+fn set_with_a_huge_number_is_refused() {
+    let src =
+        "# vinex 0.1\nx = 1\ntable t\n| item | price: USD |\n| ---- | ---------- |\n| a | 5 |\n";
+    let p = temp_copy("huge-set.vx", src);
     let file = p.to_str().unwrap();
     for assignment in ["x=1e999999", "t[1].price=1e999999"] {
-        let (code, out, err) = vinex(&["set", file, assignment]);
-        assert_eq!(code, 1, "{assignment}: {out}{err}");
-        assert!(out.contains("= !limit"), "{assignment}: {out}");
-        assert!(err.contains("error[limit]"), "{assignment}: {err}");
+        for write in [false, true] {
+            let mut args = vec!["set", file, assignment];
+            if write {
+                args.push("--write");
+            }
+            let (code, out, err) = vinex(&args);
+            assert_eq!(code, 2, "{assignment} write={write}: {out}{err}");
+            assert!(err.starts_with("error[limit]: "), "{assignment}: {err}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), src, "{assignment}");
+        }
     }
 }
 
@@ -311,4 +316,20 @@ fn max_range_literals_build_fast() {
         Some(0),
         "3,000 max-range literals took over 10 s (or failed)"
     );
+}
+
+#[test]
+fn set_refuses_a_formula_cell_that_does_not_parse() {
+    let src = "# vinex 0.1\ntable t\n| a | d = a * 2 |\n| - | --------- |\n| 5 |  |\n";
+    let p = temp_copy("bad-formula-set.vx", src);
+    let file = p.to_str().unwrap();
+    for (assignment, code) in [
+        ("t[1].d=1e999999", "error[limit]: "),
+        ("t[1].d=1 +", "error: "),
+    ] {
+        let (exit, out, err) = vinex(&["set", file, assignment, "--force", "--write"]);
+        assert_eq!(exit, 2, "{assignment}: {out}{err}");
+        assert!(err.starts_with(code), "{assignment}: {err}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), src, "{assignment}");
+    }
 }

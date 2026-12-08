@@ -176,10 +176,12 @@ Recorded during implementation (none changes user-visible behaviour the design s
    valid; `1.0000000001e10000` isn't). Leading zeros count towards the 1,000 digits;
    `_` and `,` don't. A data cell is a `limit` error only when it would be a literal but for
    the number's size (`pay 1e999999 now` stays text). Column specs now pass error values
-   through instead of turning them into `type` errors. `set name=1e999999` evaluates to a
-   `!limit` value (exit 1, as a table cell does) instead of "cannot parse" (exit 2);
-   `set --rate "EUR=1e999999 USD"` exits 2 with `error[limit]`. Excel-mode text coercion
-   passes the `limit` error through.
+   through instead of turning them into `type` errors. Excel-mode text coercion passes the
+   `limit` error through. On the command line, `set` refuses a value beyond the limits with
+   `error[limit]`, exit 2 and nothing written — for an input, a data cell, a formula cell
+   and `--rate` alike (design §1.8; SPEC §14.1). *(Revised after review B2: the first
+   version let `set name=1e999999` evaluate to `!limit` and write it, which the design
+   doesn't allow.)* A formula cell that doesn't parse is refused the same way.
 7. **CI:** toolchains are installed with `rustup` in `run` steps rather than a third-party
    toolchain action (fewer actions to pin). The perf job installs `musl-tools` for the musl
    builds and has a second musl entry built with `--features mimalloc` (Task 5).

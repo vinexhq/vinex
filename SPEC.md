@@ -877,7 +877,9 @@ stdin.
 | `vinex mcp [--root dir]` | Start the MCP server on stdio ([§15](#15-mcp-server-and-agent-integration)). |
 
 Values given on the command line (`set`, `add`) are expressions, except that a
-plain number with `,` grouping is accepted as in data cells.
+plain number with `,` grouping is accepted as in data cells. A value that doesn't
+parse, or holds a number beyond the literal limits ([§4.4](#44-literals)), is a
+usage error (exit 2, `error[limit]` for the limits) and nothing is written.
 
 ### 14.2 Examples
 

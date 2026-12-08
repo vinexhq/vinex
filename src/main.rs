@@ -391,12 +391,10 @@ fn cmd_set(
                 map: vec![(0, usize::MAX, 0)],
             });
             let e = parse_expression(&value, &ev.reg);
-            // A number beyond the literal limits is a `limit` error value,
-            // as in a table cell; any other parse error is a usage error.
-            if let Err(pe) = &e {
-                if pe.code != "limit" {
-                    return fail(format!("cannot parse `{value}`: {}", pe.msg));
-                }
+            match &e {
+                Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+                Err(pe) => return fail(format!("cannot parse `{value}`: {}", pe.msg)),
+                Ok(_) => {}
             }
             ev.value_overrides.insert(i, (e, src));
             if write {
@@ -455,13 +453,23 @@ fn cmd_set(
         }
         let content = if computed || value.starts_with('=') {
             let f = value.trim_start_matches('=').trim().to_string();
+            let parsed = parse_expression(&f, &ev.reg);
+            match &parsed {
+                Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+                Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
+                Ok(_) => {}
+            }
             let src = ev.add_source(Source {
                 text: f.clone(),
                 map: vec![(0, usize::MAX, 0)],
             });
-            CellContent::Formula(parse_expression(&f, &ev.reg), src)
+            CellContent::Formula(parsed, src)
         } else {
             match doc::parse_data_literal(&value, &ev.reg) {
+                // A number beyond the literal limits: refuse, as for a value.
+                Some(Value::Error(e)) if e.code == "limit" => {
+                    return fail_with("limit", e.msg.clone())
+                }
                 Some(v) => CellContent::Lit(doc::apply_spec(v, &table.cols[c].spec, &ev.reg, col)),
                 None => CellContent::Lit(Value::Text(value.clone())),
             }
