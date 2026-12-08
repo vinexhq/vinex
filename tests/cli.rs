@@ -1094,3 +1094,30 @@ fn sorting_values_that_cannot_be_compared_is_an_error_not_a_crash() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("error[unit-mismatch]"), "{err}");
 }
+
+#[test]
+fn set_rate_targets_the_declared_pair() {
+    let src = "# vinex 0.1\nrate EUR = 1.10 USD\ny = 10 EUR to USD  # => 11 USD\n";
+    let p = temp_copy("pair.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=0.9 GBP", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: `rate EUR` converts to USD (line 2); edit it by hand\n"
+        )
+    );
+    for write in [true, false] {
+        let mut args = vec!["set", path, "--rate", "EUR=1.2 EUR"];
+        if write {
+            args.push("--write");
+        }
+        let (code, _, err) = vinex(&args);
+        assert_eq!(
+            (code, err.as_str()),
+            (2, "error: a rate converts one currency to another\n")
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+}

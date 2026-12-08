@@ -1110,15 +1110,18 @@ characters; two assignments that resolve to the same value or the same cell
 (`customers[1].seats` and `customers[plan == "pro"].seats`) are refused
 ("`churn` is assigned more than once"), as is the same `--rate` given twice.
 
-`--rate "EUR=1.10 USD" --write` edits the `rate EUR` declaration of the
-evaluated namespace (the file, or a Markdown file's shared `vinex` blocks),
-never prose, a `skip` block or another file. If the namespace declares
-`rate EUR` more than once, it is refused naming the lines; if it declares
-only the reverse pair (`rate USD = 0.92 EUR`), it is refused with "only the
-reverse rate is declared (line 2); edit it by hand".
+`--rate "EUR=1.10 USD" --write` edits the `rate EUR = … USD` declaration of
+the evaluated namespace (the file, or a Markdown file's shared `vinex`
+blocks), never prose, a `skip` block or another file. It is refused, naming
+the lines, if the namespace declares that pair more than once; if `rate EUR`
+converts to another currency ("`` `rate EUR` converts to USD (line 2); edit it
+by hand ``"); and if only the reverse pair is declared (`rate USD = 0.92 EUR`:
+"only the reverse rate is declared (line 2); edit it by hand"). A rate from a
+currency to itself is refused with or without `--write`.
 
 Before saving, `set` reads the edited file back and refuses if any target
-doesn't hold the value that was set. Each of these refusals is a usage error
+doesn't hold the value that was set, or if any other value or cell differs
+from what `set` computed, or the file gains a static error. Each of these refusals is a usage error
 (exit 2) and nothing is written.
 
 ### 14.2 Examples

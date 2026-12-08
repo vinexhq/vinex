@@ -411,7 +411,7 @@ fn split_assignment(s: &str) -> Option<(&str, &str)> {
     Some((s[..k].trim(), s[k + 1..].trim()))
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Target {
     Value(usize),
     Cell(usize, usize, usize),
@@ -654,6 +654,9 @@ fn cmd_set(
                     && ev.reg.is_currency(code) =>
             {
                 let to = unit.0[0].0.clone();
+                if to == code {
+                    return fail("a rate converts one currency to another".into());
+                }
                 ev.reg.set_rate(code, v, &to);
                 if write {
                     // The declaration the parser read, in the evaluated
@@ -667,7 +670,7 @@ fn cmd_set(
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
-                    match lines(&|d| d.from == code).as_slice() {
+                    match lines(&|d| d.from == code && d.to == to).as_slice() {
                         [d] => edits.push(Edit {
                             line: d.line,
                             start: 0,
@@ -676,9 +679,16 @@ fn cmd_set(
                             insert: false,
                         }),
                         [] => {
+                            let other = lines(&|d| d.from == code);
                             let reverse = lines(&|d| d.from == to && d.to == code);
-                            return fail(if reverse.is_empty() {
-                                format!("no `rate {code}` declaration to update")
+                            return fail(if let Some(d) = other.first() {
+                                format!(
+                                    "`rate {code}` converts to {} (line {}); edit it by hand",
+                                    d.to,
+                                    d.line + 1
+                                )
+                            } else if reverse.is_empty() {
+                                format!("no `rate {code} = … {to}` declaration to update")
                             } else {
                                 format!(
                                     "only the reverse rate is declared (line {}); edit it by hand",
@@ -737,27 +747,9 @@ fn cmd_set(
             Ok(d) => d,
             Err(c) => return c,
         };
-        let same_shape = new_doc.values.len() == doc.values.len()
-            && new_doc.tables.len() == doc.tables.len()
-            && new_doc
-                .tables
-                .iter()
-                .zip(&doc.tables)
-                .all(|(a, b)| a.rows.len() == b.rows.len() && a.cols.len() == b.cols.len());
         let new_ev = Evaluator::new(&new_doc);
-        for (name, t) in &targets {
-            let same = same_shape && {
-                let (a, b) = match t {
-                    Target::Value(i) => (new_ev.value(*i), ev.value(*i)),
-                    Target::Cell(t, r, c) => (new_ev.cell(*t, *r, *c), ev.cell(*t, *r, *c)),
-                };
-                to_json(&a, &new_ev.reg) == to_json(&b, &ev.reg)
-            };
-            if !same {
-                return fail(format!(
-                    "`{name}` would not read back from the file as the value given; nothing was written"
-                ));
-            }
+        if let Err(m) = read_back(&doc, &ev, &new_doc, &new_ev, &targets) {
+            return fail(m);
         }
         Some(text)
     } else {
@@ -836,6 +828,73 @@ fn cmd_set(
         print_json(&report);
     }
     code
+}
+
+/// Checks that the edited file (`new_doc`) holds what `set` computed in
+/// memory (`ev`, with the assignments): every target, and every other value
+/// and cell too, so an edit can't change or break anything else.
+fn read_back(
+    doc: &Doc,
+    ev: &Evaluator,
+    new_doc: &Doc,
+    new_ev: &Evaluator,
+    targets: &[(String, Target)],
+) -> Result<(), String> {
+    let same_shape = new_doc.values.len() == doc.values.len()
+        && new_doc.tables.len() == doc.tables.len()
+        && new_doc
+            .tables
+            .iter()
+            .zip(&doc.tables)
+            .all(|(a, b)| a.rows.len() == b.rows.len() && a.cols.len() == b.cols.len());
+    let same = |a: &Value, b: &Value| match (a, b) {
+        // Messages may cite positions in the command line; the code is enough.
+        (Value::Error(x), Value::Error(y)) => x.code == y.code,
+        _ => to_json(a, &new_ev.reg) == to_json(b, &ev.reg),
+    };
+    for (name, t) in targets {
+        let ok = same_shape && {
+            let (a, b) = match t {
+                Target::Value(i) => (new_ev.value(*i), ev.value(*i)),
+                Target::Cell(t, r, c) => (new_ev.cell(*t, *r, *c), ev.cell(*t, *r, *c)),
+            };
+            same(&a, &b)
+        };
+        if !ok {
+            return Err(format!(
+                "`{name}` would not read back from the file as the value given; nothing was written"
+            ));
+        }
+    }
+    if !same_shape {
+        return Err("writing would change the file's declarations; nothing was written".into());
+    }
+    let mut all: Vec<(String, Value, Value)> = Vec::new();
+    for (i, d) in doc.values.iter().enumerate() {
+        all.push((d.name.clone(), ev.value(i), new_ev.value(i)));
+    }
+    for (t, table) in doc.tables.iter().enumerate() {
+        for r in 0..table.rows.len() {
+            for (c, col) in table.cols.iter().enumerate() {
+                let name = format!("{}[{}].{}", table.name, r + 1, col.name);
+                all.push((name, ev.cell(t, r, c), new_ev.cell(t, r, c)));
+            }
+        }
+    }
+    for (name, before, after) in all {
+        if !same(&after, &before) {
+            return Err(format!(
+                "writing would also change `{name}` ({} → {}); nothing was written",
+                display(&before, &ev.reg),
+                display(&after, &new_ev.reg)
+            ));
+        }
+    }
+    let static_errors = |d: &Doc| d.diags.iter().filter(|d| d.sev == Sev::Error).count();
+    if static_errors(new_doc) > static_errors(doc) {
+        return Err("writing would add an error to the file; nothing was written".into());
+    }
+    Ok(())
 }
 
 fn display_err(v: &Value) -> String {
@@ -1077,4 +1136,49 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         print_json(&json!({"ok": true, "inputs": items}));
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc_of(src: &str) -> Doc {
+        let lines: Vec<doc::SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, text)| doc::SrcLine {
+                no,
+                text: text.into(),
+            })
+            .collect();
+        parse_doc(&lines)
+    }
+
+    #[test]
+    fn the_read_back_refuses_any_value_that_changed_besides_the_targets() {
+        let before = doc_of("x = 1\ny = 2\ntable t\n| a |\n| - |\n| 5 |");
+        let after = doc_of("x = 1\ny = 2 / 0\ntable t\n| a |\n| - |\n| 6 |");
+        let (a, b) = (Evaluator::new(&before), Evaluator::new(&after));
+        let targets = vec![("x".to_string(), Target::Value(0))];
+        assert_eq!(
+            read_back(&before, &a, &after, &b, &targets),
+            Err("writing would also change `y` (2 → !div-zero); nothing was written".into())
+        );
+        let targets = vec![("y".to_string(), Target::Value(1))];
+        assert_eq!(
+            read_back(&before, &a, &after, &b, &targets),
+            Err(
+                "`y` would not read back from the file as the value given; nothing was written"
+                    .into()
+            )
+        );
+        let same = doc_of("x = 1\ny = 2 / 0\ntable t\n| a |\n| - |\n| 5 |");
+        let c = Evaluator::new(&same);
+        assert_eq!(
+            read_back(&before, &a, &same, &c, &[]),
+            Err("writing would also change `y` (2 → !div-zero); nothing was written".into())
+        );
+        let targets = vec![("y".to_string(), Target::Value(1))];
+        assert_eq!(read_back(&same, &c, &same, &c, &targets), Ok(()));
+    }
 }
