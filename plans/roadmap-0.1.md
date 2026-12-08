@@ -117,8 +117,9 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
 
 ## 4. Where the prototype stands
 
-From the design review (verified by running the prototype) and the author's checks. M0
-replaces this with a full audit.
+From the design review (verified by running the prototype) and the author's checks. The M0
+audit ([prototype-audit.md](prototype-audit.md), 2026-12-08) adds 112 distinct findings
+and proposes splitting M1 and M3; that change is **pending human re-sign-off**.
 
 | Area | State | Gap |
 |------|-------|-----|
