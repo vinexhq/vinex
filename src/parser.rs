@@ -2,7 +2,7 @@
 
 use crate::ast::{BinOp, Expr, Span};
 use crate::lexer::{lex, Tok, Token};
-use crate::num::{int, parse_decimal};
+use crate::num::{int, parse_decimal, NumError};
 use crate::units::{Registry, Unit, KEYWORDS};
 use crate::util::is_cell_ref;
 
@@ -26,6 +26,21 @@ pub struct Parser<'a> {
 fn perr(msg: impl Into<String>, span: Span) -> ParseError {
     ParseError {
         code: "parse",
+        msg: msg.into(),
+        hint: None,
+        span,
+    }
+}
+
+fn number_error(e: NumError, text: &str, span: Span) -> ParseError {
+    let msg = match e {
+        NumError::Invalid => return perr(format!("invalid number `{text}`"), span),
+        NumError::TooManyDigits => "number has more than 1,000 digits",
+        NumError::OutOfRange { above: true } => "number is out of range (beyond 10^10000)",
+        NumError::OutOfRange { above: false } => "number is out of range (below 10^-10000)",
+    };
+    ParseError {
+        code: "limit",
         msg: msg.into(),
         hint: None,
         span,
@@ -601,8 +616,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<Expr> {
-        let mut v =
-            parse_decimal(text).ok_or_else(|| perr(format!("invalid number `{text}`"), span))?;
+        let mut v = parse_decimal(text).map_err(|e| number_error(e, text, span))?;
         let mut unit = Vec::new();
         let mut pct = false;
         if self.is_sym_tight("%") || self.is_sym_tight("‰") {
@@ -722,5 +736,24 @@ mod tests {
                 .code,
             "unknown-unit"
         );
+    }
+
+    fn perr_of(s: &str) -> ParseError {
+        parse_expression(s, &Registry::new()).expect_err(s)
+    }
+
+    #[test]
+    fn number_literals_beyond_the_limits_are_limit_errors() {
+        let e = perr_of("2 * 1e999999");
+        assert_eq!(e.code, "limit");
+        assert_eq!(e.msg, "number is out of range (beyond 10^10000)");
+        assert_eq!(e.span, (4, 12));
+        let e = perr_of("1.5e-9223372036854775808");
+        assert_eq!(e.code, "limit");
+        assert_eq!(e.msg, "number is out of range (below 10^-10000)");
+        let e = perr_of(&"1".repeat(1001));
+        assert_eq!(e.code, "limit");
+        assert_eq!(e.msg, "number has more than 1,000 digits");
+        assert_eq!(e.span, (0, 1001));
     }
 }

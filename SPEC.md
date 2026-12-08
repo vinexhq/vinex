@@ -165,7 +165,7 @@ show up immediately as a nonsensical unit.
 
 | Kind      | Examples                                    | Notes |
 |-----------|---------------------------------------------|-------|
-| Number    | `42`, `3.14`, `1_000_000`, `1.5e6`, `.5`    | `.` is always the decimal point. In expressions `_` is the only digit separator, because `,` separates function arguments. Data cells also accept `,` grouping ([§9.3](#93-data-cells)). |
+| Number    | `42`, `3.14`, `1_000_000`, `1.5e6`, `.5`    | `.` is always the decimal point. In expressions `_` is the only digit separator, because `,` separates function arguments. Data cells also accept `,` grouping ([§9.3](#93-data-cells)). At most 1,000 digits (exponent digits not counted), and a non-zero number's magnitude must be within 10⁻¹⁰⁰⁰⁰ … 10¹⁰⁰⁰⁰; otherwise a `limit` error. This applies wherever a number is read: expressions, data and grid cells, `VALUE()`, CLI values. |
 | Percent   | `7%`, `0.5%`, `4%/month`                    | `7%` ≡ `0.07`, dimensionless, shown as a percent. `%` and `‰` attach to the number with no space. |
 | Basis points | `25 bp`                                  | `bp` is an ordinary unit word: `25 bp` ≡ `0.0025`. |
 | Quantity  | `29 USD`, `5 km/h`, `9.81 m/s^2`            | A number, a space, then a unit expression ([§8.3](#83-units)). |
@@ -764,7 +764,7 @@ exact value.
 | `ref`            | runtime | Invalid row index, column or cell. |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | runtime | Maths domain error (`SQRT(-1)`, `LN(0)`), or a solver didn't converge. |
-| `limit`          | runtime | Resource limit exceeded ([§14.6](#146-limits-and-safety)). |
+| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)). Static for a number literal with more than 1,000 digits or outside 10⁻¹⁰⁰⁰⁰ … 10¹⁰⁰⁰⁰ ([§4.4](#44-literals)). |
 
 ### 12.2 Semantics
 

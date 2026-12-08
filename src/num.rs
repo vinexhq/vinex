@@ -27,12 +27,29 @@ pub fn pow10r(e: i64) -> R {
     }
 }
 
+/// Largest decimal exponent of a non-zero number: magnitudes stay within
+/// 10^-MAX_EXP10 … 10^MAX_EXP10 (§4.4).
+pub const MAX_EXP10: i64 = 10_000;
+/// Most digits a number literal may have, exponent digits not counted (§4.4).
+pub const MAX_LITERAL_DIGITS: usize = 1_000;
+
+/// Why a number literal can't be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumError {
+    /// Not a number literal at all.
+    Invalid,
+    /// More than `MAX_LITERAL_DIGITS` digits before the exponent.
+    TooManyDigits,
+    /// Magnitude beyond 10^10000 (`above`) or below 10^-10000.
+    OutOfRange { above: bool },
+}
+
 /// Parses `1_000.5`, `1.5e6`, `.5`, `1,204` (commas are stripped by callers
-/// that allow them).
-pub fn parse_decimal(s: &str) -> Option<R> {
+/// that allow them). The range is checked before the value is built.
+pub fn parse_decimal(s: &str) -> Result<R, NumError> {
     let s: String = s.chars().filter(|c| *c != '_' && *c != ',').collect();
     let (mant, exp) = match s.find(['e', 'E']) {
-        Some(i) => (&s[..i], s[i + 1..].parse::<i64>().ok()?),
+        Some(i) => (&s[..i], parse_exponent(&s[i + 1..])?),
         None => (&s[..], 0),
     };
     let (ip, fp) = match mant.find('.') {
@@ -40,14 +57,52 @@ pub fn parse_decimal(s: &str) -> Option<R> {
         None => (mant, ""),
     };
     if ip.is_empty() && fp.is_empty() {
-        return None;
+        return Err(NumError::Invalid);
     }
     if !ip.chars().chain(fp.chars()).all(|c| c.is_ascii_digit()) {
-        return None;
+        return Err(NumError::Invalid);
+    }
+    if ip.len() + fp.len() > MAX_LITERAL_DIGITS {
+        return Err(NumError::TooManyDigits);
     }
     let digits = format!("{ip}{fp}");
-    let n: BigInt = digits.parse().ok()?;
-    Some(R::from_integer(n) * pow10r(exp - fp.len() as i64))
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Ok(R::zero());
+    }
+    // Decimal exponent of the leading non-zero digit.
+    let lead = exp.saturating_add(significant.len() as i64 - 1 - fp.len() as i64);
+    // 10^10000 itself is in range; anything with more non-zero digits isn't.
+    let exactly_one = significant.trim_end_matches('0') == "1";
+    if lead > MAX_EXP10 || (lead == MAX_EXP10 && !exactly_one) {
+        return Err(NumError::OutOfRange { above: true });
+    }
+    if lead < -MAX_EXP10 {
+        return Err(NumError::OutOfRange { above: false });
+    }
+    let n: BigInt = digits.parse().map_err(|_| NumError::Invalid)?;
+    Ok(R::from_integer(n) * pow10r(exp - fp.len() as i64))
+}
+
+/// An exponent like `+12` or `-9223372036854775808`; beyond `i64` it
+/// saturates (such literals are out of range unless the mantissa is zero).
+fn parse_exponent(s: &str) -> Result<i64, NumError> {
+    let (neg, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(NumError::Invalid);
+    }
+    let mut e: i64 = 0;
+    for b in digits.bytes() {
+        let d = i64::from(b - b'0');
+        e = e
+            .saturating_mul(10)
+            .saturating_add(if neg { -d } else { d });
+    }
+    Ok(e)
 }
 
 /// floor(x + 1/2) applied to |x|, sign restored: round half away from zero.
@@ -220,5 +275,74 @@ pub fn exact_sqrt(r: &R) -> Option<R> {
         Some(R::new(n, d))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_beyond_the_range_is_out_of_range() {
+        assert_eq!(
+            parse_decimal("1e999999"),
+            Err(NumError::OutOfRange { above: true })
+        );
+    }
+
+    #[test]
+    fn literal_below_the_range_is_out_of_range() {
+        assert_eq!(
+            parse_decimal("1e-999999"),
+            Err(NumError::OutOfRange { above: false })
+        );
+    }
+
+    #[test]
+    fn exponent_beyond_i64_saturates_to_out_of_range() {
+        assert_eq!(
+            parse_decimal("1e99999999999999999999"),
+            Err(NumError::OutOfRange { above: true })
+        );
+        assert_eq!(
+            parse_decimal("1.5e-99999999999999999999"),
+            Err(NumError::OutOfRange { above: false })
+        );
+    }
+
+    #[test]
+    fn zero_with_any_exponent_is_zero() {
+        assert_eq!(parse_decimal("0.0e-9223372036854775808"), Ok(R::zero()));
+        assert_eq!(parse_decimal("0e99999999999999999999"), Ok(R::zero()));
+    }
+
+    #[test]
+    fn the_range_includes_its_bounds() {
+        assert_eq!(parse_decimal("1e10000"), Ok(pow10r(10_000)));
+        assert_eq!(parse_decimal("0.1e10001"), Ok(pow10r(10_000)));
+        assert_eq!(parse_decimal("1e-10000"), Ok(pow10r(-10_000)));
+        assert_eq!(
+            parse_decimal("1.0000000001e10000"),
+            Err(NumError::OutOfRange { above: true })
+        );
+        assert_eq!(
+            parse_decimal("9.99e-10001"),
+            Err(NumError::OutOfRange { above: false })
+        );
+    }
+
+    #[test]
+    fn a_literal_has_at_most_1000_digits() {
+        let ok = "9".repeat(1000);
+        assert!(parse_decimal(&ok).is_ok());
+        assert!(parse_decimal(&format!("{}.{}e5", &ok[..500], &ok[500..])).is_ok());
+        assert_eq!(
+            parse_decimal(&format!("{ok}9")),
+            Err(NumError::TooManyDigits)
+        );
+        assert_eq!(
+            parse_decimal(&format!("0.{ok}")),
+            Err(NumError::TooManyDigits)
+        );
     }
 }

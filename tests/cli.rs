@@ -198,3 +198,17 @@ fn markdown_blocks() {
     assert!(after.contains("broken = = ="));
     assert!(Path::new(&p).exists());
 }
+
+#[test]
+fn number_literals_have_a_range_and_a_digit_limit() {
+    // In range: these still evaluate.
+    assert!(eval("1e9999").starts_with("1,000,000"));
+    assert!(eval("1e-9999").starts_with("0.000"));
+    assert!(eval(&"1".repeat(1000)).starts_with("1,111"));
+    // Out of range or too long: a `limit` error at the literal.
+    for expr in ["1e10001", "1e-10001", &"1".repeat(1001)] {
+        let (code, _, err) = vinex(&["eval", expr]);
+        assert_eq!(code, 1, "{expr}");
+        assert!(err.starts_with("error[limit]: "), "{expr}: {err}");
+    }
+}
