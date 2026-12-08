@@ -192,7 +192,7 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
         let (from, e) = sc[0].clone();
         let to = tc[0].0.clone();
         match reg.find_rate(&from, &to) {
-            Err(m) => return Err(Value::err("rate-conflict", m)),
+            Err((code, m)) => return Err(Value::err(code, m)),
             Ok(None) => {
                 return Err(Value::err_hint(
                     "unit-mismatch",
@@ -201,7 +201,14 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
                 ))
             }
             Ok(Some(rate)) => {
-                src.v = num::mul_reduced(&src.v, &rate.pow(e));
+                // The power of §8.1: a huge rate to a high power is refused
+                // before it is built.
+                let (f, exact) = num::pow_int(&rate, &e.into()).map_err(|e| match e {
+                    num::PowError::OutOfRange { above } => range_error(above),
+                    num::PowError::DivZero => Value::err("div-zero", "division by zero"),
+                })?;
+                src.v = num::mul(&src.v, &f, exact && src.exact).map_err(range_of)?;
+                src.exact &= exact;
                 for entry in src.unit.0.iter_mut() {
                     if entry.0 == from {
                         entry.0 = to.clone();
@@ -230,7 +237,7 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
         v,
         unit: target.clone(),
         pct,
-        exact: n.exact,
+        exact: src.exact,
     })
 }
 
@@ -652,5 +659,34 @@ mod tests {
         assert_eq!(err_of(mul(&m(-100), &m(1), &reg, true)), limit);
         assert!(pow(&m(-50), &plain("2"), &reg).is_ok());
         assert!(mul(&m(100), &m(1), &reg, true).is_ok());
+    }
+
+    #[test]
+    fn a_huge_rate_raised_to_a_power_is_refused_before_it_is_built() {
+        let mut reg = Registry::new();
+        reg.add_rate("EUR", num::parse_decimal("1e9000").unwrap(), "USD")
+            .unwrap();
+        let eur = Num::with_unit(int(1), Unit(vec![("EUR".into(), 100)]));
+        let usd = Unit(vec![("USD".into(), 100)]);
+        let t = std::time::Instant::now();
+        assert_eq!(err_of(convert(&eur, &usd, false, &reg)).0, "limit");
+        assert!(t.elapsed().as_millis() < 500);
+    }
+
+    #[test]
+    fn a_chain_of_huge_rates_is_a_limit_error() {
+        let codes = [
+            "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+        ];
+        let mut reg = Registry::new();
+        for w in codes.windows(2) {
+            reg.add_rate(w[0], num::parse_decimal("1e9999").unwrap(), w[1])
+                .unwrap();
+        }
+        let one = Num::with_unit(int(1), Unit::single("AED"));
+        let t = std::time::Instant::now();
+        let (code, _) = err_of(convert(&one, &Unit::single("AZN"), false, &reg));
+        assert_eq!(code, "limit");
+        assert!(t.elapsed().as_millis() < 500);
     }
 }

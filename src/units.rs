@@ -24,6 +24,10 @@ pub const MAX_UNIT_EXP: i32 = 100;
 /// The `limit` message for a unit exponent beyond ±100.
 pub const UNIT_EXP_ERROR: &str = "unit exponent is out of range (beyond ±100)";
 
+/// A declared unit's size is within 10^±MAX_SIZE_EXP base units (§6.3).
+const MAX_SIZE_EXP: i64 = 100;
+const UNIT_SIZE_ERROR: &str = "a unit's size is out of range (beyond 10^±100 base units)";
+
 /// The `domain` message for a rate that isn't positive (§6.3).
 pub const RATE_ERROR: &str = "a rate must be positive";
 
@@ -394,13 +398,24 @@ impl Registry {
                 currency: false,
                 minor: 0,
             },
-            Some((v, u)) => UnitDef {
-                dims: self.dims(&u),
-                factor: v * self.factor(&u),
-                word: true,
-                currency: false,
-                minor: 0,
-            },
+            Some((v, u)) => {
+                let factor = mul_reduced(&v, &self.factor(&u));
+                // Within 10^±100, every power up to ±100 stays inside the
+                // number range, so conversions never build huge factors.
+                let e = crate::num::floor_log10(&factor);
+                if !(-MAX_SIZE_EXP..MAX_SIZE_EXP).contains(&e)
+                    && factor != crate::num::pow10r(MAX_SIZE_EXP)
+                {
+                    return Err(("limit", UNIT_SIZE_ERROR.into()));
+                }
+                UnitDef {
+                    dims: self.dims(&u),
+                    factor,
+                    word: true,
+                    currency: false,
+                    minor: 0,
+                }
+            }
         };
         if let Some(existing) = self.defs.get(name) {
             if existing.dims == def.dims && existing.factor == def.factor {
@@ -530,35 +545,45 @@ impl Registry {
 
     /// Conversion factor from one currency to another through declared rates.
     /// A direct rate wins; otherwise the shortest path is used, and paths of
-    /// equal length must agree (`rate-conflict`).
-    pub fn find_rate(&self, from: &str, to: &str) -> Result<Option<R>, String> {
+    /// equal length must agree (`rate-conflict`). Path products are rounded
+    /// like any inexact result, and one beyond 10^±10000 is a `limit` error.
+    /// Errors are `(code, message)`.
+    pub fn find_rate(&self, from: &str, to: &str) -> Result<Option<R>, (&'static str, String)> {
         let mut edges: HashMap<&str, Vec<(&str, R)>> = HashMap::new();
         for (f, n, t) in &self.rates {
             edges.entry(f).or_default().push((t, n.clone()));
-            edges.entry(t).or_default().push((f, R::one() / n));
+            edges.entry(t).or_default().push((f, crate::num::recip(n)));
         }
         if let Some(list) = edges.get(from) {
             if let Some((_, n)) = list.iter().find(|(t, _)| *t == to) {
                 return Ok(Some(n.clone()));
             }
         }
-        let mut seen: HashMap<&str, (usize, R)> = HashMap::new();
-        seen.insert(from, (0, R::one()));
+        type Factor = Result<R, crate::num::NumError>;
+        let mut seen: HashMap<&str, (usize, Factor)> = HashMap::new();
+        seen.insert(from, (0, Ok(R::one())));
         let mut q = VecDeque::from([from]);
         while let Some(cur) = q.pop_front() {
             let (depth, f) = seen[cur].clone();
             for (next, n) in edges.get(cur).cloned().unwrap_or_default() {
-                let nf = &f * &n;
+                let nf = f.clone().and_then(|f| crate::num::mul(&f, &n, false));
                 match seen.get(next) {
                     None => {
                         seen.insert(next, (depth + 1, nf));
                         q.push_back(next);
                     }
-                    Some((d, existing)) if *d == depth + 1 && next == to => {
-                        let diff = (existing - &nf) / existing;
-                        if diff.abs() > crate::num::pow10r(-9) {
-                            return Err(format!(
-                                "conversion paths from {from} to {to} disagree; declare a direct rate"
+                    Some((d, Ok(existing))) if *d == depth + 1 && next == to => {
+                        let Ok(nf) = nf else { continue };
+                        // |existing - nf| > 1e-9 · existing, without gcds.
+                        let diff = crate::num::add(existing, &-nf, false).unwrap_or_default();
+                        let tolerance = crate::num::mul(existing, &crate::num::pow10r(-9), false)
+                            .unwrap_or_default();
+                        if diff.abs() > tolerance {
+                            return Err((
+                                "rate-conflict",
+                                format!(
+                                    "conversion paths from {from} to {to} disagree; declare a direct rate"
+                                ),
                             ));
                         }
                     }
@@ -566,7 +591,14 @@ impl Registry {
                 }
             }
         }
-        Ok(seen.get(to).map(|(_, f)| f.clone()))
+        match seen.remove(to) {
+            None => Ok(None),
+            Some((_, Ok(f))) => Ok(Some(f)),
+            Some((_, Err(crate::num::NumError::OutOfRange { above: false }))) => {
+                Err(("limit", "result is out of range (below 10^-10000)".into()))
+            }
+            Some((_, Err(_))) => Err(("limit", "result is out of range (beyond 10^10000)".into())),
+        }
     }
 
     pub fn display(&self, u: &Unit) -> String {

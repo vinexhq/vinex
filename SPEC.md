@@ -281,7 +281,11 @@ A unit's size and a rate must be positive: `unit z = 0 m`, `unit z = -2 m`,
 declaration ("a unit's size must be positive", "a rate must be positive"),
 and so is `vinex set --rate "EUR=0 USD"` (a usage error, exit 2). A derived
 unit's dimensions follow the unit-exponent limit of [§8.3](#83-units):
-`unit b = 1 a^100` where `a` is `m^100` is a `limit` error.
+`unit b = 1 a^100` where `a` is `m^100` is a `limit` error. A unit's size is
+within 10⁻¹⁰⁰ … 10¹⁰⁰ of its base units (`unit a = 1e9000 m` is a `limit`
+error), so any power of it within ±100 stays inside the number range. Rates
+have no such bound; a conversion whose factor (a rate to a power, or a chain
+of rates) is beyond 10^±10000 is a `limit` error.
 
 ### 6.4 Tables and grids
 

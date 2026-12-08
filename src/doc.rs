@@ -1373,4 +1373,21 @@ mod tests {
         assert_eq!((first.line, first.code.as_str()), (1, "limit"));
         assert_eq!(first.msg, "unit exponent is out of range (beyond ±100)");
     }
+
+    #[test]
+    fn a_unit_size_is_within_10_to_the_100_base_units() {
+        let doc = doc_of(
+            "unit a = 1e9000 m\nunit b = 1e100 m\nunit c = 1e-101 m\nunit d = 1e-100 km\nunit e = 1e60 b",
+        );
+        let errs: Vec<(usize, &str, &str)> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.code.as_str(), d.msg.as_str()))
+            .collect();
+        let msg = "a unit's size is out of range (beyond 10^±100 base units)";
+        assert_eq!(
+            errs,
+            vec![(0, "limit", msg), (2, "limit", msg), (4, "limit", msg)]
+        );
+    }
 }
