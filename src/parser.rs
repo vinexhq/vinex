@@ -1,6 +1,6 @@
 //! Expression parser (§7.1 precedence, Appendix A).
 
-use crate::ast::{BinOp, Expr, Span};
+use crate::ast::{BinOp, Builder, Expr, Node, NodeId, Span};
 use crate::lexer::{lex, LexError, Tok, Token};
 use crate::num::{int, parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
@@ -23,6 +23,7 @@ pub struct Parser<'a> {
     end: usize,
     /// Brackets, calls and unary operators currently open (§4.5).
     depth: usize,
+    b: Builder,
 }
 
 /// Deepest nesting of brackets, calls and unary chains (§4.5).
@@ -73,6 +74,7 @@ pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr>
         reg,
         end,
         depth: 0,
+        b: Builder::default(),
     };
     if toks.is_empty() {
         return Err(perr("expected an expression", (end, end)));
@@ -85,7 +87,7 @@ pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr>
         }
         return Err(err);
     }
-    Ok(e)
+    Ok(p.b.finish(e))
 }
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
@@ -97,6 +99,7 @@ pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
         reg,
         end: src.len(),
         depth: 0,
+        b: Builder::default(),
     };
     let r = p.parse_unit_target()?;
     if let Some(t) = p.peek() {
@@ -193,14 +196,14 @@ impl<'a> Parser<'a> {
         r
     }
 
-    pub fn parse_expr(&mut self) -> PResult<Expr> {
+    pub fn parse_expr(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_or()?;
-        let start = e.span().0;
+        let start = self.b.span(e).0;
         loop {
             if self.is_kw("where") {
                 self.bump();
                 let p = self.parse_or()?;
-                e = Expr::Where(Box::new(e), Box::new(p), (start, self.prev_end()));
+                e = self.b.add(Node::Where(e, p, (start, self.prev_end())));
             } else if self.is_kw("sort") {
                 self.bump();
                 if !self.is_kw("by") {
@@ -232,7 +235,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                e = Expr::Sort(Box::new(e), keys, (start, self.prev_end()));
+                e = self.b.add(Node::Sort(e, keys, (start, self.prev_end())));
             } else if self.is_kw("select") {
                 self.bump();
                 let mut cols = vec![self.expect_ident("a column name")?];
@@ -248,11 +251,11 @@ impl<'a> Parser<'a> {
                     self.bump();
                     cols.push(self.expect_ident("a column name")?);
                 }
-                e = Expr::Select(Box::new(e), cols, (start, self.prev_end()));
+                e = self.b.add(Node::Select(e, cols, (start, self.prev_end())));
             } else if self.is_kw("limit") {
                 self.bump();
                 let n = self.parse_or()?;
-                e = Expr::Limit(Box::new(e), Box::new(n), (start, self.prev_end()));
+                e = self.b.add(Node::Limit(e, n, (start, self.prev_end())));
             } else {
                 break;
             }
@@ -260,35 +263,35 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
-    fn parse_or(&mut self) -> PResult<Expr> {
+    fn parse_or(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_and()?;
         while self.is_kw("or") {
             self.bump();
             let r = self.parse_and()?;
-            let span = (e.span().0, r.span().1);
-            e = Expr::Or(Box::new(e), Box::new(r), span);
+            let span = (self.b.span(e).0, self.b.span(r).1);
+            e = self.b.add(Node::Or(e, r, span));
         }
         Ok(e)
     }
 
-    fn parse_and(&mut self) -> PResult<Expr> {
+    fn parse_and(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_not()?;
         while self.is_kw("and") {
             self.bump();
             let r = self.parse_not()?;
-            let span = (e.span().0, r.span().1);
-            e = Expr::And(Box::new(e), Box::new(r), span);
+            let span = (self.b.span(e).0, self.b.span(r).1);
+            e = self.b.add(Node::And(e, r, span));
         }
         Ok(e)
     }
 
-    fn parse_not(&mut self) -> PResult<Expr> {
+    fn parse_not(&mut self) -> PResult<NodeId> {
         if self.is_kw("not") {
             let at = self.here();
             let start = self.bump().start;
             let e = self.nested(at, |p| p.parse_not())?;
-            let span = (start, e.span().1);
-            return Ok(Expr::Not(Box::new(e), span));
+            let span = (start, self.b.span(e).1);
+            return Ok(self.b.add(Node::Not(e, span)));
         }
         self.parse_compare()
     }
@@ -310,7 +313,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_compare(&mut self) -> PResult<Expr> {
+    fn parse_compare(&mut self) -> PResult<NodeId> {
         let l = self.parse_concat()?;
         if self.is_sym("=") {
             let mut err = perr("`=` is only for declarations", self.here());
@@ -325,40 +328,35 @@ impl<'a> Parser<'a> {
                 err.hint = Some("combine them with `and`: a < b and b < c".into());
                 return Err(err);
             }
-            let span = (l.span().0, r.span().1);
-            return Ok(Expr::Bin(op, Box::new(l), Box::new(r), span));
+            let span = (self.b.span(l).0, self.b.span(r).1);
+            return Ok(self.b.add(Node::Bin(op, l, r, span)));
         }
         Ok(l)
     }
 
-    fn parse_concat(&mut self) -> PResult<Expr> {
+    fn parse_concat(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_convert()?;
         while self.is_sym("&") {
             self.bump();
             let r = self.parse_convert()?;
-            let span = (e.span().0, r.span().1);
-            e = Expr::Bin(BinOp::Cat, Box::new(e), Box::new(r), span);
+            let span = (self.b.span(e).0, self.b.span(r).1);
+            e = self.b.add(Node::Bin(BinOp::Cat, e, r, span));
         }
         Ok(e)
     }
 
-    fn parse_convert(&mut self) -> PResult<Expr> {
+    fn parse_convert(&mut self) -> PResult<NodeId> {
         let e = self.parse_additive()?;
         if self.is_kw("to") {
             self.bump();
             let (unit, pct) = self.parse_unit_target()?;
-            let span = (e.span().0, self.prev_end());
+            let span = (self.b.span(e).0, self.prev_end());
             if ["+", "-", "*", "/", "^"].iter().any(|s| self.is_sym(s)) {
                 let mut err = perr("arithmetic cannot follow a `to` conversion", self.here());
                 err.hint = Some("add parentheses: (a to km) + (b to km)".into());
                 return Err(err);
             }
-            return Ok(Expr::To {
-                e: Box::new(e),
-                unit,
-                pct,
-                span,
-            });
+            return Ok(self.b.add(Node::To { e, unit, pct, span }));
         }
         Ok(e)
     }
@@ -477,7 +475,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_additive(&mut self) -> PResult<Expr> {
+    fn parse_additive(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_term()?;
         loop {
             let op = if self.is_sym("+") {
@@ -489,13 +487,13 @@ impl<'a> Parser<'a> {
             };
             self.bump();
             let r = self.parse_term()?;
-            let span = (e.span().0, r.span().1);
-            e = Expr::Bin(op, Box::new(e), Box::new(r), span);
+            let span = (self.b.span(e).0, self.b.span(r).1);
+            e = self.b.add(Node::Bin(op, e, r, span));
         }
         Ok(e)
     }
 
-    fn parse_term(&mut self) -> PResult<Expr> {
+    fn parse_term(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_unary()?;
         loop {
             let op = if self.is_sym("*") {
@@ -507,19 +505,19 @@ impl<'a> Parser<'a> {
             };
             self.bump();
             let r = self.parse_unary()?;
-            let span = (e.span().0, r.span().1);
-            e = Expr::Bin(op, Box::new(e), Box::new(r), span);
+            let span = (self.b.span(e).0, self.b.span(r).1);
+            e = self.b.add(Node::Bin(op, e, r, span));
         }
         Ok(e)
     }
 
-    fn parse_unary(&mut self) -> PResult<Expr> {
+    fn parse_unary(&mut self) -> PResult<NodeId> {
         if self.is_sym("-") {
             let at = self.here();
             let start = self.bump().start;
             let e = self.nested(at, |p| p.parse_unary())?;
-            let span = (start, e.span().1);
-            return Ok(Expr::Neg(Box::new(e), span));
+            let span = (start, self.b.span(e).1);
+            return Ok(self.b.add(Node::Neg(e, span)));
         }
         if self.is_sym("+") {
             let at = self.here();
@@ -529,19 +527,19 @@ impl<'a> Parser<'a> {
         self.parse_power()
     }
 
-    fn parse_power(&mut self) -> PResult<Expr> {
+    fn parse_power(&mut self) -> PResult<NodeId> {
         let base = self.parse_coalesce()?;
         if self.is_sym("^") {
             let at = self.here();
             self.bump();
             let exp = self.nested(at, |p| p.parse_unary())?;
-            let span = (base.span().0, exp.span().1);
-            return Ok(Expr::Bin(BinOp::Pow, Box::new(base), Box::new(exp), span));
+            let span = (self.b.span(base).0, self.b.span(exp).1);
+            return Ok(self.b.add(Node::Bin(BinOp::Pow, base, exp, span)));
         }
         Ok(base)
     }
 
-    fn parse_coalesce(&mut self) -> PResult<Expr> {
+    fn parse_coalesce(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_postfix()?;
         while self.is_sym("??") {
             self.bump();
@@ -555,16 +553,16 @@ impl<'a> Parser<'a> {
             };
             let mut r = self.parse_postfix()?;
             if let Some(s) = neg_start {
-                let span = (s, r.span().1);
-                r = Expr::Neg(Box::new(r), span);
+                let span = (s, self.b.span(r).1);
+                r = self.b.add(Node::Neg(r, span));
             }
-            let span = (e.span().0, r.span().1);
-            e = Expr::Coalesce(Box::new(e), Box::new(r), span);
+            let span = (self.b.span(e).0, self.b.span(r).1);
+            e = self.b.add(Node::Coalesce(e, r, span));
         }
         Ok(e)
     }
 
-    fn parse_postfix(&mut self) -> PResult<Expr> {
+    fn parse_postfix(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_primary()?;
         loop {
             if self.is_sym(".") {
@@ -576,11 +574,11 @@ impl<'a> Parser<'a> {
                 if is_range {
                     self.bump();
                     let to = self.expect_ident("a cell")?;
-                    let span = (e.span().0, self.prev_end());
-                    e = Expr::Range(Some(Box::new(e)), name, to, span);
+                    let span = (self.b.span(e).0, self.prev_end());
+                    e = self.b.add(Node::Range(Some(e), name, to, span));
                 } else {
-                    let span = (e.span().0, self.prev_end());
-                    e = Expr::Member(Box::new(e), name, span);
+                    let span = (self.b.span(e).0, self.prev_end());
+                    e = self.b.add(Node::Member(e, name, span));
                 }
             } else if self.is_sym("[") {
                 let at = self.here();
@@ -590,15 +588,15 @@ impl<'a> Parser<'a> {
                     p.expect_sym("]")?;
                     Ok(idx)
                 })?;
-                let span = (e.span().0, self.prev_end());
-                e = Expr::Index(Box::new(e), Box::new(idx), span);
+                let span = (self.b.span(e).0, self.prev_end());
+                e = self.b.add(Node::Index(e, idx, span));
             } else {
                 return Ok(e);
             }
         }
     }
 
-    fn parse_args(&mut self, close: &str) -> PResult<Vec<Expr>> {
+    fn parse_args(&mut self, close: &str) -> PResult<Vec<NodeId>> {
         let mut args = Vec::new();
         if self.is_sym(close) {
             self.bump();
@@ -615,7 +613,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_primary(&mut self) -> PResult<Expr> {
+    fn parse_primary(&mut self) -> PResult<NodeId> {
         let t = match self.peek() {
             Some(t) => t,
             None => return Err(perr("expected a value", (self.end, self.end))),
@@ -628,23 +626,23 @@ impl<'a> Parser<'a> {
             }
             Tok::Str(s) => {
                 self.bump();
-                Ok(Expr::Str(s.clone(), span))
+                Ok(self.b.add(Node::Str(s.clone(), span)))
             }
             Tok::Date(d) => {
                 self.bump();
-                Ok(Expr::Date(*d, span))
+                Ok(self.b.add(Node::Date(*d, span)))
             }
             Tok::Dollar(n) => {
                 self.bump();
-                Ok(Expr::Top(n.clone(), span))
+                Ok(self.b.add(Node::Top(n.clone(), span)))
             }
             Tok::Ident(name) => {
                 let name = name.clone();
                 self.bump();
                 match name.as_str() {
-                    "true" => return Ok(Expr::Bool(true, span)),
-                    "false" => return Ok(Expr::Bool(false, span)),
-                    "blank" => return Ok(Expr::Blank(span)),
+                    "true" => return Ok(self.b.add(Node::Bool(true, span))),
+                    "false" => return Ok(self.b.add(Node::Bool(false, span))),
+                    "blank" => return Ok(self.b.add(Node::Blank(span))),
                     "and" | "or" | "not" => {
                         return Err(perr(format!("expected a value, found `{name}`"), span));
                     }
@@ -654,7 +652,9 @@ impl<'a> Parser<'a> {
                     let at = self.here();
                     self.bump();
                     let args = self.nested(at, |p| p.parse_args(")"))?;
-                    return Ok(Expr::Call(name, args, (span.0, self.prev_end())));
+                    return Ok(self
+                        .b
+                        .add(Node::Call(name, args, (span.0, self.prev_end()))));
                 }
                 let is_range = self.is_sym(":")
                     && is_cell_ref(&name)
@@ -662,9 +662,11 @@ impl<'a> Parser<'a> {
                 if is_range {
                     self.bump();
                     let to = self.expect_ident("a cell")?;
-                    return Ok(Expr::Range(None, name, to, (span.0, self.prev_end())));
+                    return Ok(self
+                        .b
+                        .add(Node::Range(None, name, to, (span.0, self.prev_end()))));
                 }
-                Ok(Expr::Name(name, span))
+                Ok(self.b.add(Node::Name(name, span)))
             }
             Tok::Sym("(") => {
                 self.bump();
@@ -677,7 +679,7 @@ impl<'a> Parser<'a> {
             Tok::Sym("[") => {
                 self.bump();
                 let items = self.nested(span, |p| p.parse_args("]"))?;
-                Ok(Expr::List(items, (span.0, self.prev_end())))
+                Ok(self.b.add(Node::List(items, (span.0, self.prev_end()))))
             }
             other => Err(perr(
                 format!("expected a value, found {}", describe(other)),
@@ -686,7 +688,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<Expr> {
+    fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<NodeId> {
         let digits = parse_decimal_parts(text).map_err(|e| number_error(e, text, span))?;
         let mut unit = Vec::new();
         let mut pct = false;
@@ -733,7 +735,7 @@ impl<'a> Parser<'a> {
         let v = digits
             .build(shift, &factor)
             .map_err(|e| number_error(e, text, span))?;
-        Ok(Expr::Num { v, unit, pct, span })
+        Ok(self.b.add(Node::Num { v, unit, pct, span }))
     }
 }
 
@@ -763,23 +765,24 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
 mod tests {
     use super::*;
 
-    fn p(s: &str) -> Expr {
-        parse_expression(s, &Registry::new()).unwrap_or_else(|e| panic!("{s}: {}", e.msg))
+    fn p(s: &str) -> Node {
+        let e = parse_expression(s, &Registry::new()).unwrap_or_else(|e| panic!("{s}: {}", e.msg));
+        e.root_node().clone()
     }
 
     #[test]
     fn precedence() {
-        assert!(matches!(p("-2^2"), Expr::Neg(..)));
-        assert!(matches!(p("a ?? 0 + b ?? 0"), Expr::Bin(BinOp::Add, ..)));
-        assert!(matches!(p("x ?? -1"), Expr::Coalesce(..)));
-        assert!(matches!(p("a + b to km"), Expr::To { .. }));
+        assert!(matches!(p("-2^2"), Node::Neg(..)));
+        assert!(matches!(p("a ?? 0 + b ?? 0"), Node::Bin(BinOp::Add, ..)));
+        assert!(matches!(p("x ?? -1"), Node::Coalesce(..)));
+        assert!(matches!(p("a + b to km"), Node::To { .. }));
         assert!(matches!(
             p("\"x\" & total to EUR"),
-            Expr::Bin(BinOp::Cat, ..)
+            Node::Bin(BinOp::Cat, ..)
         ));
         assert!(matches!(
             p("t where seats > limit limit 5"),
-            Expr::Limit(..)
+            Node::Limit(..)
         ));
         assert!(parse_expression("a to km + b to km", &Registry::new()).is_err());
         assert!(parse_expression("a = b", &Registry::new()).is_err());
@@ -789,23 +792,23 @@ mod tests {
     #[test]
     fn units() {
         match p("29 USD/month") {
-            Expr::Num { unit, .. } => {
+            Node::Num { unit, .. } => {
                 assert_eq!(unit, Unit(vec![("USD".into(), 1), ("month".into(), -1)]))
             }
             e => panic!("{e:?}"),
         }
         match p("4%/month") {
-            Expr::Num { unit, pct, .. } => {
+            Node::Num { unit, pct, .. } => {
                 assert!(pct);
                 assert_eq!(unit, Unit(vec![("month".into(), -1)]));
             }
             e => panic!("{e:?}"),
         }
         match p("12 months") {
-            Expr::Num { unit, .. } => assert_eq!(unit, Unit::single("month")),
+            Node::Num { unit, .. } => assert_eq!(unit, Unit::single("month")),
             e => panic!("{e:?}"),
         }
-        assert!(matches!(p("20 days/2"), Expr::Bin(BinOp::Div, ..)));
+        assert!(matches!(p("20 days/2"), Node::Bin(BinOp::Div, ..)));
         assert_eq!(
             parse_expression("5 kmh", &Registry::new())
                 .unwrap_err()
@@ -910,6 +913,21 @@ mod tests {
             }
             assert!(parse_expression(&format!("{}1", "-".repeat(256)), &Registry::new()).is_ok());
         });
+    }
+
+    #[test]
+    fn a_million_term_chain_parses_and_drops_on_a_small_stack() {
+        let src = format!("{}1", "1+".repeat(999_999));
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let e = parse_expression(&src, &Registry::new()).unwrap();
+                assert_eq!(e.span(), (0, src.len()));
+                drop(e);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

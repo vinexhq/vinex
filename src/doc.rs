@@ -1,6 +1,6 @@
 //! File structure: declarations, tables, grids, comments and annotations.
 
-use crate::ast::Expr;
+use crate::ast::{Expr, Node, NodeId};
 use crate::lexer::{lex, Tok};
 use crate::num::{check_range, mul_reduced, R};
 use crate::parser::{parse_expression, parse_tokens, parse_unit_text, ParseError};
@@ -374,23 +374,30 @@ pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
 }
 
 pub fn literal_value(e: &Expr) -> Value {
-    match e {
-        Expr::Num { v, unit, pct, .. } => Value::Num(Num {
+    literal_at(e, e.root())
+}
+
+fn literal_at(e: &Expr, id: NodeId) -> Value {
+    match &e[id] {
+        Node::Num { v, unit, pct, .. } => Value::Num(Num {
             v: v.clone(),
             unit: unit.clone(),
             pct: *pct,
             exact: true,
         }),
-        Expr::Neg(inner, _) => match literal_value(inner) {
-            Value::Num(mut n) => {
-                n.v = -n.v;
-                Value::Num(n)
-            }
-            v => v,
+        Node::Neg(inner, _) => match &e[*inner] {
+            Node::Num { .. } => match literal_at(e, *inner) {
+                Value::Num(mut n) => {
+                    n.v = -n.v;
+                    Value::Num(n)
+                }
+                v => v,
+            },
+            _ => Value::Blank,
         },
-        Expr::Str(s, _) => Value::Text(s.clone()),
-        Expr::Bool(b, _) => Value::Bool(*b),
-        Expr::Date(d, _) => Value::Date(*d),
+        Node::Str(s, _) => Value::Text(s.clone()),
+        Node::Bool(b, _) => Value::Bool(*b),
+        Node::Date(d, _) => Value::Date(*d),
         _ => Value::Blank,
     }
 }
@@ -675,13 +682,14 @@ impl<'a> Builder<'a> {
                 hint: e.hint,
                 retry: true,
             })?;
-            match e {
-                Expr::Num { v, unit, .. } => Some((v, unit)),
+            let num = |id: NodeId| match &e[id] {
+                Node::Num { v, unit, .. } => Some((v.clone(), unit.clone())),
+                _ => None,
+            };
+            match e.root_node() {
+                Node::Num { .. } => num(e.root()),
                 // `-2 m`: parsed so that the sign can be refused (§6.3).
-                Expr::Neg(inner, _) if matches!(*inner, Expr::Num { .. }) => match *inner {
-                    Expr::Num { v, unit, .. } => Some((-v, unit)),
-                    _ => unreachable!(),
-                },
+                Node::Neg(inner, _) if num(*inner).is_some() => num(*inner).map(|(v, u)| (-v, u)),
                 _ => {
                     return Err(DeclError::parse(
                         "expected a number with an optional unit".into(),

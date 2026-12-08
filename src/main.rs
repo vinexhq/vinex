@@ -3,7 +3,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vinex::ast::Expr;
+use vinex::ast::{Expr, Node};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
@@ -519,15 +519,15 @@ fn cmd_set(
             Ok(e) => e,
             Err(pe) => return fail(format!("cannot parse target `{target}`: {}", pe.msg)),
         };
-        let Expr::Member(inner, col, _) = &e else {
+        let Node::Member(inner, col, _) = e.root_node() else {
             return fail(format!(
                 "`{target}` is not a name or a table cell like `t[2].col`"
             ));
         };
-        let Expr::Index(tname, sel, _) = &**inner else {
+        let Node::Index(tname, sel, _) = &e[*inner] else {
             return fail(format!("`{target}` is not a table cell like `t[2].col`"));
         };
-        let Expr::Name(tname, _) = &**tname else {
+        let Node::Name(tname, _) = &e[*tname] else {
             return fail(format!("`{target}` is not a table cell"));
         };
         let Some(&t) = doc.table_idx.get(tname) else {
@@ -541,7 +541,7 @@ fn cmd_set(
             text: target.to_string(),
             map: vec![(0, usize::MAX, 0)],
         });
-        let r = match ev.select_row(t, sel, sel_src) {
+        let r = match ev.select_row(t, &e, *sel, sel_src) {
             Ok(r) => r,
             Err(v) => return fail(format!("{target}: {}", display_err(&v))),
         };
@@ -645,13 +645,13 @@ fn cmd_set(
         let parsed = parse_expression(value, &ev.reg);
         // `-2 USD` reads as a negation; its sign is refused like a zero.
         let negative =
-            matches!(&parsed, Ok(Expr::Neg(inner, _)) if matches!(**inner, Expr::Num { .. }));
-        match parsed {
-            Ok(Expr::Num { ref v, .. }) if !num_traits::Signed::is_positive(v) => {
+            matches!(&parsed, Ok(e) if e.is_literal() && matches!(e.root_node(), Node::Neg(..)));
+        match parsed.as_ref().map(|e| e.root_node()) {
+            Ok(Node::Num { v, .. }) if !num_traits::Signed::is_positive(v) => {
                 return fail_with("domain", vinex::units::RATE_ERROR.into())
             }
             _ if negative => return fail_with("domain", vinex::units::RATE_ERROR.into()),
-            Ok(Expr::Num { v, unit, .. })
+            Ok(Node::Num { v, unit, .. })
                 if unit.0.len() == 1
                     && ev.reg.is_currency(&unit.0[0].0)
                     && ev.reg.is_currency(code) =>
@@ -660,7 +660,7 @@ fn cmd_set(
                 if to == code {
                     return fail("a rate converts one currency to another".into());
                 }
-                ev.reg.set_rate(code, v, &to);
+                ev.reg.set_rate(code, v.clone(), &to);
                 if write {
                     // The declaration the parser read, in the evaluated
                     // namespace: never prose, a skip block or another file.
@@ -708,7 +708,7 @@ fn cmd_set(
                     }
                 }
             }
-            Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg),
+            Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
             _ => return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`")),
         }
     }

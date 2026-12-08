@@ -1,6 +1,6 @@
 //! Lazy, memoised evaluation over the dependency graph (§6.6).
 
-use crate::ast::{BinOp, Expr, Span};
+use crate::ast::{BinOp, Expr, Node, NodeId, Span};
 use crate::doc::{CellContent, ColSpec, Doc, Source};
 use crate::ops;
 use crate::parser::ParseError;
@@ -412,44 +412,55 @@ impl<'d> Evaluator<'d> {
         self.locate(v, ctx, span)
     }
 
+    /// Evaluates a whole expression.
     pub fn eval(&self, e: &Expr, ctx: Ctx) -> Value {
+        self.eval_at(e, e.root(), ctx)
+    }
+
+    /// Evaluates the sub-expression `id` of `ast`.
+    pub fn eval_at(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> Value {
         let s = self.steps.get() + 1;
         self.steps.set(s);
         if s > MAX_STEPS {
             return Value::err("limit", "evaluation step limit exceeded");
         }
-        let span = e.span();
-        let v = self.eval_inner(e, ctx);
+        let span = ast[id].span();
+        let v = self.eval_inner(ast, id, ctx);
         self.locate(v, ctx, span)
     }
 
-    fn eval_inner(&self, e: &Expr, ctx: Ctx) -> Value {
+    fn eval_inner(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> Value {
         let reg = &self.reg;
+        let e = &ast[id];
         match e {
-            Expr::Num { v, unit, pct, .. } => Value::Num(crate::value::Num {
+            Node::Num { v, unit, pct, .. } => Value::Num(crate::value::Num {
                 v: v.clone(),
                 unit: unit.clone(),
                 pct: *pct,
                 exact: true,
             }),
-            Expr::Str(s, _) => Value::Text(s.clone()),
-            Expr::Bool(b, _) => Value::Bool(*b),
-            Expr::Date(d, _) => Value::Date(*d),
-            Expr::Blank(_) => Value::Blank,
-            Expr::List(items, _) => {
-                Value::List(Rc::new(items.iter().map(|x| self.eval(x, ctx)).collect()))
-            }
-            Expr::Name(n, span) => self.lookup(n, *span, ctx),
-            Expr::Top(n, span) => self.lookup_top(n, *span, ctx),
-            Expr::Neg(x, _) => ops::neg(self.eval(x, ctx), reg, ctx.excel),
-            Expr::Not(x, _) => {
-                match ops::as_bool(&self.eval(x, ctx), ctx.excel, "the operand of `not`") {
+            Node::Str(s, _) => Value::Text(s.clone()),
+            Node::Bool(b, _) => Value::Bool(*b),
+            Node::Date(d, _) => Value::Date(*d),
+            Node::Blank(_) => Value::Blank,
+            Node::List(items, _) => Value::List(Rc::new(
+                items.iter().map(|x| self.eval_at(ast, *x, ctx)).collect(),
+            )),
+            Node::Name(n, span) => self.lookup(n, *span, ctx),
+            Node::Top(n, span) => self.lookup_top(n, *span, ctx),
+            Node::Neg(x, _) => ops::neg(self.eval_at(ast, *x, ctx), reg, ctx.excel),
+            Node::Not(x, _) => {
+                match ops::as_bool(
+                    &self.eval_at(ast, *x, ctx),
+                    ctx.excel,
+                    "the operand of `not`",
+                ) {
                     Ok(b) => Value::Bool(!b),
                     Err(e) => e,
                 }
             }
-            Expr::Bin(BinOp::Cat, a, b, _) => {
-                let (a, b) = (self.eval(a, ctx), self.eval(b, ctx));
+            Node::Bin(BinOp::Cat, a, b, _) => {
+                let (a, b) = (self.eval_at(ast, *a, ctx), self.eval_at(ast, *b, ctx));
                 for v in [&a, &b] {
                     if v.is_error() {
                         return v.clone();
@@ -464,12 +475,12 @@ impl<'d> Evaluator<'d> {
                 }
                 Value::Text(format!("{}{}", to_text(&a, reg), to_text(&b, reg)))
             }
-            Expr::Bin(op, a, b, _) => {
-                let av = self.eval(a, ctx);
+            Node::Bin(op, a, b, _) => {
+                let av = self.eval_at(ast, *a, ctx);
                 if av.is_error() {
                     return av;
                 }
-                let bv = self.eval(b, ctx);
+                let bv = self.eval_at(ast, *b, ctx);
                 let pct_rhs = match &bv {
                     Value::Num(n) if n.pct && n.unit.is_none() => {
                         Some(crate::value::fmt_num(n, reg))
@@ -480,7 +491,11 @@ impl<'d> Evaluator<'d> {
                 // Hint for `price + 7%` (§8.2).
                 if let (Value::Error(err), Some(p), BinOp::Add | BinOp::Sub) = (&r, pct_rhs, op) {
                     if err.code == "unit-mismatch" && err.hint.is_none() {
-                        let left = self.source(ctx.src).slice(a.span()).trim().to_string();
+                        let left = self
+                            .source(ctx.src)
+                            .slice(ast[*a].span())
+                            .trim()
+                            .to_string();
                         let (verb, sign) = if *op == BinOp::Add {
                             ("increase", "+")
                         } else {
@@ -494,27 +509,27 @@ impl<'d> Evaluator<'d> {
                 }
                 r
             }
-            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
-                let is_and = matches!(e, Expr::And(..));
+            Node::And(a, b, _) | Node::Or(a, b, _) => {
+                let is_and = matches!(e, Node::And(..));
                 let what = if is_and {
                     "an operand of `and`"
                 } else {
                     "an operand of `or`"
                 };
-                match ops::as_bool(&self.eval(a, ctx), ctx.excel, what) {
+                match ops::as_bool(&self.eval_at(ast, *a, ctx), ctx.excel, what) {
                     Err(e) => e,
                     Ok(x) if x != is_and => Value::Bool(x),
-                    Ok(_) => match ops::as_bool(&self.eval(b, ctx), ctx.excel, what) {
+                    Ok(_) => match ops::as_bool(&self.eval_at(ast, *b, ctx), ctx.excel, what) {
                         Ok(y) => Value::Bool(y),
                         Err(e) => e,
                     },
                 }
             }
-            Expr::Coalesce(a, b, _) => match self.eval(a, ctx) {
-                Value::Blank => self.eval(b, ctx),
+            Node::Coalesce(a, b, _) => match self.eval_at(ast, *a, ctx) {
+                Value::Blank => self.eval_at(ast, *b, ctx),
                 v => v,
             },
-            Expr::To { e, unit, pct, .. } => match self.eval(e, ctx) {
+            Node::To { e, unit, pct, .. } => match self.eval_at(ast, *e, ctx) {
                 Value::Num(n) => match ops::convert(&n, unit, *pct, reg) {
                     Ok(n) => Value::Num(n),
                     Err(e) => e,
@@ -525,11 +540,11 @@ impl<'d> Evaluator<'d> {
                     format!("cannot convert {} to a unit", other.type_name()),
                 ),
             },
-            Expr::Call(name, args, span) => self.call(name, args, ctx, *span),
-            Expr::Member(base, name, _) => self.member(base, name, ctx),
-            Expr::Range(base, a, b, _) => {
+            Node::Call(name, args, span) => self.call(name, ast, args, ctx, *span),
+            Node::Member(base, name, _) => self.member(ast, *base, name, ctx),
+            Node::Range(base, a, b, _) => {
                 let g = match base {
-                    Some(b) => match self.eval(b, ctx) {
+                    Some(b) => match self.eval_at(ast, *b, ctx) {
                         Value::Grid(g) => g,
                         Value::Error(e) => return Value::Error(e),
                         other => {
@@ -552,9 +567,9 @@ impl<'d> Evaluator<'d> {
                 };
                 self.range(g, a, b)
             }
-            Expr::Index(base, idx, _) => self.index(base, idx, ctx),
-            Expr::Where(base, pred, _) => {
-                let t = match self.table_of(base, ctx) {
+            Node::Index(base, idx, _) => self.index(ast, *base, *idx, ctx),
+            Node::Where(base, pred, _) => {
+                let t = match self.table_of(ast, *base, ctx) {
                     Ok(t) => t,
                     Err(e) => return e,
                 };
@@ -569,7 +584,11 @@ impl<'d> Evaluator<'d> {
                         grid: None,
                         excel: ctx.excel,
                     };
-                    match ops::as_bool(&self.eval(pred, rctx), ctx.excel, "the `where` condition") {
+                    match ops::as_bool(
+                        &self.eval_at(ast, *pred, rctx),
+                        ctx.excel,
+                        "the `where` condition",
+                    ) {
                         Ok(true) => rows.push(row.clone()),
                         Ok(false) => {}
                         Err(Value::Error(err)) => return self.row_error(err, i, ctx),
@@ -581,8 +600,8 @@ impl<'d> Evaluator<'d> {
                     rows,
                 }))
             }
-            Expr::Sort(base, keys, _) => {
-                let t = match self.table_of(base, ctx) {
+            Node::Sort(base, keys, _) => {
+                let t = match self.table_of(ast, *base, ctx) {
                     Ok(t) => t,
                     Err(e) => return e,
                 };
@@ -630,8 +649,8 @@ impl<'d> Evaluator<'d> {
                     rows,
                 }))
             }
-            Expr::Select(base, cols, _) => {
-                let t = match self.table_of(base, ctx) {
+            Node::Select(base, cols, _) => {
+                let t = match self.table_of(ast, *base, ctx) {
                     Ok(t) => t,
                     Err(e) => return e,
                 };
@@ -652,12 +671,12 @@ impl<'d> Evaluator<'d> {
                     rows,
                 }))
             }
-            Expr::Limit(base, n, _) => {
-                let t = match self.table_of(base, ctx) {
+            Node::Limit(base, n, _) => {
+                let t = match self.table_of(ast, *base, ctx) {
                     Ok(t) => t,
                     Err(e) => return e,
                 };
-                let n = match ops::as_int(&self.eval(n, ctx), "`limit`") {
+                let n = match ops::as_int(&self.eval_at(ast, *n, ctx), "`limit`") {
                     Ok(n) if n >= 0 => n as usize,
                     Ok(_) => return Value::err("arg", "`limit` must not be negative"),
                     Err(e) => return e,
@@ -700,8 +719,8 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn table_of(&self, e: &Expr, ctx: Ctx) -> Result<Rc<TableVal>, Value> {
-        match self.eval(e, ctx) {
+    fn table_of(&self, ast: &Expr, e: NodeId, ctx: Ctx) -> Result<Rc<TableVal>, Value> {
+        match self.eval_at(ast, e, ctx) {
             Value::Table(t) => Ok(t),
             Value::Error(err) => Err(Value::Error(err)),
             other => Err(Value::err(
@@ -729,9 +748,9 @@ impl<'d> Evaluator<'d> {
         Value::List(Rc::new(out))
     }
 
-    fn member(&self, base: &Expr, name: &str, ctx: Ctx) -> Value {
+    fn member(&self, ast: &Expr, base: NodeId, name: &str, ctx: Ctx) -> Value {
         // table.col without materialising the whole table.
-        if let Expr::Name(t, _) = base {
+        if let Node::Name(t, _) = &ast[base] {
             if let Some(t) = self.declared_table(t, ctx) {
                 return match self.doc.tables[t].col(name) {
                     Some(c) => self.column(t, c),
@@ -740,14 +759,14 @@ impl<'d> Evaluator<'d> {
             }
         }
         // table[i].col reads one cell.
-        if let Expr::Index(inner, idx, _) = base {
-            if let Expr::Name(t, _) = &**inner {
+        if let Node::Index(inner, idx, _) = &ast[base] {
+            if let Node::Name(t, _) = &ast[*inner] {
                 if let Some(t) = self.declared_table(t, ctx) {
-                    if !idx.is_predicate() {
+                    if !ast.is_predicate(*idx) {
                         let Some(c) = self.doc.tables[t].col(name) else {
                             return self.no_column_decl(t, name);
                         };
-                        return match self.row_index(t, idx, ctx) {
+                        return match self.row_index(t, ast, *idx, ctx) {
                             Ok(Some(r)) => self.cell(t, r, c),
                             Ok(None) => Value::Blank,
                             Err(e) => e,
@@ -756,7 +775,7 @@ impl<'d> Evaluator<'d> {
                 }
             }
         }
-        match self.eval(base, ctx) {
+        match self.eval_at(ast, base, ctx) {
             Value::Row(r) => match r.cols.iter().position(|c| c == name) {
                 Some(i) => r.vals[i].clone(),
                 None => Value::err(
@@ -794,17 +813,23 @@ impl<'d> Evaluator<'d> {
 
     /// Integer row index into a declared table. `Ok(None)` is out of range
     /// for a computed self-reference that should read as blank.
-    fn row_index(&self, t: usize, idx: &Expr, ctx: Ctx) -> Result<Option<usize>, Value> {
+    fn row_index(
+        &self,
+        t: usize,
+        ast: &Expr,
+        idx: NodeId,
+        ctx: Ctx,
+    ) -> Result<Option<usize>, Value> {
         let n = self.doc.tables[t].rows.len() as i64;
-        let i = ops::as_int(&self.eval(idx, ctx), "a row index")?;
+        let i = ops::as_int(&self.eval_at(ast, idx, ctx), "a row index")?;
         resolve_index(i, n).map(Some)
     }
 
-    fn index(&self, base: &Expr, idx: &Expr, ctx: Ctx) -> Value {
-        if let Expr::Name(t, _) = base {
+    fn index(&self, ast: &Expr, base: NodeId, idx: NodeId, ctx: Ctx) -> Value {
+        if let Node::Name(t, _) = &ast[base] {
             if let Some(t) = self.declared_table(t, ctx) {
-                if !idx.is_predicate() {
-                    return match self.row_index(t, idx, ctx) {
+                if !ast.is_predicate(idx) {
+                    return match self.row_index(t, ast, idx, ctx) {
                         Ok(Some(r)) => self.row_value(t, r),
                         Ok(None) => Value::Blank,
                         Err(e) => e,
@@ -812,11 +837,11 @@ impl<'d> Evaluator<'d> {
                 }
             }
         }
-        let b = self.eval(base, ctx);
+        let b = self.eval_at(ast, base, ctx);
         match b {
             Value::Error(_) => b,
             Value::Table(t) => {
-                if idx.is_predicate() {
+                if ast.is_predicate(idx) {
                     let mut found = Vec::new();
                     for (i, row) in t.rows.iter().enumerate() {
                         let locals: HashMap<String, Value> =
@@ -828,14 +853,22 @@ impl<'d> Evaluator<'d> {
                             grid: None,
                             excel: ctx.excel,
                         };
-                        match ops::as_bool(&self.eval(idx, rctx), ctx.excel, "the row condition") {
+                        match ops::as_bool(
+                            &self.eval_at(ast, idx, rctx),
+                            ctx.excel,
+                            "the row condition",
+                        ) {
                             Ok(true) => found.push(i),
                             Ok(false) => {}
                             Err(Value::Error(err)) => return self.row_error(err, i, ctx),
                             Err(o) => return o,
                         }
                     }
-                    let src = self.source(ctx.src).slice(idx.span()).trim().to_string();
+                    let src = self
+                        .source(ctx.src)
+                        .slice(ast[idx].span())
+                        .trim()
+                        .to_string();
                     return match found.len() {
                         1 => Value::Row(Rc::new(RowVal {
                             cols: t.cols.clone(),
@@ -849,7 +882,7 @@ impl<'d> Evaluator<'d> {
                         ),
                     };
                 }
-                match ops::as_int(&self.eval(idx, ctx), "a row index")
+                match ops::as_int(&self.eval_at(ast, idx, ctx), "a row index")
                     .and_then(|i| resolve_index(i, t.rows.len() as i64))
                 {
                     Ok(r) => Value::Row(Rc::new(RowVal {
@@ -860,7 +893,7 @@ impl<'d> Evaluator<'d> {
                 }
             }
             Value::List(items) => {
-                match ops::as_int(&self.eval(idx, ctx), "a list index")
+                match ops::as_int(&self.eval_at(ast, idx, ctx), "a list index")
                     .and_then(|i| resolve_index(i, items.len() as i64))
                 {
                     Ok(i) => items[i].clone(),
@@ -871,7 +904,7 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    pub fn call(&self, name: &str, args: &[Expr], ctx: Ctx, span: Span) -> Value {
+    pub fn call(&self, name: &str, ast: &Expr, args: &[NodeId], ctx: Ctx, span: Span) -> Value {
         if let Some(f) = self.doc.fns.get(name) {
             if self.fn_stack.borrow().iter().any(|n| n == name) {
                 return Value::err("cycle", format!("function `{name}` calls itself"));
@@ -890,7 +923,7 @@ impl<'d> Evaluator<'d> {
                 .params
                 .iter()
                 .cloned()
-                .zip(args.iter().map(|a| self.eval(a, ctx)))
+                .zip(args.iter().map(|a| self.eval_at(ast, *a, ctx)))
                 .collect();
             let body = match &f.body {
                 Ok(b) => b,
@@ -910,16 +943,22 @@ impl<'d> Evaluator<'d> {
             self.fn_stack.borrow_mut().pop();
             return v;
         }
-        self.builtin(&name.to_uppercase(), args, ctx, span)
+        self.builtin(&name.to_uppercase(), ast, args, ctx, span)
     }
 }
 
 impl<'d> Evaluator<'d> {
     /// Row selected by `t[3]` or `t[plan == "pro"]`, for `vinex set`.
-    pub fn select_row(&self, t: usize, sel: &Expr, src: usize) -> Result<usize, Value> {
+    pub fn select_row(
+        &self,
+        t: usize,
+        ast: &Expr,
+        sel: NodeId,
+        src: usize,
+    ) -> Result<usize, Value> {
         let ctx = Ctx::top(src);
-        if !sel.is_predicate() {
-            return self.row_index(t, sel, ctx).map(|r| r.unwrap_or(0));
+        if !ast.is_predicate(sel) {
+            return self.row_index(t, ast, sel, ctx).map(|r| r.unwrap_or(0));
         }
         let Value::Table(tv) = self.table(t) else {
             return Err(Value::err("ref", "table did not evaluate"));
@@ -935,7 +974,7 @@ impl<'d> Evaluator<'d> {
                 grid: None,
                 excel: false,
             };
-            if ops::as_bool(&self.eval(sel, rctx), false, "the row condition")? {
+            if ops::as_bool(&self.eval_at(ast, sel, rctx), false, "the row condition")? {
                 found.push(i);
             }
         }

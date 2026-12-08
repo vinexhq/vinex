@@ -29,8 +29,21 @@ impl BinOp {
     }
 }
 
+/// A node's index in its expression's arena.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeId(u32);
+
+impl NodeId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// One node of an expression. Children are indices into the same arena, so
+/// no node owns another: dropping, cloning and printing an expression never
+/// recurse, however long its operator chains are.
 #[derive(Clone, Debug)]
-pub enum Expr {
+pub enum Node {
     Num {
         v: R,
         unit: Unit,
@@ -41,136 +54,208 @@ pub enum Expr {
     Bool(bool, Span),
     Date(i64, Span),
     Blank(Span),
-    List(Vec<Expr>, Span),
+    List(Vec<NodeId>, Span),
     Name(String, Span),
     /// `$name`
     Top(String, Span),
-    Neg(Box<Expr>, Span),
-    Not(Box<Expr>, Span),
-    Bin(BinOp, Box<Expr>, Box<Expr>, Span),
-    And(Box<Expr>, Box<Expr>, Span),
-    Or(Box<Expr>, Box<Expr>, Span),
-    Coalesce(Box<Expr>, Box<Expr>, Span),
+    Neg(NodeId, Span),
+    Not(NodeId, Span),
+    Bin(BinOp, NodeId, NodeId, Span),
+    And(NodeId, NodeId, Span),
+    Or(NodeId, NodeId, Span),
+    Coalesce(NodeId, NodeId, Span),
     To {
-        e: Box<Expr>,
+        e: NodeId,
         unit: Unit,
         pct: bool,
         span: Span,
     },
-    Call(String, Vec<Expr>, Span),
-    Member(Box<Expr>, String, Span),
+    Call(String, Vec<NodeId>, Span),
+    Member(NodeId, String, Span),
     /// `B1:B3` inside a grid, or `grid.B1:B3`.
-    Range(Option<Box<Expr>>, String, String, Span),
-    Index(Box<Expr>, Box<Expr>, Span),
-    Where(Box<Expr>, Box<Expr>, Span),
-    Sort(Box<Expr>, Vec<(String, bool)>, Span),
-    Select(Box<Expr>, Vec<String>, Span),
-    Limit(Box<Expr>, Box<Expr>, Span),
+    Range(Option<NodeId>, String, String, Span),
+    Index(NodeId, NodeId, Span),
+    Where(NodeId, NodeId, Span),
+    Sort(NodeId, Vec<(String, bool)>, Span),
+    Select(NodeId, Vec<String>, Span),
+    Limit(NodeId, NodeId, Span),
+}
+
+impl Node {
+    pub fn span(&self) -> Span {
+        match self {
+            Node::Num { span, .. } | Node::To { span, .. } => *span,
+            Node::Str(_, s)
+            | Node::Bool(_, s)
+            | Node::Date(_, s)
+            | Node::Blank(s)
+            | Node::List(_, s)
+            | Node::Name(_, s)
+            | Node::Top(_, s)
+            | Node::Neg(_, s)
+            | Node::Not(_, s)
+            | Node::Bin(_, _, _, s)
+            | Node::And(_, _, s)
+            | Node::Or(_, _, s)
+            | Node::Coalesce(_, _, s)
+            | Node::Call(_, _, s)
+            | Node::Member(_, _, s)
+            | Node::Range(_, _, _, s)
+            | Node::Index(_, _, s)
+            | Node::Where(_, _, s)
+            | Node::Sort(_, _, s)
+            | Node::Select(_, _, s)
+            | Node::Limit(_, _, s) => *s,
+        }
+    }
+
+    /// The node's children, in evaluation order.
+    pub fn children(&self) -> Vec<NodeId> {
+        match self {
+            Node::Num { .. }
+            | Node::Str(..)
+            | Node::Bool(..)
+            | Node::Date(..)
+            | Node::Blank(_)
+            | Node::Name(..)
+            | Node::Top(..) => vec![],
+            Node::List(items, _) | Node::Call(_, items, _) => items.clone(),
+            Node::Neg(a, _)
+            | Node::Not(a, _)
+            | Node::To { e: a, .. }
+            | Node::Member(a, _, _)
+            | Node::Sort(a, _, _)
+            | Node::Select(a, _, _) => vec![*a],
+            Node::Range(a, _, _, _) => a.iter().copied().collect(),
+            Node::Bin(_, a, b, _)
+            | Node::And(a, b, _)
+            | Node::Or(a, b, _)
+            | Node::Coalesce(a, b, _)
+            | Node::Index(a, b, _)
+            | Node::Where(a, b, _)
+            | Node::Limit(a, b, _) => vec![*a, *b],
+        }
+    }
+}
+
+/// A parsed expression: an arena of nodes, children before their parents,
+/// and the root.
+#[derive(Clone, Debug)]
+pub struct Expr {
+    nodes: Vec<Node>,
+    root: NodeId,
+}
+
+impl std::ops::Index<NodeId> for Expr {
+    type Output = Node;
+    fn index(&self, id: NodeId) -> &Node {
+        &self.nodes[id.index()]
+    }
+}
+
+/// Builds an expression's arena; the parser's only way to make nodes.
+#[derive(Default)]
+pub struct Builder {
+    nodes: Vec<Node>,
+}
+
+impl Builder {
+    pub fn add(&mut self, n: Node) -> NodeId {
+        let id = NodeId(u32::try_from(self.nodes.len()).expect("fewer than 2^32 nodes"));
+        self.nodes.push(n);
+        id
+    }
+
+    pub fn span(&self, id: NodeId) -> Span {
+        self.nodes[id.index()].span()
+    }
+
+    pub fn finish(self, root: NodeId) -> Expr {
+        Expr {
+            nodes: self.nodes,
+            root,
+        }
+    }
 }
 
 impl Expr {
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    pub fn root_node(&self) -> &Node {
+        &self[self.root]
+    }
+
     pub fn span(&self) -> Span {
-        match self {
-            Expr::Num { span, .. } | Expr::To { span, .. } => *span,
-            Expr::Str(_, s)
-            | Expr::Bool(_, s)
-            | Expr::Date(_, s)
-            | Expr::Blank(s)
-            | Expr::List(_, s)
-            | Expr::Name(_, s)
-            | Expr::Top(_, s)
-            | Expr::Neg(_, s)
-            | Expr::Not(_, s)
-            | Expr::Bin(_, _, _, s)
-            | Expr::And(_, _, s)
-            | Expr::Or(_, _, s)
-            | Expr::Coalesce(_, _, s)
-            | Expr::Call(_, _, s)
-            | Expr::Member(_, _, s)
-            | Expr::Range(_, _, _, s)
-            | Expr::Index(_, _, s)
-            | Expr::Where(_, _, s)
-            | Expr::Sort(_, _, s)
-            | Expr::Select(_, _, s)
-            | Expr::Limit(_, _, s) => *s,
-        }
+        self.root_node().span()
+    }
+
+    /// The nodes reachable from `id` (itself included), parents first.
+    fn reachable(&self, id: NodeId) -> impl Iterator<Item = &Node> + '_ {
+        let mut stack = vec![id];
+        std::iter::from_fn(move || {
+            let n = &self[stack.pop()?];
+            let mut kids = n.children();
+            kids.reverse();
+            stack.extend(kids);
+            Some(n)
+        })
     }
 
     /// A single literal (possibly negated): not annotated by `calc`.
     pub fn is_literal(&self) -> bool {
-        match self {
-            Expr::Num { .. } | Expr::Str(..) | Expr::Bool(..) | Expr::Date(..) | Expr::Blank(_) => {
+        match self.root_node() {
+            Node::Num { .. } | Node::Str(..) | Node::Bool(..) | Node::Date(..) | Node::Blank(_) => {
                 true
             }
-            Expr::Neg(e, _) => matches!(**e, Expr::Num { .. }),
+            Node::Neg(e, _) => matches!(self[*e], Node::Num { .. }),
             _ => false,
         }
     }
 
     /// Literals and operators only: an input (§6.1).
     pub fn is_constant(&self) -> bool {
-        match self {
-            Expr::Num { .. } | Expr::Str(..) | Expr::Bool(..) | Expr::Date(..) | Expr::Blank(_) => {
-                true
-            }
-            Expr::List(items, _) => items.iter().all(|e| e.is_constant()),
-            Expr::Neg(e, _) | Expr::Not(e, _) => e.is_constant(),
-            Expr::To { e, .. } => e.is_constant(),
-            Expr::Bin(_, a, b, _)
-            | Expr::And(a, b, _)
-            | Expr::Or(a, b, _)
-            | Expr::Coalesce(a, b, _) => a.is_constant() && b.is_constant(),
-            _ => false,
-        }
+        self.reachable(self.root).all(|n| {
+            matches!(
+                n,
+                Node::Num { .. }
+                    | Node::Str(..)
+                    | Node::Bool(..)
+                    | Node::Date(..)
+                    | Node::Blank(_)
+                    | Node::List(..)
+                    | Node::Neg(..)
+                    | Node::Not(..)
+                    | Node::To { .. }
+                    | Node::Bin(..)
+                    | Node::And(..)
+                    | Node::Or(..)
+                    | Node::Coalesce(..)
+            )
+        })
     }
 
     /// The names and the functions the expression refers to (not member or
-    /// column names after `.`, `sort` or `select`). Iterative, so a long
-    /// operator chain doesn't recurse.
+    /// column names after `.`, `sort` or `select`).
     pub fn names(&self) -> (Vec<&str>, Vec<&str>) {
         let mut out = Vec::new();
         let mut fns = Vec::new();
-        let mut stack = vec![self];
-        while let Some(e) = stack.pop() {
-            match e {
-                Expr::Num { .. }
-                | Expr::Str(..)
-                | Expr::Bool(..)
-                | Expr::Date(..)
-                | Expr::Blank(_) => {}
-                Expr::Name(n, _) | Expr::Top(n, _) => out.push(n.as_str()),
-                Expr::List(items, _) => stack.extend(items),
-                Expr::Call(f, args, _) => {
-                    fns.push(f.as_str());
-                    stack.extend(args);
-                }
-                Expr::Neg(a, _)
-                | Expr::Not(a, _)
-                | Expr::To { e: a, .. }
-                | Expr::Member(a, _, _)
-                | Expr::Sort(a, _, _)
-                | Expr::Select(a, _, _) => stack.push(a),
-                Expr::Range(a, _, _, _) => stack.extend(a.as_deref()),
-                Expr::Bin(_, a, b, _)
-                | Expr::And(a, b, _)
-                | Expr::Or(a, b, _)
-                | Expr::Coalesce(a, b, _)
-                | Expr::Index(a, b, _)
-                | Expr::Where(a, b, _)
-                | Expr::Limit(a, b, _) => {
-                    stack.push(a);
-                    stack.push(b);
-                }
+        for n in self.reachable(self.root) {
+            match n {
+                Node::Name(n, _) | Node::Top(n, _) => out.push(n.as_str()),
+                Node::Call(f, _, _) => fns.push(f.as_str()),
+                _ => {}
             }
         }
         (out, fns)
     }
 
     /// Predicate-shaped index expressions select rows (`t[plan == "pro"]`).
-    pub fn is_predicate(&self) -> bool {
-        match self {
-            Expr::Bin(op, ..) => op.is_compare(),
-            Expr::And(..) | Expr::Or(..) | Expr::Not(..) | Expr::Bool(..) => true,
+    pub fn is_predicate(&self, id: NodeId) -> bool {
+        match &self[id] {
+            Node::Bin(op, ..) => op.is_compare(),
+            Node::And(..) | Node::Or(..) | Node::Not(..) | Node::Bool(..) => true,
             _ => false,
         }
     }

@@ -1,6 +1,6 @@
 //! Built-in functions (§13).
 
-use crate::ast::{Expr, Span};
+use crate::ast::{Expr, Node, NodeId, Span};
 use crate::dates;
 use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
@@ -206,14 +206,20 @@ fn float_result(f: f64) -> Value {
 }
 
 impl<'d> Evaluator<'d> {
-    fn evals(&self, args: &[Expr], ctx: Ctx) -> Vec<Value> {
-        args.iter().map(|a| self.eval(a, ctx)).collect()
+    fn evals(&self, ast: &Expr, args: &[NodeId], ctx: Ctx) -> Vec<Value> {
+        args.iter().map(|a| self.eval_at(ast, *a, ctx)).collect()
     }
 
     /// Numbers from aggregate arguments, skipping blanks.
-    fn numbers(&self, args: &[Expr], ctx: Ctx, fname: &str) -> Result<Vec<Num>, Value> {
+    fn numbers(
+        &self,
+        ast: &Expr,
+        args: &[NodeId],
+        ctx: Ctx,
+        fname: &str,
+    ) -> Result<Vec<Num>, Value> {
         let mut out = Vec::new();
-        for (v, coll) in flatten(self.evals(args, ctx)) {
+        for (v, coll) in flatten(self.evals(ast, args, ctx)) {
             match v {
                 Value::Error(_) => return Err(v),
                 Value::Blank => {}
@@ -246,7 +252,7 @@ impl<'d> Evaluator<'d> {
         Ok(acc.unwrap_or_else(|| Num::plain(int(0))))
     }
 
-    fn arity(&self, name: &str, args: &[Expr], min: usize, max: usize) -> Option<Value> {
+    fn arity(&self, name: &str, args: &[NodeId], min: usize, max: usize) -> Option<Value> {
         if args.len() < min || args.len() > max {
             let want = if min == max {
                 format!("{min}")
@@ -263,14 +269,20 @@ impl<'d> Evaluator<'d> {
         None
     }
 
-    pub fn builtin(&self, name: &str, args: &[Expr], ctx: Ctx, _span: Span) -> Value {
-        match self.builtin_inner(name, args, ctx) {
+    pub fn builtin(&self, name: &str, ast: &Expr, args: &[NodeId], ctx: Ctx, _span: Span) -> Value {
+        match self.builtin_inner(name, ast, args, ctx) {
             Ok(v) => v,
             Err(e) => e,
         }
     }
 
-    fn builtin_inner(&self, name: &str, args: &[Expr], ctx: Ctx) -> Result<Value, Value> {
+    fn builtin_inner(
+        &self,
+        name: &str,
+        ast: &Expr,
+        args: &[NodeId],
+        ctx: Ctx,
+    ) -> Result<Value, Value> {
         let reg = &self.reg;
         let ar = |min: usize, max: usize| -> Result<(), Value> {
             match self.arity(name, args, min, max) {
@@ -278,7 +290,7 @@ impl<'d> Evaluator<'d> {
                 None => Ok(()),
             }
         };
-        let ev = |i: usize| self.eval(&args[i], ctx);
+        let ev = |i: usize| self.eval_at(ast, args[i], ctx);
         Ok(match name {
             // ---- logic -------------------------------------------------
             "IF" => {
@@ -356,7 +368,7 @@ impl<'d> Evaluator<'d> {
             "AND" | "OR" | "XOR" => {
                 ar(1, usize::MAX)?;
                 let mut bools = Vec::new();
-                for (v, _) in flatten(self.evals(args, ctx)) {
+                for (v, _) in flatten(self.evals(ast, args, ctx)) {
                     if matches!(v, Value::Blank) && ctx.excel {
                         continue;
                     }
@@ -376,7 +388,7 @@ impl<'d> Evaluator<'d> {
                         "prev() only works inside a table's computed column",
                     ));
                 };
-                let Expr::Name(col, _) = &args[0] else {
+                let Node::Name(col, _) = &ast[args[0]] else {
                     return Err(arg_err("prev() takes a column name, e.g. prev(balance)"));
                 };
                 let Some(c) = self.doc.tables[t].col(col) else {
@@ -411,19 +423,19 @@ impl<'d> Evaluator<'d> {
             // ---- aggregates ---------------------------------------------
             "SUM" => {
                 ar(1, usize::MAX)?;
-                Value::Num(self.sum(&self.numbers(args, ctx, name)?)?)
+                Value::Num(self.sum(&self.numbers(ast, args, ctx, name)?)?)
             }
             "PRODUCT" => {
                 ar(1, usize::MAX)?;
                 let mut acc = Num::plain(R::one());
-                for n in self.numbers(args, ctx, name)? {
+                for n in self.numbers(ast, args, ctx, name)? {
                     acc = ops::mul(&acc, &n, reg, false)?;
                 }
                 Value::Num(acc)
             }
             "AVERAGE" => {
                 ar(1, usize::MAX)?;
-                let nums = self.numbers(args, ctx, name)?;
+                let nums = self.numbers(ast, args, ctx, name)?;
                 if nums.is_empty() {
                     return Err(Value::err("div-zero", "AVERAGE of no values"));
                 }
@@ -437,7 +449,7 @@ impl<'d> Evaluator<'d> {
             }
             "MEDIAN" => {
                 ar(1, usize::MAX)?;
-                let nums = self.numbers(args, ctx, name)?;
+                let nums = self.numbers(ast, args, ctx, name)?;
                 if nums.is_empty() {
                     return Err(Value::err("arg", "MEDIAN of no values"));
                 }
@@ -459,7 +471,7 @@ impl<'d> Evaluator<'d> {
             "MIN" | "MAX" => {
                 ar(1, usize::MAX)?;
                 let mut best: Option<Value> = None;
-                for (v, coll) in flatten(self.evals(args, ctx)) {
+                for (v, coll) in flatten(self.evals(ast, args, ctx)) {
                     match &v {
                         Value::Error(_) => return Err(v),
                         Value::Blank => continue,
@@ -491,7 +503,7 @@ impl<'d> Evaluator<'d> {
             }
             "COUNT" | "COUNTA" | "COUNTBLANK" => {
                 ar(1, usize::MAX)?;
-                let vals = flatten(self.evals(args, ctx));
+                let vals = flatten(self.evals(ast, args, ctx));
                 let n = vals
                     .iter()
                     .filter(|(v, _)| match name {
@@ -647,7 +659,7 @@ impl<'d> Evaluator<'d> {
             // ---- text --------------------------------------------------
             "CONCAT" => {
                 let mut s = String::new();
-                for (v, _) in flatten(self.evals(args, ctx)) {
+                for (v, _) in flatten(self.evals(ast, args, ctx)) {
                     s.push_str(&text_arg(&v, self)?);
                 }
                 Value::Text(s)
@@ -657,7 +669,7 @@ impl<'d> Evaluator<'d> {
                 let sep = text_arg(&ev(0), self)?;
                 let skip = as_bool(&ev(1), ctx.excel, "ignore_empty")?;
                 let mut parts = Vec::new();
-                for (v, _) in flatten(self.evals(&args[2..], ctx)) {
+                for (v, _) in flatten(self.evals(ast, &args[2..], ctx)) {
                     let t = text_arg(&v, self)?;
                     if !(skip && t.is_empty()) {
                         parts.push(t);
@@ -794,7 +806,7 @@ impl<'d> Evaluator<'d> {
             // ---- finance -----------------------------------------------
             "PMT" | "PV" | "FV" => {
                 ar(3, 5)?;
-                self.finance(name, args, ctx)?
+                self.finance(name, ast, args, ctx)?
             }
             "NPV" => {
                 ar(2, usize::MAX)?;
@@ -807,7 +819,11 @@ impl<'d> Evaluator<'d> {
                 // §8.1, so long series never build huge exact values.
                 let one = Num::plain(R::one());
                 let mut terms = Vec::new();
-                for (k, v) in self.numbers(&args[1..], ctx, name)?.into_iter().enumerate() {
+                for (k, v) in self
+                    .numbers(ast, &args[1..], ctx, name)?
+                    .into_iter()
+                    .enumerate()
+                {
                     let (q, exact) = num::pow_int(&base, &BigInt::from(k + 1))
                         .map_err(|_| ops::range_error(base > R::one()))?;
                     let q = Num {
@@ -969,9 +985,9 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn finance(&self, name: &str, args: &[Expr], ctx: Ctx) -> Result<Value, Value> {
+    fn finance(&self, name: &str, ast: &Expr, args: &[NodeId], ctx: Ctx) -> Result<Value, Value> {
         let reg = &self.reg;
-        let ev = |i: usize| self.eval(&args[i], ctx);
+        let ev = |i: usize| self.eval_at(ast, args[i], ctx);
         let (r, period) = self.rate_arg(&ev(0))?;
         let n = self.periods(&ev(1), &period)?;
         let money_arg = |i: usize| -> Result<Option<Num>, Value> {
