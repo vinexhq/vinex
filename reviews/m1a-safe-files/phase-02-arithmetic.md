@@ -205,7 +205,7 @@ linear; the base commit hangs on the same file (over 60 s).
 - **N4** fixed in 2e7763d: a date-shaped text cell in a `date` column reports the date
   message (`type` error); SPEC §8.4.
 
-Gates after the fixes: `cargo test` (53 unit, 24 CLI, 2 safety), clippy and fmt clean,
+Gates after the fixes: `cargo test` (54 unit, 24 CLI, 2 safety), clippy and fmt clean,
 `calc --check SPEC.md` ok. Fuzz: expr, document and lexer 120 s each on the final code, no
 findings. Debug timings unchanged or better: 6,000 large-number lines 4.9 s, 8,000
 ROUND/PMT lines 0.5 s, 15,000 error-case lines 2.3 s, 10,000 lines of EXP/LN/fractional

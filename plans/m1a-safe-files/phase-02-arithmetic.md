@@ -127,6 +127,7 @@ the design's wording and need the human's sign-off at PR review.
    1,000-digit bound: SPEC §8.1 already says an inexact value has 34 significant digits, and
    without it `FV(5%, 20000, -100)` displayed `…721,999,999,999…` (an inexact `q` minus 1
    kept 400 exact digits). JSON `value` of some inexact results now has fewer digits.
+   After review (N2) the 34-digit rounding is half to even, as SPEC §8.1 now states.
    Related: a power whose exact result would pass the bound is rounded inside the power
    (finance then works on a 34-digit `q`; `PMT(4.5%/12, 360, 200000 USD)` still matches the
    exact answer in all 34 digits).
@@ -153,9 +154,13 @@ the design's wording and need the human's sign-off at PR review.
    are local only (`fuzz/corpus` is git-ignored).
 10. **Performance (debug build, macOS arm64).** 6,000 lines mixing `10^4294967296`,
     `9e9999 * 9e9999`, `7e9999 / 3 * 1e-9999`, `2^5000`, `(1 + 1e-33)^(10^33)` and
-    `1e-9999 / 7 + 3e-9998` check in about 4.5 s; 8,000 lines of the `ROUND`/`PMT` cases
+    `1e-9999 / 7 + 3e-9998` check in about 4.5–4.9 s; 8,000 lines of the `ROUND`/`PMT` cases
     in 0.5 s; 15,000 lines of the other new error cases (`DATE` out of range, 300 nested
     parentheses, unit exponent overflow, `PMT` divisor zero, `SQRT(2 * 10^400)`) in 2.3 s. The costliest in-range operation is an addition of two ~10,000-digit
     values (about 3 ms per line in debug: long division of 20,000-digit integers). Out of
     range results are refused from bit lengths before they are built. Done through gcd-free
     helpers (`num::mul`, `num::add`, integer rounding and display) and cached powers of ten.
+11. **After review (S3, S4).** `EXP`, `LN`, `LOG`, `LOG10` and non-integer powers now work
+    across the whole range with at least 16 correct digits (they were f64-only: silent
+    zeros and false errors); date functions accept whole numbers of any size (saturating),
+    so huge month counts are `domain` "date is out of range" rather than `arg`.
