@@ -29,7 +29,7 @@ struct ErrorSink<'a> {
     ev: &'a Evaluator<'a>,
     seen: HashMap<(usize, usize, &'static str), usize>,
     diags: Vec<Diag>,
-    static_lines: Vec<(usize, usize)>,
+    static_lines: std::collections::HashSet<(usize, usize)>,
 }
 
 impl<'a> ErrorSink<'a> {
@@ -158,7 +158,12 @@ pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String)
 
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     let mut out = Analysis::default();
-    let static_lines: Vec<(usize, usize)> = doc.diags.iter().map(|d| (d.line, d.col)).collect();
+    let static_lines: std::collections::HashSet<(usize, usize)> = doc
+        .diags
+        .iter()
+        .filter(|d| d.sev == Sev::Error)
+        .map(|d| (d.line, d.col))
+        .collect();
     let mut sink = ErrorSink {
         ev,
         seen: HashMap::new(),
@@ -517,5 +522,16 @@ mod tests {
             calc(&format!("{head}| 3 | 7  \n")),
             format!("{head}| 3 | 6 | 9 |\n")
         );
+    }
+
+    #[test]
+    fn a_short_row_warning_does_not_hide_a_cell_error() {
+        let src = "table t\n| d: date | n |\n| - | - |\n|im\n";
+        let file = crate::files::from_text(std::path::Path::new("t.vx"), src, false);
+        let doc = parse_doc(&file.units[0].lines);
+        let ev = Evaluator::new(&doc);
+        let a = analyze(&doc, &ev, false);
+        let codes: Vec<(&str, usize)> = a.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
+        assert!(codes.contains(&("type", 3)), "{codes:?}");
     }
 }
