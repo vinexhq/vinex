@@ -97,6 +97,55 @@ only if the fix needs M1b's evaluator rewrite).
 
 ## Phase acceptance
 
-- [ ] cases 26–34 (incl. 28b, 28c, 28d, 32b) delivered; `PENDING` updated
-- [ ] gates green; `calc --check SPEC.md` passes
-- [ ] SPEC §9.1, §9.4, §11.1, §14.1 updated
+- [x] cases 26–34 (incl. 28b, 28c, 28d, 32b) delivered; `PENDING` updated (ea62cdb,
+      2b651b6, 25215ca, b43529d, 3b590ba, 1399e83)
+- [x] `calc` fuzz target (fece888): two findings fixed with regression tests (52efd58,
+      8a2202a); then 120 s and 180 s local runs clean, nothing added to `fuzz/KNOWN.md`
+- [x] gates green; `calc --check SPEC.md` passes
+- [x] SPEC §9.1, §9.4, §11.1, §14.1 updated (also §4.4, §9.2, §9.3, §14.6)
+
+## Deviations
+
+Recorded during implementation. Items 3–9 change what users see beyond the design's
+wording and need the human's sign-off at PR review.
+
+1. **Task splits and order.** Task 1 also delivered case 31 (two assignments to one target
+   overlapped in the new engine, so the proper refusal came with it: `files.rs`,
+   `main.rs`, `SPEC.md`, `tests/cli.rs`, `tests/safety.rs`). Task 2 is 2a, row comments
+   (`doc.rs`, `SPEC.md`) and 2b, cell encoding (`value.rs`, `SPEC.md`, `tests/cli.rs`,
+   `tests/safety.rs`). Task 4 is 4a, `Expr::names` (`ast.rs`), 4b, cell classification
+   and read-back (`main.rs`, `value.rs`, `SPEC.md`, `tests/cli.rs`, `tests/safety.rs`),
+   4c, formula cells in unit columns (`eval.rs`, `doc.rs`, `SPEC.md`, `tests/safety.rs`)
+   and 4d, rates (`doc.rs`, `main.rs`, `SPEC.md`, `tests/cli.rs`, `tests/safety.rs`).
+   Cases 28d and 32b already passed before this phase (they were never in `PENDING`);
+   32b now gives the design's message.
+2. **Internal errors.** Overlapping or out-of-range edits are reported as
+   `error[internal]: internal error: …; nothing was written (please report this)`,
+   exit 2. `internal` is not one of §12.1's codes; it only appears for a vinex bug.
+3. **A formula cell in a data column with a unit** (`price: USD`) whose result is a plain
+   number takes the column's unit, as a bare number does (`= 1/3` is 1/3 USD; in a `%`
+   column it converts, so `= 0.04` is `4%`). Before, it was a `unit-mismatch` error.
+   Needed for case 28b (`t[1].price=1/3` → `= 1/3`, fraction `1/3`). SPEC §9.2.
+4. **A string literal can't span lines** (calc fuzz finding): a raw line break inside
+   quotes is a `parse` error, "unterminated string: text can't span lines", hint "write a
+   line break as `\n`". Before, a declaration whose string crossed a continuation line
+   got its `# =>` annotation inside the string and `calc` broke the file. SPEC §4.4.
+5. **Table values in `get` / `query` output** use the cell encoding too: text that would
+   read as something else is quoted, and control characters are escaped.
+6. **`set` cell values:** an empty value (`t[1].n=`) writes a blank cell (§9.3's
+   "empty → blank"). Missing computed cells of a row `set --write` completes are filled
+   with the values after the assignments. Two cell assignments to one cell say
+   "`` `a` and `b` are the same cell ``"; the design only gave the message for values.
+7. **`--rate` with `--write`** matches the `rate EUR` declaration by its currency alone
+   (whatever it converts to) and refuses when `rate EUR` is declared more than once, or
+   when the same `--rate` is given twice; with no `rate EUR` and no reverse pair it says
+   "no `rate EUR` declaration to update". `--write` also refuses a `--rate` value with a
+   control character or line break.
+8. **Value assignments with `--write`** also refuse control characters ("the value must
+   not contain control characters"), separately from line breaks; and the read-back check
+   refuses any target that doesn't read back as the value set ("`` `x` would not read back
+   from the file as the value given; nothing was written ``").
+9. **Short-row warnings no longer hide cell errors** (calc fuzz finding): a cell error at
+   column 1 of a short row was dropped as "already reported" because the warning was there.
+10. **The calc fuzz target compares errors by code, line and message**, not column: writing
+    a computed cell legitimately moves the cells after it on its line.
