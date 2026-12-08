@@ -208,3 +208,48 @@ fmt, `calc --check SPEC.md` ok. Race scripts at the final head (debug build):
 - **N5** fixed: bidi controls U+202A–U+202E, U+2066–U+2069 escaped (3baa3ae); source lines over
   200 characters shown as a window around the caret (0c0af86; a 48 MB one-line file's
   `check` prints 675 bytes in 0.16 s).
+
+## Fix re-review (2026-12-08)
+
+Scope: `git diff f427962..5d03a2f`, fixes and the changed lines only. Gates at 5d03a2f:
+`cargo test` (62 unit, 40 CLI, 2 safety), clippy `-D warnings` for the host and
+x86_64-pc-windows-msvc, fmt: all clean.
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| B1 | fixed | Read against the `ReplaceFileW` docs: 1176/1177 → `MoveFileExW(tmp, path, REPLACE_EXISTING \| WRITE_THROUGH)`, else keep and name tmp; tmp removed only for 1175/5/32/33 and other "original kept" codes. Correct. Not run on Windows. |
+| N1 | fixed | 5 attempts, 50–800 ms. Nit: the `OriginalGone` loop also sleeps after its last failed `MoveFileExW` (about 0.8 s wasted before reporting). |
+| S1 | fixed | `racer.py`, 3000 runs: 0 leaks (2012 refused, 928 read the `.vx`). `O_NOFOLLOW \| O_NONBLOCK` and dev/ino check against `symlink_metadata(resolved)` are right; the inode check also catches swapped parent directories. |
+| S2 | fixed | `wracer.py`, 5000 runs: `victim.md` untouched. The write goes to the fd whose identity was checked. Nit: 37 runs said `cannot read \`x.vx\`: Invalid argument (os error 22)` (race-only, refused, but a confusing message). |
+| S3 | partly fixed; **R1 new** | `allow` ACL entry and xattr kept across the replace (new inode), as claimed. See R1 for `deny delete`. `fcopyfile(ACL \| XATTR)` and the Linux xattr copy (bail out to in place on any mismatch or error) look correct. |
+| S4 | fixed | `check secrets.env nope.vx --json` → two file entries with `code: "path"`; `get secrets.env x --json` → `{"errors":[{"code":"path",…}],"ok":false}`; `calc l.vx --json` → entry with the symlink refusal. Text mode unchanged. |
+| S5 | deferred to phase 4 | Accepted: it's an acceptance case of phase 4, task 2 (`calc` and `calc -`). |
+| S6 | fixed | §12.1 and §14.6 wording now matches behaviour. |
+| N2–N4 | fixed | `"written": false, "stdout": true` for stdin (checked); §14.6 hard links; root skip. |
+| N5 | fixed; nits R2 | Bidi controls escaped (checked). Long-line window, see R2. |
+
+### R1 — should-fix: a file with a `deny delete` ACL now leaves an undeletable temporary file
+- **Where:** src/files.rs `replace` (Unix): `copy_extended` copies the ACL to the temporary
+  file **before** `rename`.
+- **Scenario (macOS):** `printf 'x = 1 + 1\n' > b.vx; chmod +a "group:staff deny delete"
+  b.vx; vinex calc b.vx` → `error[path]: cannot write \`b.vx\`: Permission denied (os error
+  13)`, exit 2, and `.b.vx.vinex-487d…` (holding the new content and the same deny ACL) stays
+  in the directory: `save`'s `remove_file(tmp)` is denied too. Each run adds another one.
+  Before phase 3, `calc` wrote this file in place. Expected: the file updated in place and
+  no temporary file left behind.
+- **Fix:** when `rename` fails with `EACCES`/`EPERM`, fall back to in place. Copy the ACL
+  after the rename through the still-open fd (or drop it from the temporary file before
+  removing it), so a failed rename never leaves an undeletable file. Add a macOS test with
+  `deny delete`.
+
+### R2 — nit: the long-line window can lose the caret and cut an escape
+- **Where:** src/report.rs `underline` (window, then `take(200)` after escaping).
+- **Scenario:** line 2 = `y = "` + 300×`a` + 60×ESC + `" + nope`. `vinex check` gives
+  `2:370: error[unknown-name]`, but the shown window ends in the middle of
+  `\u{1b}\u` and the caret line has no `^`: the 60 escapes expand the window past 200
+  characters, and the caret is cut off. Fix: choose the window after escaping, or keep the
+  caret's span inside it.
+
+**Verdict:** CHANGES REQUESTED, for R1 only (a regression introduced by the S3 fix). Every
+other blocker and should-fix item is resolved. R2 and the two nits above can be fixed with R1
+or left as nits.

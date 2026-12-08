@@ -880,3 +880,35 @@ fn refusals_and_read_errors_are_json_under_json() {
         assert!(!v.to_string().contains("hunter2"), "{v}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn calc_updates_a_file_whose_acl_denies_delete() {
+    let p = temp_copy("nodelete.vx", "x = 1 + 1\n");
+    let dir = p.parent().unwrap().to_path_buf();
+    let acl = |args: &[&str]| {
+        let out = Command::new("chmod").args(args).arg(&p).output().unwrap();
+        assert!(out.status.success(), "chmod {args:?}: {out:?}");
+    };
+    acl(&["+a", "group:staff deny delete"]);
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    let leftovers = others_in(&dir, &["nodelete.vx"]);
+    let listing = Command::new("ls")
+        .arg("-le")
+        .arg(&p)
+        .output()
+        .unwrap()
+        .stdout;
+    acl(&["-N"]); // so the test directory can be cleaned up
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "# vinex 0.1\nx = 1 + 1  # => 2\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&listing).contains("deny delete"),
+        "the ACL is kept: {}",
+        String::from_utf8_lossy(&listing)
+    );
+    assert_eq!(leftovers, Vec::<String>::new());
+}

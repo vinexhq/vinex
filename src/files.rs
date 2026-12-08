@@ -272,8 +272,22 @@ fn replace(
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+    match std::fs::rename(tmp, path) {
+        Ok(()) => {}
+        // E.g. an ACL denies deleting the original: write it in place.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    // The ACL comes last, through the open file, so the temporary file never
+    // carries one that could stop its own removal.
+    if !copy_acl(&original, &f) {
+        return Err(std::io::Error::other(format!(
+            "the file was updated but its ACL could not be kept; `ls -le {}` shows it",
+            path.display()
+        ))
+        .into());
+    }
     drop(f);
-    std::fs::rename(tmp, path)?;
     // Make the rename itself durable; not every system can sync a directory.
     if let Ok(d) = std::fs::File::open(dir_of(path)) {
         let _ = d.sync_all();
@@ -281,22 +295,35 @@ fn replace(
     Ok(true)
 }
 
-/// Gives `to` the ACL and extended attributes of `from`; `false` when that
-/// can't be done exactly (the file is then written in place).
+/// Gives `to` the extended attributes of `from`; `false` when that can't be
+/// done (the file is then written in place). The ACL is copied separately,
+/// after the rename ([`copy_acl`]).
 #[cfg(target_os = "macos")]
 fn copy_extended(from: &std::fs::File, to: &std::fs::File) -> bool {
+    fcopyfile(from, to, libc::COPYFILE_XATTR)
+}
+
+/// Gives `to` the ACL of `from` (macOS keeps ACLs apart from extended
+/// attributes).
+#[cfg(target_os = "macos")]
+fn copy_acl(from: &std::fs::File, to: &std::fs::File) -> bool {
+    fcopyfile(from, to, libc::COPYFILE_ACL)
+}
+
+#[cfg(target_os = "macos")]
+fn fcopyfile(from: &std::fs::File, to: &std::fs::File, what: libc::copyfile_flags_t) -> bool {
     use std::os::fd::AsRawFd;
     // SAFETY: both descriptors stay open for the call; a null state is
     // allowed and the flags only name what to copy.
-    let r = unsafe {
-        libc::fcopyfile(
-            from.as_raw_fd(),
-            to.as_raw_fd(),
-            std::ptr::null_mut(),
-            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
-        )
-    };
+    let r =
+        unsafe { libc::fcopyfile(from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut(), what) };
     r == 0
+}
+
+/// Elsewhere ACLs are extended attributes, copied with them.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn copy_acl(_from: &std::fs::File, _to: &std::fs::File) -> bool {
+    true
 }
 
 /// Gives `to` the extended attributes of `from` (POSIX ACLs and security
