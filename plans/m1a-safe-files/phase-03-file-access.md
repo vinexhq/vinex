@@ -76,7 +76,54 @@ back equal.
 
 ## Phase acceptance
 
-- [ ] cases 16–25 (incl. 16b) and 40 delivered; `PENDING` updated
-- [ ] gates green on this machine; Windows-specific code compiles (`cargo check --target
-      x86_64-pc-windows-msvc` if the target is installed; otherwise say so)
-- [ ] SPEC §4.4, §12.1, §14.1, §14.6 updated
+- [x] cases 16–25 (incl. 16b) and 40 delivered; `PENDING` updated (a25258b, ae971e9,
+      635b1f6, b1d936f, 482a83f, c3496db; 19 and 23–25 already passed and stay green)
+- [x] gates green on this machine; Windows-specific code compiles and is clippy-clean
+      (`cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings`); the
+      Windows tests (`calc_keeps_a_locked_file`, case 25 via `GetFileInformationByHandle`)
+      run only in CI
+- [x] SPEC §4.4, §12.1, §14 intro, §14.1, §14.6 updated
+
+## Deviations
+
+Recorded during implementation. Items 3, 4, 5, 6, 8 and 9 change what users see beyond
+the design's wording and need the human's sign-off at PR review.
+
+1. **Task splits for the 5-file budget** (test files counted). Task 3 is 3a, Unix replace
+   (`files.rs`, `main.rs`, `SPEC.md`, `tests/cli.rs`; a `cfg(not(unix))` stub writes in
+   place) and 3b, Windows (`files.rs`, `Cargo.toml`, `Cargo.lock`, `tests/safety.rs`), plus
+   a `fuzz/Cargo.lock` follow-up. Task 4 is 4a, `\u{…}` and text display (`lexer.rs`,
+   `value.rs`, `SPEC.md`, `tests/cli.rs`) and 4b, output escaping (`report.rs`, `main.rs`,
+   `SPEC.md`, `tests/cli.rs`, `tests/safety.rs`).
+2. **Case 17** (`calc script.py`) was delivered by task 1: the read rules refuse it before
+   any write rule applies.
+3. **Read-only is checked up front**, like a symlink: `calc` and `set --write` refuse a
+   file the user can't write even when nothing would change. The check opens the file for
+   writing without truncating, so ACLs count.
+4. **`calc` no longer warns `pragma`** when it adds the version line (it is resolved);
+   `check` and `calc --check` still warn. The summary lists `updated N result(s)` only when
+   results changed, then `added the version line`.
+5. **Too-large input** prints `<name>:1:1: error[limit]: the input is larger than 50 MB,
+   the most vinex reads` and exits 1. `check`/`calc` report it as that file's error
+   (`<name>: failed, 1 error(s)`, and a JSON entry with `code: "limit"`, line 1); other
+   commands print the line and stop.
+6. **`--markdown` is a global flag** and is a usage error unless every file argument is `-`
+   and there is at least one (so `eval "1" --markdown`, with no `-f -`, is refused too).
+7. Both names must be readable: a symlink's own name and its target's need `.vx`, `.md` or
+   `.markdown`; the target's decides the kind.
+8. **stdin output details.** `set - --write` prints its `name = value` lines to stderr;
+   its JSON has `content` at the top level. `calc - --json` puts `content` in the file's
+   entry, and `written` is true when the document changed. `path` errors (and unreadable
+   files) are text on stderr even with `--json`, as unreadable files already were.
+9. **Escaping beyond diagnostics.** JSON output also escapes DEL and C1 (`\u009b`; JSON
+   already escapes C0), and `get`'s table output, `inputs` sections and descriptions are
+   escaped line by line. A malformed `\u{…}` is a `parse` error with a hint; `\u` not
+   followed by `{` keeps its old meaning (the letter `u`).
+10. **Windows.** Owner and group checks are Unix-only (`ReplaceFileW` keeps the file's
+    attributes and security). When the hard-link count can't be read, the file is written in
+    place. A locked target fails with the OS error (`cannot write …: … being used by another
+    process`), exit 2.
+11. **Observation:** reading is bounded (a 51 MB file is refused without being read; 49 MB of
+    1 KB comment lines checks in 0.2 s, 270 MB RSS, debug). A 50 MB file of 52 million blank
+    lines takes 32 s to check in debug: that is per-line parse cost, not reading, and is left
+    for M1b's performance work.
