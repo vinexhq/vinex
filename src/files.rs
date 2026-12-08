@@ -91,8 +91,9 @@ pub fn check_writable(path: &Path) -> Result<(), FileError> {
     }
     // Opening for writing (without truncating) changes nothing; it asks the
     // OS whether this user may write the file, ACLs included.
-    match std::fs::OpenOptions::new().write(true).open(path) {
+    match open_no_follow(path, true) {
         Ok(_) => Ok(()),
+        Err(e) if is_symlink_error(&e) => Err(symlink_refused(path)),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(FileError::Path(
             format!("`{}` is read-only", path.display()),
         )),
@@ -118,7 +119,7 @@ pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
                 Ok(true) => Ok(()),
                 Ok(false) => {
                     let _ = std::fs::remove_file(&tmp);
-                    write_in_place(path, text)
+                    write_in_place(path, text, &meta)
                 }
                 Err(Failed { err, kept: false }) => {
                     let _ = std::fs::remove_file(&tmp);
@@ -132,7 +133,7 @@ pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
             };
         }
     }
-    write_in_place(path, text)
+    write_in_place(path, text, &meta)
 }
 
 /// A failed replace; `kept` when the temporary file holds the only copy of
@@ -175,12 +176,22 @@ fn replace_failure(code: i32) -> ReplaceFailure {
     }
 }
 
-fn write_in_place(path: &Path, text: &str) -> Result<(), FileError> {
+/// Overwrites the file `checked` describes. A symlink or another file put at
+/// `path` since then is refused and nothing is written.
+fn write_in_place(path: &Path, text: &str, checked: &std::fs::Metadata) -> Result<(), FileError> {
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .map_err(FileError::Write)?;
+    let mut f = match open_no_follow(path, true) {
+        Ok(f) => f,
+        Err(e) if is_symlink_error(&e) => return Err(symlink_refused(path)),
+        Err(e) => return Err(FileError::Write(e)),
+    };
+    let opened = f.metadata().map_err(FileError::Write)?;
+    if !opened.is_file() || !same_file(checked, &opened) {
+        return Err(FileError::Path(format!(
+            "`{}` changed while vinex was writing it; nothing was written",
+            path.display()
+        )));
+    }
     f.write_all(text.as_bytes())
         .and_then(|()| f.set_len(text.len() as u64))
         .and_then(|()| f.sync_all())
