@@ -1,7 +1,7 @@
 # Roadmap — vinex 0.1.0, the first public release
 
-- **Status:** signed off 2026-12-08 (draft 4, after three adversarial review rounds in
-  `reviews/public-release/design.md`). Decisions recorded in §11.
+- **Status:** signed off 2026-12-08 (draft 4, after three adversarial review rounds; the
+  review file lives in PR #1's history, commit `4a9a4bb`). Decisions recorded in §11.
 - **Date:** 2026-12-08
 - **Kind:** roadmap. It sets the goal, the contract, the release criteria, the milestones and
   the decisions. **It is not a design doc.** Each milestone is a feature with its own design
@@ -225,7 +225,7 @@ runs on its own branch alongside M6–M10 and touches only `bench/`. Sizes are r
 | M11 | Accuracy benchmark | S | M5 (re-scored at M12) |
 | M12 | Release candidate and launch | M | all |
 
-**M0 — Baseline.** Merge PR #1. Remove `REVIEW.md` from the tree. Run a full adversarial
+**M0 — Baseline.** Merge PR #1 (done: `REVIEW.md` and `reviews/` were removed before the merge). Run a full adversarial
 audit of the prototype (all of `src/` against SPEC) and record it in
 `plans/prototype-audit.md`, which stays in the repo for later milestones. Re-baseline §4 and
 the sizes; **human re-sign-off of this roadmap** if scope moves. Acceptance: the audit file
