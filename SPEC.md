@@ -520,7 +520,8 @@ Display uses the plural of a full word when the value isn't 1
    `unit-mismatch`. `x / 1 km` or `NUMBER(x, "km")` gives a plain number.
 5. Functions declare how units flow: `SUM`, `MIN`, `MAX` need compatible
    units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
-   `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
+   `unit-mismatch` if any exponent is odd (an inexact `SQRT` has at least 16
+   correct digits, and works across the whole number range); `LN`, `EXP`, `LOG` and trigonometry
    need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
 
 ### 8.4 Dates
@@ -919,6 +920,12 @@ Notes:
   and plain currency otherwise. Excel's sign convention is kept (payments are
   negative).
 - `IRR` returns a dimensionless per-period rate; `XIRR` returns `%/year`.
+- **Zero periods and zero divisors.** `PMT` with zero periods is a `domain`
+  error ("PMT needs a non-zero number of periods"); `FV` and `PV` with zero
+  periods are valid (`FV(5%, 0, -100, -1000)` is `1,000`). A formula that
+  would divide by zero is a `div-zero` error: `PMT` when `1 + rate × type = 0`
+  or `(1 + rate)^periods = 1`, and `PV`, `NPV` (and `FV` with negative
+  periods) with a rate of −100%.
 - Converting a rate between periods with `to` is simple division
   (`6%/year to %/month` = `0.5%/month`), which is the nominal-rate convention
   used for loans. Compounded conversion needs explicit maths:

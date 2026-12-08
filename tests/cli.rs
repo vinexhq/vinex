@@ -381,3 +381,49 @@ fn a_percent_column_can_scale_a_cell_out_of_range() {
     assert_eq!(v["values"]["t[1].r"]["code"], "limit", "{out}");
     assert_eq!(v["values"]["t[2].r"]["type"], "number", "{out}");
 }
+
+/// `vinex eval expr` fails with this error line.
+fn eval_error(expr: &str) -> String {
+    let (code, _, err) = vinex(&["eval", expr]);
+    assert_eq!(code, 1, "{expr}: {err}");
+    err.lines().next().unwrap_or_default().to_string()
+}
+
+#[test]
+fn finance_functions_refuse_zero_periods_and_zero_divisors() {
+    for (expr, error) in [
+        (
+            "PMT(0, 0, 100)",
+            "error[domain]: PMT needs a non-zero number of periods",
+        ),
+        (
+            "PMT(5%, 0, 100)",
+            "error[domain]: PMT needs a non-zero number of periods",
+        ),
+        (
+            "PMT(-1, 2, 100, 0, 1)",
+            "error[div-zero]: PMT divides by zero (1 + rate × type = 0)",
+        ),
+        (
+            "PMT(-2, 2, 100)",
+            "error[div-zero]: PMT divides by zero ((1 + rate)^periods = 1)",
+        ),
+        (
+            "PV(-1, 2, 100)",
+            "error[div-zero]: PV with a rate of -100% divides by zero",
+        ),
+        (
+            "FV(-1, -2, 100)",
+            "error[div-zero]: FV with a rate of -100% divides by zero",
+        ),
+        (
+            "NPV(-1, 100)",
+            "error[div-zero]: NPV with a rate of -100% divides by zero",
+        ),
+    ] {
+        assert_eq!(eval_error(expr), error, "{expr}");
+    }
+    assert_eq!(eval("FV(5%, 0, -100, -1000)"), "1,000");
+    assert_eq!(eval("PV(5%, 0, -100, -1000)"), "1,000");
+    assert_eq!(eval("NPV(10%, 110, 121)"), "200");
+}

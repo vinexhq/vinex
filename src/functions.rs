@@ -7,6 +7,7 @@ use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
 use crate::value::{to_text, Num, RowVal, Value};
+use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -84,6 +85,14 @@ pub const BUILTINS: &[&str] = &[
     "PREV",
     "ROW",
 ];
+
+/// The `div-zero` error of a finance function whose rate is -100%.
+fn minus_100(name: &str) -> Value {
+    Value::err(
+        "div-zero",
+        format!("{name} with a rate of -100% divides by zero"),
+    )
+}
 
 fn arg_err(msg: impl Into<String>) -> Value {
     Value::err("arg", msg)
@@ -576,7 +585,14 @@ impl<'d> Evaluator<'d> {
                         exact: n.exact,
                     }),
                     None => {
-                        let v = num::from_f64(num::to_f64(&n.v).sqrt()).unwrap();
+                        // f64 while it holds the value (16 digits), integers
+                        // beyond its range (never an f64 overflow or zero).
+                        let f = num::to_f64(&n.v);
+                        let v = if f.is_normal() {
+                            num::from_f64(f.sqrt()).unwrap_or_else(|| num::sqrt_inexact(&n.v))
+                        } else {
+                            num::sqrt_inexact(&n.v)
+                        };
                         Value::Num(Num {
                             v,
                             unit,
@@ -768,14 +784,25 @@ impl<'d> Evaluator<'d> {
             "NPV" => {
                 ar(2, usize::MAX)?;
                 let (r, _) = self.rate_arg(&ev(0))?;
-                let vals = self.numbers(&args[1..], ctx, name)?;
-                let mut terms = Vec::new();
-                let mut q = R::one();
-                for v in vals {
-                    q *= R::one() + &r;
-                    terms.push(Num { v: &v.v / &q, ..v });
+                let base = R::one() + &r;
+                if base.is_zero() {
+                    return Err(minus_100(name));
                 }
-                Value::Num(self.sum(&terms)?.checked())
+                // Each value is discounted by (1 + r)^k with the power of
+                // §8.1, so long series never build huge exact values.
+                let one = Num::plain(R::one());
+                let mut terms = Vec::new();
+                for (k, v) in self.numbers(&args[1..], ctx, name)?.into_iter().enumerate() {
+                    let (q, exact) = num::pow_int(&base, &BigInt::from(k + 1))
+                        .map_err(|_| ops::range_error(base > R::one()))?;
+                    let q = Num {
+                        v: q,
+                        exact,
+                        ..one.clone()
+                    };
+                    terms.push(ops::mul(&v, &q, reg, true)?);
+                }
+                Value::Num(self.sum(&terms)?)
             }
             // ---- tables, lists, units ------------------------------------
             "ROWS" => {
@@ -946,7 +973,7 @@ impl<'d> Evaluator<'d> {
         // (1 + r)^n: the power of §8.1 for whole n, f64 otherwise.
         let (q, exact) = if num::is_integer(&n) {
             num::pow_int(&(R::one() + &r), n.numer()).map_err(|e| match e {
-                num::PowError::DivZero => Value::err("div-zero", "division by zero"),
+                num::PowError::DivZero => minus_100(name),
                 num::PowError::OutOfRange { above } => ops::range_error(above),
             })?
         } else {
@@ -959,13 +986,8 @@ impl<'d> Evaluator<'d> {
         // Arithmetic that rounds instead of building huge exact values.
         let mul = |x: &R, y: &R| num::mul(x, y, exact).map_err(ops::range_of);
         let add = |x: &R, y: &R| num::add(x, y, exact).map_err(ops::range_of);
-        let div = |x: &R, y: &R| {
-            if y.is_zero() {
-                Err(Value::err("div-zero", "division by zero"))
-            } else {
-                mul(x, &num::recip(y))
-            }
-        };
+        // Divisors are checked to be non-zero before they are used.
+        let div = |x: &R, y: &R| mul(x, &num::recip(y));
         let per = |u: &Unit, sign: i32| -> Unit {
             match &period {
                 Some(p) => reg.mul(u, p, sign).1,
@@ -987,6 +1009,18 @@ impl<'d> Evaluator<'d> {
         let timing = add(&one, &mul(&r, &typ)?)?;
         match name {
             "PMT" => {
+                if n.is_zero() {
+                    return Err(Value::err(
+                        "domain",
+                        "PMT needs a non-zero number of periods",
+                    ));
+                }
+                if timing.is_zero() {
+                    return Err(Value::err(
+                        "div-zero",
+                        "PMT divides by zero (1 + rate × type = 0)",
+                    ));
+                }
                 let pv = money_arg(2)?.unwrap();
                 let fv = match money_arg(3)? {
                     Some(f) => to_unit(&f, &pv.unit)?,
@@ -994,6 +1028,11 @@ impl<'d> Evaluator<'d> {
                 };
                 let v = if r.is_zero() {
                     -div(&add(&pv.v, &fv)?, &n)?
+                } else if q.is_one() {
+                    return Err(Value::err(
+                        "div-zero",
+                        "PMT divides by zero ((1 + rate)^periods = 1)",
+                    ));
                 } else {
                     let owed = mul(&r, &add(&mul(&pv.v, &q)?, &fv)?)?;
                     -div(&owed, &mul(&timing, &add(&q, &-one.clone())?)?)?
@@ -1015,6 +1054,8 @@ impl<'d> Evaluator<'d> {
                 let annuity = mul(&mul(&pmt.v, &timing)?, &growth)?;
                 let v = if name == "FV" {
                     -add(&mul(&other, &q)?, &annuity)?
+                } else if q.is_zero() {
+                    return Err(minus_100(name));
                 } else {
                     -div(&add(&other, &annuity)?, &q)?
                 };

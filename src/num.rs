@@ -773,6 +773,19 @@ pub fn to_i64(r: &R) -> Option<i64> {
     }
 }
 
+/// √r for r > 0 to 34 significant digits, by an integer square root of a
+/// scaled value: for values f64 can't hold (beyond ~10^±308).
+pub fn sqrt_inexact(r: &R) -> R {
+    // Scale by an even power of ten so the integer part has ~70 digits.
+    let j = (70 - floor_log10(r)).div_euclid(2);
+    let scaled = if j >= 0 {
+        (r.numer() * pow10(2 * j as u32)) / r.denom()
+    } else {
+        r.numer() / (r.denom() * pow10((-2 * j) as u32))
+    };
+    round_sig(&scale10(scaled.sqrt(), -j), SIG_DIGITS)
+}
+
 /// Exact square root when numerator and denominator are perfect squares.
 pub fn exact_sqrt(r: &R) -> Option<R> {
     if r.is_negative() {
@@ -1048,5 +1061,32 @@ mod tests {
         );
         let (v, _) = round_digits(&int(1), -10_000, RoundMode::Up).unwrap();
         assert_eq!(v, pow10r(10_000));
+    }
+
+    #[test]
+    fn square_roots_beyond_f64_use_integers() {
+        let two = int(2);
+        for (x, lead, e) in [
+            (
+                &two * pow10r(400),
+                "1414213562373095048801688724209698",
+                200,
+            ),
+            (
+                &two * pow10r(-400),
+                "1414213562373095048801688724209698",
+                -200,
+            ),
+            (
+                &two * pow10r(9999),
+                "4472135954999579392818347337462552",
+                4999,
+            ),
+        ] {
+            let v = sqrt_inexact(&x);
+            let (m, k) = sig_digits(&v, 34);
+            assert_eq!(m.to_string(), lead);
+            assert_eq!(k + 33, e);
+        }
     }
 }
