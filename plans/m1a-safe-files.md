@@ -407,8 +407,7 @@ only, possibly `mimalloc` for musl (phase 1 POC decides).
 
 ## 5. POC results
 
-Phase 1's POCs are recorded below. The phase 5 POC (`pulldown-cmark` offsets) is recorded
-during phase 5.
+Phase 1's POCs and phase 5's (`pulldown-cmark` offsets) are recorded below.
 
 ### Fuzzing in GitHub Actions (phase 1)
 
@@ -454,6 +453,44 @@ during phase 5.
   built with `--features mimalloc`, so the first push produces both numbers on the
   shipped target. `mimalloc` is an optional dependency behind the `mimalloc` feature; it
   stays off by default until the release packaging milestone decides.
+
+### `pulldown-cmark` offsets for fenced content (phase 5)
+
+- **Question:** can every content line of a fenced block be mapped back to its exact bytes
+  in the source, so `calc` writes land in the right place, including indented and
+  tab-indented fences?
+- **Tried:** `pulldown-cmark` 0.13.6 (`default-features = false`), `Parser::new(src)
+  .into_offset_iter()`, printing each event's range and text for: plain, tilde, 1–3-space
+  indented fences (content more and less indented than the fence), a 4-space and a
+  tab-indented "fence", content starting with a tab under a 0- and a 2-space fence, a fence
+  in a list item (also after `-\t`) and in a blockquote, unclosed fences (with and without
+  a final newline), CRLF (also indented), a lone CR in content, NUL, a four-backtick block
+  holding a ```` ```vinex ```` example, an HTML block, inline ```` ```vinex``` ````, info
+  strings with a tab, a backtick, an entity (`vin&#101;x`), and a BOM before the fence.
+- **Learned:**
+  - `Start(CodeBlock(Fenced(info)))`'s range starts at the fence's first character (after
+    its indentation) and ends after the closing fence, or at the end of the document for
+    an unclosed one. Content comes as `Text` events whose ranges are the source bytes;
+    indentation stripped per CommonMark is simply not in any range, and CRLF's `\r` is
+    skipped (`"x = 1"` then `"\ny = 2"`). NUL is passed through unchanged.
+  - **The one unmappable case is a partial tab:** under a fence indented by 2, a content
+    line `\tx = 1` yields a synthetic `Text("  ")` with an *empty* range, then `x = 1`. The
+    text isn't a substring of the source. A lone CR inside content stays in the text
+    (pulldown doesn't split there either), but our line model and CommonMark's can still
+    disagree on such input.
+  - Container fences (list item, blockquote) come between `Start(Item)`/`Start(BlockQuote)`
+    and their `End`, so "top level" is "no open container tag". A 4-space or tab-indented
+    fence is an indented code block; a four-backtick block's content, HTML blocks and inline
+    code never produce a vinex fence. The info string is entity- and escape-decoded
+    (`vin&#101;x` reads as `vinex`), as CommonMark renderers show it; a backtick fence's info
+    string can't contain a backtick. A BOM before the first fence makes it a paragraph
+    (BOM handling is M2).
+- **Decision:** each content line is rebuilt from the `Text` events (line, byte column,
+  text) and checked against the file: a block is *exact* when every content line is the
+  suffix of its own file line from that column, on consecutive lines after the fence.
+  Exact blocks are evaluated and written. A block that isn't exact (a partial tab, or a
+  line break the two line models see differently) is evaluated from the parser's text, but
+  `calc` and `set --write` don't write into it, with a warning, rather than guess.
 
 ## 6. E2E acceptance test
 
