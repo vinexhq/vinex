@@ -1,7 +1,8 @@
 # M1a — Safe files and no crashes
 
-- **Status:** draft 4 — revised after three adversarial review rounds in
-  `reviews/m1a-safe-files/design.md`; awaiting re-review and human sign-off
+- **Status:** signed off 2026-12-08 (draft 4, after three adversarial review rounds in
+  `reviews/m1a-safe-files/design.md`), including the number model, the date-token rule, the
+  new dependencies and the roadmap's M1a note
 - **Date:** 2026-12-08
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M1a
 - **Audit findings owned:** A1, A2, A5, A6, A7 (write side), A8, A9, A10, A11, A16, A20,
