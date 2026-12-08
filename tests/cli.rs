@@ -689,6 +689,11 @@ fn calc_replaces_the_file_atomically() {
 #[test]
 fn calc_writes_in_place_when_it_cannot_create_a_file_beside() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // Root can create files in a read-only directory; nothing to test then.
+    // SAFETY: geteuid has no preconditions and can't fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("vinex-ro-dir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

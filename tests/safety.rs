@@ -28,8 +28,8 @@ const PENDING_LIMIT: Duration = Duration::from_secs(2);
 /// What a case reports when its expectations hold.
 enum Done {
     Passed,
-    /// The case doesn't apply on this platform (e.g. symlinks on Windows).
-    #[cfg(not(unix))]
+    /// The case doesn't apply here (e.g. symlinks on Windows, permissions
+    /// when running as root).
     NotApplicable,
 }
 
@@ -652,6 +652,12 @@ fn cases() -> Vec<Case> {
             id: "22",
             unsafe_while_pending: false,
             run: |cx| {
+                // Root may write any file, so "read-only" can't be tested as root.
+                #[cfg(unix)]
+                // SAFETY: geteuid has no preconditions and can't fail.
+                if unsafe { libc::geteuid() } == 0 {
+                    return Ok(Done::NotApplicable);
+                }
                 let src = "x = 1\n";
                 let p = cx.write("locked.vx", src);
                 let mut perm = std::fs::metadata(&p).unwrap().permissions();
@@ -1222,7 +1228,6 @@ fn m1a_acceptance() {
                         }
                     }
                     let verdict = match (pending, outcome) {
-                        #[cfg(not(unix))]
                         (_, Ok(Done::NotApplicable)) => Ok(()),
                         (false, Ok(Done::Passed)) => Ok(()),
                         (false, Err(e)) => Err(format!("case {} fails: {e}", c.id)),
