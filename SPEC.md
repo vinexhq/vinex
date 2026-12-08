@@ -633,7 +633,32 @@ table customers
   text between its first `n + 1` unescaped `|` before the row comment.
   Anything else before the comment is a `parse` error, "row has more cells
   than the header". A row with fewer cells is padded with
-  blanks and `check` warns; `fmt` writes the missing cells.
+  blanks and `check` warns (`short-row`).
+- **Row completion.** When `calc` or `set --write` writes a cell in a row
+  that has fewer cells than the header, or no closing pipe, it rebuilds that
+  row: the existing cells are kept verbatim, missing data cells are written
+  empty, missing computed cells are filled, the closing pipe is added, and
+  the row comment follows unchanged. Rows never gain more cells than the
+  header, and separator rows are never touched.
+
+```vinex skip
+# before calc
+table t
+| a | b = a * 2 | c = a * 3 |
+| - | --------- | --------- |
+| 1 |
+| 2 |  # note | see appendix
+| 3 | 6
+
+# after calc; a second calc changes nothing
+table t
+| a | b = a * 2 | c = a * 3 |
+| - | --------- | --------- |
+| 1 | 2 | 3 |
+| 2 | 4 | 6 |  # note | see appendix
+| 3 | 6 | 9 |
+```
+
 - `table name excel` declares a table in **Excel mode**
   ([§10.2](#102-excel-mode)). The importer produces these for Excel Tables.
   Hand-written tables should stay strict.

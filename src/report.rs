@@ -1,7 +1,7 @@
 //! Whole-file analysis for `check` and `calc`: errors, warnings, stale
 //! annotations and the edits `calc` would make.
 
-use crate::doc::{Annot, CellContent, Diag, Doc, Sev};
+use crate::doc::{Annot, CellContent, Diag, Doc, Sev, TableDecl};
 use crate::eval::Evaluator;
 use crate::files::Edit;
 use crate::value::{display, display_cell, escape_controls, Value};
@@ -111,6 +111,51 @@ pub fn cell_text(old: &str, new: &str, right: bool) -> String {
     }
 }
 
+/// The edit writing `new` in cell `c` of row `r`, padded to the cell's
+/// width when it fits. The last cell of a row with no closing pipe gets no
+/// trailing space: completing the row adds ` |` after it.
+pub fn cell_edit(table: &TableDecl, r: usize, c: usize, line_text: &str, new: &str) -> Edit {
+    let cell = &table.rows[r][c];
+    let raw = &line_text[cell.start..cell.end];
+    let mut text = cell_text(raw, new, table.cols[c].right);
+    let shape = &table.shapes[r];
+    if !shape.closed && c + 1 == shape.present {
+        text.truncate(text.trim_end().len());
+    }
+    Edit {
+        line: cell.line,
+        start: cell.start,
+        end: cell.end,
+        text,
+        insert: false,
+    }
+}
+
+/// The edit that completes row `r` of `table` (§9.1): the cells missing from
+/// its text, each ` {text} |` with `text(c)` for column `c`, and a closing
+/// pipe if the row has none. `None` when the row is already complete.
+pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String) -> Option<Edit> {
+    let shape = &table.shapes[r];
+    let n = table.cols.len();
+    if shape.present >= n && shape.closed {
+        return None;
+    }
+    let mut out = String::new();
+    if !shape.closed {
+        out.push_str(" |");
+    }
+    for c in shape.present..n {
+        out.push_str(&format!(" {} |", text(c)));
+    }
+    Some(Edit {
+        line: table.rows[r][0].line,
+        start: shape.at,
+        end: shape.end,
+        text: out,
+        insert: false,
+    })
+}
+
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     let mut out = Analysis::default();
     let static_lines: Vec<(usize, usize)> = doc.diags.iter().map(|d| (d.line, d.col)).collect();
@@ -136,14 +181,23 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     }
     for (t, table) in doc.tables.iter().enumerate() {
         for (r, row) in table.rows.iter().enumerate() {
+            let present = table.shapes[r].present;
+            let mut written = false;
+            let mut missing = vec![String::new(); row.len()];
             for (c, cell) in row.iter().enumerate() {
                 let v = ev.cell(t, r, c);
                 let name = format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
                 sink.report(&v, &name, cell.line);
                 if let CellContent::Output(old) = &cell.content {
                     let new = display_cell(&v, &ev.reg);
-                    if old != &new {
-                        let raw = &text(cell.line)[cell.start..cell.end];
+                    if c >= present {
+                        if !new.is_empty() {
+                            out.changes.push((cell.line, None, new.clone()));
+                            missing[c] = new;
+                            written = true;
+                        }
+                    } else if old != &new {
+                        written = true;
                         out.changes.push((
                             cell.line,
                             if old.is_empty() {
@@ -153,15 +207,14 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                             },
                             new.clone(),
                         ));
-                        out.edits.push(Edit {
-                            line: cell.line,
-                            start: cell.start,
-                            end: cell.end,
-                            text: cell_text(raw, &new, table.cols[c].right),
-                            insert: false,
-                        });
+                        out.edits
+                            .push(cell_edit(table, r, c, text(cell.line), &new));
                     }
                 }
+            }
+            if written {
+                out.edits
+                    .extend(complete_row(table, r, |c| missing[c].clone()));
             }
         }
     }
@@ -447,6 +500,22 @@ mod tests {
         assert!(
             !body.starts_with("u{") && !body.starts_with('{') && !body.starts_with("1b}"),
             "{shown}"
+        );
+    }
+
+    fn calc(src: &str) -> String {
+        let file = crate::files::from_text(std::path::Path::new("t.vx"), src, false);
+        let doc = parse_doc(&file.units[0].lines);
+        let ev = Evaluator::new(&doc);
+        crate::files::apply(&file, &analyze(&doc, &ev, false).edits).unwrap()
+    }
+
+    #[test]
+    fn a_row_without_its_closing_pipe_is_completed_around_a_changed_cell() {
+        let head = "# vinex 0.1\ntable t\n| a | b = a * 2 | c = a * 3 |\n| - | - | - |\n";
+        assert_eq!(
+            calc(&format!("{head}| 3 | 7  \n")),
+            format!("{head}| 3 | 6 | 9 |\n")
         );
     }
 }

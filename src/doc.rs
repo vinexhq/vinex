@@ -141,12 +141,28 @@ pub struct Cell {
     pub end: usize,
 }
 
+/// How a data row is written: how many of its cells are in the text, and
+/// where cells missing from it would go (§9.1).
+#[derive(Clone, Debug)]
+pub struct RowShape {
+    /// Cells written in the row; the rest of `rows[r]` are blank padding.
+    pub present: usize,
+    /// Whether the last present cell has its closing pipe.
+    pub closed: bool,
+    /// Bytes `at..end` of the line are replaced to complete the row: after
+    /// the last pipe (`at == end`), or for a row with no closing pipe, the
+    /// spaces after its last cell.
+    pub at: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct TableDecl {
     pub name: String,
     pub excel: bool,
     pub cols: Vec<Column>,
     pub rows: Vec<Vec<Cell>>,
+    pub shapes: Vec<RowShape>,
     pub line: usize,
     pub desc: Vec<String>,
     pub section: Option<String>,
@@ -1034,6 +1050,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut table_rows = Vec::new();
+        let mut shapes = Vec::new();
         for &r in body {
             let l = &self.lines[r];
             let (p, comment) = row_pipes(&l.text);
@@ -1045,10 +1062,23 @@ impl<'a> Builder<'a> {
             }
             let after = p.get(used - 1).map(|x| x + 1).unwrap_or(l.text.len());
             let rest = l.text[after..code_end].trim();
+            let mut shape = RowShape {
+                present: 0,
+                closed: true,
+                at: after,
+                end: after,
+            };
             if !rest.is_empty() {
                 if cells.len() < n && comment.is_none() {
                     // GitHub tables may omit the trailing pipe.
-                    cells.push((after, l.text.len()));
+                    let te = l.text.trim_end().len();
+                    cells.push((after, te));
+                    shape = RowShape {
+                        present: 0,
+                        closed: false,
+                        at: te,
+                        end: l.text.len(),
+                    };
                 } else {
                     let lead = l.text[after..].len() - l.text[after..].trim_start().len();
                     self.error(
@@ -1061,6 +1091,7 @@ impl<'a> Builder<'a> {
                     );
                 }
             }
+            shape.present = cells.len().min(n);
             if cells.len() < n {
                 self.warn(
                     l.no,
@@ -1073,10 +1104,7 @@ impl<'a> Builder<'a> {
             }
             let mut row = Vec::new();
             for (k, col) in cols.iter().enumerate() {
-                let (s, e) = cells
-                    .get(k)
-                    .copied()
-                    .unwrap_or((l.text.len(), l.text.len()));
+                let (s, e) = cells.get(k).copied().unwrap_or((shape.at, shape.at));
                 let raw = &l.text[s..e];
                 let content = self.data_cell(raw, col, l.no, s);
                 row.push(Cell {
@@ -1087,6 +1115,7 @@ impl<'a> Builder<'a> {
                 });
             }
             table_rows.push(row);
+            shapes.push(shape);
         }
         self.doc
             .table_idx
@@ -1096,6 +1125,7 @@ impl<'a> Builder<'a> {
             excel,
             cols,
             rows: table_rows,
+            shapes,
             line: no,
             desc,
             section,
