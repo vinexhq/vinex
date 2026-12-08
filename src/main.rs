@@ -2,10 +2,11 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use vinex::ast::Expr;
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
-use vinex::files::{self, Edit, File, Mode};
+use vinex::files::{self, Edit, File, LoadError, Mode};
 use vinex::parser::{parse_expression, ParseError};
 use vinex::report::{self, analyze};
 use vinex::value::{display, table_markdown, to_json, Value};
@@ -19,7 +20,13 @@ use vinex::value::{display, table_markdown, to_json, Value};
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+    /// Read stdin (`-`) as Markdown instead of .vx
+    #[arg(long, global = true)]
+    markdown: bool,
 }
+
+/// `--markdown`: stdin is read as Markdown.
+static STDIN_MARKDOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Subcommand)]
 enum Cmd {
@@ -118,6 +125,22 @@ fn main() -> ExitCode {
 
 fn run() -> u8 {
     let cli = Cli::parse();
+    if cli.markdown {
+        let paths: Vec<&PathBuf> = match &cli.cmd {
+            Cmd::Eval { file, .. } => file.iter().collect(),
+            Cmd::Get { file, .. } | Cmd::Set { file, .. } | Cmd::Inputs { file, .. } => {
+                vec![file]
+            }
+            Cmd::Check { files, .. } | Cmd::Calc { files, .. } => files.iter().collect(),
+        };
+        if paths.is_empty() || paths.iter().any(|p| p.as_os_str() != "-") {
+            eprintln!(
+                "error: --markdown applies to stdin (`-`) only; a file's extension decides how it is read"
+            );
+            return 2;
+        }
+    }
+    STDIN_MARKDOWN.store(cli.markdown, Ordering::Relaxed);
     let code = match cli.cmd {
         Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),
         Cmd::Get { file, names, json } => cmd_get(&file, &names, json),
@@ -138,10 +161,24 @@ fn run() -> u8 {
 }
 
 fn load(path: &Path) -> Result<File, u8> {
-    files::load(path).map_err(|e| {
-        eprintln!("error: cannot read {}: {e}", path.display());
-        2
-    })
+    files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)).map_err(|e| load_failed(path, e))
+}
+
+/// Prints why `path` couldn't be loaded; returns the exit code.
+fn load_failed(path: &Path, e: LoadError) -> u8 {
+    match e {
+        LoadError::Path(msg) => eprintln!("error[path]: {msg}"),
+        LoadError::TooLarge => {
+            eprintln!("{}", too_large(path));
+            return 1;
+        }
+        LoadError::Io(e) => eprintln!("error: cannot read {}: {e}", path.display()),
+    }
+    2
+}
+
+fn too_large(path: &Path) -> String {
+    format!("{}:1:1: error[limit]: {}", path.display(), files::TOO_LARGE)
 }
 
 /// The namespace commands like `get` operate on.
@@ -614,10 +651,29 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
     let mut code = 0u8;
     let mut reports = Vec::new();
     for path in paths {
-        let file = match load(path) {
+        let file = match files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)) {
             Ok(f) => f,
-            Err(c) => {
-                code = combine(code, c);
+            // Too large is an error in the file: it gets a report like any other.
+            Err(LoadError::TooLarge) => {
+                code = combine(code, 1);
+                let display = path.display().to_string();
+                if json {
+                    reports.push(json!({
+                        "file": display,
+                        "errors": [{"code": "limit", "message": files::TOO_LARGE, "hint": null,
+                                    "file": display, "line": 1, "col": 1, "name": null}],
+                        "warnings": [],
+                        "changes": [],
+                        "written": false,
+                    }));
+                } else {
+                    eprintln!("{}", too_large(path));
+                    eprintln!("{display}: failed, 1 error(s)");
+                }
+                continue;
+            }
+            Err(e) => {
+                code = combine(code, load_failed(path, e));
                 continue;
             }
         };

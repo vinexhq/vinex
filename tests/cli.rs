@@ -480,3 +480,104 @@ fn date_functions_with_huge_whole_numbers_are_out_of_range() {
         "error[arg]: the month must be a whole number"
     );
 }
+
+#[test]
+fn an_upper_case_md_extension_is_markdown() {
+    let p = temp_copy("NOTES.MD", "Some prose.\n\n```vinex\nx = 1\n```\n");
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.ends_with("NOTES.MD: ok\n"), "{err}");
+}
+
+#[test]
+fn only_regular_files_are_read() {
+    let dir = temp_copy("placeholder.vx", "")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let d = dir.join("folder.vx");
+    std::fs::create_dir_all(&d).unwrap();
+    let (code, _, err) = vinex(&["check", d.to_str().unwrap()]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.starts_with("error[path]: vinex reads .vx and Markdown files; refusing `"),
+        "{err}"
+    );
+    #[cfg(unix)]
+    {
+        // A FIFO is refused before it is opened, so this doesn't block.
+        let fifo = dir.join("pipe.vx");
+        let _ = std::fs::remove_file(&fifo);
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        let code = vinex_within(
+            &["check", fifo.to_str().unwrap()],
+            std::time::Duration::from_secs(10),
+        );
+        assert_eq!(code, Some(2));
+    }
+}
+
+fn vinex_stdin(args: &[&str], stdin: &str) -> (i32, String, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run vinex");
+    let mut pipe = child.stdin.take().unwrap();
+    let input = stdin.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = pipe.write_all(&input);
+    });
+    let out = child.wait_with_output().expect("wait for vinex");
+    writer.join().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn stdin_is_markdown_with_the_markdown_flag() {
+    let md = "Some prose.\n\n```vinex\nx = 2 * 3\n```\n";
+    let (code, out, err) = vinex_stdin(&["get", "-", "x", "--markdown"], md);
+    assert_eq!((code, out.as_str()), (0, "6\n"), "{err}");
+    // As Markdown: the prose is not read as declarations.
+    let (code, _, err) = vinex_stdin(&["check", "-", "--markdown"], md);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn the_markdown_flag_needs_stdin() {
+    let p = temp_copy("flag.vx", "x = 1\n");
+    let file = p.to_str().unwrap();
+    for args in [
+        vec!["check", file, "--markdown"],
+        vec!["check", "-", file, "--markdown"],
+        vec!["get", file, "x", "--markdown"],
+        vec!["eval", "1", "--markdown"],
+    ] {
+        let (code, _, err) = vinex_stdin(&args, "x = 1\n");
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("--markdown applies to stdin (`-`) only"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_is_read_as_its_target() {
+    let real = temp_copy("target.md", "Prose.\n\n```vinex\nx = 2 * 3\n```\n");
+    let link = real.with_file_name("alias.vx");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // As Markdown: the prose is not read as declarations.
+    let (code, _, err) = vinex(&["check", link.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+}

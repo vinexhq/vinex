@@ -28,18 +28,82 @@ pub struct File {
     pub units: Vec<Unit>,
 }
 
-pub fn load(path: &Path) -> std::io::Result<File> {
-    let text = if path.as_os_str() == "-" {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
-        s
-    } else {
-        std::fs::read_to_string(path)?
-    };
-    Ok(from_text(path, &text))
+/// Why a file argument couldn't be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    /// Not a file vinex reads (SPEC §14.6): `error[path]`, exit 2.
+    Path(String),
+    /// Larger than [`MAX_INPUT`]: `error[limit]` at line 1, exit 1.
+    TooLarge,
+    /// Missing or unreadable: exit 2.
+    Io(std::io::Error),
 }
 
-pub fn from_text(path: &Path, text: &str) -> File {
+/// The most vinex reads from a file or stdin (SPEC §14.6).
+pub const MAX_INPUT: u64 = 50 * 1024 * 1024;
+pub const TOO_LARGE: &str = "the input is larger than 50 MB, the most vinex reads";
+
+/// Reads at most [`MAX_INPUT`] bytes (one more to tell that there is more).
+fn read_bounded(r: impl std::io::Read) -> Result<String, LoadError> {
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut r.take(MAX_INPUT + 1), &mut buf).map_err(LoadError::Io)?;
+    if buf.len() as u64 > MAX_INPUT {
+        return Err(LoadError::TooLarge);
+    }
+    String::from_utf8(buf)
+        .map_err(|e| LoadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+}
+
+/// For a name ending in `.vx`, `.md` or `.markdown` (in any case), whether
+/// it is Markdown; `None` for any other name.
+pub fn markdown_name(path: &Path) -> Option<bool> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "vx" => Some(false),
+        "md" | "markdown" => Some(true),
+        _ => None,
+    }
+}
+
+fn refuse(path: &Path) -> LoadError {
+    LoadError::Path(format!(
+        "vinex reads .vx and Markdown files; refusing `{}`",
+        path.display()
+    ))
+}
+
+/// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.
+pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, LoadError> {
+    if path.as_os_str() == "-" {
+        let s = read_bounded(std::io::stdin().lock())?;
+        return Ok(from_text(path, &s, stdin_markdown));
+    }
+    markdown_name(path).ok_or_else(|| refuse(path))?;
+    // The type is checked before opening, so a FIFO or device never blocks,
+    // and symlinks are resolved: the target decides what is read.
+    if !std::fs::metadata(path).map_err(LoadError::Io)?.is_file() {
+        return Err(refuse(path));
+    }
+    let link = std::fs::symlink_metadata(path).map_err(LoadError::Io)?;
+    let resolved = if link.file_type().is_symlink() {
+        std::fs::canonicalize(path).map_err(LoadError::Io)?
+    } else {
+        path.to_path_buf()
+    };
+    let markdown = markdown_name(&resolved).ok_or_else(|| refuse(path))?;
+    let f = std::fs::File::open(&resolved).map_err(LoadError::Io)?;
+    let meta = f.metadata().map_err(LoadError::Io)?;
+    if !meta.is_file() {
+        return Err(refuse(path));
+    }
+    if meta.len() > MAX_INPUT {
+        return Err(LoadError::TooLarge);
+    }
+    let text = read_bounded(f)?;
+    Ok(from_text(path, &text, markdown))
+}
+
+pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
     let crlf = text.contains("\r\n");
     let trailing_newline = text.ends_with('\n');
     let body = text.strip_suffix('\n').unwrap_or(text);
@@ -50,10 +114,6 @@ pub fn from_text(path: &Path, text: &str) -> File {
             .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
             .collect()
     };
-    let markdown = matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("md" | "markdown")
-    );
     let units = if markdown {
         markdown_units(&lines)
     } else {

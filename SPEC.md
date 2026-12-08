@@ -873,7 +873,14 @@ exact value.
 | `ref`            | runtime | Invalid row index, column or cell. |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
-| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
+| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
+
+Request-level errors are not about a file's content and stop the command
+(exit 2, [§14.4](#144-exit-codes)):
+
+| Code   | When |
+|--------|------|
+| `path` | A file vinex won't read or write ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
 
 ### 12.2 Semantics
 
@@ -969,7 +976,9 @@ payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
 ## 14. CLI
 
 Binary: `vinex`. Every command accepts `--json`. File arguments accept `-` for
-stdin.
+stdin, which is read as `.vx`, or as Markdown with `--markdown` (`--markdown`
+with any other file argument, or none, is a usage error). Which files vinex
+reads and writes: [§14.6](#146-limits-and-safety).
 
 ### 14.1 Commands
 
@@ -1095,8 +1104,24 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   reading from stdin (`-`), or `--root` when given. The MCP
   server takes `--root` and refuses paths outside it.
 - Default limits (configurable, independent; whichever is hit first applies):
-  10 million evaluation steps, 1 million table rows, 256 MB memory, 50 MB per
-  file. Exceeding a limit gives a `limit` error.
+  10 million evaluation steps, 1 million table rows, 256 MB memory. Exceeding a
+  limit gives a `limit` error.
+- **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or
+  `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
+  (`-`). This applies to every file argument, including `eval -f`. Symlinks are
+  followed for reading: the file they resolve to must itself be a regular file
+  with one of those extensions, and its name decides `.vx` or Markdown. The
+  type is checked before the file is opened (a FIFO or device named `x.vx` is
+  never opened) and again on the open file. Anything else is refused with
+  `error[path]` (exit 2) and nothing from it is printed:
+
+  ```
+  error[path]: vinex reads .vx and Markdown files; refusing `secrets.env`
+  ```
+
+- **Size.** A file or stdin larger than 50 MB (a fixed limit) is a `limit`
+  error at line 1 (exit 1): it is not evaluated, nothing from it is printed and
+  it is never written.
 - Writing commands (`calc`, `set --write`, `add`, `delete`) change only the
   lines they target, and never realign. A table may be left with uneven
   padding; it still renders correctly as Markdown.
