@@ -551,7 +551,10 @@ Display uses the plural of a full word when the value isn't 1
 Dates range from `0001-01-01` to `9999-12-31` (proleptic Gregorian calendar).
 A computed date outside that range (`DATE(10000, 1, 1)`,
 `2026-01-01 + 10000000 days`, `EDATE(d, n)` past year 9999, `DATE(2026, 1e30, 1)`)
-is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". Whole
+is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". In a
+`date` column, a cell written like a date that isn't one (`2026-02-29`) is a
+`type` error that says why ("2026-02-29 is not a valid date (February 2026
+has 28 days)"); in other columns it stays text. Whole
 numbers of any size are accepted as years, months and days; only a fraction
 is an `arg` error. Arithmetic on dates
 never overflows or wraps.

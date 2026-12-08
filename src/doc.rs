@@ -409,6 +409,8 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
             } else if t == "text" {
                 // Anything typed into a text column is text.
                 v
+            } else if let Some(why) = bad_date(t, &v) {
+                Value::err("type", why)
             } else {
                 Value::err(
                     "type",
@@ -416,6 +418,20 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                 )
             }
         }
+    }
+}
+
+/// Why a `date` column's text cell, written as a date token, isn't a date
+/// (the lexer's message, §4.4).
+fn bad_date(column_type: &str, v: &Value) -> Option<String> {
+    let Value::Text(s) = v else { return None };
+    if column_type != "date" {
+        return None;
+    }
+    let s = s.trim();
+    match lex(s) {
+        Err(e) if e.pos == 0 && e.end == s.len() && e.hint.is_some() => Some(e.msg),
+        _ => None,
     }
 }
 
@@ -1410,5 +1426,31 @@ mod tests {
             assert_eq!(!v.is_error(), ok, "{expr}");
         }
         assert!(t.elapsed().as_millis() < 300);
+    }
+
+    #[test]
+    fn a_bad_date_in_a_date_column_says_why() {
+        let doc =
+            doc_of("table t\n| d: date |\n| ------- |\n| 2026-02-29 |\n| 2026-1-5 |\n| soon |");
+        let ev = crate::eval::Evaluator::new(&doc);
+        let msg = |r| match ev.cell(0, r, 0) {
+            Value::Error(e) => (e.code, e.msg.clone()),
+            v => panic!("row {r}: {v:?}"),
+        };
+        assert_eq!(
+            msg(0),
+            (
+                "type",
+                "2026-02-29 is not a valid date (February 2026 has 28 days)".into()
+            )
+        );
+        assert_eq!(
+            msg(1),
+            ("type", "dates are written YYYY-MM-DD: 2026-01-05".into())
+        );
+        assert_eq!(
+            msg(2),
+            ("type", "column `d` holds date values, found text".into())
+        );
     }
 }
