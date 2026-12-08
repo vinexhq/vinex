@@ -9,7 +9,7 @@ use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
 use vinex::parser::{parse_expression, ParseError};
 use vinex::report::{self, analyze};
-use vinex::value::{display, escape_controls, table_markdown, to_json, Value};
+use vinex::value::{display, display_cell, escape_controls, table_markdown, to_json, Value};
 
 #[derive(Parser)]
 #[command(
@@ -458,12 +458,22 @@ fn cmd_set(
     let mut ev = Evaluator::new(&doc);
     let mut edits: Vec<Edit> = Vec::new();
     let mut targets: Vec<(String, Target)> = Vec::new();
+    // (table, row, column, cell text) for each cell assignment.
+    let mut cell_writes: Vec<(usize, usize, usize, String)> = Vec::new();
     for a in assignments {
         let Some((target, value)) = split_assignment(a) else {
             return fail(format!("`{a}` is not an assignment; write `name=value`"));
         };
+        let typed = value;
         let value = doc::strip_grouping(value);
+        // What --write puts in the file must stay on its line (§14.1).
+        if write && typed.chars().any(|c| c == '\n' || c == '\r') {
+            return fail("the value must be a single line".into());
+        }
         if vinex::util::is_ident(target) {
+            if write && typed.chars().any(vinex::value::is_control) {
+                return fail("the value must not contain control characters".into());
+            }
             let Some(&i) = doc.value_idx.get(target) else {
                 return fail(format!("`{target}` is not a value in {}", file.display));
             };
@@ -546,47 +556,75 @@ fn cmd_set(
                 "`{tname}.{col}` is a computed column; use --force to write a per-row override"
             ));
         }
-        let content = if computed || value.starts_with('=') {
-            let f = value.trim_start_matches('=').trim().to_string();
-            let parsed = parse_expression(&f, &ev.reg);
-            match &parsed {
-                Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
-                Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
-                Ok(_) => {}
-            }
-            let src = ev.add_source(Source {
-                text: f.clone(),
-                map: vec![(0, usize::MAX, 0)],
-            });
-            CellContent::Formula(parsed, src)
+        // What the user typed, classified as in §9.3: a data-cell literal,
+        // a formula, an expression over declared names, or text.
+        let literal = if computed || typed.is_empty() {
+            None
         } else {
-            match doc::parse_data_literal(&value, &ev.reg) {
-                // A number beyond the literal limits: refuse, as for a value.
-                Some(Value::Error(e)) if e.code == "limit" => {
-                    return fail_with("limit", e.msg.clone())
+            doc::parse_data_literal(typed, &ev.reg)
+        };
+        let names_known = |e: &Expr| {
+            let (names, fns) = e.names();
+            names.iter().all(|n| {
+                doc.value_idx.contains_key(*n)
+                    || doc.table_idx.contains_key(*n)
+                    || doc.grid_idx.contains_key(*n)
+                    || table.col(n).is_some()
+            }) && fns
+                .iter()
+                .all(|f| doc.fns.contains_key(*f) || vinex::functions::BUILTINS.contains(f))
+        };
+        let formula = match &literal {
+            Some(_) => None,
+            None if computed || typed.starts_with('=') => {
+                Some(typed.trim_start_matches('=').trim().to_string())
+            }
+            None => match parse_expression(typed, &ev.reg) {
+                Ok(e) if !typed.is_empty() && (e.is_constant() || names_known(&e)) => {
+                    Some(typed.to_string())
                 }
-                Some(v) => CellContent::Lit(doc::apply_spec(v, &table.cols[c].spec, &ev.reg, col)),
-                None => CellContent::Lit(Value::Text(value.clone())),
+                Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+                _ => None,
+            },
+        };
+        let (content, shown) = match (literal, formula) {
+            // A number beyond the literal limits: refuse, as for a value.
+            (Some(Value::Error(e)), _) if e.code == "limit" => {
+                return fail_with("limit", e.msg.clone())
+            }
+            (Some(v), _) => {
+                let shown = match &v {
+                    Value::Text(t) => vinex::value::text_cell(t, &ev.reg),
+                    _ => typed.to_string(),
+                };
+                let v = doc::apply_spec(v, &table.cols[c].spec, &ev.reg, col);
+                (CellContent::Lit(v), shown)
+            }
+            (None, Some(f)) => {
+                if write && f.chars().any(vinex::value::is_control) {
+                    return fail("the value must not contain control characters".into());
+                }
+                let parsed = parse_expression(&f, &ev.reg);
+                match &parsed {
+                    Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+                    Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
+                    Ok(_) => {}
+                }
+                let src = ev.add_source(Source {
+                    text: f.clone(),
+                    map: vec![(0, usize::MAX, 0)],
+                });
+                let shown = format!("= {}", f.replace('|', "\\|"));
+                (CellContent::Formula(parsed, src), shown)
+            }
+            (None, None) if typed.is_empty() => (CellContent::Blank, String::new()),
+            (None, None) => {
+                let shown = vinex::value::text_cell(typed, &ev.reg);
+                (CellContent::Lit(Value::Text(typed.to_string())), shown)
             }
         };
         ev.cell_overrides.insert((t, r, c), content);
-        if write {
-            let cell = &table.rows[r][c];
-            let shown = if computed || value.starts_with('=') {
-                format!("= {}", value.trim_start_matches('=').trim())
-            } else {
-                value.clone()
-            };
-            let raw = &file.lines[cell.line][cell.start..cell.end];
-            let text = report::cell_text(raw, &shown, table.cols[c].right);
-            edits.push(Edit {
-                line: cell.line,
-                start: cell.start,
-                end: cell.end,
-                text,
-                insert: false,
-            });
-        }
+        cell_writes.push((t, r, c, shown));
         targets.push((target.to_string(), Target::Cell(t, r, c)));
     }
     for r in rates {
@@ -637,6 +675,69 @@ fn cmd_set(
         }
     }
     ev.reset();
+    let new_text = if write {
+        // One edit per written cell, and one completion per short row (§9.1).
+        let mut rows: Vec<(usize, usize)> = cell_writes.iter().map(|w| (w.0, w.1)).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        for (t, r) in rows {
+            let table = &doc.tables[t];
+            let here: Vec<&(usize, usize, usize, String)> = cell_writes
+                .iter()
+                .filter(|w| (w.0, w.1) == (t, r))
+                .collect();
+            for w in &here {
+                if w.2 < table.shapes[r].present {
+                    let line = &file.lines[table.rows[r][w.2].line];
+                    edits.push(report::cell_edit(table, r, w.2, line, &w.3));
+                }
+            }
+            edits.extend(report::complete_row(table, r, |c| {
+                match here.iter().find(|w| w.2 == c) {
+                    Some(w) => w.3.clone(),
+                    None if table.cols[c].formula.is_some() => {
+                        display_cell(&ev.cell(t, r, c), &ev.reg)
+                    }
+                    None => String::new(),
+                }
+            }));
+        }
+        let text = match files::apply(&file, &edits) {
+            Ok(t) => t,
+            Err(m) => return load_failed(&file.path, FileError::Internal(m), json),
+        };
+        // The file must read back as what was set.
+        let new_file = files::from_text(&file.path, &text, file.markdown);
+        let new_doc = match main_doc(&new_file) {
+            Ok(d) => d,
+            Err(c) => return c,
+        };
+        let same_shape = new_doc.values.len() == doc.values.len()
+            && new_doc.tables.len() == doc.tables.len()
+            && new_doc
+                .tables
+                .iter()
+                .zip(&doc.tables)
+                .all(|(a, b)| a.rows.len() == b.rows.len() && a.cols.len() == b.cols.len());
+        let new_ev = Evaluator::new(&new_doc);
+        for (name, t) in &targets {
+            let same = same_shape && {
+                let (a, b) = match t {
+                    Target::Value(i) => (new_ev.value(*i), ev.value(*i)),
+                    Target::Cell(t, r, c) => (new_ev.cell(*t, *r, *c), ev.cell(*t, *r, *c)),
+                };
+                to_json(&a, &new_ev.reg) == to_json(&b, &ev.reg)
+            };
+            if !same {
+                return fail(format!(
+                    "`{name}` would not read back from the file as the value given; nothing was written"
+                ));
+            }
+        }
+        Some(text)
+    } else {
+        None
+    };
     let shown: Vec<String> = if get.is_empty() {
         targets.iter().map(|(n, _)| n.clone()).collect()
     } else {
@@ -687,20 +788,15 @@ fn cmd_set(
         }
     }
     let mut report = json!({"ok": code == 0, "values": out, "written": write && !to_stdout});
-    let applied = || files::apply(&file, &edits).map_err(FileError::Internal);
-    if to_stdout {
-        let text = match applied() {
-            Ok(t) => t,
-            Err(e) => return load_failed(&file.path, e, json),
-        };
+    if let (true, Some(text)) = (to_stdout, &new_text) {
         if json {
             report["content"] = json!(text);
             report["stdout"] = json!(true);
         } else {
             print!("{text}");
         }
-    } else if write && !edits.is_empty() {
-        if let Err(e) = applied().and_then(|text| files::save(&file.path, &text)) {
+    } else if let (true, Some(text)) = (!edits.is_empty(), &new_text) {
+        if let Err(e) = files::save(&file.path, text) {
             return load_failed(&file.path, e, json);
         }
         if !json {

@@ -191,7 +191,7 @@ pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
 /// Whether `c` is a control character a terminal could act on: C0 except
 /// tab, DEL, C1 (U+0080–U+009F), and the bidirectional embeddings, overrides
 /// and isolates (U+202A–U+202E, U+2066–U+2069) that reorder what is shown.
-fn is_control(c: char) -> bool {
+pub fn is_control(c: char) -> bool {
     (c.is_control() && c != '\t')
         || ('\u{80}'..='\u{9f}').contains(&c)
         || ('\u{202a}'..='\u{202e}').contains(&c)

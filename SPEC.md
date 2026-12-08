@@ -1075,6 +1075,32 @@ plain number with `,` grouping is accepted as in data cells. A value that doesn'
 parse, or holds a number beyond the literal limits ([§4.4](#44-literals)), is a
 usage error (exit 2, `error[limit]` for the limits) and nothing is written.
 
+A value for a **table cell** is a data cell: `set` writes what was typed,
+never a display form, read in this order:
+
+1. empty → a blank cell; a data-cell literal ([§9.3](#93-data-cells): a
+   number, negative number, percent, quantity, date, `true`/`false` or quoted
+   text, `,` grouping allowed) → written as typed (`29.999`, `-7`, `5 USD`);
+   quoted text is written as text is in a cell (bare when it reads back the
+   same, [§9.4](#94-computed-columns-and-overrides));
+2. starting with `=` → a formula cell, as typed;
+3. an expression that is constant or refers only to names declared in the
+   file (values, tables, grids, functions, the table's columns) → a formula
+   cell `= …` (`1/3` → `= 1/3`, `price * 2` → `= price * 2`);
+4. anything else → text (`startup`, `São Paulo`, `a|b` written `a\|b`).
+
+So `plan=startup` writes the text `startup` when no name `startup` exists;
+to store text that is also a declared name, quote it (`plan="price"`).
+Writing a cell in a short row completes the row ([§9.1](#91-syntax)).
+
+With `--write`, the value must be one line (otherwise "the value must be a
+single line"), and a value assignment or formula may not contain control
+characters; two assignments that resolve to the same value or the same cell
+(`customers[1].seats` and `customers[plan == "pro"].seats`) are refused
+("`churn` is assigned more than once"). Before saving, `set` reads the edited
+file back and refuses if any target doesn't hold the value that was set.
+Each of these is a usage error (exit 2) and nothing is written.
+
 ### 14.2 Examples
 
 ```console

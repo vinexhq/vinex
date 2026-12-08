@@ -971,3 +971,48 @@ fn calc_writes_control_characters_in_computed_text_as_escapes() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), after);
 }
+
+#[test]
+fn set_write_writes_what_was_typed_as_a_data_cell() {
+    let src = "# vinex 0.1\nprice = 10\ntable t\n| v | n |\n| - | - |\n| x | 1 |\n";
+    let p = temp_copy("typed.vx", src);
+    let path = p.to_str().unwrap();
+    let row = |args: &[&str]| {
+        let mut all = vec!["set", path];
+        all.extend(args);
+        all.push("--write");
+        let (code, _, err) = vinex(&all);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        let after = std::fs::read_to_string(&p).unwrap();
+        let line = after.lines().nth(5).unwrap().to_string();
+        let cells: Vec<&str> = line.split(" |").map(str::trim).collect();
+        format!("{} |", cells[..cells.len() - 1].join(" | "))
+    };
+    assert_eq!(
+        row(&["t[1].v=price * 2", "t[1].n=1,000"]),
+        "| = price * 2 | 1,000 |"
+    );
+    assert_eq!(
+        row(&["t[1].v=New York", "t[1].n=12%"]),
+        "| New York | 12% |"
+    );
+    assert_eq!(row(&["t[1].v=\"price\"", "t[1].n="]), "| price |  |");
+    assert_eq!(
+        row(&["t[1].v=\"12\"", "t[1].n=nope * 2"]),
+        r#"| "12" | nope * 2 |"#
+    );
+    let (_, out, _) = vinex(&["get", path, "t[1].v", "t[1].n", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].v"]["value"], "12");
+    assert_eq!(v["values"]["t[1].n"]["value"], "nope * 2");
+    let (code, _, err) = vinex(&["set", path, "t[1].v=\"a\nb\"", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: the value must be a single line\n")
+    );
+    let (code, _, err) = vinex(&["set", path, "price=\"a\u{1b}\"", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: the value must not contain control characters\n")
+    );
+}
