@@ -74,16 +74,20 @@ fn refuse(path: &Path) -> FileError {
     ))
 }
 
+fn symlink_refused(path: &Path) -> FileError {
+    FileError::Path(format!(
+        "refusing to write through the symlink `{}`; run vinex on its target",
+        path.display()
+    ))
+}
+
 /// Whether `calc` or `set --write` may write `path` (not stdin): never
 /// through a symlink, and only when the current user may write it, even if
 /// nothing would change.
 pub fn check_writable(path: &Path) -> Result<(), FileError> {
     let meta = std::fs::symlink_metadata(path).map_err(FileError::Write)?;
     if meta.file_type().is_symlink() {
-        return Err(FileError::Path(format!(
-            "refusing to write through the symlink `{}`; run vinex on its target",
-            path.display()
-        )));
+        return Err(symlink_refused(path));
     }
     // Opening for writing (without truncating) changes nothing; it asks the
     // OS whether this user may write the file, ACLs included.
@@ -94,6 +98,142 @@ pub fn check_writable(path: &Path) -> Result<(), FileError> {
         )),
         Err(e) => Err(FileError::Write(e)),
     }
+}
+
+/// Writes `text` to `path` (not stdin) so a crash or a full disk never leaves
+/// a half-written file: the text goes to a new file in the same directory,
+/// which then replaces the original (SPEC §14.6). When replacing would change
+/// the file's identity (several hard links, another owner, a group that can't
+/// be kept) or the new file can't be created, the file is overwritten in
+/// place instead, with its new content prepared in full first.
+pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
+    let meta = std::fs::symlink_metadata(path).map_err(FileError::Write)?;
+    if meta.file_type().is_symlink() {
+        // Checked before evaluating; the link may have appeared since.
+        return Err(symlink_refused(path));
+    }
+    if !several_links(path, &meta) {
+        if let Some((tmp, f)) = create_temp(path) {
+            return match replace(path, &tmp, f, text, &meta) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    write_in_place(path, text)
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(FileError::Write(e))
+                }
+            };
+        }
+    }
+    write_in_place(path, text)
+}
+
+fn write_in_place(path: &Path, text: &str) -> Result<(), FileError> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(FileError::Write)?;
+    f.write_all(text.as_bytes())
+        .and_then(|()| f.set_len(text.len() as u64))
+        .and_then(|()| f.sync_all())
+        .map_err(FileError::Write)
+}
+
+/// The directory `path` is in (`.` for a bare name).
+fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    }
+}
+
+/// An unpredictable 64-bit number: `RandomState` is seeded by the OS.
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h.write_u128(now);
+    h.write_u32(std::process::id());
+    h.finish()
+}
+
+/// Creates `.<name>.vinex-<random>` next to `path`, exclusively, readable
+/// only by its owner until it takes the original's permissions.
+fn create_temp(path: &Path) -> Option<(PathBuf, std::fs::File)> {
+    let name = path.file_name()?.to_string_lossy();
+    for _ in 0..8 {
+        let tmp = dir_of(path).join(format!(".{name}.vinex-{:016x}", random()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        match opts.open(&tmp) {
+            Ok(f) => return Some((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn several_links(_path: &Path, meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) > 1
+}
+
+/// Moves `text` into place through `tmp`; `Ok(false)` when replacing would
+/// change the file's owner or group.
+#[cfg(unix)]
+fn replace(
+    path: &Path,
+    tmp: &Path,
+    mut f: std::fs::File,
+    text: &str,
+    meta: &std::fs::Metadata,
+) -> std::io::Result<bool> {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let new = f.metadata()?;
+    if new.uid() != meta.uid() {
+        return Ok(false);
+    }
+    // The group first: changing it can clear the setgid bit.
+    if new.gid() != meta.gid() && std::os::unix::fs::fchown(&f, None, Some(meta.gid())).is_err() {
+        return Ok(false);
+    }
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+    drop(f);
+    std::fs::rename(tmp, path)?;
+    // Make the rename itself durable; not every system can sync a directory.
+    if let Ok(d) = std::fs::File::open(dir_of(path)) {
+        let _ = d.sync_all();
+    }
+    Ok(true)
+}
+
+/// Elsewhere, always write in place.
+#[cfg(not(unix))]
+fn several_links(_path: &Path, _meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+#[cfg(not(unix))]
+fn replace(
+    _path: &Path,
+    _tmp: &Path,
+    _f: std::fs::File,
+    _text: &str,
+    _meta: &std::fs::Metadata,
+) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.

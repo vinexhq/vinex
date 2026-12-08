@@ -643,9 +643,8 @@ fn cmd_set(
         }
     } else if write && !edits.is_empty() {
         let text = files::apply(&file, &edits);
-        if let Err(e) = std::fs::write(&file.path, text) {
-            eprintln!("error: cannot write {}: {e}", file.display);
-            return 2;
+        if let Err(e) = files::save(&file.path, &text) {
+            return load_failed(&file.path, e);
         }
         if !json {
             eprintln!(
@@ -764,11 +763,9 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             Some(false) if !edits.is_empty() => {
                 let text = files::apply(&file, &edits);
-                if let Err(e) = std::fs::write(&file.path, text) {
-                    eprintln!("error: cannot write {}: {e}", file.display);
-                    file_code = 2;
-                } else {
-                    wrote = true;
+                match files::save(&file.path, &text) {
+                    Ok(()) => wrote = true,
+                    Err(e) => file_code = load_failed(&file.path, e),
                 }
             }
             _ => {}

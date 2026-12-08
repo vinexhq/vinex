@@ -1132,6 +1132,21 @@ Locations in messages refer to lines in the `.md` file. This spec uses
     on its target `` (`calc --check` and the commands that only read follow
     it);
   - a file the current user may not write: `` `locked.vx` is read-only ``.
+
+  A write never leaves a half-written file. The new content goes to a new
+  file in the same directory, `.<name>.vinex-<random>`, created exclusively and
+  readable only by its owner; it is flushed to disk, given the original's
+  permissions and group, and then replaces the original (a rename on Unix,
+  `ReplaceFileW` on Windows, which keeps the file's attributes and security);
+  the directory is flushed where the system supports it. On Windows, a file
+  another program holds open can't be replaced: the command fails (exit 2), the
+  original is kept and the new file removed.
+
+  Replacing gives the file a new identity, so vinex writes **in place**
+  instead (the new content prepared in full first, then written over the old)
+  when the file has several hard links, belongs to another user, has a group
+  the new file can't be given, or when no new file can be created in the
+  directory. A crash during an in-place write can leave the file incomplete.
 - **Size.** A file or stdin larger than 50 MB (a fixed limit) is a `limit`
   error at line 1 (exit 1): it is not evaluated, nothing from it is printed and
   it is never written.

@@ -645,3 +645,81 @@ fn calc_says_when_it_added_the_version_line() {
         "{err}"
     );
 }
+
+/// Names in `dir` other than `keep`: leftovers such as temporary files.
+#[cfg(unix)]
+fn others_in(dir: &Path, keep: &[&str]) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !keep.contains(&n.as_str()))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn calc_replaces_the_file_atomically() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::temp_dir().join(format!("vinex-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("m.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let before = std::fs::metadata(&p).unwrap().ino();
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
+    // A new file was renamed over the old one, and nothing was left behind.
+    assert_ne!(std::fs::metadata(&p).unwrap().ino(), before);
+    let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "permissions are kept");
+    assert_eq!(others_in(&dir, &["m.vx"]), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn calc_writes_in_place_when_it_cannot_create_a_file_beside() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("vinex-ro-dir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("m.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    let before = std::fs::metadata(&p).unwrap().ino();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
+    assert_eq!(std::fs::metadata(&p).unwrap().ino(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn calc_keeps_the_file_group() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::temp_dir().join(format!("vinex-group-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("m.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    let gid = std::fs::metadata(&p).unwrap().gid();
+    // Another group this user is in, if there is one.
+    let ids = Command::new("id").arg("-G").output().unwrap().stdout;
+    let Some(other) = String::from_utf8_lossy(&ids)
+        .split_whitespace()
+        .filter_map(|g| g.parse::<u32>().ok())
+        .find(|&g| g != gid)
+    else {
+        return;
+    };
+    std::os::unix::fs::chown(&p, None, Some(other)).unwrap();
+    let before = std::fs::metadata(&p).unwrap().ino();
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::metadata(&p).unwrap();
+    assert_ne!(after.ino(), before, "replaced");
+    assert_eq!(after.gid(), other, "group kept");
+}
