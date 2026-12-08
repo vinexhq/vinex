@@ -270,14 +270,22 @@ pub fn strip_grouping(s: &str) -> String {
 }
 
 /// Parses a data cell or CLI value: number, quantity, percent, date, bool,
-/// quoted text. `None` means the text is bare text.
+/// quoted text. `None` means the text is bare text. A number beyond the
+/// literal limits (§4.4) is a `limit` error.
 pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
     let s = strip_grouping(s.trim());
-    let e = parse_expression(&s, reg).ok()?;
-    if !e.is_literal() {
-        return None;
+    match parse_expression(&s, reg) {
+        Ok(e) if e.is_literal() => Some(literal_value(&e)),
+        Ok(_) => None,
+        Err(e) if e.code == "limit" => {
+            // Only a literal but for the number's size is an error; other
+            // text that happens to contain a huge number stays text.
+            let probe = format!("{}1{}", &s[..e.span.0], &s[e.span.1..]);
+            let literal = parse_expression(&probe, reg).is_ok_and(|p| p.is_literal());
+            literal.then(|| Value::err("limit", e.msg))
+        }
+        Err(_) => None,
     }
-    Some(literal_value(&e))
 }
 
 pub fn literal_value(e: &Expr) -> Value {
@@ -321,6 +329,7 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
     let Some(spec) = spec else { return v };
     match (spec, v) {
         (_, Value::Blank) => Value::Blank,
+        (_, e @ Value::Error(_)) => e,
         (ColSpec::Unit(u, pct), Value::Num(mut n)) => {
             if n.unit.is_none() && !n.pct {
                 if *pct {
@@ -1227,5 +1236,32 @@ mod tests {
         assert_eq!(strip_grouping("-1,204,000.5"), "-1204000.5");
         assert_eq!(strip_grouping("12,34"), "12,34");
         assert_eq!(strip_grouping("pro"), "pro");
+    }
+
+    fn error_code(v: Option<Value>) -> Option<&'static str> {
+        match v {
+            Some(Value::Error(e)) => Some(e.code),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_data_literal_beyond_the_number_limits_is_a_limit_error() {
+        let reg = Registry::new();
+        assert_eq!(
+            error_code(parse_data_literal("1e999999", &reg)),
+            Some("limit")
+        );
+    }
+
+    #[test]
+    fn text_containing_a_huge_number_stays_text() {
+        let reg = Registry::new();
+        assert!(parse_data_literal("pay 1e999999 now", &reg).is_none());
+        assert!(parse_data_literal("x + 1e999999", &reg).is_none());
+        assert_eq!(
+            error_code(parse_data_literal("-1e999999 USD", &reg)),
+            Some("limit")
+        );
     }
 }

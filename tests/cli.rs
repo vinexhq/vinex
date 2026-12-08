@@ -212,3 +212,24 @@ fn number_literals_have_a_range_and_a_digit_limit() {
         assert!(err.starts_with("error[limit]: "), "{expr}: {err}");
     }
 }
+
+#[test]
+fn data_cells_beyond_the_number_limits_are_limit_errors() {
+    let p = temp_copy(
+        "huge-cell.vx",
+        "# vinex 0.1\ntable t\n| item | price: USD | n |\n| ---- | ---------- | - |\n\
+         | x    | 1e999999   | 1e-999999 |\n",
+    );
+    let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "t[1].price", "t[1].n", "--json"]);
+    assert_eq!(code, 1);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].price"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["t[1].n"]["code"], "limit", "{out}");
+}
+
+#[test]
+fn value_of_a_huge_number_is_a_limit_error() {
+    let (code, _, err) = vinex(&["eval", "VALUE(\"1e999999\")"]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with("error[limit]: "), "{err}");
+}

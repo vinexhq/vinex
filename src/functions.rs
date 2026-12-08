@@ -683,7 +683,7 @@ impl<'d> Evaluator<'d> {
                 ar(1, 1)?;
                 let t = text_arg(&ev(0), self)?;
                 match crate::doc::parse_data_literal(&t, reg) {
-                    Some(v @ (Value::Num(_) | Value::Date(_))) => v,
+                    Some(v @ (Value::Num(_) | Value::Date(_) | Value::Error(_))) => v,
                     _ => Value::err(
                         "type",
                         format!("{} is not a number", crate::value::quote(&t)),
