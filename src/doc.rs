@@ -196,6 +196,33 @@ pub fn is_pragma(s: &str) -> bool {
             .all(|c| c.is_ascii_digit() || c == '.')
 }
 
+/// Why a `unit` or `rate` declaration failed; `retry` when it may succeed
+/// once other declarations are known.
+struct DeclError {
+    code: &'static str,
+    msg: String,
+    hint: Option<String>,
+    retry: bool,
+}
+
+impl DeclError {
+    fn new(code: &'static str, msg: String) -> DeclError {
+        DeclError {
+            code,
+            msg,
+            hint: None,
+            retry: false,
+        }
+    }
+
+    fn parse(msg: String, hint: Option<String>) -> DeclError {
+        DeclError {
+            hint,
+            ..DeclError::new("parse", msg)
+        }
+    }
+}
+
 fn diag_from(e: &ParseError, src: &Source, name: Option<&str>) -> Diag {
     let (line, col) = src.loc(e.span.0);
     Diag {
@@ -472,61 +499,69 @@ impl<'a> Builder<'a> {
         // Bare units first, then derived units and rates, retrying until
         // nothing changes so declarations may reference each other.
         let mut progress = true;
-        let mut errors: HashMap<usize, (String, Option<String>)> = HashMap::new();
+        let mut errors: HashMap<usize, DeclError> = HashMap::new();
         while progress && !pending.is_empty() {
             progress = false;
             let mut rest = Vec::new();
             for (no, text) in pending {
                 match self.unit_or_rate(&text) {
                     Ok(()) => progress = true,
-                    Err((msg, hint, retry)) => {
-                        if retry {
-                            errors.insert(no, (msg, hint));
-                            rest.push((no, text));
-                        } else {
-                            self.error(no, 0, text.len(), "parse", msg, hint);
-                        }
+                    Err(e) if e.retry => {
+                        errors.insert(no, e);
+                        rest.push((no, text));
                     }
+                    Err(e) => self.error(no, 0, text.len(), e.code, e.msg, e.hint),
                 }
             }
             pending = rest;
         }
         for (no, text) in pending {
-            let (msg, hint) = errors
+            let e = errors
                 .remove(&no)
-                .unwrap_or(("invalid declaration".into(), None));
-            let code = if msg.starts_with("unknown unit") {
-                "unknown-unit"
-            } else {
-                "parse"
-            };
-            self.error(no, 0, text.len(), code, msg, hint);
+                .unwrap_or_else(|| DeclError::parse("invalid declaration".into(), None));
+            self.error(no, 0, text.len(), e.code, e.msg, e.hint);
         }
     }
 
-    fn unit_or_rate(&mut self, text: &str) -> Result<(), (String, Option<String>, bool)> {
-        let toks = lex(text).map_err(|e| (e.msg, e.hint, false))?;
+    fn unit_or_rate(&mut self, text: &str) -> Result<(), DeclError> {
+        let toks = lex(text).map_err(|e| DeclError::parse(e.msg, e.hint))?;
         let kw = match &toks[0].tok {
             Tok::Ident(s) => s.clone(),
             _ => unreachable!(),
         };
         let name = match &toks[1].tok {
             Tok::Ident(s) => s.clone(),
-            _ => return Err((format!("expected a name after `{kw}`"), None, false)),
+            _ => {
+                return Err(DeclError::parse(
+                    format!("expected a name after `{kw}`"),
+                    None,
+                ))
+            }
         };
         let value = if toks.len() > 2 {
             if toks[2].tok != Tok::Sym("=") {
-                return Err((format!("expected `=` after `{kw} {name}`"), None, false));
+                return Err(DeclError::parse(
+                    format!("expected `=` after `{kw} {name}`"),
+                    None,
+                ));
             }
-            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len())
-                .map_err(|e| (e.msg, e.hint, true))?;
+            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len()).map_err(|e| DeclError {
+                code: e.code,
+                msg: e.msg,
+                hint: e.hint,
+                retry: true,
+            })?;
             match e {
                 Expr::Num { v, unit, .. } => Some((v, unit)),
+                // `-2 m`: parsed so that the sign can be refused (§6.3).
+                Expr::Neg(inner, _) if matches!(*inner, Expr::Num { .. }) => match *inner {
+                    Expr::Num { v, unit, .. } => Some((-v, unit)),
+                    _ => unreachable!(),
+                },
                 _ => {
-                    return Err((
+                    return Err(DeclError::parse(
                         "expected a number with an optional unit".into(),
                         None,
-                        false,
                     ))
                 }
             }
@@ -537,32 +572,30 @@ impl<'a> Builder<'a> {
             self.doc
                 .reg
                 .define(&name, value)
-                .map_err(|m| (m, None, false))
+                .map_err(|(code, msg)| DeclError::new(code, msg))
         } else {
             if !self.doc.reg.is_currency(&name) {
-                return Err((
+                return Err(DeclError::parse(
                     format!("`{name}` is not an ISO 4217 currency code"),
                     None,
-                    false,
                 ));
             }
             let Some((v, unit)) = value else {
-                return Err(("expected `rate XXX = n YYY`".into(), None, false));
+                return Err(DeclError::parse("expected `rate XXX = n YYY`".into(), None));
             };
             let target = match unit.0.as_slice() {
                 [(c, 1)] if self.doc.reg.is_currency(c) => c.clone(),
                 _ => {
-                    return Err((
+                    return Err(DeclError::parse(
                         "a rate must be an amount in another currency, e.g. `1.08 USD`".into(),
                         None,
-                        false,
                     ))
                 }
             };
             self.doc
                 .reg
                 .add_rate(&name, v, &target)
-                .map_err(|m| (m, None, false))
+                .map_err(|(code, msg)| DeclError::new(code, msg))
         }
     }
 
@@ -1301,5 +1334,43 @@ mod tests {
                 "{src}"
             );
         }
+    }
+
+    #[test]
+    fn a_unit_size_or_rate_must_be_positive() {
+        let doc = doc_of(
+            "unit z = 0 m\nunit y = -2 m\nrate EUR = 0 USD\nrate GBP = -2 USD\nrate JPY = 0.0067 USD",
+        );
+        let errs: Vec<(usize, &str, &str)> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.code.as_str(), d.msg.as_str()))
+            .collect();
+        assert_eq!(
+            errs,
+            vec![
+                (0, "domain", "a unit's size must be positive"),
+                (1, "domain", "a unit's size must be positive"),
+                (2, "domain", "a rate must be positive"),
+                (3, "domain", "a rate must be positive"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_declaration_keeps_its_parse_error_code() {
+        let doc = doc_of("unit w = 1 m^101\nrate EUR = 1e999999 USD\nunit v = 2 qq");
+        let codes: Vec<&str> = doc.diags.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, vec!["limit", "limit", "unknown-unit"]);
+    }
+
+    #[test]
+    fn a_derived_unit_keeps_its_dimension_exponents_within_100() {
+        let doc = doc_of(
+            "unit a = 1 m^100\nunit b = 1 a^100\nunit c = 1 b^100\nunit d = 1 c^100\nunit e = 1 d^100\nunit f = 1 e^100",
+        );
+        let first = &doc.diags[0];
+        assert_eq!((first.line, first.code.as_str()), (1, "limit"));
+        assert_eq!(first.msg, "unit exponent is out of range (beyond ±100)");
     }
 }

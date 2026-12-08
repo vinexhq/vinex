@@ -276,6 +276,13 @@ unit sprint = 2 weeks           # derived from an existing unit
 rate EUR = 1.08 USD             # currency rate, see §8.5
 ```
 
+A unit's size and a rate must be positive: `unit z = 0 m`, `unit z = -2 m`,
+`rate EUR = 0 USD` and `rate GBP = -2 USD` are `domain` errors at the
+declaration ("a unit's size must be positive", "a rate must be positive"),
+and so is `vinex set --rate "EUR=0 USD"` (a usage error, exit 2). A derived
+unit's dimensions follow the unit-exponent limit of [§8.3](#83-units):
+`unit b = 1 a^100` where `a` is `m^100` is a `limit` error.
+
 ### 6.4 Tables and grids
 
 `table name` and `grid name` blocks declare tables ([§9](#9-tables)) and grids
@@ -837,8 +844,8 @@ exact value.
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | runtime | Invalid row index, column or cell. |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
-| `domain`         | runtime | Maths domain error (`SQRT(-1)`, `LN(0)`), or a solver didn't converge. |
-| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
+| `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
+| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
 
 ### 12.2 Semantics
 

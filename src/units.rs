@@ -24,6 +24,9 @@ pub const MAX_UNIT_EXP: i32 = 100;
 /// The `limit` message for a unit exponent beyond ±100.
 pub const UNIT_EXP_ERROR: &str = "unit exponent is out of range (beyond ±100)";
 
+/// The `domain` message for a rate that isn't positive (§6.3).
+pub const RATE_ERROR: &str = "a rate must be positive";
+
 /// A unit expression as canonical unit names with non-zero exponents,
 /// in the order they were introduced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -363,9 +366,25 @@ impl Registry {
     }
 
     /// `unit seat`, `unit dozen = 12`, `unit sprint = 2 weeks`.
-    pub fn define(&mut self, name: &str, value: Option<(R, Unit)>) -> Result<(), String> {
+    /// Errors are `(code, message)`.
+    pub fn define(
+        &mut self,
+        name: &str,
+        value: Option<(R, Unit)>,
+    ) -> Result<(), (&'static str, String)> {
         if KEYWORDS.contains(&name) {
-            return Err(format!("`{name}` is a keyword and cannot be a unit name"));
+            return Err((
+                "parse",
+                format!("`{name}` is a keyword and cannot be a unit name"),
+            ));
+        }
+        if value.as_ref().is_some_and(|(v, _)| !v.is_positive()) {
+            return Err(("domain", "a unit's size must be positive".into()));
+        }
+        if let Some((_, u)) = &value {
+            if self.dims(u).values().any(|e| e.abs() > MAX_UNIT_EXP) {
+                return Err(("limit", UNIT_EXP_ERROR.into()));
+            }
         }
         let def = match value {
             None => UnitDef {
@@ -387,7 +406,10 @@ impl Registry {
             if existing.dims == def.dims && existing.factor == def.factor {
                 return Ok(());
             }
-            return Err(format!("unit `{name}` is already defined differently"));
+            return Err((
+                "parse",
+                format!("unit `{name}` is already defined differently"),
+            ));
         }
         self.defs.insert(name.into(), def);
         self.aliases.insert(name.into(), name.into());
@@ -397,13 +419,20 @@ impl Registry {
         Ok(())
     }
 
-    pub fn add_rate(&mut self, from: &str, n: R, to: &str) -> Result<(), String> {
+    /// Errors are `(code, message)`.
+    pub fn add_rate(&mut self, from: &str, n: R, to: &str) -> Result<(), (&'static str, String)> {
+        if !n.is_positive() {
+            return Err(("domain", RATE_ERROR.into()));
+        }
         for (f, v, t) in &self.rates {
             if f == from && t == to {
                 if *v == n {
                     return Ok(());
                 }
-                return Err(format!("rate {from} is already declared as {v} {to}"));
+                return Err((
+                    "parse",
+                    format!("rate {from} is already declared as {v} {to}"),
+                ));
             }
         }
         self.rates.push((from.into(), n, to.into()));
@@ -420,7 +449,10 @@ impl Registry {
         let mut out = Dims::new();
         for (name, e) in &u.0 {
             for (d, de) in &self.def(name).dims {
-                *out.entry(d.clone()).or_insert(0) += de * e;
+                // Saturating: declared units keep these within ±100 (§8.3),
+                // so only absurd unit expressions could get near i32::MAX.
+                let x = out.entry(d.clone()).or_insert(0);
+                *x = x.saturating_add(de.saturating_mul(*e));
             }
         }
         out.retain(|_, v| *v != 0);

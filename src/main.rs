@@ -498,7 +498,15 @@ fn cmd_set(
         let Some((code, value)) = split_assignment(r) else {
             return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`"));
         };
-        match parse_expression(value, &ev.reg) {
+        let parsed = parse_expression(value, &ev.reg);
+        // `-2 USD` reads as a negation; its sign is refused like a zero.
+        let negative =
+            matches!(&parsed, Ok(Expr::Neg(inner, _)) if matches!(**inner, Expr::Num { .. }));
+        match parsed {
+            Ok(Expr::Num { ref v, .. }) if !num_traits::Signed::is_positive(v) => {
+                return fail_with("domain", vinex::units::RATE_ERROR.into())
+            }
+            _ if negative => return fail_with("domain", vinex::units::RATE_ERROR.into()),
             Ok(Expr::Num { v, unit, .. })
                 if unit.0.len() == 1
                     && ev.reg.is_currency(&unit.0[0].0)
