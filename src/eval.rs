@@ -34,7 +34,13 @@ pub struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     pub fn top(src: usize) -> Ctx<'static> {
-        Ctx { src, locals: None, row: None, grid: None, excel: false }
+        Ctx {
+            src,
+            locals: None,
+            row: None,
+            grid: None,
+            excel: false,
+        }
     }
 }
 
@@ -53,7 +59,12 @@ pub struct Evaluator<'d> {
 }
 
 pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
-    Value::Error(Rc::new(VxError { code: e.code, msg: e.msg.clone(), hint: e.hint.clone(), origin: Some((src, e.span)) }))
+    Value::Error(Rc::new(VxError {
+        code: e.code,
+        msg: e.msg.clone(),
+        hint: e.hint.clone(),
+        origin: Some((src, e.span)),
+    }))
 }
 
 impl<'d> Evaluator<'d> {
@@ -100,7 +111,10 @@ impl<'d> Evaluator<'d> {
             }
             Key::GCell(g, r, c) => format!("{}.{}", self.doc.grids[*g].name, cell_name(*c, *r)),
             Key::Table(t) => self.doc.tables[*t].name.clone(),
-            Key::Col(t, c) => format!("{}.{}", self.doc.tables[*t].name, self.doc.tables[*t].cols[*c].name),
+            Key::Col(t, c) => format!(
+                "{}.{}",
+                self.doc.tables[*t].name, self.doc.tables[*t].cols[*c].name
+            ),
         }
     }
 
@@ -113,7 +127,8 @@ impl<'d> Evaluator<'d> {
         } else {
             let active = self.active.borrow();
             active.iter().position(|k| *k == key).map(|pos| {
-                let mut path: Vec<String> = active[pos..].iter().map(|k| self.key_name(k)).collect();
+                let mut path: Vec<String> =
+                    active[pos..].iter().map(|k| self.key_name(k)).collect();
                 path.push(self.key_name(&key));
                 path.join(" → ")
             })
@@ -167,13 +182,18 @@ impl<'d> Evaluator<'d> {
     }
 
     fn cell_content(&self, t: usize, r: usize, c: usize) -> &CellContent {
-        self.cell_overrides.get(&(t, r, c)).unwrap_or(&self.doc.tables[t].rows[r][c].content)
+        self.cell_overrides
+            .get(&(t, r, c))
+            .unwrap_or(&self.doc.tables[t].rows[r][c].content)
     }
 
     pub fn cell(&self, t: usize, r: usize, c: usize) -> Value {
         // Evaluate a computed column top to bottom the first time any of its
         // cells is needed, so `prev()` chains don't recurse once per row.
-        if r > 0 && self.doc.tables[t].cols[c].formula.is_some() && self.warmed.borrow_mut().insert((t, c)) {
+        if r > 0
+            && self.doc.tables[t].cols[c].formula.is_some()
+            && self.warmed.borrow_mut().insert((t, c))
+        {
             for k in 0..r {
                 self.cell(t, k, c);
             }
@@ -181,7 +201,13 @@ impl<'d> Evaluator<'d> {
         self.memo(Key::Cell(t, r, c), || {
             let table = &self.doc.tables[t];
             let col = &table.cols[c];
-            let ctx = |src| Ctx { src, locals: None, row: Some((t, r)), grid: None, excel: table.excel };
+            let ctx = |src| Ctx {
+                src,
+                locals: None,
+                row: Some((t, r)),
+                grid: None,
+                excel: table.excel,
+            };
             let v = match self.cell_content(t, r, c) {
                 CellContent::Blank => return Value::Blank,
                 CellContent::Lit(v) => return v.clone(),
@@ -207,7 +233,11 @@ impl<'d> Evaluator<'d> {
                 if !cn.is_empty() && !ct.is_empty() && cn != ct {
                     return Value::err_hint(
                         "unit-mismatch",
-                        format!("the column holds {}, the formula gives {}", self.reg.display(u), self.reg.display(&n.unit)),
+                        format!(
+                            "the column holds {}, the formula gives {}",
+                            self.reg.display(u),
+                            self.reg.display(&n.unit)
+                        ),
                         format!("write `= (expression) to {}`", self.reg.display(u)),
                     );
                 }
@@ -230,7 +260,13 @@ impl<'d> Evaluator<'d> {
     pub fn table(&self, t: usize) -> Value {
         self.memo(Key::Table(t), || {
             let table = &self.doc.tables[t];
-            let cols = Rc::new(table.cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>());
+            let cols = Rc::new(
+                table
+                    .cols
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>(),
+            );
             let rows = (0..table.rows.len())
                 .map(|r| (0..table.cols.len()).map(|c| self.cell(t, r, c)).collect())
                 .collect();
@@ -240,7 +276,13 @@ impl<'d> Evaluator<'d> {
 
     fn row_value(&self, t: usize, r: usize) -> Value {
         let table = &self.doc.tables[t];
-        let cols = Rc::new(table.cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>());
+        let cols = Rc::new(
+            table
+                .cols
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+        );
         let vals = (0..table.cols.len()).map(|c| self.cell(t, r, c)).collect();
         Value::Row(Rc::new(RowVal { cols, vals }))
     }
@@ -253,9 +295,16 @@ impl<'d> Evaluator<'d> {
                 Some((_, cell)) => match &cell.content {
                     CellContent::Blank | CellContent::Output(_) => Value::Blank,
                     CellContent::Lit(v) => v.clone(),
-                    CellContent::Formula(Ok(e), src) => {
-                        self.eval(e, Ctx { src: *src, locals: None, row: None, grid: Some(g), excel: true })
-                    }
+                    CellContent::Formula(Ok(e), src) => self.eval(
+                        e,
+                        Ctx {
+                            src: *src,
+                            locals: None,
+                            row: None,
+                            grid: Some(g),
+                            excel: true,
+                        },
+                    ),
                     CellContent::Formula(Err(pe), src) => parse_error_value(pe, *src),
                 },
             }
@@ -305,7 +354,11 @@ impl<'d> Evaluator<'d> {
         }
         if self.doc.fns.contains_key(name) {
             return self.locate(
-                Value::err_hint("type", format!("`{name}` is a function"), format!("call it: `{name}(…)`")),
+                Value::err_hint(
+                    "type",
+                    format!("`{name}` is a function"),
+                    format!("call it: `{name}(…)`"),
+                ),
                 ctx,
                 span,
             );
@@ -332,7 +385,13 @@ impl<'d> Evaluator<'d> {
             Value::err_hint(
                 "unknown-name",
                 format!("unknown name `{name}`"),
-                format!("did you mean {}?", sugg.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")),
+                format!(
+                    "did you mean {}?",
+                    sugg.iter()
+                        .map(|s| format!("`{s}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             )
         };
         self.locate(v, ctx, span)
@@ -352,21 +411,28 @@ impl<'d> Evaluator<'d> {
     fn eval_inner(&self, e: &Expr, ctx: Ctx) -> Value {
         let reg = &self.reg;
         match e {
-            Expr::Num { v, unit, pct, .. } => {
-                Value::Num(crate::value::Num { v: v.clone(), unit: unit.clone(), pct: *pct, exact: true })
-            }
+            Expr::Num { v, unit, pct, .. } => Value::Num(crate::value::Num {
+                v: v.clone(),
+                unit: unit.clone(),
+                pct: *pct,
+                exact: true,
+            }),
             Expr::Str(s, _) => Value::Text(s.clone()),
             Expr::Bool(b, _) => Value::Bool(*b),
             Expr::Date(d, _) => Value::Date(*d),
             Expr::Blank(_) => Value::Blank,
-            Expr::List(items, _) => Value::List(Rc::new(items.iter().map(|x| self.eval(x, ctx)).collect())),
+            Expr::List(items, _) => {
+                Value::List(Rc::new(items.iter().map(|x| self.eval(x, ctx)).collect()))
+            }
             Expr::Name(n, span) => self.lookup(n, *span, ctx),
             Expr::Top(n, span) => self.lookup_top(n, *span, ctx),
             Expr::Neg(x, _) => ops::neg(self.eval(x, ctx), reg, ctx.excel),
-            Expr::Not(x, _) => match ops::as_bool(&self.eval(x, ctx), ctx.excel, "the operand of `not`") {
-                Ok(b) => Value::Bool(!b),
-                Err(e) => e,
-            },
+            Expr::Not(x, _) => {
+                match ops::as_bool(&self.eval(x, ctx), ctx.excel, "the operand of `not`") {
+                    Ok(b) => Value::Bool(!b),
+                    Err(e) => e,
+                }
+            }
             Expr::Bin(BinOp::Cat, a, b, _) => {
                 let (a, b) = (self.eval(a, ctx), self.eval(b, ctx));
                 for v in [&a, &b] {
@@ -374,7 +440,11 @@ impl<'d> Evaluator<'d> {
                         return v.clone();
                     }
                     if matches!(v, Value::Blank) && !ctx.excel {
-                        return Value::err_hint("blank", "cannot join a blank value", "give it a default with `?? \"\"`");
+                        return Value::err_hint(
+                            "blank",
+                            "cannot join a blank value",
+                            "give it a default with `?? \"\"`",
+                        );
                     }
                 }
                 Value::Text(format!("{}{}", to_text(&a, reg), to_text(&b, reg)))
@@ -386,7 +456,9 @@ impl<'d> Evaluator<'d> {
                 }
                 let bv = self.eval(b, ctx);
                 let pct_rhs = match &bv {
-                    Value::Num(n) if n.pct && n.unit.is_none() => Some(crate::value::fmt_num(n, reg)),
+                    Value::Num(n) if n.pct && n.unit.is_none() => {
+                        Some(crate::value::fmt_num(n, reg))
+                    }
                     _ => None,
                 };
                 let r = ops::binary(*op, av.clone(), bv, reg, ctx.excel);
@@ -394,9 +466,14 @@ impl<'d> Evaluator<'d> {
                 if let (Value::Error(err), Some(p), BinOp::Add | BinOp::Sub) = (&r, pct_rhs, op) {
                     if err.code == "unit-mismatch" && err.hint.is_none() {
                         let left = self.source(ctx.src).slice(a.span()).trim().to_string();
-                        let (verb, sign) = if *op == BinOp::Add { ("increase", "+") } else { ("decrease", "-") };
+                        let (verb, sign) = if *op == BinOp::Add {
+                            ("increase", "+")
+                        } else {
+                            ("decrease", "-")
+                        };
                         let mut err = (**err).clone();
-                        err.hint = Some(format!("to {verb} by {p}, write  {left} * (1 {sign} {p})"));
+                        err.hint =
+                            Some(format!("to {verb} by {p}, write  {left} * (1 {sign} {p})"));
                         return Value::Error(Rc::new(err));
                     }
                 }
@@ -404,7 +481,11 @@ impl<'d> Evaluator<'d> {
             }
             Expr::And(a, b, _) | Expr::Or(a, b, _) => {
                 let is_and = matches!(e, Expr::And(..));
-                let what = if is_and { "an operand of `and`" } else { "an operand of `or`" };
+                let what = if is_and {
+                    "an operand of `and`"
+                } else {
+                    "an operand of `or`"
+                };
                 match ops::as_bool(&self.eval(a, ctx), ctx.excel, what) {
                     Err(e) => e,
                     Ok(x) if x != is_and => Value::Bool(x),
@@ -424,7 +505,10 @@ impl<'d> Evaluator<'d> {
                     Err(e) => e,
                 },
                 Value::Error(err) => Value::Error(err),
-                other => Value::err("type", format!("cannot convert {} to a unit", other.type_name())),
+                other => Value::err(
+                    "type",
+                    format!("cannot convert {} to a unit", other.type_name()),
+                ),
             },
             Expr::Call(name, args, span) => self.call(name, args, ctx, *span),
             Expr::Member(base, name, _) => self.member(base, name, ctx),
@@ -433,7 +517,12 @@ impl<'d> Evaluator<'d> {
                     Some(b) => match self.eval(b, ctx) {
                         Value::Grid(g) => g,
                         Value::Error(e) => return Value::Error(e),
-                        other => return Value::err("type", format!("ranges need a grid, found {}", other.type_name())),
+                        other => {
+                            return Value::err(
+                                "type",
+                                format!("ranges need a grid, found {}", other.type_name()),
+                            )
+                        }
                     },
                     None => match ctx.grid {
                         Some(g) => g,
@@ -456,8 +545,15 @@ impl<'d> Evaluator<'d> {
                 };
                 let mut rows = Vec::new();
                 for (i, row) in t.rows.iter().enumerate() {
-                    let locals: HashMap<String, Value> = t.cols.iter().cloned().zip(row.iter().cloned()).collect();
-                    let rctx = Ctx { src: ctx.src, locals: Some(&locals), row: None, grid: None, excel: ctx.excel };
+                    let locals: HashMap<String, Value> =
+                        t.cols.iter().cloned().zip(row.iter().cloned()).collect();
+                    let rctx = Ctx {
+                        src: ctx.src,
+                        locals: Some(&locals),
+                        row: None,
+                        grid: None,
+                        excel: ctx.excel,
+                    };
                     match ops::as_bool(&self.eval(pred, rctx), ctx.excel, "the `where` condition") {
                         Ok(true) => rows.push(row.clone()),
                         Ok(false) => {}
@@ -465,7 +561,10 @@ impl<'d> Evaluator<'d> {
                         Err(other) => return other,
                     }
                 }
-                Value::Table(Rc::new(TableVal { cols: t.cols.clone(), rows }))
+                Value::Table(Rc::new(TableVal {
+                    cols: t.cols.clone(),
+                    rows,
+                }))
             }
             Expr::Sort(base, keys, _) => {
                 let t = match self.table_of(base, ctx) {
@@ -506,7 +605,10 @@ impl<'d> Evaluator<'d> {
                 if let Some(f) = failure {
                     return f;
                 }
-                Value::Table(Rc::new(TableVal { cols: t.cols.clone(), rows }))
+                Value::Table(Rc::new(TableVal {
+                    cols: t.cols.clone(),
+                    rows,
+                }))
             }
             Expr::Select(base, cols, _) => {
                 let t = match self.table_of(base, ctx) {
@@ -520,8 +622,15 @@ impl<'d> Evaluator<'d> {
                         None => return self.no_column(&t, c),
                     }
                 }
-                let rows = t.rows.iter().map(|r| idx.iter().map(|&i| r[i].clone()).collect()).collect();
-                Value::Table(Rc::new(TableVal { cols: Rc::new(cols.clone()), rows }))
+                let rows = t
+                    .rows
+                    .iter()
+                    .map(|r| idx.iter().map(|&i| r[i].clone()).collect())
+                    .collect();
+                Value::Table(Rc::new(TableVal {
+                    cols: Rc::new(cols.clone()),
+                    rows,
+                }))
             }
             Expr::Limit(base, n, _) => {
                 let t = match self.table_of(base, ctx) {
@@ -534,7 +643,10 @@ impl<'d> Evaluator<'d> {
                     Err(e) => return e,
                 };
                 let rows = t.rows.iter().take(n).cloned().collect();
-                Value::Table(Rc::new(TableVal { cols: t.cols.clone(), rows }))
+                Value::Table(Rc::new(TableVal {
+                    cols: t.cols.clone(),
+                    rows,
+                }))
             }
         }
     }
@@ -555,9 +667,16 @@ impl<'d> Evaluator<'d> {
     fn no_column(&self, t: &TableVal, name: &str) -> Value {
         let sugg = closest(name, t.cols.iter());
         if sugg.is_empty() {
-            Value::err("ref", format!("no column `{name}`; columns are {}", t.cols.join(", ")))
+            Value::err(
+                "ref",
+                format!("no column `{name}`; columns are {}", t.cols.join(", ")),
+            )
         } else {
-            Value::err_hint("ref", format!("no column `{name}`"), format!("did you mean `{}`?", sugg[0]))
+            Value::err_hint(
+                "ref",
+                format!("no column `{name}`"),
+                format!("did you mean `{}`?", sugg[0]),
+            )
         }
     }
 
@@ -565,7 +684,10 @@ impl<'d> Evaluator<'d> {
         match self.eval(e, ctx) {
             Value::Table(t) => Ok(t),
             Value::Error(err) => Err(Value::Error(err)),
-            other => Err(Value::err("type", format!("expected a table, found {}", other.type_name()))),
+            other => Err(Value::err(
+                "type",
+                format!("expected a table, found {}", other.type_name()),
+            )),
         }
     }
 
@@ -602,7 +724,9 @@ impl<'d> Evaluator<'d> {
             if let Expr::Name(t, _) = &**inner {
                 if let Some(t) = self.declared_table(t, ctx) {
                     if !idx.is_predicate() {
-                        let Some(c) = self.doc.tables[t].col(name) else { return self.no_column_decl(t, name) };
+                        let Some(c) = self.doc.tables[t].col(name) else {
+                            return self.no_column_decl(t, name);
+                        };
                         return match self.row_index(t, idx, ctx) {
                             Ok(Some(r)) => self.cell(t, r, c),
                             Ok(None) => Value::Blank,
@@ -615,7 +739,10 @@ impl<'d> Evaluator<'d> {
         match self.eval(base, ctx) {
             Value::Row(r) => match r.cols.iter().position(|c| c == name) {
                 Some(i) => r.vals[i].clone(),
-                None => Value::err("ref", format!("no column `{name}`; columns are {}", r.cols.join(", "))),
+                None => Value::err(
+                    "ref",
+                    format!("no column `{name}`; columns are {}", r.cols.join(", ")),
+                ),
             },
             Value::Table(t) => match t.cols.iter().position(|c| c == name) {
                 Some(i) => Value::List(Rc::new(t.rows.iter().map(|r| r[i].clone()).collect())),
@@ -626,14 +753,23 @@ impl<'d> Evaluator<'d> {
                 None => Value::err("ref", format!("`{name}` is not a cell reference")),
             },
             Value::Error(e) => Value::Error(e),
-            other => Value::err("type", format!("cannot read `.{name}` from {}", other.type_name())),
+            other => Value::err(
+                "type",
+                format!("cannot read `.{name}` from {}", other.type_name()),
+            ),
         }
     }
 
     fn no_column_decl(&self, t: usize, name: &str) -> Value {
         let table = &self.doc.tables[t];
         let cols: Vec<String> = table.cols.iter().map(|c| c.name.clone()).collect();
-        self.no_column(&TableVal { cols: Rc::new(cols), rows: vec![] }, name)
+        self.no_column(
+            &TableVal {
+                cols: Rc::new(cols),
+                rows: vec![],
+            },
+            name,
+        )
     }
 
     /// Integer row index into a declared table. `Ok(None)` is out of range
@@ -663,8 +799,15 @@ impl<'d> Evaluator<'d> {
                 if idx.is_predicate() {
                     let mut found = Vec::new();
                     for (i, row) in t.rows.iter().enumerate() {
-                        let locals: HashMap<String, Value> = t.cols.iter().cloned().zip(row.iter().cloned()).collect();
-                        let rctx = Ctx { src: ctx.src, locals: Some(&locals), row: None, grid: None, excel: ctx.excel };
+                        let locals: HashMap<String, Value> =
+                            t.cols.iter().cloned().zip(row.iter().cloned()).collect();
+                        let rctx = Ctx {
+                            src: ctx.src,
+                            locals: Some(&locals),
+                            row: None,
+                            grid: None,
+                            excel: ctx.excel,
+                        };
                         match ops::as_bool(&self.eval(idx, rctx), ctx.excel, "the row condition") {
                             Ok(true) => found.push(i),
                             Ok(false) => {}
@@ -674,7 +817,10 @@ impl<'d> Evaluator<'d> {
                     }
                     let src = self.source(ctx.src).slice(idx.span()).trim().to_string();
                     return match found.len() {
-                        1 => Value::Row(Rc::new(RowVal { cols: t.cols.clone(), vals: t.rows[found[0]].clone() })),
+                        1 => Value::Row(Rc::new(RowVal {
+                            cols: t.cols.clone(),
+                            vals: t.rows[found[0]].clone(),
+                        })),
                         0 => Value::err("not-found", format!("no row matches `{src}`")),
                         k => Value::err_hint(
                             "ambiguous",
@@ -683,13 +829,20 @@ impl<'d> Evaluator<'d> {
                         ),
                     };
                 }
-                match ops::as_int(&self.eval(idx, ctx), "a row index").and_then(|i| resolve_index(i, t.rows.len() as i64)) {
-                    Ok(r) => Value::Row(Rc::new(RowVal { cols: t.cols.clone(), vals: t.rows[r].clone() })),
+                match ops::as_int(&self.eval(idx, ctx), "a row index")
+                    .and_then(|i| resolve_index(i, t.rows.len() as i64))
+                {
+                    Ok(r) => Value::Row(Rc::new(RowVal {
+                        cols: t.cols.clone(),
+                        vals: t.rows[r].clone(),
+                    })),
                     Err(e) => e,
                 }
             }
             Value::List(items) => {
-                match ops::as_int(&self.eval(idx, ctx), "a list index").and_then(|i| resolve_index(i, items.len() as i64)) {
+                match ops::as_int(&self.eval(idx, ctx), "a list index")
+                    .and_then(|i| resolve_index(i, items.len() as i64))
+                {
                     Ok(i) => items[i].clone(),
                     Err(e) => e,
                 }
@@ -706,17 +859,34 @@ impl<'d> Evaluator<'d> {
             if args.len() != f.params.len() {
                 return Value::err(
                     "arg",
-                    format!("`{name}` takes {} argument(s), got {}", f.params.len(), args.len()),
+                    format!(
+                        "`{name}` takes {} argument(s), got {}",
+                        f.params.len(),
+                        args.len()
+                    ),
                 );
             }
-            let locals: HashMap<String, Value> =
-                f.params.iter().cloned().zip(args.iter().map(|a| self.eval(a, ctx))).collect();
+            let locals: HashMap<String, Value> = f
+                .params
+                .iter()
+                .cloned()
+                .zip(args.iter().map(|a| self.eval(a, ctx)))
+                .collect();
             let body = match &f.body {
                 Ok(b) => b,
                 Err(pe) => return parse_error_value(pe, f.src),
             };
             self.fn_stack.borrow_mut().push(name.to_string());
-            let v = self.eval(body, Ctx { src: f.src, locals: Some(&locals), row: None, grid: None, excel: false });
+            let v = self.eval(
+                body,
+                Ctx {
+                    src: f.src,
+                    locals: Some(&locals),
+                    row: None,
+                    grid: None,
+                    excel: false,
+                },
+            );
             self.fn_stack.borrow_mut().pop();
             return v;
         }
@@ -731,11 +901,20 @@ impl<'d> Evaluator<'d> {
         if !sel.is_predicate() {
             return self.row_index(t, sel, ctx).map(|r| r.unwrap_or(0));
         }
-        let Value::Table(tv) = self.table(t) else { return Err(Value::err("ref", "table did not evaluate")) };
+        let Value::Table(tv) = self.table(t) else {
+            return Err(Value::err("ref", "table did not evaluate"));
+        };
         let mut found = Vec::new();
         for (i, row) in tv.rows.iter().enumerate() {
-            let locals: HashMap<String, Value> = tv.cols.iter().cloned().zip(row.iter().cloned()).collect();
-            let rctx = Ctx { src, locals: Some(&locals), row: None, grid: None, excel: false };
+            let locals: HashMap<String, Value> =
+                tv.cols.iter().cloned().zip(row.iter().cloned()).collect();
+            let rctx = Ctx {
+                src,
+                locals: Some(&locals),
+                row: None,
+                grid: None,
+                excel: false,
+            };
             if ops::as_bool(&self.eval(sel, rctx), false, "the row condition")? {
                 found.push(i);
             }
@@ -743,7 +922,10 @@ impl<'d> Evaluator<'d> {
         match found.len() {
             1 => Ok(found[0]),
             0 => Err(Value::err("not-found", "no row matches")),
-            k => Err(Value::err("ambiguous", format!("{k} rows match; select one row"))),
+            k => Err(Value::err(
+                "ambiguous",
+                format!("{k} rows match; select one row"),
+            )),
         }
     }
 }
@@ -752,7 +934,10 @@ impl<'d> Evaluator<'d> {
 fn resolve_index(i: i64, n: i64) -> Result<usize, Value> {
     let k = if i < 0 { n + i } else { i - 1 };
     if i == 0 || k < 0 || k >= n {
-        return Err(Value::err("ref", format!("row {i} is out of range (1 to {n})")));
+        return Err(Value::err(
+            "ref",
+            format!("row {i} is out of range (1 to {n})"),
+        ));
     }
     Ok(k as usize)
 }

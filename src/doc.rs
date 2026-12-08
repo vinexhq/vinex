@@ -26,7 +26,10 @@ pub struct Source {
 
 impl Source {
     fn single(text: &str, line: usize, col: usize) -> Source {
-        Source { text: text.to_string(), map: vec![(0, line, col)] }
+        Source {
+            text: text.to_string(),
+            map: vec![(0, line, col)],
+        }
     }
     pub fn loc(&self, off: usize) -> (usize, usize) {
         let mut best = self.map[0];
@@ -186,7 +189,11 @@ pub struct Doc {
 
 pub fn is_pragma(s: &str) -> bool {
     let rest = s.trim_start_matches('#').trim();
-    rest.starts_with("vinex ") && rest[6..].trim().chars().all(|c| c.is_ascii_digit() || c == '.')
+    rest.starts_with("vinex ")
+        && rest[6..]
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.')
 }
 
 fn diag_from(e: &ParseError, src: &Source, name: Option<&str>) -> Diag {
@@ -216,10 +223,20 @@ fn annot_for(text: &str, line: usize) -> Annot {
                     existing: Some(c[k + 4..].trim().to_string()),
                     code_end,
                 },
-                None => Annot { line, at: None, existing: None, code_end: text.trim_end().len() },
+                None => Annot {
+                    line,
+                    at: None,
+                    existing: None,
+                    code_end: text.trim_end().len(),
+                },
             }
         }
-        None => Annot { line, at: None, existing: None, code_end },
+        None => Annot {
+            line,
+            at: None,
+            existing: None,
+            code_end,
+        },
     }
 }
 
@@ -227,7 +244,9 @@ fn annot_for(text: &str, line: usize) -> Annot {
 pub fn strip_grouping(s: &str) -> String {
     let neg = s.starts_with('-');
     let body = if neg { &s[1..] } else { s };
-    let num_end = body.find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.')).unwrap_or(body.len());
+    let num_end = body
+        .find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.'))
+        .unwrap_or(body.len());
     let num = &body[..num_end];
     if !num.contains(',') {
         return s.to_string();
@@ -236,11 +255,18 @@ pub fn strip_grouping(s: &str) -> String {
     let groups: Vec<&str> = int_part.split(',').collect();
     let ok = !groups[0].is_empty()
         && groups[0].len() <= 3
-        && groups[1..].iter().all(|g| g.len() == 3 && g.chars().all(|c| c.is_ascii_digit()));
+        && groups[1..]
+            .iter()
+            .all(|g| g.len() == 3 && g.chars().all(|c| c.is_ascii_digit()));
     if !ok {
         return s.to_string();
     }
-    format!("{}{}{}", if neg { "-" } else { "" }, num.replace(',', ""), &body[num_end..])
+    format!(
+        "{}{}{}",
+        if neg { "-" } else { "" },
+        num.replace(',', ""),
+        &body[num_end..]
+    )
 }
 
 /// Parses a data cell or CLI value: number, quantity, percent, date, bool,
@@ -256,7 +282,12 @@ pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
 
 pub fn literal_value(e: &Expr) -> Value {
     match e {
-        Expr::Num { v, unit, pct, .. } => Value::Num(Num { v: v.clone(), unit: unit.clone(), pct: *pct, exact: true }),
+        Expr::Num { v, unit, pct, .. } => Value::Num(Num {
+            v: v.clone(),
+            unit: unit.clone(),
+            pct: *pct,
+            exact: true,
+        }),
         Expr::Neg(inner, _) => match literal_value(inner) {
             Value::Num(mut n) => {
                 n.v = -n.v;
@@ -274,7 +305,9 @@ pub fn literal_value(e: &Expr) -> Value {
 /// Positions of unescaped `|` in a table row.
 fn pipes(text: &str) -> Vec<usize> {
     let b = text.as_bytes();
-    (0..b.len()).filter(|&i| b[i] == b'|' && (i == 0 || b[i - 1] != b'\\')).collect()
+    (0..b.len())
+        .filter(|&i| b[i] == b'|' && (i == 0 || b[i - 1] != b'\\'))
+        .collect()
 }
 
 fn is_sep_cell(s: &str) -> bool {
@@ -304,13 +337,22 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
             } else {
                 Value::err(
                     "type",
-                    format!("column `{col}` holds {}, not {}", reg.display(u), reg.display(&n.unit)),
+                    format!(
+                        "column `{col}` holds {}, not {}",
+                        reg.display(u),
+                        reg.display(&n.unit)
+                    ),
                 )
             }
         }
-        (ColSpec::Unit(u, _), v) => {
-            Value::err("type", format!("column `{col}` holds {} values, found {}", reg.display(u), v.type_name()))
-        }
+        (ColSpec::Unit(u, _), v) => Value::err(
+            "type",
+            format!(
+                "column `{col}` holds {} values, found {}",
+                reg.display(u),
+                v.type_name()
+            ),
+        ),
         (ColSpec::Type(t), v) => {
             let ok = match t.as_str() {
                 "number" => matches!(v, Value::Num(_)),
@@ -325,7 +367,10 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                 // Anything typed into a text column is text.
                 v
             } else {
-                Value::err("type", format!("column `{col}` holds {t} values, found {}", v.type_name()))
+                Value::err(
+                    "type",
+                    format!("column `{col}` holds {t} values, found {}", v.type_name()),
+                )
             }
         }
     }
@@ -358,7 +403,15 @@ pub fn parse_doc(lines: &[SrcLine]) -> Doc {
 }
 
 impl<'a> Builder<'a> {
-    fn error(&mut self, line: usize, col: usize, len: usize, code: &str, msg: impl Into<String>, hint: Option<String>) {
+    fn error(
+        &mut self,
+        line: usize,
+        col: usize,
+        len: usize,
+        code: &str,
+        msg: impl Into<String>,
+        hint: Option<String>,
+    ) {
         self.doc.diags.push(Diag {
             sev: Sev::Error,
             code: code.into(),
@@ -426,8 +479,14 @@ impl<'a> Builder<'a> {
             pending = rest;
         }
         for (no, text) in pending {
-            let (msg, hint) = errors.remove(&no).unwrap_or(("invalid declaration".into(), None));
-            let code = if msg.starts_with("unknown unit") { "unknown-unit" } else { "parse" };
+            let (msg, hint) = errors
+                .remove(&no)
+                .unwrap_or(("invalid declaration".into(), None));
+            let code = if msg.starts_with("unknown unit") {
+                "unknown-unit"
+            } else {
+                "parse"
+            };
             self.error(no, 0, text.len(), code, msg, hint);
         }
     }
@@ -446,28 +505,51 @@ impl<'a> Builder<'a> {
             if toks[2].tok != Tok::Sym("=") {
                 return Err((format!("expected `=` after `{kw} {name}`"), None, false));
             }
-            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len()).map_err(|e| (e.msg, e.hint, true))?;
+            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len())
+                .map_err(|e| (e.msg, e.hint, true))?;
             match e {
                 Expr::Num { v, unit, .. } => Some((v, unit)),
-                _ => return Err(("expected a number with an optional unit".into(), None, false)),
+                _ => {
+                    return Err((
+                        "expected a number with an optional unit".into(),
+                        None,
+                        false,
+                    ))
+                }
             }
         } else {
             None
         };
         if kw == "unit" {
-            self.doc.reg.define(&name, value).map_err(|m| (m, None, false))
+            self.doc
+                .reg
+                .define(&name, value)
+                .map_err(|m| (m, None, false))
         } else {
             if !self.doc.reg.is_currency(&name) {
-                return Err((format!("`{name}` is not an ISO 4217 currency code"), None, false));
+                return Err((
+                    format!("`{name}` is not an ISO 4217 currency code"),
+                    None,
+                    false,
+                ));
             }
             let Some((v, unit)) = value else {
                 return Err(("expected `rate XXX = n YYY`".into(), None, false));
             };
             let target = match unit.0.as_slice() {
                 [(c, 1)] if self.doc.reg.is_currency(c) => c.clone(),
-                _ => return Err(("a rate must be an amount in another currency, e.g. `1.08 USD`".into(), None, false)),
+                _ => {
+                    return Err((
+                        "a rate must be an amount in another currency, e.g. `1.08 USD`".into(),
+                        None,
+                        false,
+                    ))
+                }
             };
-            self.doc.reg.add_rate(&name, v, &target).map_err(|m| (m, None, false))
+            self.doc
+                .reg
+                .add_rate(&name, v, &target)
+                .map_err(|m| (m, None, false))
         }
     }
 
@@ -477,11 +559,25 @@ impl<'a> Builder<'a> {
             || self.doc.grid_idx.contains_key(name)
             || self.doc.fns.contains_key(name);
         if taken {
-            self.error(line, 0, name.len(), "duplicate-name", format!("`{name}` is already defined"), None);
+            self.error(
+                line,
+                0,
+                name.len(),
+                "duplicate-name",
+                format!("`{name}` is already defined"),
+                None,
+            );
             return false;
         }
         if matches!(name, "and" | "or" | "not" | "true" | "false" | "blank") {
-            self.error(line, 0, name.len(), "parse", format!("`{name}` is a reserved word"), None);
+            self.error(
+                line,
+                0,
+                name.len(),
+                "parse",
+                format!("`{name}` is a reserved word"),
+                None,
+            );
             return false;
         }
         true
@@ -503,7 +599,14 @@ impl<'a> Builder<'a> {
                 continue;
             }
             if text.starts_with(char::is_whitespace) {
-                self.error(no, 0, 1, "parse", "unexpected indentation", Some("declarations start at column 0; indent only continuation lines".into()));
+                self.error(
+                    no,
+                    0,
+                    1,
+                    "parse",
+                    "unexpected indentation",
+                    Some("declarations start at column 0; indent only continuation lines".into()),
+                );
                 i += 1;
                 continue;
             }
@@ -526,7 +629,14 @@ impl<'a> Builder<'a> {
             }
             first = false;
             if trimmed.starts_with('|') {
-                self.error(no, 0, 1, "parse", "table row without a `table name` line", None);
+                self.error(
+                    no,
+                    0,
+                    1,
+                    "parse",
+                    "table row without a `table name` line",
+                    None,
+                );
                 i += 1;
                 continue;
             }
@@ -545,7 +655,14 @@ impl<'a> Builder<'a> {
                 "fn" if second_is_ident => self.function(i),
                 "unit" | "rate" if second.is_some() && second != Some(Tok::Sym("=")) => i + 1,
                 "import" if matches!(second, Some(Tok::Str(_))) => {
-                    self.error(no, 0, code.trim_end().len(), "import", "imports are not supported by this prototype yet", None);
+                    self.error(
+                        no,
+                        0,
+                        code.trim_end().len(),
+                        "import",
+                        "imports are not supported by this prototype yet",
+                        None,
+                    );
                     i + 1
                 }
                 _ => self.value(i, d, section.clone()),
@@ -602,7 +719,12 @@ impl<'a> Builder<'a> {
         let toks = match lex(&src.text) {
             Ok(t) => t,
             Err(e) => {
-                let pe = ParseError { code: "parse", msg: e.msg, hint: None, span: (e.pos, e.pos + 1) };
+                let pe = ParseError {
+                    code: "parse",
+                    msg: e.msg,
+                    hint: None,
+                    span: (e.pos, e.pos + 1),
+                };
                 self.doc.diags.push(diag_from(&pe, &src, None));
                 return next;
             }
@@ -610,12 +732,29 @@ impl<'a> Builder<'a> {
         let name = match (toks.first().map(|t| &t.tok), toks.get(1).map(|t| &t.tok)) {
             (Some(Tok::Ident(n)), Some(Tok::Sym("="))) => n.clone(),
             _ => {
-                let hint = if toks.first().map(|t| matches!(t.tok, Tok::Ident(_))).unwrap_or(false) {
+                let hint = if toks
+                    .first()
+                    .map(|t| matches!(t.tok, Tok::Ident(_)))
+                    .unwrap_or(false)
+                {
                     Some("declarations look like `name = expression`".into())
                 } else {
                     None
                 };
-                self.error(no, 0, src.text.lines().next().unwrap_or("").trim_end().len().max(1), "parse", "expected `name = expression`", hint);
+                self.error(
+                    no,
+                    0,
+                    src.text
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end()
+                        .len()
+                        .max(1),
+                    "parse",
+                    "expected `name = expression`",
+                    hint,
+                );
                 return next;
             }
         };
@@ -627,13 +766,28 @@ impl<'a> Builder<'a> {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
         let rhs = if idx.len() == 1 {
-            Some((no, toks[1].end, split_comment(&self.lines[i].text).0.trim_end().len()))
+            Some((
+                no,
+                toks[1].end,
+                split_comment(&self.lines[i].text).0.trim_end().len(),
+            ))
         } else {
             None
         };
         let src_id = self.add_source(src);
-        self.doc.value_idx.insert(name.clone(), self.doc.values.len());
-        self.doc.values.push(ValueDecl { name, expr, src: src_id, line: no, annot, desc, section, rhs });
+        self.doc
+            .value_idx
+            .insert(name.clone(), self.doc.values.len());
+        self.doc.values.push(ValueDecl {
+            name,
+            expr,
+            src: src_id,
+            line: no,
+            annot,
+            desc,
+            section,
+            rhs,
+        });
         next
     }
 
@@ -657,7 +811,14 @@ impl<'a> Builder<'a> {
         let mut params = Vec::new();
         let bad = |b: &mut Builder, k: usize| {
             let col = toks.get(k).map(|t| t.start).unwrap_or(src.text.len());
-            b.error(no, col, 1, "parse", "expected `fn name(param, …) = expression`", None);
+            b.error(
+                no,
+                col,
+                1,
+                "parse",
+                "expected `fn name(param, …) = expression`",
+                None,
+            );
         };
         if toks.get(k).map(|t| &t.tok) != Some(&Tok::Sym("(")) {
             bad(self, k);
@@ -695,7 +856,16 @@ impl<'a> Builder<'a> {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
         let src_id = self.add_source(src);
-        self.doc.fns.insert(name.clone(), FnDecl { name, params, body, src: src_id, line: no });
+        self.doc.fns.insert(
+            name.clone(),
+            FnDecl {
+                name,
+                params,
+                body,
+                src: src_id,
+                line: no,
+            },
+        );
         next
     }
 
@@ -708,7 +878,14 @@ impl<'a> Builder<'a> {
             None => false,
             Some(&"excel") if words.len() == 3 => true,
             _ => {
-                self.error(no, 0, head.len(), "parse", "expected `table name` or `table name excel`", None);
+                self.error(
+                    no,
+                    0,
+                    head.len(),
+                    "parse",
+                    "expected `table name` or `table name excel`",
+                    None,
+                );
                 false
             }
         };
@@ -722,7 +899,14 @@ impl<'a> Builder<'a> {
             return j;
         }
         if rows.is_empty() {
-            self.error(no, 0, head.len(), "parse", format!("table `{name}` has no header row"), None);
+            self.error(
+                no,
+                0,
+                head.len(),
+                "parse",
+                format!("table `{name}` has no header row"),
+                None,
+            );
             return j;
         }
         // Header.
@@ -739,7 +923,14 @@ impl<'a> Builder<'a> {
         }
         for (a, c) in cols.iter().enumerate() {
             if cols[..a].iter().any(|x| x.name == c.name) {
-                self.error(hl.no, 0, 1, "duplicate-name", format!("column `{}` appears twice in `{name}`", c.name), None);
+                self.error(
+                    hl.no,
+                    0,
+                    1,
+                    "duplicate-name",
+                    format!("column `{}` appears twice in `{name}`", c.name),
+                    None,
+                );
             }
         }
         let n = cols.len();
@@ -774,32 +965,62 @@ impl<'a> Builder<'a> {
                     // GitHub tables may omit the trailing pipe.
                     cells.push((after, l.text.len()));
                 } else {
-                    self.error(l.no, after, rest.len(), "parse", "row has more cells than the header", Some("start a row comment with `#`".into()));
+                    self.error(
+                        l.no,
+                        after,
+                        rest.len(),
+                        "parse",
+                        "row has more cells than the header",
+                        Some("start a row comment with `#`".into()),
+                    );
                 }
             }
             if cells.len() < n {
-                self.warn(l.no, "short-row", format!("row has {} cells, the header has {n}; missing cells are blank", cells.len()));
+                self.warn(
+                    l.no,
+                    "short-row",
+                    format!(
+                        "row has {} cells, the header has {n}; missing cells are blank",
+                        cells.len()
+                    ),
+                );
             }
             let mut row = Vec::new();
             for (k, col) in cols.iter().enumerate() {
-                let (s, e) = cells.get(k).copied().unwrap_or((l.text.len(), l.text.len()));
+                let (s, e) = cells
+                    .get(k)
+                    .copied()
+                    .unwrap_or((l.text.len(), l.text.len()));
                 let raw = &l.text[s..e];
                 let content = self.data_cell(raw, col, l.no, s);
-                row.push(Cell { content, line: l.no, start: s, end: e });
+                row.push(Cell {
+                    content,
+                    line: l.no,
+                    start: s,
+                    end: e,
+                });
             }
             table_rows.push(row);
         }
-        self.doc.table_idx.insert(name.clone(), self.doc.tables.len());
-        self.doc.tables.push(TableDecl { name, excel, cols, rows: table_rows, line: no, desc, section });
+        self.doc
+            .table_idx
+            .insert(name.clone(), self.doc.tables.len());
+        self.doc.tables.push(TableDecl {
+            name,
+            excel,
+            cols,
+            rows: table_rows,
+            line: no,
+            desc,
+            section,
+        });
         j
     }
 
     fn header_cell(&mut self, text: &str, line: usize, col: usize) -> Result<Column, ()> {
         let b = text.as_bytes();
         let eq = (0..b.len()).find(|&k| {
-            b[k] == b'='
-                && (k == 0 || !b"=!<>".contains(&b[k - 1]))
-                && b.get(k + 1) != Some(&b'=')
+            b[k] == b'=' && (k == 0 || !b"=!<>".contains(&b[k - 1])) && b.get(k + 1) != Some(&b'=')
         });
         let (left, formula) = match eq {
             Some(k) => (&text[..k], Some((k + 1, &text[k + 1..]))),
@@ -810,12 +1031,21 @@ impl<'a> Builder<'a> {
             None => (left.trim(), None),
         };
         if !is_ident(name) {
-            self.error(line, col, text.len().max(1), "parse", format!("`{name}` is not a valid column name"), Some("column names follow identifier rules, e.g. `unit_price`".into()));
+            self.error(
+                line,
+                col,
+                text.len().max(1),
+                "parse",
+                format!("`{name}` is not a valid column name"),
+                Some("column names follow identifier rules, e.g. `unit_price`".into()),
+            );
             return Err(());
         }
         let spec = match spec_text {
             None => None,
-            Some(t) if ["number", "text", "date", "bool"].contains(&t) => Some(ColSpec::Type(t.to_string())),
+            Some(t) if ["number", "text", "date", "bool"].contains(&t) => {
+                Some(ColSpec::Type(t.to_string()))
+            }
             Some("percent") => Some(ColSpec::Unit(Unit::none(), true)),
             Some(t) => match parse_unit_text(t, &self.doc.reg) {
                 Ok((u, pct)) => Some(ColSpec::Unit(u, pct)),
@@ -833,7 +1063,12 @@ impl<'a> Builder<'a> {
             }
             (r, self.add_source(src))
         });
-        Ok(Column { name: name.to_string(), spec, formula, right: false })
+        Ok(Column {
+            name: name.to_string(),
+            spec,
+            formula,
+            right: false,
+        })
     }
 
     fn data_cell(&mut self, raw: &str, col: &Column, line: usize, start: usize) -> CellContent {
@@ -880,8 +1115,13 @@ impl<'a> Builder<'a> {
         while j < self.lines.len() {
             let l = &self.lines[j];
             if l.text.trim().is_empty() {
-                let more = self.lines[j + 1..].iter().find(|x| !x.text.trim().is_empty());
-                if more.map(|x| x.text.starts_with(char::is_whitespace)).unwrap_or(false) {
+                let more = self.lines[j + 1..]
+                    .iter()
+                    .find(|x| !x.text.trim().is_empty());
+                if more
+                    .map(|x| x.text.starts_with(char::is_whitespace))
+                    .unwrap_or(false)
+                {
                     j += 1;
                     continue;
                 }
@@ -898,13 +1138,27 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let Some(colon) = body.find(':') else {
-                self.error(l.no, lead, body.len(), "parse", "expected `CELL: value`", None);
+                self.error(
+                    l.no,
+                    lead,
+                    body.len(),
+                    "parse",
+                    "expected `CELL: value`",
+                    None,
+                );
                 j += 1;
                 continue;
             };
             let r = body[..colon].trim();
             let Some(pos) = crate::util::parse_cell_ref(r) else {
-                self.error(l.no, lead, colon.max(1), "parse", format!("`{r}` is not a cell reference"), None);
+                self.error(
+                    l.no,
+                    lead,
+                    colon.max(1),
+                    "parse",
+                    format!("`{r}` is not a cell reference"),
+                    None,
+                );
                 j += 1;
                 continue;
             };
@@ -918,27 +1172,46 @@ impl<'a> Builder<'a> {
                 if let Err(e) = &r {
                     self.doc.diags.push(diag_from(e, &src, None));
                 }
-                (CellContent::Formula(r, self.add_source(src)), Some(annot_for(&l.text, l.no)))
+                (
+                    CellContent::Formula(r, self.add_source(src)),
+                    Some(annot_for(&l.text, l.no)),
+                )
             } else if value.is_empty() {
                 (CellContent::Blank, None)
             } else {
                 let v = parse_data_literal(value, &self.doc.reg).unwrap_or_else(|| {
-                    Value::Text(if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-                        value[1..value.len() - 1].to_string()
-                    } else {
-                        value.to_string()
-                    })
+                    Value::Text(
+                        if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+                            value[1..value.len() - 1].to_string()
+                        } else {
+                            value.to_string()
+                        },
+                    )
                 });
                 (CellContent::Lit(v), None)
             };
-            if cells.insert((pos.1, pos.0), (r.to_string(), GridCell { content, annot })).is_some() {
-                self.error(l.no, lead, r.len(), "duplicate-name", format!("cell {r} is defined twice"), None);
+            if cells
+                .insert((pos.1, pos.0), (r.to_string(), GridCell { content, annot }))
+                .is_some()
+            {
+                self.error(
+                    l.no,
+                    lead,
+                    r.len(),
+                    "duplicate-name",
+                    format!("cell {r} is defined twice"),
+                    None,
+                );
             }
             j += 1;
         }
         if self.claim_name(&name, no) {
             self.doc.grid_idx.insert(name.clone(), self.doc.grids.len());
-            self.doc.grids.push(GridDecl { name, cells, line: no });
+            self.doc.grids.push(GridDecl {
+                name,
+                cells,
+                line: no,
+            });
         }
         j
     }

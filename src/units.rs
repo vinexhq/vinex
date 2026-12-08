@@ -35,7 +35,13 @@ impl Unit {
         self.0.is_empty()
     }
     pub fn pow(&self, n: i32) -> Unit {
-        Unit(self.0.iter().map(|(u, e)| (u.clone(), e * n)).filter(|(_, e)| *e != 0).collect())
+        Unit(
+            self.0
+                .iter()
+                .map(|(u, e)| (u.clone(), e * n))
+                .filter(|(_, e)| *e != 0)
+                .collect(),
+        )
     }
 }
 
@@ -73,38 +79,170 @@ impl Default for Registry {
 
 impl Registry {
     pub fn new() -> Registry {
-        let mut r = Registry { defs: HashMap::new(), aliases: HashMap::new(), rates: Vec::new() };
+        let mut r = Registry {
+            defs: HashMap::new(),
+            aliases: HashMap::new(),
+            rates: Vec::new(),
+        };
         let year = dec("31556952"); // 365.2425 days
         let b = |r: &mut Registry, name: &str, d: Dims, f: R, word: bool, aliases: &[&str]| {
-            r.defs.insert(name.into(), UnitDef { dims: d, factor: f, word, currency: false, minor: 0 });
+            r.defs.insert(
+                name.into(),
+                UnitDef {
+                    dims: d,
+                    factor: f,
+                    word,
+                    currency: false,
+                    minor: 0,
+                },
+            );
             r.aliases.insert(name.into(), name.into());
             for a in aliases {
                 r.aliases.insert((*a).into(), name.into());
             }
         };
         let len = || dims(&[("length", 1)]);
-        b(&mut r, "m", len(), int(1), false, &["meter", "meters", "metre", "metres"]);
-        b(&mut r, "km", len(), int(1000), false, &["kilometer", "kilometers", "kilometre", "kilometres"]);
-        b(&mut r, "cm", len(), dec("0.01"), false, &["centimeter", "centimeters"]);
-        b(&mut r, "mm", len(), dec("0.001"), false, &["millimeter", "millimeters"]);
-        b(&mut r, "um", len(), dec("1e-6"), false, &["micrometer", "micrometers"]);
-        b(&mut r, "nm", len(), dec("1e-9"), false, &["nanometer", "nanometers"]);
-        b(&mut r, "mi", len(), dec("1609.344"), false, &["mile", "miles"]);
-        b(&mut r, "yd", len(), dec("0.9144"), false, &["yard", "yards"]);
+        b(
+            &mut r,
+            "m",
+            len(),
+            int(1),
+            false,
+            &["meter", "meters", "metre", "metres"],
+        );
+        b(
+            &mut r,
+            "km",
+            len(),
+            int(1000),
+            false,
+            &["kilometer", "kilometers", "kilometre", "kilometres"],
+        );
+        b(
+            &mut r,
+            "cm",
+            len(),
+            dec("0.01"),
+            false,
+            &["centimeter", "centimeters"],
+        );
+        b(
+            &mut r,
+            "mm",
+            len(),
+            dec("0.001"),
+            false,
+            &["millimeter", "millimeters"],
+        );
+        b(
+            &mut r,
+            "um",
+            len(),
+            dec("1e-6"),
+            false,
+            &["micrometer", "micrometers"],
+        );
+        b(
+            &mut r,
+            "nm",
+            len(),
+            dec("1e-9"),
+            false,
+            &["nanometer", "nanometers"],
+        );
+        b(
+            &mut r,
+            "mi",
+            len(),
+            dec("1609.344"),
+            false,
+            &["mile", "miles"],
+        );
+        b(
+            &mut r,
+            "yd",
+            len(),
+            dec("0.9144"),
+            false,
+            &["yard", "yards"],
+        );
         b(&mut r, "ft", len(), dec("0.3048"), false, &["foot", "feet"]);
-        b(&mut r, "in", len(), dec("0.0254"), false, &["inch", "inches"]);
+        b(
+            &mut r,
+            "in",
+            len(),
+            dec("0.0254"),
+            false,
+            &["inch", "inches"],
+        );
         let mass = || dims(&[("mass", 1)]);
         b(&mut r, "g", mass(), int(1), false, &["gram", "grams"]);
-        b(&mut r, "kg", mass(), int(1000), false, &["kilogram", "kilograms"]);
-        b(&mut r, "mg", mass(), dec("0.001"), false, &["milligram", "milligrams"]);
+        b(
+            &mut r,
+            "kg",
+            mass(),
+            int(1000),
+            false,
+            &["kilogram", "kilograms"],
+        );
+        b(
+            &mut r,
+            "mg",
+            mass(),
+            dec("0.001"),
+            false,
+            &["milligram", "milligrams"],
+        );
         b(&mut r, "t", mass(), dec("1e6"), false, &["tonne", "tonnes"]);
-        b(&mut r, "lb", mass(), dec("453.59237"), false, &["lbs", "pound", "pounds"]);
-        b(&mut r, "oz", mass(), dec("28.349523125"), false, &["ounce", "ounces"]);
+        b(
+            &mut r,
+            "lb",
+            mass(),
+            dec("453.59237"),
+            false,
+            &["lbs", "pound", "pounds"],
+        );
+        b(
+            &mut r,
+            "oz",
+            mass(),
+            dec("28.349523125"),
+            false,
+            &["ounce", "ounces"],
+        );
         let time = || dims(&[("time", 1)]);
-        b(&mut r, "s", time(), int(1), false, &["sec", "second", "seconds"]);
-        b(&mut r, "ms", time(), dec("0.001"), false, &["millisecond", "milliseconds"]);
-        b(&mut r, "min", time(), int(60), false, &["minute", "minutes"]);
-        b(&mut r, "h", time(), int(3600), false, &["hr", "hour", "hours"]);
+        b(
+            &mut r,
+            "s",
+            time(),
+            int(1),
+            false,
+            &["sec", "second", "seconds"],
+        );
+        b(
+            &mut r,
+            "ms",
+            time(),
+            dec("0.001"),
+            false,
+            &["millisecond", "milliseconds"],
+        );
+        b(
+            &mut r,
+            "min",
+            time(),
+            int(60),
+            false,
+            &["minute", "minutes"],
+        );
+        b(
+            &mut r,
+            "h",
+            time(),
+            int(3600),
+            false,
+            &["hr", "hour", "hours"],
+        );
         b(&mut r, "day", time(), int(86400), true, &["days"]);
         b(&mut r, "week", time(), int(604800), true, &["weeks"]);
         b(&mut r, "month", time(), &year / int(12), true, &["months"]);
@@ -113,19 +251,61 @@ impl Registry {
         b(&mut r, "bit", data(), int(1), false, &["bits"]);
         b(&mut r, "B", data(), int(8), false, &["byte", "bytes"]);
         for (i, n) in ["KB", "MB", "GB", "TB", "PB"].iter().enumerate() {
-            b(&mut r, n, data(), int(8) * crate::num::pow10r(3 * (i as i64 + 1)), false, &[]);
+            b(
+                &mut r,
+                n,
+                data(),
+                int(8) * crate::num::pow10r(3 * (i as i64 + 1)),
+                false,
+                &[],
+            );
         }
         for (i, n) in ["KiB", "MiB", "GiB", "TiB"].iter().enumerate() {
-            b(&mut r, n, data(), int(8) * int(1024).pow(i as i32 + 1), false, &[]);
+            b(
+                &mut r,
+                n,
+                data(),
+                int(8) * int(1024).pow(i as i32 + 1),
+                false,
+                &[],
+            );
         }
         let vol = || dims(&[("length", 3)]);
-        b(&mut r, "L", vol(), dec("0.001"), false, &["l", "liter", "liters", "litre", "litres"]);
-        b(&mut r, "mL", vol(), dec("1e-6"), false, &["ml", "milliliter", "milliliters"]);
-        b(&mut r, "gal", vol(), dec("0.003785411784"), false, &["gallon", "gallons"]);
+        b(
+            &mut r,
+            "L",
+            vol(),
+            dec("0.001"),
+            false,
+            &["l", "liter", "liters", "litre", "litres"],
+        );
+        b(
+            &mut r,
+            "mL",
+            vol(),
+            dec("1e-6"),
+            false,
+            &["ml", "milliliter", "milliliters"],
+        );
+        b(
+            &mut r,
+            "gal",
+            vol(),
+            dec("0.003785411784"),
+            false,
+            &["gallon", "gallons"],
+        );
         let energy = || dims(&[("mass", 1), ("length", 2), ("time", -2)]);
         let power = || dims(&[("mass", 1), ("length", 2), ("time", -3)]);
         // Base mass is the gram, so 1 J = 1000 g·m²/s².
-        b(&mut r, "J", energy(), int(1000), false, &["joule", "joules"]);
+        b(
+            &mut r,
+            "J",
+            energy(),
+            int(1000),
+            false,
+            &["joule", "joules"],
+        );
         b(&mut r, "kJ", energy(), dec("1e6"), false, &[]);
         b(&mut r, "kWh", energy(), dec("3.6e9"), false, &[]);
         b(&mut r, "W", power(), int(1000), false, &["watt", "watts"]);
@@ -196,7 +376,9 @@ impl Registry {
         }
         self.defs.insert(name.into(), def);
         self.aliases.insert(name.into(), name.into());
-        self.aliases.entry(format!("{name}s")).or_insert_with(|| name.into());
+        self.aliases
+            .entry(format!("{name}s"))
+            .or_insert_with(|| name.into());
         Ok(())
     }
 
@@ -214,7 +396,8 @@ impl Registry {
     }
 
     pub fn set_rate(&mut self, from: &str, n: R, to: &str) {
-        self.rates.retain(|(f, _, t)| !((f == from && t == to) || (f == to && t == from)));
+        self.rates
+            .retain(|(f, _, t)| !((f == from && t == to) || (f == to && t == from)));
         self.rates.push((from.into(), n, to.into()));
     }
 
@@ -292,7 +475,10 @@ impl Registry {
     }
 
     pub fn currencies(&self, u: &Unit) -> Vec<(String, i32)> {
-        u.0.iter().filter(|(n, _)| self.is_currency(n)).cloned().collect()
+        u.0.iter()
+            .filter(|(n, _)| self.is_currency(n))
+            .cloned()
+            .collect()
     }
 
     /// Conversion factor from one currency to another through declared rates.
@@ -337,9 +523,23 @@ impl Registry {
     }
 
     pub fn display(&self, u: &Unit) -> String {
-        let fmt = |n: &str, e: i32| if e == 1 { n.to_string() } else { format!("{n}^{e}") };
-        let pos: Vec<String> = u.0.iter().filter(|(_, e)| *e > 0).map(|(n, e)| fmt(n, *e)).collect();
-        let neg: Vec<String> = u.0.iter().filter(|(_, e)| *e < 0).map(|(n, e)| fmt(n, -e)).collect();
+        let fmt = |n: &str, e: i32| {
+            if e == 1 {
+                n.to_string()
+            } else {
+                format!("{n}^{e}")
+            }
+        };
+        let pos: Vec<String> =
+            u.0.iter()
+                .filter(|(_, e)| *e > 0)
+                .map(|(n, e)| fmt(n, *e))
+                .collect();
+        let neg: Vec<String> =
+            u.0.iter()
+                .filter(|(_, e)| *e < 0)
+                .map(|(n, e)| fmt(n, -e))
+                .collect();
         let mut s = pos.join("*");
         for n in neg {
             s.push('/');
@@ -365,7 +565,12 @@ impl Registry {
         let mut c: Vec<(usize, &String)> = self
             .aliases
             .keys()
-            .map(|k| (crate::util::levenshtein(&k.to_lowercase(), &name.to_lowercase()), k))
+            .map(|k| {
+                (
+                    crate::util::levenshtein(&k.to_lowercase(), &name.to_lowercase()),
+                    k,
+                )
+            })
             .filter(|(d, _)| *d <= 2)
             .collect();
         c.sort();

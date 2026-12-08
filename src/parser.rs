@@ -24,7 +24,12 @@ pub struct Parser<'a> {
 }
 
 fn perr(msg: impl Into<String>, span: Span) -> ParseError {
-    ParseError { code: "parse", msg: msg.into(), hint: None, span }
+    ParseError {
+        code: "parse",
+        msg: msg.into(),
+        hint: None,
+        span,
+    }
 }
 
 /// Lexes and parses a complete expression.
@@ -34,7 +39,12 @@ pub fn parse_expression(src: &str, reg: &Registry) -> PResult<Expr> {
 }
 
 pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr> {
-    let mut p = Parser { toks, pos: 0, reg, end };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        reg,
+        end,
+    };
     if toks.is_empty() {
         return Err(perr("expected an expression", (end, end)));
     }
@@ -52,10 +62,18 @@ pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr>
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
 pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
     let toks = lex(src).map_err(|e| perr(e.msg, (e.pos, e.pos + 1)))?;
-    let mut p = Parser { toks: &toks, pos: 0, reg, end: src.len() };
+    let mut p = Parser {
+        toks: &toks,
+        pos: 0,
+        reg,
+        end: src.len(),
+    };
     let r = p.parse_unit_target()?;
     if let Some(t) = p.peek() {
-        return Err(perr(format!("unexpected {}", describe(&t.tok)), (t.start, t.end)));
+        return Err(perr(
+            format!("unexpected {}", describe(&t.tok)),
+            (t.start, t.end),
+        ));
     }
     Ok(r)
 }
@@ -93,7 +111,9 @@ impl<'a> Parser<'a> {
         matches!(self.peek(), Some(Token { tok: Tok::Ident(x), .. }) if x == kw)
     }
     fn here(&self) -> Span {
-        self.peek().map(|t| (t.start, t.end)).unwrap_or((self.end, self.end))
+        self.peek()
+            .map(|t| (t.start, t.end))
+            .unwrap_or((self.end, self.end))
     }
     fn prev_end(&self) -> usize {
         if self.pos == 0 {
@@ -107,13 +127,18 @@ impl<'a> Parser<'a> {
             self.bump();
             Ok(())
         } else {
-            let found = self.peek().map(|t| describe(&t.tok)).unwrap_or("end of expression".into());
+            let found = self
+                .peek()
+                .map(|t| describe(&t.tok))
+                .unwrap_or("end of expression".into());
             Err(perr(format!("expected `{s}`, found {found}"), self.here()))
         }
     }
     fn expect_ident(&mut self, what: &str) -> PResult<String> {
         match self.peek() {
-            Some(Token { tok: Tok::Ident(n), .. }) => {
+            Some(Token {
+                tok: Tok::Ident(n), ..
+            }) => {
                 let n = n.clone();
                 self.bump();
                 Ok(n)
@@ -147,7 +172,15 @@ impl<'a> Parser<'a> {
                         self.bump();
                     }
                     keys.push((col, desc));
-                    if self.is_sym(",") && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(_), .. })) {
+                    if self.is_sym(",")
+                        && matches!(
+                            self.peek_at(1),
+                            Some(Token {
+                                tok: Tok::Ident(_),
+                                ..
+                            })
+                        )
+                    {
                         self.bump();
                     } else {
                         break;
@@ -157,7 +190,15 @@ impl<'a> Parser<'a> {
             } else if self.is_kw("select") {
                 self.bump();
                 let mut cols = vec![self.expect_ident("a column name")?];
-                while self.is_sym(",") && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(_), .. })) {
+                while self.is_sym(",")
+                    && matches!(
+                        self.peek_at(1),
+                        Some(Token {
+                            tok: Tok::Ident(_),
+                            ..
+                        })
+                    )
+                {
                     self.bump();
                     cols.push(self.expect_ident("a column name")?);
                 }
@@ -207,7 +248,9 @@ impl<'a> Parser<'a> {
 
     fn compare_op(&self) -> Option<BinOp> {
         match self.peek() {
-            Some(Token { tok: Tok::Sym(s), .. }) => match *s {
+            Some(Token {
+                tok: Tok::Sym(s), ..
+            }) => match *s {
                 "==" => Some(BinOp::Eq),
                 "!=" | "<>" => Some(BinOp::Ne),
                 "<" => Some(BinOp::Lt),
@@ -263,7 +306,12 @@ impl<'a> Parser<'a> {
                 err.hint = Some("add parentheses: (a to km) + (b to km)".into());
                 return Err(err);
             }
-            return Ok(Expr::To { e: Box::new(e), unit, pct, span });
+            return Ok(Expr::To {
+                e: Box::new(e),
+                unit,
+                pct,
+                span,
+            });
         }
         Ok(e)
     }
@@ -285,17 +333,21 @@ impl<'a> Parser<'a> {
     }
 
     /// Reads `name[^n] { (*|/) name[^n] }` with no spaces between parts.
-    fn parse_unit_factors(&mut self, out: &mut Vec<(String, i32)>, mut sign: i32, first_may_space: bool) -> PResult<()> {
+    fn parse_unit_factors(
+        &mut self,
+        out: &mut Vec<(String, i32)>,
+        mut sign: i32,
+        first_may_space: bool,
+    ) -> PResult<()> {
         let mut first = true;
         loop {
             let t = match self.peek() {
                 Some(t) => t,
                 None => return Err(perr("expected a unit", self.here())),
             };
-            if (!first || !first_may_space)
-                && t.sp {
-                    return Err(perr("units cannot contain spaces", (t.start, t.end)));
-                }
+            if (!first || !first_may_space) && t.sp {
+                return Err(perr("units cannot contain spaces", (t.start, t.end)));
+            }
             let name = match &t.tok {
                 Tok::Ident(n) => n.clone(),
                 _ => return Err(perr("expected a unit", (t.start, t.end))),
@@ -315,8 +367,14 @@ impl<'a> Parser<'a> {
                     false
                 };
                 match self.peek() {
-                    Some(Token { tok: Tok::Num(n), sp: false, .. }) if n.chars().all(|c| c.is_ascii_digit()) => {
-                        exp = n.parse::<i32>().map_err(|_| perr("exponent too large", self.here()))?;
+                    Some(Token {
+                        tok: Tok::Num(n),
+                        sp: false,
+                        ..
+                    }) if n.chars().all(|c| c.is_ascii_digit()) => {
+                        exp = n
+                            .parse::<i32>()
+                            .map_err(|_| perr("exponent too large", self.here()))?;
                         if neg {
                             exp = -exp;
                         }
@@ -535,12 +593,16 @@ impl<'a> Parser<'a> {
                 let items = self.parse_args("]")?;
                 Ok(Expr::List(items, (span.0, self.prev_end())))
             }
-            other => Err(perr(format!("expected a value, found {}", describe(other)), span)),
+            other => Err(perr(
+                format!("expected a value, found {}", describe(other)),
+                span,
+            )),
         }
     }
 
     fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<Expr> {
-        let mut v = parse_decimal(text).ok_or_else(|| perr(format!("invalid number `{text}`"), span))?;
+        let mut v =
+            parse_decimal(text).ok_or_else(|| perr(format!("invalid number `{text}`"), span))?;
         let mut unit = Vec::new();
         let mut pct = false;
         if self.is_sym_tight("%") || self.is_sym_tight("‰") {
@@ -548,12 +610,25 @@ impl<'a> Parser<'a> {
             self.bump();
             v /= int(if per_mille { 1000 } else { 100 });
             pct = true;
-            let next_ident = matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(_), sp: false, .. }));
+            let next_ident = matches!(
+                self.peek_at(1),
+                Some(Token {
+                    tok: Tok::Ident(_),
+                    sp: false,
+                    ..
+                })
+            );
             if self.is_sym_tight("/") && next_ident {
                 self.bump();
                 self.parse_unit_factors(&mut unit, -1, false)?;
             }
-        } else if let Some(Token { tok: Tok::Ident(name), sp: true, start, end }) = self.peek() {
+        } else if let Some(Token {
+            tok: Tok::Ident(name),
+            sp: true,
+            start,
+            end,
+        }) = self.peek()
+        {
             if !KEYWORDS.contains(&name.as_str()) {
                 if self.reg.resolve(name).is_some() {
                     self.parse_unit_factors(&mut unit, 1, true)?;
@@ -563,7 +638,12 @@ impl<'a> Parser<'a> {
             }
         }
         let (v, unit) = self.reg.normalize(v, Unit(unit));
-        Ok(Expr::Num { v, unit, pct, span: (span.0, self.prev_end()) })
+        Ok(Expr::Num {
+            v,
+            unit,
+            pct,
+            span: (span.0, self.prev_end()),
+        })
     }
 }
 
@@ -573,9 +653,17 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
         code: "unknown-unit",
         msg: format!("unknown unit `{name}`"),
         hint: if sugg.is_empty() {
-            Some(format!("declare it with `unit {name}`, or check the spelling"))
+            Some(format!(
+                "declare it with `unit {name}`, or check the spelling"
+            ))
         } else {
-            Some(format!("did you mean {}?", sugg.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")))
+            Some(format!(
+                "did you mean {}?",
+                sugg.iter()
+                    .map(|s| format!("`{s}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
         },
         span,
     }
@@ -595,8 +683,14 @@ mod tests {
         assert!(matches!(p("a ?? 0 + b ?? 0"), Expr::Bin(BinOp::Add, ..)));
         assert!(matches!(p("x ?? -1"), Expr::Coalesce(..)));
         assert!(matches!(p("a + b to km"), Expr::To { .. }));
-        assert!(matches!(p("\"x\" & total to EUR"), Expr::Bin(BinOp::Cat, ..)));
-        assert!(matches!(p("t where seats > limit limit 5"), Expr::Limit(..)));
+        assert!(matches!(
+            p("\"x\" & total to EUR"),
+            Expr::Bin(BinOp::Cat, ..)
+        ));
+        assert!(matches!(
+            p("t where seats > limit limit 5"),
+            Expr::Limit(..)
+        ));
         assert!(parse_expression("a to km + b to km", &Registry::new()).is_err());
         assert!(parse_expression("a = b", &Registry::new()).is_err());
         assert!(parse_expression("a < b < c", &Registry::new()).is_err());
@@ -605,7 +699,9 @@ mod tests {
     #[test]
     fn units() {
         match p("29 USD/month") {
-            Expr::Num { unit, .. } => assert_eq!(unit, Unit(vec![("USD".into(), 1), ("month".into(), -1)])),
+            Expr::Num { unit, .. } => {
+                assert_eq!(unit, Unit(vec![("USD".into(), 1), ("month".into(), -1)]))
+            }
             e => panic!("{e:?}"),
         }
         match p("4%/month") {
@@ -620,6 +716,11 @@ mod tests {
             e => panic!("{e:?}"),
         }
         assert!(matches!(p("20 days/2"), Expr::Bin(BinOp::Div, ..)));
-        assert_eq!(parse_expression("5 kmh", &Registry::new()).unwrap_err().code, "unknown-unit");
+        assert_eq!(
+            parse_expression("5 kmh", &Registry::new())
+                .unwrap_err()
+                .code,
+            "unknown-unit"
+        );
     }
 }

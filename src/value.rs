@@ -18,10 +18,20 @@ pub struct Num {
 
 impl Num {
     pub fn plain(v: R) -> Num {
-        Num { v, unit: Unit::none(), pct: false, exact: true }
+        Num {
+            v,
+            unit: Unit::none(),
+            pct: false,
+            exact: true,
+        }
     }
     pub fn with_unit(v: R, unit: Unit) -> Num {
-        Num { v, unit, pct: false, exact: true }
+        Num {
+            v,
+            unit,
+            pct: false,
+            exact: true,
+        }
     }
     /// Rounds oversized exact values to 34 significant digits (§8.1).
     pub fn checked(mut self) -> Num {
@@ -75,10 +85,20 @@ impl Value {
         Value::Num(Num::plain(v))
     }
     pub fn err(code: &'static str, msg: impl Into<String>) -> Value {
-        Value::Error(Rc::new(VxError { code, msg: msg.into(), hint: None, origin: None }))
+        Value::Error(Rc::new(VxError {
+            code,
+            msg: msg.into(),
+            hint: None,
+            origin: None,
+        }))
     }
     pub fn err_hint(code: &'static str, msg: impl Into<String>, hint: impl Into<String>) -> Value {
-        Value::Error(Rc::new(VxError { code, msg: msg.into(), hint: Some(hint.into()), origin: None }))
+        Value::Error(Rc::new(VxError {
+            code,
+            msg: msg.into(),
+            hint: Some(hint.into()),
+            origin: None,
+        }))
     }
     pub fn is_error(&self) -> bool {
         matches!(self, Value::Error(_))
@@ -150,7 +170,11 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
 /// `dp` decimals with `,` grouping; trailing zeros trimmed when `trim`.
 pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
     let (neg, ip, fp) = num::fixed_parts(v, dp);
-    let fp = if trim { fp.trim_end_matches('0').to_string() } else { fp };
+    let fp = if trim {
+        fp.trim_end_matches('0').to_string()
+    } else {
+        fp
+    };
     let is_zero = ip.chars().all(|c| c == '0') && fp.chars().all(|c| c == '0');
     let mut s = String::new();
     if neg && !is_zero {
@@ -196,12 +220,20 @@ pub fn display(v: &Value, reg: &Registry) -> String {
             format!("[{}]", parts.join(", "))
         }
         Value::Row(r) => {
-            let parts: Vec<String> =
-                r.cols.iter().zip(&r.vals).map(|(c, v)| format!("{c}: {}", display(v, reg))).collect();
+            let parts: Vec<String> = r
+                .cols
+                .iter()
+                .zip(&r.vals)
+                .map(|(c, v)| format!("{c}: {}", display(v, reg)))
+                .collect();
             format!("row ({})", parts.join(", "))
         }
         Value::Table(t) => {
-            format!("table ({} {})", t.rows.len(), if t.rows.len() == 1 { "row" } else { "rows" })
+            format!(
+                "table ({} {})",
+                t.rows.len(),
+                if t.rows.len() == 1 { "row" } else { "rows" }
+            )
         }
         Value::Grid(_) => "grid".into(),
     }
@@ -239,7 +271,9 @@ pub fn to_json(v: &Value, reg: &Registry) -> Json {
         }),
         Value::Text(s) => json!({"type": "text", "value": s, "display": quote(s)}),
         Value::Bool(b) => json!({"type": "bool", "value": b, "display": b.to_string()}),
-        Value::Date(d) => json!({"type": "date", "value": dates::fmt_iso(*d), "display": dates::fmt_iso(*d)}),
+        Value::Date(d) => {
+            json!({"type": "date", "value": dates::fmt_iso(*d), "display": dates::fmt_iso(*d)})
+        }
         Value::Blank => json!({"type": "blank", "value": null, "display": "blank"}),
         Value::Error(e) => json!({
             "type": "error", "code": e.code, "message": e.msg, "hint": e.hint, "display": format!("!{}", e.code)
@@ -265,14 +299,27 @@ pub fn to_json(v: &Value, reg: &Registry) -> Json {
 
 /// Renders a table value as a Markdown table (for `vinex query`/`get`).
 pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
-    let cells: Vec<Vec<String>> =
-        t.rows.iter().map(|r| r.iter().map(|v| display_cell(v, reg)).collect()).collect();
+    let cells: Vec<Vec<String>> = t
+        .rows
+        .iter()
+        .map(|r| r.iter().map(|v| display_cell(v, reg)).collect())
+        .collect();
     let numeric: Vec<bool> = (0..t.cols.len())
-        .map(|i| t.rows.iter().all(|r| matches!(r[i], Value::Num(_) | Value::Blank)) && !t.rows.is_empty())
+        .map(|i| {
+            t.rows
+                .iter()
+                .all(|r| matches!(r[i], Value::Num(_) | Value::Blank))
+                && !t.rows.is_empty()
+        })
         .collect();
     let widths: Vec<usize> = (0..t.cols.len())
         .map(|i| {
-            cells.iter().map(|r| r[i].chars().count()).chain([t.cols[i].chars().count(), 3]).max().unwrap()
+            cells
+                .iter()
+                .map(|r| r[i].chars().count())
+                .chain([t.cols[i].chars().count(), 3])
+                .max()
+                .unwrap()
         })
         .collect();
     let pad = |s: &str, w: usize, right: bool| {
@@ -285,16 +332,29 @@ pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
     };
     let mut out = String::new();
     let row = |vals: Vec<String>| format!("| {} |\n", vals.join(" | "));
-    out.push_str(&row(t.cols.iter().enumerate().map(|(i, c)| pad(c, widths[i], numeric[i])).collect()));
-    out.push_str(&row(
-        widths
+    out.push_str(&row(t
+        .cols
+        .iter()
+        .enumerate()
+        .map(|(i, c)| pad(c, widths[i], numeric[i]))
+        .collect()));
+    out.push_str(&row(widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            if numeric[i] {
+                format!("{}:", "-".repeat(w - 1))
+            } else {
+                "-".repeat(*w)
+            }
+        })
+        .collect()));
+    for r in &cells {
+        out.push_str(&row(r
             .iter()
             .enumerate()
-            .map(|(i, w)| if numeric[i] { format!("{}:", "-".repeat(w - 1)) } else { "-".repeat(*w) })
-            .collect(),
-    ));
-    for r in &cells {
-        out.push_str(&row(r.iter().enumerate().map(|(i, c)| pad(c, widths[i], numeric[i])).collect()));
+            .map(|(i, c)| pad(c, widths[i], numeric[i]))
+            .collect()));
     }
     out
 }
@@ -316,7 +376,10 @@ mod tests {
         assert_eq!(fmt_num(&n("2815.239486"), &reg), "2,815.2395");
         assert_eq!(fmt_num(&n("1204000"), &reg), "1,204,000");
         assert_eq!(fmt_num(&n("0.5"), &reg), "0.5");
-        assert_eq!(fmt_num(&Num::plain(-parse_decimal("1798.6515").unwrap()), &reg), "-1,798.6515");
+        assert_eq!(
+            fmt_num(&Num::plain(-parse_decimal("1798.6515").unwrap()), &reg),
+            "-1,798.6515"
+        );
     }
 
     #[test]

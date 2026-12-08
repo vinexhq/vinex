@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn vinex(args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_vinex")).args(args).output().expect("run vinex");
+    let out = Command::new(env!("CARGO_BIN_EXE_vinex"))
+        .args(args)
+        .output()
+        .expect("run vinex");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -57,7 +60,10 @@ fn exact_arithmetic_and_units() {
     assert_eq!(eval("100 USD / 4 USD"), "25");
     assert_eq!(eval("SQRT(9 m^2)"), "3 m");
     assert_eq!(eval("6%/year to %/month"), "0.5%/month");
-    assert_eq!(eval("PMT(6%/year to %/month, 30 years, 300_000 USD)"), "-1,798.65 USD/month");
+    assert_eq!(
+        eval("PMT(6%/year to %/month, 30 years, 300_000 USD)"),
+        "-1,798.65 USD/month"
+    );
     assert_eq!(eval("DAYS(2026-12-07, 2026-01-15)"), "326 days");
     assert_eq!(eval("EDATE(2026-01-31, 1)"), "2026-02-28");
 }
@@ -82,10 +88,17 @@ fn errors_have_codes_and_hints() {
 
 #[test]
 fn check_reports_cycles_and_unknown_names() {
-    let p = temp_copy("errors.vx", "# vinex 0.1\nrevenue = 10 USD\na = b + 1\nb = a * 2\nc = reveune * 2\n");
+    let p = temp_copy(
+        "errors.vx",
+        "# vinex 0.1\nrevenue = 10 USD\na = b + 1\nb = a * 2\nc = reveune * 2\n",
+    );
     let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
     assert_eq!(code, 1);
-    assert!(err.contains("circular dependency: a → b → a") || err.contains("circular dependency: b → a → b"), "{err}");
+    assert!(
+        err.contains("circular dependency: a → b → a")
+            || err.contains("circular dependency: b → a → b"),
+        "{err}"
+    );
     assert!(err.contains("did you mean `revenue`?"), "{err}");
 }
 
@@ -119,8 +132,17 @@ fn set_is_a_what_if_by_default() {
     let (code, out, _) = vinex(&["set", path, "churn=3%/month", "--get", "ltv"]);
     assert_eq!(code, 0);
     assert_eq!(out.trim(), "ltv = 966.67 USD    (was 725 USD)");
-    let (_, out, _) = vinex(&["set", path, "customers[plan == \"pro\"].seats=14", "--get", "total_mrr"]);
-    assert_eq!(out.trim(), "total_mrr = 4,334 USD/month    (was 4,276 USD/month)");
+    let (_, out, _) = vinex(&[
+        "set",
+        path,
+        "customers[plan == \"pro\"].seats=14",
+        "--get",
+        "total_mrr",
+    ]);
+    assert_eq!(
+        out.trim(),
+        "total_mrr = 4,334 USD/month    (was 4,276 USD/month)"
+    );
     let (code, _, err) = vinex(&["set", path, "ltv=1 USD"]);
     assert_eq!(code, 2);
     assert!(err.contains("--force"), "{err}");
@@ -131,10 +153,20 @@ fn set_write_edits_only_the_target() {
     let src = std::fs::read_to_string(root().join("examples/pricing.vx")).unwrap();
     let p = temp_copy("write.vx", &src);
     let path = p.to_str().unwrap();
-    let (code, _, err) = vinex(&["set", path, "churn=5%/month", "customers[2].seats=50", "--write"]);
+    let (code, _, err) = vinex(&[
+        "set",
+        path,
+        "churn=5%/month",
+        "customers[2].seats=50",
+        "--write",
+    ]);
     assert_eq!(code, 0, "{err}");
     let after = std::fs::read_to_string(&p).unwrap();
-    let changed: Vec<(&str, &str)> = src.lines().zip(after.lines()).filter(|(a, b)| a != b).collect();
+    let changed: Vec<(&str, &str)> = src
+        .lines()
+        .zip(after.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
     assert_eq!(changed.len(), 2, "{changed:?}");
     assert!(after.contains("churn   = 5%/month"));
     assert!(after.contains("| team |    50 |"));
@@ -159,7 +191,10 @@ fn markdown_blocks() {
     let (code, _, err) = vinex(&["calc", path]);
     assert_eq!(code, 0, "{err}");
     let after = std::fs::read_to_string(&p).unwrap();
-    assert!(after.contains("annual = price * 12 months  # => 348 USD"), "{after}");
+    assert!(
+        after.contains("annual = price * 12 months  # => 348 USD"),
+        "{after}"
+    );
     assert!(after.contains("broken = = ="));
     assert!(Path::new(&p).exists());
 }

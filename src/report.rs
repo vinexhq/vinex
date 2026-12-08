@@ -75,7 +75,8 @@ fn annotate(a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
     if a.existing.as_deref() == Some(new) {
         return;
     }
-    out.changes.push((a.line, a.existing.clone(), new.to_string()));
+    out.changes
+        .push((a.line, a.existing.clone(), new.to_string()));
     match a.at {
         Some(k) => out.edits.push(Edit {
             line: a.line,
@@ -113,14 +114,24 @@ pub fn cell_text(old: &str, new: &str, right: bool) -> String {
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     let mut out = Analysis::default();
     let static_lines: Vec<(usize, usize)> = doc.diags.iter().map(|d| (d.line, d.col)).collect();
-    let mut sink = ErrorSink { ev, seen: HashMap::new(), diags: Vec::new(), static_lines };
+    let mut sink = ErrorSink {
+        ev,
+        seen: HashMap::new(),
+        diags: Vec::new(),
+        static_lines,
+    };
     let text = |l: usize| doc.line_text.get(&l).map(|s| s.as_str()).unwrap_or("");
 
     for (i, decl) in doc.values.iter().enumerate() {
         let v = ev.value(i);
         sink.report(&v, &decl.name, decl.line);
         if !decl.is_literal() && decl.expr.is_ok() {
-            annotate(&decl.annot, &display(&v, &ev.reg), text(decl.annot.line), &mut out);
+            annotate(
+                &decl.annot,
+                &display(&v, &ev.reg),
+                text(decl.annot.line),
+                &mut out,
+            );
         }
     }
     for (t, table) in doc.tables.iter().enumerate() {
@@ -133,7 +144,15 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                     let new = display_cell(&v, &ev.reg);
                     if old != &new {
                         let raw = &text(cell.line)[cell.start..cell.end];
-                        out.changes.push((cell.line, if old.is_empty() { None } else { Some(old.clone()) }, new.clone()));
+                        out.changes.push((
+                            cell.line,
+                            if old.is_empty() {
+                                None
+                            } else {
+                                Some(old.clone())
+                            },
+                            new.clone(),
+                        ));
                         out.edits.push(Edit {
                             line: cell.line,
                             start: cell.start,
@@ -168,7 +187,13 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             len: 1,
             name: None,
         });
-        out.edits.push(Edit { line: 0, start: 0, end: 0, text: "# vinex 0.1".into(), insert: true });
+        out.edits.push(Edit {
+            line: 0,
+            start: 0,
+            end: 0,
+            text: "# vinex 0.1".into(),
+            insert: true,
+        });
     }
     out.diags.sort_by_key(|d| (d.line, d.col));
     out.changes.sort_by_key(|c| c.0);
@@ -178,9 +203,22 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
 /// Compiler-style text (§12.3).
 pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
     let line_text = doc.line_text.get(&d.line).cloned().unwrap_or_default();
-    let col_chars = line_text.get(..d.col.min(line_text.len())).map(|s| s.chars().count()).unwrap_or(0);
-    let kind = if d.sev == Sev::Error { "error" } else { "warning" };
-    let mut s = format!("{file}:{}:{}: {kind}[{}]: {}\n", d.line + 1, col_chars + 1, d.code, d.msg);
+    let col_chars = line_text
+        .get(..d.col.min(line_text.len()))
+        .map(|s| s.chars().count())
+        .unwrap_or(0);
+    let kind = if d.sev == Sev::Error {
+        "error"
+    } else {
+        "warning"
+    };
+    let mut s = format!(
+        "{file}:{}:{}: {kind}[{}]: {}\n",
+        d.line + 1,
+        col_chars + 1,
+        d.code,
+        d.msg
+    );
     if !line_text.trim().is_empty() {
         let n = format!("{}", d.line + 1);
         let pad = " ".repeat(n.len());
@@ -190,7 +228,11 @@ pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
             .unwrap_or(1)
             .max(1);
         s.push_str(&format!(" {n} | {line_text}\n"));
-        s.push_str(&format!(" {pad} | {}{}\n", " ".repeat(col_chars), "^".repeat(width)));
+        s.push_str(&format!(
+            " {pad} | {}{}\n",
+            " ".repeat(col_chars),
+            "^".repeat(width)
+        ));
     }
     if let Some(h) = &d.hint {
         s.push_str(&format!("  hint: {h}\n"));
@@ -205,7 +247,10 @@ pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
     let line_text = doc.line_text.get(&d.line).cloned().unwrap_or_default();
-    let col_chars = line_text.get(..d.col.min(line_text.len())).map(|s| s.chars().count()).unwrap_or(0);
+    let col_chars = line_text
+        .get(..d.col.min(line_text.len()))
+        .map(|s| s.chars().count())
+        .unwrap_or(0);
     json!({
         "code": d.code,
         "message": d.msg,

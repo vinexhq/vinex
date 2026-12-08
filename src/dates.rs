@@ -96,7 +96,10 @@ mod tests {
             parse_iso("2026-12-07").unwrap() - parse_iso("2026-01-15").unwrap(),
             326
         );
-        assert_eq!(fmt_iso(add_months(parse_iso("2026-01-31").unwrap(), 1)), "2026-02-28");
+        assert_eq!(
+            fmt_iso(add_months(parse_iso("2026-01-31").unwrap(), 1)),
+            "2026-02-28"
+        );
         assert_eq!(weekday(parse_iso("2026-12-07").unwrap()), 2); // Monday
     }
 }

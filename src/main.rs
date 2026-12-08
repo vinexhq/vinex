@@ -11,7 +11,11 @@ use vinex::report::{self, analyze};
 use vinex::value::{display, table_markdown, to_json, Value};
 
 #[derive(Parser)]
-#[command(name = "vinex", version, about = "Plain-text reactive calculations for humans and LLMs")]
+#[command(
+    name = "vinex",
+    version,
+    about = "Plain-text reactive calculations for humans and LLMs"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -99,7 +103,10 @@ fn combine(a: u8, b: u8) -> u8 {
 fn main() -> ExitCode {
     // Long dependency chains (e.g. a grid column where each cell reads the
     // one above) recurse deeply; give evaluation a large stack.
-    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("start worker thread");
+    let worker = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(run)
+        .expect("start worker thread");
     ExitCode::from(worker.join().unwrap_or(2))
 }
 
@@ -108,9 +115,15 @@ fn run() -> u8 {
     let code = match cli.cmd {
         Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),
         Cmd::Get { file, names, json } => cmd_get(&file, &names, json),
-        Cmd::Set { file, assignments, get, rates, write, force, json } => {
-            cmd_set(&file, &assignments, &get, &rates, write, force, json)
-        }
+        Cmd::Set {
+            file,
+            assignments,
+            get,
+            rates,
+            write,
+            force,
+            json,
+        } => cmd_set(&file, &assignments, &get, &rates, write, force, json),
         Cmd::Check { files, json } => cmd_check(&files, json, None),
         Cmd::Calc { files, check, json } => cmd_check(&files, json, Some(check)),
         Cmd::Inputs { file, json } => cmd_inputs(&file, json),
@@ -145,14 +158,24 @@ fn print_static_errors(doc: &Doc, file: &str) {
 
 /// Renders an error from a command-line expression.
 fn render_expr_error(v: &Value, ev: &Evaluator, expr_src: Option<usize>) -> String {
-    let Value::Error(e) = v else { return String::new() };
+    let Value::Error(e) = v else {
+        return String::new();
+    };
     let mut s = format!("error[{}]: {}\n", e.code, e.msg);
     if let Some((src, span)) = e.origin {
         if Some(src) == expr_src {
             let text = &ev.source(src).text;
             let col = text[..span.0.min(text.len())].chars().count();
-            let w = text.get(span.0..span.1.min(text.len())).map(|x| x.chars().count()).unwrap_or(1).max(1);
-            s.push_str(&format!("  | {text}\n  | {}{}\n", " ".repeat(col), "^".repeat(w)));
+            let w = text
+                .get(span.0..span.1.min(text.len()))
+                .map(|x| x.chars().count())
+                .unwrap_or(1)
+                .max(1);
+            s.push_str(&format!(
+                "  | {text}\n  | {}{}\n",
+                " ".repeat(col),
+                "^".repeat(w)
+            ));
         } else {
             let (line, col) = ev.source(src).loc(span.0);
             if let Some(t) = ev.doc.line_text.get(&line) {
@@ -171,7 +194,10 @@ fn parse_error_value(e: &ParseError, src: usize) -> Value {
 }
 
 fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize) {
-    let src = ev.add_source(Source { text: text.to_string(), map: vec![(0, usize::MAX, 0)] });
+    let src = ev.add_source(Source {
+        text: text.to_string(),
+        map: vec![(0, usize::MAX, 0)],
+    });
     let v = match parse_expression(text, &ev.reg) {
         Ok(e) => ev.eval(&e, Ctx::top(src)),
         Err(e) => parse_error_value(&e, src),
@@ -190,7 +216,12 @@ fn print_value(v: &Value, ev: &Evaluator, label: Option<&str>) {
 
 fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
     let a = analyze(doc, ev, file.markdown);
-    let lines: Vec<String> = a.changes.iter().filter(|c| c.1.is_some()).map(|c| (c.0 + 1).to_string()).collect();
+    let lines: Vec<String> = a
+        .changes
+        .iter()
+        .filter(|c| c.1.is_some())
+        .map(|c| (c.0 + 1).to_string())
+        .collect();
     if lines.is_empty() {
         return None;
     }
@@ -217,7 +248,10 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let mut ev = Evaluator::new(&doc);
     let (v, src) = eval_text(&mut ev, expr);
     if json {
-        println!("{}", json!({"ok": !v.is_error(), "value": to_json(&v, &ev.reg)}));
+        println!(
+            "{}",
+            json!({"ok": !v.is_error(), "value": to_json(&v, &ev.reg)})
+        );
     } else if v.is_error() {
         eprint!("{}", render_expr_error(&v, &ev, Some(src)));
     } else {
@@ -259,7 +293,8 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         }
         if json {
             if let Value::Error(e) = &v {
-                errors.push(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}));
+                errors
+                    .push(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}));
             }
             values.insert(name.clone(), to_json(&v, &ev.reg));
         } else if !v.is_error() {
@@ -311,7 +346,10 @@ fn cmd_set(
     };
     let fail = |msg: String| {
         if json {
-            println!("{}", json!({"ok": false, "errors": [{"code": "arg", "message": msg}]}));
+            println!(
+                "{}",
+                json!({"ok": false, "errors": [{"code": "arg", "message": msg}]})
+            );
         } else {
             eprintln!("error: {msg}");
         }
@@ -335,9 +373,14 @@ fn cmd_set(
             };
             let decl = &doc.values[i];
             if !decl.is_input() && !force {
-                return fail(format!("`{target}` is a formula, not an input; use --force to override it"));
+                return fail(format!(
+                    "`{target}` is a formula, not an input; use --force to override it"
+                ));
             }
-            let src = ev.add_source(Source { text: value.clone(), map: vec![(0, usize::MAX, 0)] });
+            let src = ev.add_source(Source {
+                text: value.clone(),
+                map: vec![(0, usize::MAX, 0)],
+            });
             let e = parse_expression(&value, &ev.reg);
             if let Err(pe) = &e {
                 return fail(format!("cannot parse `{value}`: {}", pe.msg));
@@ -345,10 +388,16 @@ fn cmd_set(
             ev.value_overrides.insert(i, (e, src));
             if write {
                 match decl.rhs {
-                    Some((line, start, end)) => {
-                        edits.push(Edit { line, start, end, text: format!(" {value}"), insert: false })
+                    Some((line, start, end)) => edits.push(Edit {
+                        line,
+                        start,
+                        end,
+                        text: format!(" {value}"),
+                        insert: false,
+                    }),
+                    None => {
+                        return fail(format!("`{target}` spans several lines; edit it by hand"))
                     }
-                    None => return fail(format!("`{target}` spans several lines; edit it by hand")),
                 }
             }
             targets.push((target.to_string(), Target::Value(i)));
@@ -360,7 +409,9 @@ fn cmd_set(
             Err(pe) => return fail(format!("cannot parse target `{target}`: {}", pe.msg)),
         };
         let Expr::Member(inner, col, _) = &e else {
-            return fail(format!("`{target}` is not a name or a table cell like `t[2].col`"));
+            return fail(format!(
+                "`{target}` is not a name or a table cell like `t[2].col`"
+            ));
         };
         let Expr::Index(tname, sel, _) = &**inner else {
             return fail(format!("`{target}` is not a table cell like `t[2].col`"));
@@ -375,18 +426,26 @@ fn cmd_set(
         let Some(c) = table.col(col) else {
             return fail(format!("no column `{col}` in `{tname}`"));
         };
-        let sel_src = ev.add_source(Source { text: target.to_string(), map: vec![(0, usize::MAX, 0)] });
+        let sel_src = ev.add_source(Source {
+            text: target.to_string(),
+            map: vec![(0, usize::MAX, 0)],
+        });
         let r = match ev.select_row(t, sel, sel_src) {
             Ok(r) => r,
             Err(v) => return fail(format!("{target}: {}", display_err(&v))),
         };
         let computed = table.cols[c].formula.is_some();
         if computed && !force {
-            return fail(format!("`{tname}.{col}` is a computed column; use --force to write a per-row override"));
+            return fail(format!(
+                "`{tname}.{col}` is a computed column; use --force to write a per-row override"
+            ));
         }
         let content = if computed || value.starts_with('=') {
             let f = value.trim_start_matches('=').trim().to_string();
-            let src = ev.add_source(Source { text: f.clone(), map: vec![(0, usize::MAX, 0)] });
+            let src = ev.add_source(Source {
+                text: f.clone(),
+                map: vec![(0, usize::MAX, 0)],
+            });
             CellContent::Formula(parse_expression(&f, &ev.reg), src)
         } else {
             match doc::parse_data_literal(&value, &ev.reg) {
@@ -404,7 +463,13 @@ fn cmd_set(
             };
             let raw = &file.lines[cell.line][cell.start..cell.end];
             let text = report::cell_text(raw, &shown, table.cols[c].right);
-            edits.push(Edit { line: cell.line, start: cell.start, end: cell.end, text, insert: false });
+            edits.push(Edit {
+                line: cell.line,
+                start: cell.start,
+                end: cell.end,
+                text,
+                insert: false,
+            });
         }
         targets.push((target.to_string(), Target::Cell(t, r, c)));
     }
@@ -413,17 +478,31 @@ fn cmd_set(
             return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`"));
         };
         match parse_expression(value, &ev.reg) {
-            Ok(Expr::Num { v, unit, .. }) if unit.0.len() == 1 && ev.reg.is_currency(&unit.0[0].0) && ev.reg.is_currency(code) => {
+            Ok(Expr::Num { v, unit, .. })
+                if unit.0.len() == 1
+                    && ev.reg.is_currency(&unit.0[0].0)
+                    && ev.reg.is_currency(code) =>
+            {
                 let to = unit.0[0].0.clone();
                 ev.reg.set_rate(code, v, &to);
                 if write {
                     let line = file.lines.iter().position(|l| {
-                        l.trim_start().starts_with("rate ") && l.split_whitespace().nth(1) == Some(code)
+                        l.trim_start().starts_with("rate ")
+                            && l.split_whitespace().nth(1) == Some(code)
                     });
                     match line {
                         Some(l) => {
-                            let code_end = vinex::util::split_comment(&file.lines[l]).0.trim_end().len();
-                            edits.push(Edit { line: l, start: 0, end: code_end, text: format!("rate {code} = {value}"), insert: false });
+                            let code_end = vinex::util::split_comment(&file.lines[l])
+                                .0
+                                .trim_end()
+                                .len();
+                            edits.push(Edit {
+                                line: l,
+                                start: 0,
+                                end: code_end,
+                                text: format!("rate {code} = {value}"),
+                                insert: false,
+                            });
                         }
                         None => return fail(format!("no `rate {code}` line to update")),
                     }
@@ -433,7 +512,11 @@ fn cmd_set(
         }
     }
     ev.reset();
-    let shown: Vec<String> = if get.is_empty() { targets.iter().map(|(n, _)| n.clone()).collect() } else { get.to_vec() };
+    let shown: Vec<String> = if get.is_empty() {
+        targets.iter().map(|(n, _)| n.clone()).collect()
+    } else {
+        get.to_vec()
+    };
     let mut code = 0;
     let mut out = serde_json::Map::new();
     for name in &shown {
@@ -444,14 +527,18 @@ fn cmd_set(
                     Target::Cell(t, r, c) => e.cell(*t, *r, *c),
                 };
             }
-            e.value_by_name(name).unwrap_or_else(|| Value::err("unknown-name", format!("unknown name `{name}`")))
+            e.value_by_name(name)
+                .unwrap_or_else(|| Value::err("unknown-name", format!("unknown name `{name}`")))
         };
         let (old, new) = (lookup(&base), lookup(&ev));
         if new.is_error() {
             code = 1;
         }
         if json {
-            out.insert(name.clone(), json!({"value": to_json(&new, &ev.reg), "was": to_json(&old, &ev.reg)}));
+            out.insert(
+                name.clone(),
+                json!({"value": to_json(&new, &ev.reg), "was": to_json(&old, &ev.reg)}),
+            );
         } else {
             let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
             if o == n {
@@ -471,11 +558,17 @@ fn cmd_set(
             return 2;
         }
         if !json {
-            eprintln!("saved {}; run `vinex calc {}` to update annotations", file.display, file.display);
+            eprintln!(
+                "saved {}; run `vinex calc {}` to update annotations",
+                file.display, file.display
+            );
         }
     }
     if json {
-        println!("{}", json!({"ok": code == 0, "values": out, "written": write}));
+        println!(
+            "{}",
+            json!({"ok": code == 0, "values": out, "written": write})
+        );
     }
     code
 }
@@ -527,7 +620,11 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                         Some(o) => format!("`{o}` → `{new}`"),
                         None => format!("missing → `{new}`"),
                     };
-                    let label = if calc.is_none() { "warning[stale-annotation]" } else { "would change" };
+                    let label = if calc.is_none() {
+                        "warning[stale-annotation]"
+                    } else {
+                        "would change"
+                    };
                     text_out.push_str(&format!("{}:{}: {label}: {what}\n", file.display, line + 1));
                     if calc.is_none() {
                         n_warnings += 1;
@@ -540,7 +637,9 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let mut file_code = if n_errors > 0 { 1 } else { 0 };
         let mut wrote = false;
         match calc {
-            Some(true) if !changes.is_empty() || edits.iter().any(|e| e.insert) => file_code = combine(file_code, 3),
+            Some(true) if !changes.is_empty() || edits.iter().any(|e| e.insert) => {
+                file_code = combine(file_code, 3)
+            }
             Some(false) if !edits.is_empty() => {
                 let text = files::apply(&file, &edits);
                 if let Err(e) = std::fs::write(&file.path, text) {
@@ -571,8 +670,12 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 summary.push(format!("{n_warnings} warning(s)"));
             }
             match calc {
-                Some(false) if wrote => summary.push(format!("updated {} result(s)", changes.len())),
-                Some(true) if !changes.is_empty() => summary.push(format!("{} result(s) out of date", changes.len())),
+                Some(false) if wrote => {
+                    summary.push(format!("updated {} result(s)", changes.len()))
+                }
+                Some(true) if !changes.is_empty() => {
+                    summary.push(format!("{} result(s) out of date", changes.len()))
+                }
                 None if stale > 0 => {}
                 _ => {}
             }
@@ -624,7 +727,11 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
             }
             section = d.section.as_ref();
         }
-        let desc = if d.desc.is_empty() { String::new() } else { format!("  # {}", d.desc.join(" ")) };
+        let desc = if d.desc.is_empty() {
+            String::new()
+        } else {
+            format!("  # {}", d.desc.join(" "))
+        };
         println!("{} = {}{desc}", d.name, display(&v, &ev.reg));
     }
     if json {

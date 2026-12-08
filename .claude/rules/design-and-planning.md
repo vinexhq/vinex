@@ -1,0 +1,88 @@
+# Design & Planning
+
+## How much planning
+
+- **Small change** (a bug fix, a missing built-in, a message tweak): no design doc. Failing
+  test → fix → gates → adversarial review.
+- **Feature** (a new command, a new language construct, import/export, the MCP server):
+  design doc first, then phase plans. See below.
+
+## Design doc
+
+Every feature gets a design doc at `plans/<feature>.md` before implementation:
+
+1. **Surface** — concrete examples of what users and agents will write and see: `.vx`
+   snippets, CLI invocations with exact output, JSON shapes. They must be runnable once built.
+2. **Spec changes** — the exact `SPEC.md` sections added or changed. Language and CLI
+   behaviour lives in the spec, not only in the design doc.
+3. **Non-goals** — what this deliberately won't do.
+4. **Unknowns** — "none identified", or each unknown with how it gets resolved
+   (discussion, or a POC).
+5. **POC results** — question, what was tried, what was learned (if a POC was needed).
+6. **E2E acceptance test** — a concrete input (file and/or command) with its exact expected
+   output, written from the user's or agent's point of view, including at least one invalid
+   input and the error it must produce.
+7. **Phases** — vertical slices (see below), each with its acceptance tests.
+
+## Design approval
+
+Before implementation starts:
+
+1. **Adversarial design review** by a separate agent, given the design doc and the relevant
+   spec sections — not the author's conclusions. It hunts for contradictions with the spec,
+   rules the examples violate, underspecified semantics and claims the design can't deliver.
+   Findings go in `reviews/<feature>/design.md`. Iterate until it has no blockers.
+2. **Human sign-off** on the design doc. This is the one approval point before building.
+
+## Phases are vertical slices
+
+- Each phase is usable end-to-end: something a user or agent can run and see working.
+  Not "internals first, integrate later".
+- **Phase 1 is the thinnest possible end-to-end path**, and writes the feature's E2E
+  acceptance test as a failing (red) test.
+- Each phase lists concrete acceptance tests. Dependencies between phases are explicit.
+- Break the approved design into phase files: see [phases.md](./phases.md).
+
+## Spec discipline
+
+- A change in behaviour updates `SPEC.md` in the **same phase** as the code.
+- Examples added to the spec are `vinex isolated` (checked) unless they are fragments or
+  deliberate errors (`vinex skip`).
+- Spec changes that affect existing files (new keywords, changed display rules) are called
+  out in the PR description.
+
+## Definition of done
+
+### Phase
+- [ ] Every behaviour came from a failing test (TDD cycles complete)
+- [ ] Phase acceptance tests pass
+- [ ] Quality gates clean (test + clippy + fmt)
+- [ ] `SPEC.md` updated for any behaviour change; `calc --check SPEC.md` passes
+- [ ] Adversarial review written in `reviews/<feature>/phase-NN-<slug>.md`, all blockers and
+      should-fix items resolved
+
+### Feature
+- [ ] All phases done
+- [ ] E2E acceptance test passes
+- [ ] Design doc updated if the implementation deviated
+- [ ] `README.md` updated (usage, prototype status)
+- [ ] Retrospective written in `plans/retrospectives/<feature>.md`
+- [ ] PR rebased on latest `main`, quality gates green after the rebase
+- [ ] Human approves and merges the PR
+
+### Bug fix
+Reproducing test → fix → quality gates → adversarial review of the fix → PR.
+If the fix changes documented behaviour, update `SPEC.md` and say so in the PR.
+
+### Design deviation during implementation
+Stop and record it in the design doc. If it changes user-visible behaviour (syntax, CLI,
+output, errors), get human sign-off before continuing. Internal-only deviations: note them
+and carry on.
+
+## Retrospective (after every feature)
+
+`plans/retrospectives/<feature>.md`:
+- What went well
+- What went wrong
+- How to avoid it — concrete actions, not "be more careful"
+- Process changes adopted (update these rules if needed)

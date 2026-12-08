@@ -22,13 +22,21 @@ pub enum BinOp {
 
 impl BinOp {
     pub fn is_compare(self) -> bool {
-        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+        matches!(
+            self,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        )
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum Expr {
-    Num { v: R, unit: Unit, pct: bool, span: Span },
+    Num {
+        v: R,
+        unit: Unit,
+        pct: bool,
+        span: Span,
+    },
     Str(String, Span),
     Bool(bool, Span),
     Date(i64, Span),
@@ -43,7 +51,12 @@ pub enum Expr {
     And(Box<Expr>, Box<Expr>, Span),
     Or(Box<Expr>, Box<Expr>, Span),
     Coalesce(Box<Expr>, Box<Expr>, Span),
-    To { e: Box<Expr>, unit: Unit, pct: bool, span: Span },
+    To {
+        e: Box<Expr>,
+        unit: Unit,
+        pct: bool,
+        span: Span,
+    },
     Call(String, Vec<Expr>, Span),
     Member(Box<Expr>, String, Span),
     /// `B1:B3` inside a grid, or `grid.B1:B3`.
@@ -86,7 +99,9 @@ impl Expr {
     /// A single literal (possibly negated): not annotated by `calc`.
     pub fn is_literal(&self) -> bool {
         match self {
-            Expr::Num { .. } | Expr::Str(..) | Expr::Bool(..) | Expr::Date(..) | Expr::Blank(_) => true,
+            Expr::Num { .. } | Expr::Str(..) | Expr::Bool(..) | Expr::Date(..) | Expr::Blank(_) => {
+                true
+            }
             Expr::Neg(e, _) => matches!(**e, Expr::Num { .. }),
             _ => false,
         }
@@ -95,13 +110,16 @@ impl Expr {
     /// Literals and operators only: an input (§6.1).
     pub fn is_constant(&self) -> bool {
         match self {
-            Expr::Num { .. } | Expr::Str(..) | Expr::Bool(..) | Expr::Date(..) | Expr::Blank(_) => true,
+            Expr::Num { .. } | Expr::Str(..) | Expr::Bool(..) | Expr::Date(..) | Expr::Blank(_) => {
+                true
+            }
             Expr::List(items, _) => items.iter().all(|e| e.is_constant()),
             Expr::Neg(e, _) | Expr::Not(e, _) => e.is_constant(),
             Expr::To { e, .. } => e.is_constant(),
-            Expr::Bin(_, a, b, _) | Expr::And(a, b, _) | Expr::Or(a, b, _) | Expr::Coalesce(a, b, _) => {
-                a.is_constant() && b.is_constant()
-            }
+            Expr::Bin(_, a, b, _)
+            | Expr::And(a, b, _)
+            | Expr::Or(a, b, _)
+            | Expr::Coalesce(a, b, _) => a.is_constant() && b.is_constant(),
             _ => false,
         }
     }

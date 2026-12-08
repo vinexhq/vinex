@@ -46,16 +46,28 @@ pub fn from_text(path: &Path, text: &str) -> File {
     let lines: Vec<String> = if text.is_empty() {
         Vec::new()
     } else {
-        body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect()
+        body.split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+            .collect()
     };
-    let markdown = matches!(path.extension().and_then(|e| e.to_str()), Some("md" | "markdown"));
+    let markdown = matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("md" | "markdown")
+    );
     let units = if markdown {
         markdown_units(&lines)
     } else {
         vec![Unit {
             mode: Mode::Shared,
             fence: None,
-            lines: lines.iter().enumerate().map(|(no, t)| SrcLine { no, text: t.clone() }).collect(),
+            lines: lines
+                .iter()
+                .enumerate()
+                .map(|(no, t)| SrcLine {
+                    no,
+                    text: t.clone(),
+                })
+                .collect(),
         }]
     };
     File {
@@ -70,7 +82,11 @@ pub fn from_text(path: &Path, text: &str) -> File {
 }
 
 fn markdown_units(lines: &[String]) -> Vec<Unit> {
-    let mut shared = Unit { mode: Mode::Shared, fence: None, lines: Vec::new() };
+    let mut shared = Unit {
+        mode: Mode::Shared,
+        fence: None,
+        lines: Vec::new(),
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -83,16 +99,27 @@ fn markdown_units(lines: &[String]) -> Vec<Unit> {
             }
             if let Some(attr) = info.strip_prefix("vinex") {
                 if attr.is_empty() || attr.starts_with(' ') {
-                    let body: Vec<SrcLine> =
-                        (i + 1..j).map(|no| SrcLine { no, text: lines[no].clone() }).collect();
+                    let body: Vec<SrcLine> = (i + 1..j)
+                        .map(|no| SrcLine {
+                            no,
+                            text: lines[no].clone(),
+                        })
+                        .collect();
                     match attr.trim() {
                         "" => {
                             if !shared.lines.is_empty() {
-                                shared.lines.push(SrcLine { no: i, text: String::new() });
+                                shared.lines.push(SrcLine {
+                                    no: i,
+                                    text: String::new(),
+                                });
                             }
                             shared.lines.extend(body);
                         }
-                        "isolated" => out.push(Unit { mode: Mode::Isolated, fence: Some(i), lines: body }),
+                        "isolated" => out.push(Unit {
+                            mode: Mode::Isolated,
+                            fence: Some(i),
+                            lines: body,
+                        }),
                         _ => {} // `skip` and unknown attributes are not evaluated.
                     }
                 }
