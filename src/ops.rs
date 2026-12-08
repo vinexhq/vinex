@@ -211,15 +211,16 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
                     format!("declare one, e.g. `rate {from} = 1.08 {to}`"),
                 ))
             }
-            Ok(Some(rate)) => {
+            Ok(Some((rate, rate_exact))) => {
                 // The power of §8.1: a huge rate to a high power is refused
                 // before it is built.
                 let (f, exact) = num::pow_int(&rate, &e.into()).map_err(|e| match e {
                     num::PowError::OutOfRange { above } => range_error(above),
                     num::PowError::DivZero => Value::err("div-zero", "division by zero"),
                 })?;
-                src.v = num::mul(&src.v, &f, exact && src.exact).map_err(range_of)?;
-                src.exact &= exact;
+                let exact = exact && rate_exact && src.exact;
+                src.v = num::mul(&src.v, &f, exact).map_err(range_of)?;
+                src.exact = exact;
                 for entry in src.unit.0.iter_mut() {
                     if entry.0 == from {
                         entry.0 = to.clone();
@@ -733,5 +734,30 @@ mod tests {
         assert_eq!(err_of(convert(&a, &b.unit, false, &reg)).0, "limit");
         assert_eq!(err_of(mul(&a, &b, &reg, true)).0, "limit");
         assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_rounded_rate_chain_makes_the_conversion_inexact() {
+        let mut reg = Registry::new();
+        let long = |head: &str, tail: &str| {
+            num::parse_decimal(&format!("{head}.{}{tail}", "3".repeat(996))).unwrap()
+        };
+        reg.add_rate("EUR", long("1", "37"), "USD").unwrap();
+        reg.add_rate("USD", long("2", "91"), "GBP").unwrap();
+        let eur = Num::with_unit(int(1), Unit::single("EUR"));
+        // Each rate has 999 digits; their product has ~2,000: rounded.
+        let v = convert(&eur, &Unit::single("GBP"), false, &reg).unwrap();
+        assert!(!v.exact);
+        // A short chain stays exact.
+        let mut reg = Registry::new();
+        reg.add_rate("EUR", num::parse_decimal("1.1").unwrap(), "USD")
+            .unwrap();
+        reg.add_rate("GBP", num::parse_decimal("1.3").unwrap(), "USD")
+            .unwrap();
+        assert!(
+            convert(&eur, &Unit::single("GBP"), false, &reg)
+                .unwrap()
+                .exact
+        );
     }
 }

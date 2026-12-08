@@ -558,8 +558,12 @@ impl Registry {
     /// A direct rate wins; otherwise the shortest path is used, and paths of
     /// equal length must agree (`rate-conflict`). Path products are rounded
     /// like any inexact result, and one beyond 10^±10000 is a `limit` error.
-    /// Errors are `(code, message)`.
-    pub fn find_rate(&self, from: &str, to: &str) -> Result<Option<R>, (&'static str, String)> {
+    /// Returns the factor and whether it is exact. Errors are `(code, message)`.
+    pub fn find_rate(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Option<(R, bool)>, (&'static str, String)> {
         let mut edges: HashMap<&str, Vec<(&str, R)>> = HashMap::new();
         for (f, n, t) in &self.rates {
             edges.entry(f).or_default().push((t, n.clone()));
@@ -567,24 +571,33 @@ impl Registry {
         }
         if let Some(list) = edges.get(from) {
             if let Some((_, n)) = list.iter().find(|(t, _)| *t == to) {
-                return Ok(Some(n.clone()));
+                return Ok(Some((n.clone(), true)));
             }
         }
-        type Factor = Result<R, crate::num::NumError>;
+        type Factor = Result<(R, bool), crate::num::NumError>;
         let mut seen: HashMap<&str, (usize, Factor)> = HashMap::new();
-        seen.insert(from, (0, Ok(R::one())));
+        seen.insert(from, (0, Ok((R::one(), true))));
         let mut q = VecDeque::from([from]);
         while let Some(cur) = q.pop_front() {
             let (depth, f) = seen[cur].clone();
             for (next, n) in edges.get(cur).cloned().unwrap_or_default() {
-                let nf = f.clone().and_then(|f| crate::num::mul(&f, &n, false));
+                // Exact while the product stays within the 1,000-digit
+                // bound; rounded (and inexact) past it.
+                let nf = f.clone().and_then(|(f, exact)| {
+                    let v = crate::num::mul(&f, &n, exact)?;
+                    Ok(if exact && crate::num::too_big(&v) {
+                        (crate::num::round_sig(&v, crate::num::SIG_DIGITS), false)
+                    } else {
+                        (v, exact)
+                    })
+                });
                 match seen.get(next) {
                     None => {
                         seen.insert(next, (depth + 1, nf));
                         q.push_back(next);
                     }
-                    Some((d, Ok(existing))) if *d == depth + 1 && next == to => {
-                        let Ok(nf) = nf else { continue };
+                    Some((d, Ok((existing, _)))) if *d == depth + 1 && next == to => {
+                        let Ok((nf, _)) = nf else { continue };
                         // |existing - nf| > 1e-9 · existing, without gcds.
                         let diff = crate::num::add(existing, &-nf, false).unwrap_or_default();
                         let tolerance = crate::num::mul(existing, &crate::num::pow10r(-9), false)
