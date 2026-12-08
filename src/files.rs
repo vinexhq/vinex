@@ -219,21 +219,59 @@ fn replace(
     Ok(true)
 }
 
-/// Elsewhere, always write in place.
-#[cfg(not(unix))]
-fn several_links(_path: &Path, _meta: &std::fs::Metadata) -> bool {
-    true
+/// Whether the file has other names; when it can't be told, assume so
+/// (writing in place keeps every name right).
+#[cfg(windows)]
+fn several_links(path: &Path, _meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let Ok(f) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `f` keeps the handle open for the whole call, and `info` is a
+    // valid, writable BY_HANDLE_FILE_INFORMATION.
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
+    ok == 0 || info.nNumberOfLinks > 1
 }
 
-#[cfg(not(unix))]
+/// Moves `text` into place through `tmp` with `ReplaceFileW`, which keeps the
+/// original's attributes and security. Fails, keeping the original, when
+/// another program holds the file open without sharing deletion.
+#[cfg(windows)]
 fn replace(
-    _path: &Path,
-    _tmp: &Path,
-    _f: std::fs::File,
-    _text: &str,
+    path: &Path,
+    tmp: &Path,
+    mut f: std::fs::File,
+    text: &str,
     _meta: &std::fs::Metadata,
 ) -> std::io::Result<bool> {
-    Ok(false)
+    use std::io::Write;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (target, replacement) = (wide(path), wide(tmp));
+    // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the
+    // call; the optional backup name and reserved pointers are null.
+    let ok = unsafe {
+        ReplaceFileW(
+            target.as_ptr(),
+            replacement.as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(true)
 }
 
 /// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.

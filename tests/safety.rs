@@ -1160,6 +1160,38 @@ fn remove_dir(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Case 25's companion on Windows: a file another program holds open without
+/// sharing deletion can't be replaced; `calc` fails and keeps it.
+#[cfg(windows)]
+#[test]
+fn calc_keeps_a_locked_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = case_dir("windows-locked");
+    let p = dir.join("a.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, not FILE_SHARE_DELETE.
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(&p)
+        .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_vinex"))
+        .args(["calc", "a.vx"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    drop(hold);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x = 1\n");
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["a.vx"], "the temporary file is removed");
+    remove_dir(&dir);
+}
+
 #[test]
 fn m1a_acceptance() {
     let cases = cases();
