@@ -484,7 +484,9 @@ fn replace(
                     if moved != 0 {
                         return Ok(true);
                     }
-                    pause(attempt);
+                    if attempt + 1 < ATTEMPTS {
+                        pause(attempt);
+                    }
                 }
                 return Err(Failed {
                     err: std::io::Error::last_os_error(),
