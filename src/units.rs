@@ -19,6 +19,11 @@ pub struct UnitDef {
     pub minor: u32,
 }
 
+/// Largest unit exponent in any literal or result (§8.1).
+pub const MAX_UNIT_EXP: i32 = 100;
+/// The `limit` message for a unit exponent beyond ±100.
+pub const UNIT_EXP_ERROR: &str = "unit exponent is out of range (beyond ±100)";
+
 /// A unit expression as canonical unit names with non-zero exponents,
 /// in the order they were introduced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,14 +39,24 @@ impl Unit {
     pub fn is_none(&self) -> bool {
         self.0.is_empty()
     }
-    pub fn pow(&self, n: i32) -> Unit {
-        Unit(
-            self.0
-                .iter()
-                .map(|(u, e)| (u.clone(), e * n))
-                .filter(|(_, e)| *e != 0)
-                .collect(),
-        )
+    /// The unit raised to `n`; `None` when an exponent would pass ±100.
+    pub fn pow(&self, n: i64) -> Option<Unit> {
+        let mut out = Vec::new();
+        for (u, e) in &self.0 {
+            let e = i64::from(*e).checked_mul(n)?;
+            if e.abs() > i64::from(MAX_UNIT_EXP) {
+                return None;
+            }
+            if e != 0 {
+                out.push((u.clone(), e as i32));
+            }
+        }
+        Some(Unit(out))
+    }
+
+    /// Every exponent is within ±100 (§8.1).
+    pub fn in_bounds(&self) -> bool {
+        self.0.iter().all(|(_, e)| e.abs() <= MAX_UNIT_EXP)
     }
 }
 

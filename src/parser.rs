@@ -3,7 +3,7 @@
 use crate::ast::{BinOp, Expr, Span};
 use crate::lexer::{lex, LexError, Tok, Token};
 use crate::num::{int, parse_decimal_parts, NumError};
-use crate::units::{Registry, Unit, KEYWORDS};
+use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
 use crate::util::is_cell_ref;
 
 #[derive(Clone, Debug)]
@@ -387,6 +387,7 @@ impl<'a> Parser<'a> {
         first_may_space: bool,
     ) -> PResult<()> {
         let mut first = true;
+        let start_pos = self.pos;
         loop {
             let t = match self.peek() {
                 Some(t) => t,
@@ -419,9 +420,17 @@ impl<'a> Parser<'a> {
                         sp: false,
                         ..
                     }) if n.chars().all(|c| c.is_ascii_digit()) => {
-                        exp = n
-                            .parse::<i32>()
-                            .map_err(|_| perr("exponent too large", self.here()))?;
+                        exp = match n.parse::<i32>() {
+                            Ok(e) if e <= MAX_UNIT_EXP => e,
+                            _ => {
+                                return Err(ParseError {
+                                    code: "limit",
+                                    msg: UNIT_EXP_ERROR.into(),
+                                    hint: None,
+                                    span: self.here(),
+                                })
+                            }
+                        };
                         if neg {
                             exp = -exp;
                         }
@@ -443,6 +452,26 @@ impl<'a> Parser<'a> {
                 sign = -1;
                 self.bump();
             } else {
+                // `m^60*m^60` is m^120: the merged exponents count.
+                let start = self.toks[start_pos].start;
+                let mut merged: Vec<(&str, i64)> = Vec::new();
+                for (name, e) in out.iter() {
+                    match merged.iter_mut().find(|(n, _)| n == name) {
+                        Some(x) => x.1 += i64::from(*e),
+                        None => merged.push((name, i64::from(*e))),
+                    }
+                }
+                if merged
+                    .iter()
+                    .any(|(_, e)| e.abs() > i64::from(MAX_UNIT_EXP))
+                {
+                    return Err(ParseError {
+                        code: "limit",
+                        msg: UNIT_EXP_ERROR.into(),
+                        hint: None,
+                        span: (start, self.prev_end()),
+                    });
+                }
                 return Ok(());
             }
         }
@@ -878,5 +907,29 @@ mod tests {
             }
             assert!(parse_expression(&format!("{}1", "-".repeat(256)), &Registry::new()).is_ok());
         });
+    }
+
+    #[test]
+    fn unit_exponents_are_within_100() {
+        let t = std::time::Instant::now();
+        for src in [
+            "1 m^101",
+            "1 bp^20000",
+            "1 m^2147483647",
+            "1 m^99999999999999999999",
+            "1 USD/m^-101",
+            "2 to m^101",
+            "1 m^100*m^100",
+            "2 to m^60*m^60",
+        ] {
+            let e = perr_of(src);
+            assert_eq!(e.code, "limit", "{src}");
+            assert_eq!(
+                e.msg, "unit exponent is out of range (beyond ±100)",
+                "{src}"
+            );
+        }
+        assert!(t.elapsed().as_millis() < 200);
+        assert!(parse_expression("1 m^100 + 1 m^-100 * 0", &Registry::new()).is_ok());
     }
 }

@@ -78,6 +78,9 @@ pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
         return Err(Value::err("div-zero", "division by zero"));
     }
     let (scale, unit) = reg.mul(&a.unit, &b.unit, if div { -1 } else { 1 });
+    if !unit.in_bounds() {
+        return Err(unit_exp_error());
+    }
     let exact = a.exact && b.exact;
     let bv = if div { num::recip(&b.v) } else { b.v.clone() };
     let v = num::mul(&a.v, &num::mul_reduced(&bv, &scale), exact).map_err(range_of)?;
@@ -103,10 +106,9 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
         let unit = if a.unit.is_none() {
             Unit::none()
         } else {
-            match n.to_i32() {
-                Some(k) => a.unit.pow(k),
-                None => return Err(Value::err("limit", "unit exponent is out of range")),
-            }
+            n.to_i64()
+                .and_then(|k| a.unit.pow(k))
+                .ok_or_else(unit_exp_error)?
         };
         let (v, exact) = num::pow_int(&a.v, n).map_err(|e| match e {
             num::PowError::DivZero => Value::err("div-zero", "zero raised to a negative power"),
@@ -142,6 +144,10 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
         }),
         None => Err(Value::err("domain", "result is not a finite number")),
     }
+}
+
+fn unit_exp_error() -> Value {
+    Value::err("limit", crate::units::UNIT_EXP_ERROR)
 }
 
 /// The `limit` error for a result beyond 10^±10000 (§8.1).
@@ -629,5 +635,22 @@ mod tests {
         let v = add(&q, &plain("1"), &reg, true).unwrap();
         assert_eq!(v.v, num::pow10r(400));
         assert!(!v.exact);
+    }
+
+    #[test]
+    fn unit_exponents_in_results_are_within_100() {
+        let reg = Registry::new();
+        let m = |e: i32| Num::with_unit(int(1), Unit(vec![("m".into(), e)]));
+        let limit = (
+            "limit",
+            "unit exponent is out of range (beyond ±100)".to_string(),
+        );
+        assert_eq!(err_of(pow(&m(1), &plain("100000"), &reg)), limit);
+        assert_eq!(err_of(pow(&m(1), &plain("1e30"), &reg)), limit);
+        assert_eq!(err_of(pow(&m(50), &plain("3"), &reg)), limit);
+        assert_eq!(err_of(mul(&m(100), &m(1), &reg, false)), limit);
+        assert_eq!(err_of(mul(&m(-100), &m(1), &reg, true)), limit);
+        assert!(pow(&m(-50), &plain("2"), &reg).is_ok());
+        assert!(mul(&m(100), &m(1), &reg, true).is_ok());
     }
 }

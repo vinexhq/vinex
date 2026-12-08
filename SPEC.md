@@ -470,6 +470,10 @@ A unit expression follows a numeric literal after one space, and contains
 **no spaces itself**: `km/h`, `m/s^2`, `USD/month`, `kg*m/s^2`. Only unit names
 may appear in it, plus integer exponents after `^`.
 
+A unit's exponent, in a literal (`m^2`, `m^60*m^60` counts as `m^120`) or in
+any result (`(1 m)^200`, `1 m^100 * 1 m`), is within ±100; beyond that is a
+`limit` error ("unit exponent is out of range (beyond ±100)").
+
 Units can only appear after a numeric literal, after `to`, in `unit`/`rate`
 declarations and in table column headers, so unit names never clash with value
 names. To give a computed number a unit, multiply: `n * 1 day`,
