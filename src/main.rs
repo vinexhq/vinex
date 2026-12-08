@@ -616,7 +616,7 @@ fn cmd_set(
                     text: f.clone(),
                     map: vec![(0, usize::MAX, 0)],
                 });
-                let shown = format!("= {}", f.replace('|', "\\|"));
+                let shown = format!("= {}", escape_pipes(&f));
                 (CellContent::Formula(parsed, src), shown)
             }
             (None, None) if typed.is_empty() => (CellContent::Blank, String::new()),
@@ -830,6 +830,24 @@ fn cmd_set(
         print_json(&report);
     }
     code
+}
+
+/// A formula for a cell: each `|` written `\|`, leaving escapes (`\|`,
+/// `\\`) as they are, so the cell reads back as the same formula.
+fn escape_pipes(f: &str) -> String {
+    let mut out = String::with_capacity(f.len());
+    let mut chars = f.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                out.extend(chars.next());
+            }
+            '|' => out.push_str("\\|"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Checks that the edited file (`new_doc`) holds what `set` computed in

@@ -1157,3 +1157,17 @@ fn set_recognises_built_in_functions_in_any_case() {
     let after = std::fs::read_to_string(&p).unwrap();
     assert!(after.contains("| = round(x / 3, 2) |"), "{after}");
 }
+
+#[test]
+fn set_writes_a_formula_with_an_escaped_pipe_as_typed() {
+    let src = "# vinex 0.1\ntable t\n| name |\n| ---- |\n| x |\n";
+    let p = temp_copy("formula-pipe.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, r#"t[1].name= ="a\|b" & "c|d""#, "--write"]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::read_to_string(&p).unwrap();
+    assert!(after.contains(r#"| = "a\|b" & "c\|d" |"#), "{after}");
+    let (_, out, _) = vinex(&["get", path, "t[1].name", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].name"]["value"], "a|bc|d");
+}
