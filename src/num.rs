@@ -44,9 +44,29 @@ pub enum NumError {
     OutOfRange { above: bool },
 }
 
-/// Parses `1_000.5`, `1.5e6`, `.5`, `1,204` (commas are stripped by callers
-/// that allow them). The range is checked before the value is built.
-pub fn parse_decimal(s: &str) -> Result<R, NumError> {
+impl NumError {
+    /// The `limit` message for a range or digit error.
+    pub fn message(self) -> &'static str {
+        match self {
+            NumError::Invalid => "invalid number",
+            NumError::TooManyDigits => "number has more than 1,000 digits",
+            NumError::OutOfRange { above: true } => "number is out of range (beyond 10^10000)",
+            NumError::OutOfRange { above: false } => "number is out of range (below 10^-10000)",
+        }
+    }
+}
+
+/// A number literal's digits, `n × 10^k` with `n ≥ 0`, read but not yet built.
+pub struct Decimal {
+    n: BigInt,
+    k: i64,
+    /// Decimal exponent of the leading non-zero digit (saturating); unused when `n = 0`.
+    lead: i64,
+}
+
+/// Reads `1_000.5`, `1.5e6`, `.5`, `1,204` (commas are stripped by callers that
+/// allow them) without building the value: only the digit limit is checked.
+pub fn parse_decimal_parts(s: &str) -> Result<Decimal, NumError> {
     let s: String = s.chars().filter(|c| *c != '_' && *c != ',').collect();
     let (mant, exp) = match s.find(['e', 'E']) {
         Some(i) => (&s[..i], parse_exponent(&s[i + 1..])?),
@@ -66,22 +86,75 @@ pub fn parse_decimal(s: &str) -> Result<R, NumError> {
         return Err(NumError::TooManyDigits);
     }
     let digits = format!("{ip}{fp}");
-    let significant = digits.trim_start_matches('0');
-    if significant.is_empty() {
-        return Ok(R::zero());
-    }
-    // Decimal exponent of the leading non-zero digit.
-    let lead = exp.saturating_add(significant.len() as i64 - 1 - fp.len() as i64);
-    // 10^10000 itself is in range; anything with more non-zero digits isn't.
-    let exactly_one = significant.trim_end_matches('0') == "1";
-    if lead > MAX_EXP10 || (lead == MAX_EXP10 && !exactly_one) {
-        return Err(NumError::OutOfRange { above: true });
-    }
-    if lead < -MAX_EXP10 {
-        return Err(NumError::OutOfRange { above: false });
-    }
+    let significant = digits.trim_start_matches('0').len() as i64;
     let n: BigInt = digits.parse().map_err(|_| NumError::Invalid)?;
-    Ok(scale10(n, exp - fp.len() as i64))
+    let k = exp.saturating_sub(fp.len() as i64);
+    Ok(Decimal {
+        n,
+        k,
+        lead: k.saturating_add(significant - 1),
+    })
+}
+
+impl Decimal {
+    /// Builds `n × 10^(k + shift) × factor` (`%` is a shift of -2, a
+    /// dimensionless unit a small factor). Only the final value has to be within
+    /// 10^-10000 … 10^10000; a value far outside is refused before it is built,
+    /// and nothing is reduced with a gcd over the whole value.
+    pub fn build(&self, shift: i64, factor: &R) -> Result<R, NumError> {
+        if self.n.is_zero() || factor.is_zero() {
+            return Ok(R::zero());
+        }
+        // The value is in [10^lo, 10^(lo + 2)).
+        let lo = self
+            .lead
+            .saturating_add(shift)
+            .saturating_add(if factor.is_one() {
+                0
+            } else {
+                floor_log10(factor)
+            });
+        if lo > MAX_EXP10 {
+            return Err(NumError::OutOfRange { above: true });
+        }
+        if lo.saturating_add(2) <= -MAX_EXP10 {
+            return Err(NumError::OutOfRange { above: false });
+        }
+        let v = scale10(self.n.clone(), self.k.saturating_add(shift));
+        let v = if factor.is_one() {
+            v
+        } else {
+            mul_reduced(&v, factor)
+        };
+        check_range(&v)?;
+        Ok(v)
+    }
+}
+
+/// Parses a number literal (see `parse_decimal_parts`) into an exact value.
+pub fn parse_decimal(s: &str) -> Result<R, NumError> {
+    parse_decimal_parts(s)?.build(0, &R::one())
+}
+
+/// `x × y` for reduced fractions, cancelling across (`gcd(a, d)`, `gcd(b, c)`)
+/// with a first Euclid step, so multiplying a huge value by a small factor
+/// costs a division, not a binary gcd over the huge value.
+pub fn mul_reduced(x: &R, y: &R) -> R {
+    let g1 = gcd_by_remainder(x.numer(), y.denom());
+    let g2 = gcd_by_remainder(x.denom(), y.numer());
+    let n = (x.numer() / &g1) * (y.numer() / &g2);
+    let d = (x.denom() / &g2) * (y.denom() / &g1);
+    R::new_raw(n, d)
+}
+
+/// gcd(a, b), starting by reducing the larger modulo the smaller.
+fn gcd_by_remainder(a: &BigInt, b: &BigInt) -> BigInt {
+    use num_integer::Integer;
+    let (big, small) = if a.bits() >= b.bits() { (a, b) } else { (b, a) };
+    if small.is_zero() {
+        return big.abs();
+    }
+    small.gcd(&(big % small))
 }
 
 /// `n × 10^k` for `n > 0`, built without a gcd over the whole value: only the
@@ -423,5 +496,29 @@ mod tests {
             Err(NumError::OutOfRange { above: false })
         );
         assert_eq!(check_range(&R::zero()), Ok(()));
+    }
+
+    #[test]
+    fn mul_reduced_matches_ratio_multiplication() {
+        let r = |n: i64, d: i64| R::new(n.into(), d.into());
+        let values = [
+            r(0, 1),
+            r(1, 1),
+            r(-3, 4),
+            r(6, 35),
+            r(-1, 10_000),
+            r(25, 2),
+            pow10r(40),
+            pow10r(-40) * r(3, 7),
+        ];
+        for x in &values {
+            for y in &values {
+                let got = mul_reduced(x, y);
+                assert_eq!(got, x * y, "{x} × {y}");
+                // Reduced: equal parts, not just an equal value.
+                let want = x * y;
+                assert_eq!((got.numer(), got.denom()), (want.numer(), want.denom()));
+            }
+        }
     }
 }

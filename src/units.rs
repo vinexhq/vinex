@@ -1,6 +1,6 @@
 //! Units, dimensions, unit algebra and currency rates (§8.3, §8.5).
 
-use crate::num::{int, parse_decimal, R};
+use crate::num::{int, mul_reduced, parse_decimal, R};
 use num_traits::{One, Signed, Zero};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -438,14 +438,14 @@ impl Registry {
             }
             let d = self.def(&name);
             if d.dims.is_empty() {
-                v *= d.factor.pow(e);
+                v = mul_reduced(&v, &d.factor.pow(e));
             } else {
                 out.push((name, e));
             }
         }
         let unit = Unit(out);
         if !unit.is_none() && self.dims(&unit).is_empty() {
-            v *= self.factor(&unit);
+            v = mul_reduced(&v, &self.factor(&unit));
             return (v, Unit::none());
         }
         (v, unit)

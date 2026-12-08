@@ -2,7 +2,7 @@
 
 use crate::ast::{BinOp, Expr, Span};
 use crate::lexer::{lex, Tok, Token};
-use crate::num::{check_range, int, parse_decimal, NumError};
+use crate::num::{int, parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS};
 use crate::util::is_cell_ref;
 
@@ -33,15 +33,12 @@ fn perr(msg: impl Into<String>, span: Span) -> ParseError {
 }
 
 fn number_error(e: NumError, text: &str, span: Span) -> ParseError {
-    let msg = match e {
-        NumError::Invalid => return perr(format!("invalid number `{text}`"), span),
-        NumError::TooManyDigits => "number has more than 1,000 digits",
-        NumError::OutOfRange { above: true } => "number is out of range (beyond 10^10000)",
-        NumError::OutOfRange { above: false } => "number is out of range (below 10^-10000)",
-    };
+    if e == NumError::Invalid {
+        return perr(format!("invalid number `{text}`"), span);
+    }
     ParseError {
         code: "limit",
-        msg: msg.into(),
+        msg: e.message().into(),
         hint: None,
         span,
     }
@@ -616,13 +613,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<Expr> {
-        let mut v = parse_decimal(text).map_err(|e| number_error(e, text, span))?;
+        let digits = parse_decimal_parts(text).map_err(|e| number_error(e, text, span))?;
         let mut unit = Vec::new();
         let mut pct = false;
+        let mut shift = 0;
         if self.is_sym_tight("%") || self.is_sym_tight("‰") {
             let per_mille = self.is_sym("‰");
             self.bump();
-            v /= int(if per_mille { 1000 } else { 100 });
+            shift = if per_mille { -3 } else { -2 };
             pct = true;
             let next_ident = matches!(
                 self.peek_at(1),
@@ -651,10 +649,13 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let (v, unit) = self.reg.normalize(v, Unit(unit));
-        // `%`, `‰` and dimensionless units scale the written number: check again.
+        // `%`, `‰` and dimensionless units scale the written number; only the
+        // scaled value has to be in range (§4.4).
+        let (factor, unit) = self.reg.normalize(int(1), Unit(unit));
         let span = (span.0, self.prev_end());
-        check_range(&v).map_err(|e| number_error(e, text, span))?;
+        let v = digits
+            .build(shift, &factor)
+            .map_err(|e| number_error(e, text, span))?;
         Ok(Expr::Num { v, unit, pct, span })
     }
 }
@@ -769,5 +770,15 @@ mod tests {
         }
         assert!(parse_expression("1e-9998%", &Registry::new()).is_ok());
         assert!(parse_expression("1e10000 km", &Registry::new()).is_ok());
+    }
+
+    #[test]
+    fn only_the_scaled_value_has_to_be_in_range() {
+        // The written number is beyond 10^10000; the value isn't.
+        for src in ["1e10002%", "1e10003‰", "1e10001 bp"] {
+            assert!(parse_expression(src, &Registry::new()).is_ok(), "{src}");
+        }
+        assert_eq!(perr_of("1.1e10002%").code, "limit");
+        assert_eq!(perr_of("1e999999%").code, "limit");
     }
 }

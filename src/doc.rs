@@ -2,7 +2,7 @@
 
 use crate::ast::Expr;
 use crate::lexer::{lex, Tok};
-use crate::num::int;
+use crate::num::{check_range, mul_reduced, R};
 use crate::parser::{parse_expression, parse_tokens, parse_unit_text, ParseError};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, is_ident, split_comment};
@@ -333,11 +333,15 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
         (ColSpec::Unit(u, pct), Value::Num(mut n)) => {
             if n.unit.is_none() && !n.pct {
                 if *pct {
-                    n.v /= int(100);
+                    n.v = mul_reduced(&n.v, &R::new(1.into(), 100.into()));
                     n.pct = true;
                 }
                 n.unit = u.clone();
                 let (v, unit) = reg.normalize(n.v.clone(), n.unit.clone());
+                // The column's `%` or unit scales the number: check it again (§4.4).
+                if let Err(e) = check_range(&v) {
+                    return Value::err("limit", e.message());
+                }
                 n.v = v;
                 n.unit = unit;
                 Value::Num(n)

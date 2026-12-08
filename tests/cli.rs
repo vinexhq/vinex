@@ -345,3 +345,39 @@ fn literals_are_exact_as_written_and_limit_errors_from_values_are_catchable() {
     assert_eq!(exact("1e5000 + 0"), false);
     assert_eq!(eval("IFERROR(VALUE(\"1e999999\"), 0)"), "0");
 }
+
+#[test]
+fn scaled_max_range_literals_build_fast() {
+    // `%`, `‰`, dimensionless units and `%` columns scale a literal; that must not
+    // cost a gcd over the whole value either.
+    let mut src = String::from("# vinex 0.1\n");
+    for i in 0..500 {
+        src += &format!("p{i} = 1e9999%\nq{i} = 1e-9997‰\nr{i} = 7e-9990 bp\n");
+    }
+    src += "\ntable t\n| rate: % |\n| ------- |\n";
+    for _ in 0..500 {
+        src += "| 1e9999 |\n";
+    }
+    let p = temp_copy("scaled-max-range.vx", &src);
+    let code = vinex_within(
+        &["check", p.to_str().unwrap()],
+        std::time::Duration::from_secs(10),
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "2,000 scaled max-range literals took over 10 s (or failed)"
+    );
+}
+
+#[test]
+fn a_percent_column_can_scale_a_cell_out_of_range() {
+    let p = temp_copy(
+        "pct-col-range.vx",
+        "# vinex 0.1\ntable t\n| r: % |\n| ---- |\n| 1e-9999 |\n| 1e-9998 |\n",
+    );
+    let (_, out, _) = vinex(&["get", p.to_str().unwrap(), "t[1].r", "t[2].r", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].r"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["t[2].r"]["type"], "number", "{out}");
+}
