@@ -718,10 +718,38 @@ fn markdown_units(
     };
     let mut out = Vec::new();
     for b in crate::markdown::blocks(text, lines, endings) {
+        if !b.closed && !b.nested {
+            diags.push(fence_warning(
+                lines,
+                b.fence,
+                "unclosed-fence",
+                "this vinex block has no closing fence, so it runs to the end of the document",
+            ));
+        }
         let mode = match b.attr.as_str() {
             "" => Mode::Shared,
             "isolated" => Mode::Isolated,
-            _ => continue, // `skip` and unknown attributes are not evaluated.
+            "skip" => continue,
+            attr => {
+                // A typo must not silently turn a block off.
+                let text = &lines[b.fence];
+                let col = text.rfind(attr).unwrap_or(0);
+                diags.push(Diag {
+                    sev: Sev::Error,
+                    code: "fence-attribute".into(),
+                    msg: format!("unknown vinex fence attribute `{attr}`"),
+                    hint: Some(
+                        "write ```vinex, ```vinex isolated or ```vinex skip; \
+                         the block is not evaluated"
+                            .into(),
+                    ),
+                    line: b.fence,
+                    col,
+                    len: if col == 0 { 1 } else { attr.len() },
+                    name: None,
+                });
+                continue;
+            }
         };
         if b.nested {
             diags.push(fence_warning(
@@ -975,5 +1003,23 @@ mod tests {
             .collect();
         assert_eq!(warned, vec![("fence-container", 7, 2)]);
         assert!(f.units.is_empty());
+    }
+
+    #[test]
+    fn an_unclosed_vinex_fence_gets_a_warning_and_runs_to_the_end() {
+        for (src, evaluated) in [
+            ("Prose.\n\n```vinex\nx = 1\n\nMore prose?\n", 3),
+            ("```vinex skip\nx = 1\n", 0),
+        ] {
+            let f = from_text(Path::new("d.md"), src, true);
+            let warned: Vec<(&str, usize)> =
+                f.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
+            let fence = src.lines().position(|l| l.starts_with("```")).unwrap();
+            assert_eq!(warned, vec![("unclosed-fence", fence)], "{src:?}");
+            let n = f.units.first().map_or(0, |u| u.lines.len());
+            assert_eq!(n, evaluated, "{src:?}");
+        }
+        let f = from_text(Path::new("d.md"), "```vinex\nx = 1\n```\n", true);
+        assert!(f.diags.is_empty());
     }
 }

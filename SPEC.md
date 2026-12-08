@@ -938,6 +938,7 @@ exact value.
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
 | `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
 | `import`         | static  | Missing file, path outside the project root, or import cycle. |
+| `fence-attribute` | static | A ```` ```vinex ```` fence with an attribute other than `isolated` or `skip` (e.g. ```` ```vinex isolate ````); the block is not evaluated ([§14.5](#145-markdown-files)). |
 | `type`           | runtime | Wrong value type for the operation. |
 | `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
 | `div-zero`       | runtime | Division by zero. |
@@ -966,6 +967,7 @@ Warnings don't change the exit code. Besides stale annotations
 | `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
+| `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
 
 ### 12.2 Semantics
@@ -1233,6 +1235,8 @@ HTML blocks, indented code and inline code is never a vinex block.
   spaces, the content isn't the file's bytes: the block is evaluated with a
   `fence-indent` warning, but `calc` doesn't write into it and `set --write`
   refuses (exit 2).
+- **Unclosed fences** run to the end of the document, as in CommonMark, with an
+  `unclosed-fence` warning.
 
 The fence attribute decides how a block is evaluated:
 
@@ -1241,6 +1245,9 @@ The fence attribute decides how a block is evaluated:
 | ` ```vinex ` | Part of the document's shared namespace (all such blocks behave as one file). |
 | ` ```vinex isolated ` | Evaluated on its own, in a separate namespace. |
 | ` ```vinex skip ` | Not evaluated: syntax highlighting only. For fragments and deliberate errors. |
+
+Any other attribute (` ```vinex isolate `) is a `fence-attribute` error and the
+block is not evaluated, so a typo can't silently turn a block off.
 
 Locations in messages refer to lines in the `.md` file. This spec uses
 `isolated` for complete examples and `skip` for fragments, so
