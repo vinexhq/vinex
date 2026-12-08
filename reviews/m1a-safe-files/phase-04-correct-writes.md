@@ -232,3 +232,35 @@
 - **N3** fixed in 698210f: duplicate targets and duplicate `--rate` are refused with or without `--write`; SPEC §14.1 updated. Test `set_refuses_duplicate_targets_even_without_write`.
 - **N4** not changed: rule 3 is the signed-off design (§1.7/§1.8, SPEC §14.1); making it depend on evaluation success would be a user-visible deviation. Left for the human at PR review.
 - **N5** fixed in 9fba545: U+2028/U+2029 are escaped like the other controls (cells, diagnostics); SPEC §14.6 updated, the old test that asserted U+2029 stays raw was changed.
+
+## Fix re-review (2026-12-08)
+
+Scope: `git diff 3ad770c..5dec0a7`, the fixes only, plus regressions in the changed lines.
+Same reviewer; built at 5dec0a7 and ran each original scenario again.
+
+| Finding | Status | Evidence |
+|---------|--------|----------|
+| B1 sort/MEDIAN panic | Fixed | The 40-row `sort by` file and the original fuzz crash input give `error[type]` (exit 1), no panic. The `MEDIAN` of km and USD gives `error[unit-mismatch]: cannot compare km with USD`. Mixed length units with blanks still sort (`sort by k desc` → `1 km` first). Text order is the same as at 3ad770c (`["A", "B", "a", "b"]`, checked against a 3ad770c build). `calc` fuzz for 121 s (45,121 runs, starting from the old corpus): no crash. |
+| B2 `--rate` write diverges | Fixed | `EUR=0.9 GBP --write` → "`rate EUR` converts to USD (line 2); edit it by hand", exit 2, file unchanged. `EUR=1.2 EUR` → "a rate converts one currency to another", exit 2 with or without `--write`. `EUR=1.2 USD` still writes, and Markdown still edits only the live block. With both directions declared, `--rate 'USD=0.9 EUR' --write` is now refused by the full read-back ("writing would also change `y` (11.11 USD → 12.50 USD)"), so it is safe. |
+| S1 fuzz property | Fixed | Values are compared as JSON, the first byte picks `.vx` or Markdown, and the missing `set` fuzzing is recorded in `fuzz/KNOWN.md`. |
+| S2 lowercase built-ins | Fixed | `t[1].n=round(x / 3, 2)` → `= round(x / 3, 2)` (0.67), and `sum(t.n)` → `= sum(t.n)`. `Today()` stays text, which is correct: `TODAY()` isn't available. |
+| S3 typed column in memory | Fixed | `t[1].d=2026-02-30` and `t[1].price=abc` now show the real `type` error with and without `--write`. With `--write` the cell is saved and `set` exits 1. That is consistent with other error values `set` writes (`x=x`, `5 EUR` in a USD column), and the in-memory result now matches the file. |
+| S4 `internal` code | Fixed | SPEC §12.1 request-level table has the `internal` row. |
+| N1 formula `\|` | Fixed | `="a\|b"` is written as typed and reads back as `a\|b`. `="a\\|b"` → `= "a\\\|b"` reads back as `a\\|b` (the text has a backslash), and `concat("a\|b", "c")` is unchanged. |
+| N2 rate control-char message | Fixed | "the value must not contain control characters". |
+| N3 duplicates without `--write` | Fixed | A cell, a value or a `--rate` given twice → exit 2 without `--write`. |
+| N4 rule 3 | Left for human (fair) | It is the signed-off rule 3 (design §1.7/§1.8, SPEC §14.1). Changing it is a user-visible deviation that needs the human's sign-off, so deferring it to the PR review is the right call. |
+| N5 U+2028/U+2029 | Fixed | Computed `"a\u{2028}b"` is written as the escape, reads back the same, and a second `calc` makes no edits. |
+
+New observations (nits, not blocking):
+- **Read-back cost.** `read_back` evaluates every value and cell again. `set --write` on a
+  30,000-row table with two computed columns takes 4.4 s in debug (60,000 rows: 8.7 s;
+  `calc` on the 30,000-row file: 0.8 s), against 0.6 s before on a smaller test file. It is
+  linear, not quadratic, so it's acceptable. Worth a release-build check in the performance
+  job.
+- **Grids aren't read back.** `read_back` compares values and table cells but not grid
+  cells. Today no `set` edit touches a grid, so there is no failing scenario. Noted for when
+  grids become targets.
+
+**Verdict: APPROVE.** All blockers and should-fix items are resolved, and the changed lines
+show no regression.
