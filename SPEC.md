@@ -169,7 +169,7 @@ show up immediately as a nonsensical unit.
 | Percent   | `7%`, `0.5%`, `4%/month`                    | `7%` ≡ `0.07`, dimensionless, shown as a percent. `%` and `‰` attach to the number with no space. |
 | Basis points | `25 bp`                                  | `bp` is an ordinary unit word: `25 bp` ≡ `0.0025`. |
 | Quantity  | `29 USD`, `5 km/h`, `9.81 m/s^2`            | A number, a space, then a unit expression ([§8.3](#83-units)). |
-| Text      | `"hello"`, `"say \"hi\""`                   | Escapes: `\" \\ \n \t \|`. |
+| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
 | Boolean   | `true`, `false`                             | |
 | Date      | `2026-12-07`                                | `YYYY-MM-DD`, from `0001-01-01` to `9999-12-31`. Four or more digits, `-`, digits, `-`, digits with no spaces is always a date token (`2026-1-5`, `20260-01-01` too); anything but a valid `YYYY-MM-DD` date in that range is a `parse` error, never subtraction. Write `2026 - 12 - 7` for subtraction. A shorter first group is a number: `100-20-5` is `75`. |
 | Blank     | `blank`                                     | Rarely needed; empty table cells are blank. |
@@ -182,6 +182,8 @@ ambiguous (USD, CAD, AUD…). Use ISO 4217 codes.
 # vinex 0.1
 week_before = 2026-01-01-7 days   # => 2025-12-25
 n           = 100-20-5            # => 75
+escaped     = "a\u{1b}" & "b"     # => "a\u{1b}b"
+length      = LEN(escaped)        # => 3
 ```
 
 ```

@@ -723,3 +723,9 @@ fn calc_keeps_the_file_group() {
     assert_ne!(after.ino(), before, "replaced");
     assert_eq!(after.gid(), other, "group kept");
 }
+
+#[test]
+fn text_with_control_characters_displays_escaped_and_reads_back() {
+    assert_eq!(eval(r#""a\u{1b}b""#), r#""a\u{1b}b""#);
+    assert_eq!(eval(r#"LEN("a\u{1b}b")"#), "3");
+}

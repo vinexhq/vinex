@@ -175,6 +175,32 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 match at(j) {
                     None => return Err(LexError::at("unterminated string", start, start + 1)),
                     Some('"') => break,
+                    Some('\\') if at(j + 1) == Some('u') && at(j + 2) == Some('{') => {
+                        // `\u{…}`: 1–6 hex digits naming a Unicode scalar value.
+                        let digits = j + 3;
+                        let mut k = digits;
+                        while k < digits + 7 && at(k).is_some_and(|c| c.is_ascii_hexdigit()) {
+                            k += 1;
+                        }
+                        let hex: String = (digits..k).filter_map(at).collect();
+                        let c = (at(k) == Some('}'))
+                            .then(|| u32::from_str_radix(&hex, 16).ok())
+                            .flatten()
+                            .filter(|_| (1..=6).contains(&hex.len()))
+                            .and_then(char::from_u32);
+                        let Some(c) = c else {
+                            let end = if at(k) == Some('}') { k + 1 } else { k };
+                            let mut e = LexError::at(
+                                "invalid escape: `\\u{…}` takes 1 to 6 hex digits naming a Unicode character",
+                                off(j),
+                                off(end),
+                            );
+                            e.hint = Some("for example \"\\u{1b}\" or \"\\u{e9}\"".into());
+                            return Err(e);
+                        };
+                        s.push(c);
+                        j = k + 1;
+                    }
                     Some('\\') => {
                         match at(j + 1) {
                             Some('n') => s.push('\n'),
@@ -260,6 +286,37 @@ mod tests {
                 "{src}: lexed as {:?}",
                 t.iter().map(|t| &t.tok).collect::<Vec<_>>()
             ),
+        }
+    }
+
+    fn text(src: &str) -> String {
+        match lex(src).map(|t| t.into_iter().next().map(|t| t.tok)) {
+            Ok(Some(Tok::Str(s))) => s,
+            Ok(other) => panic!("{src}: lexed as {other:?}"),
+            Err(e) => panic!("{src}: {}", e.msg),
+        }
+    }
+
+    #[test]
+    fn text_escapes_unicode_scalar_values() {
+        assert_eq!(text(r#""a\u{1b}b""#), "a\u{1b}b");
+        assert_eq!(text(r#""\u{10FFFF}\u{e9}""#), "\u{10ffff}é");
+    }
+
+    #[test]
+    fn a_malformed_unicode_escape_is_an_error() {
+        for (src, span) in [
+            (r#""\u{}""#, (1, 5)),
+            (r#""\u{1234567}""#, (1, 12)),
+            (r#""\u{0000041}""#, (1, 12)),
+            (r#""\u{d800}""#, (1, 9)),
+            (r#""\u{110000}""#, (1, 11)),
+            (r#""\u{zz}""#, (1, 4)),
+            (r#""\u{1b""#, (1, 6)),
+        ] {
+            let e = lex_err(src);
+            assert!(e.msg.starts_with("invalid escape"), "{src}: {}", e.msg);
+            assert_eq!((e.pos, e.end), span, "{src}");
         }
     }
 

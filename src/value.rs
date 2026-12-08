@@ -188,6 +188,29 @@ pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
     s
 }
 
+/// Whether `c` is a control character a terminal could act on: C0 except
+/// tab, DEL, and C1 (U+0080–U+009F).
+fn is_control(c: char) -> bool {
+    (c.is_control() && c != '\t') || ('\u{80}'..='\u{9f}').contains(&c)
+}
+
+/// `s` with control characters shown as `\u{1b}`-style escapes, so output
+/// never carries them raw (SPEC §14.6).
+pub fn escape_controls(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.chars().any(is_control) {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if is_control(c) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
+}
+
 pub fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -196,6 +219,7 @@ pub fn quote(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
+            c if is_control(c) => out.push_str(&escape_controls(c.encode_utf8(&mut [0; 4]))),
             _ => out.push(c),
         }
     }
@@ -366,6 +390,14 @@ mod tests {
 
     fn n(s: &str) -> Num {
         Num::plain(parse_decimal(s).unwrap())
+    }
+
+    #[test]
+    fn text_shows_control_characters_as_escapes() {
+        assert_eq!(
+            quote("a\u{1b}[31m\u{7f}\u{9b}\n\tb"),
+            "\"a\\u{1b}[31m\\u{7f}\\u{9b}\\n\\tb\""
+        );
     }
 
     #[test]
