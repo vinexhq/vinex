@@ -189,13 +189,16 @@ pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
 }
 
 /// Whether `c` is a control character a terminal could act on: C0 except
-/// tab, DEL, C1 (U+0080–U+009F), and the bidirectional embeddings, overrides
-/// and isolates (U+202A–U+202E, U+2066–U+2069) that reorder what is shown.
+/// tab, DEL, C1 (U+0080–U+009F), the bidirectional embeddings, overrides
+/// and isolates (U+202A–U+202E, U+2066–U+2069) that reorder what is shown,
+/// and the line and paragraph separators (U+2028, U+2029).
 pub fn is_control(c: char) -> bool {
     (c.is_control() && c != '\t')
         || ('\u{80}'..='\u{9f}').contains(&c)
         || ('\u{202a}'..='\u{202e}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
+        || c == '\u{2028}'
+        || c == '\u{2029}'
 }
 
 /// `s` with control characters shown as `\u{1b}`-style escapes, so output
@@ -434,9 +437,10 @@ mod tests {
             escape_controls("a\u{202e}b\u{2066}c\u{2069}"),
             "a\\u{202e}b\\u{2066}c\\u{2069}"
         );
+        // The line and paragraph separators too: editors show a line break.
         assert_eq!(
-            escape_controls("\u{2029}\u{202f}\u{2065}"),
-            "\u{2029}\u{202f}\u{2065}"
+            escape_controls("\u{2028}\u{2029}\u{202f}\u{2065}"),
+            "\\u{2028}\\u{2029}\u{202f}\u{2065}"
         );
     }
 
@@ -497,6 +501,7 @@ mod tests {
             ("", r#""""#),
             ("1\n|x", r#""1\n\|x""#),
             ("x\u{1b}[2Jy", r#""x\u{1b}[2Jy""#),
+            ("a\u{2028}b\u{2029}", r#""a\u{2028}b\u{2029}""#),
         ] {
             assert_eq!(cell(text), written, "{text:?}");
             // A data cell holding it reads back as the same text.

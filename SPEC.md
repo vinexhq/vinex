@@ -1282,8 +1282,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   an empty `.vx` file writes exactly `# vinex 0.1` and a newline.
 - **Output.** Diagnostics, file paths, source lines, descriptions and
   displayed values never contain raw control characters: C0 controls except
-  tab, DEL, C1 controls (U+0080–U+009F) and the bidirectional controls that
-  reorder text (U+202A–U+202E, U+2066–U+2069) are shown as `\u{1b}`-style escapes,
+  tab, DEL, C1 controls (U+0080–U+009F), the bidirectional controls that
+  reorder text (U+202A–U+202E, U+2066–U+2069) and the line and paragraph
+  separators (U+2028, U+2029) are shown as `\u{1b}`-style escapes,
   and the caret under a source line lines up with the escaped text. A source
   line longer than 200 characters is shown as a 200-character window around
   the caret, with `…` where text was left out. JSON output
