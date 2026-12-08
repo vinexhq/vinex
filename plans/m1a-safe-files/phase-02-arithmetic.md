@@ -64,19 +64,23 @@ Keep each task ≤ 5 files (tests included). Suggested split:
 ### Task 1: date tokens and range
 **Files:** `src/lexer.rs`, `src/dates.rs`, `src/ops.rs`, `src/functions.rs`, `SPEC.md`
 **Acceptance:** cases 11, 11b, 12 delivered.
+- [x] done (030b970, 5f5fdc5; 11b already passed in phase 1)
 
 ### Task 2: nesting limit
 **Files:** `src/parser.rs`, `SPEC.md`
 **Acceptance:** case 14 delivered (300 nested parentheses → `error[limit]`, no abort).
+- [x] done (1705261)
 
 ### Task 3: number model — magnitude, rounding during powers, ROUND
 **Files:** `src/num.rs`, `src/ops.rs`, `src/functions.rs`, `SPEC.md`
 **Acceptance:** cases 2 (incl. `10^4294967296` → `limit`), 3, 4, 5, 6, 7, 7b delivered;
 `PMT(4.5%/12, 360, 200000 USD)` stays `-1,013.37 USD`.
+- [x] done (abd78f2; 4 and 5 already passed in phase 1 and still do)
 
 ### Task 4: units, rates, finance guards, SQRT
 **Files:** `src/units.rs`, `src/doc.rs`, `src/functions.rs`, `src/main.rs`, `SPEC.md`
 **Acceptance:** cases 8, 9, 10, 13, 15 delivered.
+- [x] done (425f586, 77cce33, 5ccf9c1; plus 4120b85, see Deviations 8)
 
 ### Task 5: fuzz targets
 **Files:** `fuzz/Cargo.toml`, `fuzz/fuzz_targets/expr.rs`, `fuzz/fuzz_targets/document.rs`
@@ -87,9 +91,67 @@ Both run on a 1 GB-stack thread and re-raise panics (as the lexer target does).
 **Acceptance:** each runs 60 s locally without findings (if nightly is available), or any
 finding is fixed with a regression test, or recorded in `fuzz/KNOWN.md` with a skip predicate
 only if its fix needs M1b's evaluator rewrite.
+- [x] done (cb3a2db): no findings; `fuzz/KNOWN.md` stays empty (see Deviations 9)
 
 ## Phase acceptance
 
-- [ ] `tests/safety.rs` cases 2–15 (incl. 7b, 11b) delivered; `PENDING` updated
-- [ ] gates green; `cargo run -q -- calc --check SPEC.md` passes
-- [ ] SPEC §4.4, §4.5/Appendix A, §6.3, §8.1, §8.4, §12.1, §13.2 updated
+- [x] `tests/safety.rs` cases 2–15 (incl. 7b, 11b) delivered; `PENDING` updated
+- [x] gates green; `cargo run -q -- calc --check SPEC.md` passes
+- [x] SPEC §4.4, §4.5/Appendix A, §6.3, §8.1, §8.4, §12.1, §13.2 updated (also §8.3)
+
+## Deviations
+
+Recorded during implementation. Items 2, 4, 5, 6, 7 and 8 change what users see beyond
+the design's wording and need the human's sign-off at PR review.
+
+1. **Task splits for the 5-file budget.** Task 1 is two commits: 1a date tokens
+   (`lexer.rs`, `parser.rs`, `doc.rs`, `dates.rs`, `SPEC.md`; lex errors needed a span
+   and hint carried through the parser and declarations) and 1b date range (`dates.rs`,
+   `ops.rs`, `functions.rs`, `SPEC.md`). Task 4 is three: 4a unit exponents (`parser.rs`,
+   `units.rs`, `ops.rs`), 4b positive units and rates (`units.rs`, `doc.rs`, `main.rs`),
+   4c finance and `SQRT` (`functions.rs`, `num.rs`, `tests/cli.rs`). Every task also edits
+   `tests/safety.rs` (its `PENDING` list), so 1a touched six files.
+2. **Date messages.** Every date-token error carries the "put spaces around `-`" hint
+   (the design shows it on two of its examples). A malformed token gets "dates are written
+   YYYY-MM-DD" plus the padded date only when that is a valid date (`2026-1-5` →
+   `2026-01-05`; `20260-01-01`, `2026-01-011` get no suggestion). Month 13 says
+   "(months go from 01 to 12)".
+3. **Nesting** counts each open bracket, call, index, unary operator and `^` exponent;
+   the error ("expression is nested more than 256 deep") is at the token opening the 257th
+   level.
+4. **`ROUNDUP` with `n < -10000`** of a non-zero value is a `limit` error, not `0`: rounding
+   away from zero to a multiple of 10^10001 can't be in range. `ROUND`, `ROUNDDOWN` and
+   `ROUNDBANK` give `0` as designed. Digit counts beyond `i64` saturate (`ROUND(1/3, 1e30)`
+   is the 34-digit value).
+5. **Every inexact result is rounded to 34 significant digits**, not only results past the
+   1,000-digit bound: SPEC §8.1 already says an inexact value has 34 significant digits, and
+   without it `FV(5%, 20000, -100)` displayed `…721,999,999,999…` (an inexact `q` minus 1
+   kept 400 exact digits). JSON `value` of some inexact results now has fewer digits.
+   Related: a power whose exact result would pass the bound is rounded inside the power
+   (finance then works on a 34-digit `q`; `PMT(4.5%/12, 360, 200000 USD)` still matches the
+   exact answer in all 34 digits).
+6. **More finance zero divisors** than the design lists: `PMT` when `(1 + rate)^periods = 1`
+   (`PMT(-2, 2, 100)`) is `div-zero` "PMT divides by zero ((1 + rate)^periods = 1)", and `FV`
+   with a −100% rate and negative periods is `div-zero` like `PV`. `NPV` discounts each value
+   with the §8.1 power instead of an exact running product.
+7. **Declarations.** A derived unit's dimension exponents follow the ±100 rule (a chain of
+   five `unit x = 1 y^100` declarations overflowed `i32` and panicked), and `unit`/`rate`
+   declarations keep their parse error's code (`limit`, `unknown-unit`) instead of `parse`.
+8. **A declared unit's size is within 10^±100 base units** (`limit` "a unit's size is out of
+   range (beyond 10^±100 base units)"). Not in the design: found while checking performance —
+   `unit a = 1e9000 m` then `x = 1 a^100 to m^100` built 10^900000 and ran past 60 s.
+   Bounding the size keeps every unit power within ±100 inside the number range. Rates got
+   no new rule: a rate to a power uses the §8.1 power, and conversion paths through several
+   rates multiply with rounding and a range check (a chain of forty `1e9999` rates also ran
+   past 60 s; it is now a `limit` error).
+9. **Fuzzing.** Each target (lexer, expr, document) ran 240 s during the phase and 60 s on
+   the final code, without findings. Seed corpora (SPEC.md expressions and vinex blocks)
+   are local only (`fuzz/corpus` is git-ignored).
+10. **Performance (debug build, macOS arm64).** 6,000 lines mixing `10^4294967296`,
+    `9e9999 * 9e9999`, `7e9999 / 3 * 1e-9999`, `2^5000`, `(1 + 1e-33)^(10^33)` and
+    `1e-9999 / 7 + 3e-9998` check in about 4.5 s; 8,000 lines of the `ROUND`/`PMT` cases
+    in 0.5 s; 15,000 lines of the other new error cases (`DATE` out of range, 300 nested
+    parentheses, unit exponent overflow, `PMT` divisor zero, `SQRT(2 * 10^400)`) in 2.3 s. The costliest in-range operation is an addition of two ~10,000-digit
+    values (about 3 ms per line in debug: long division of 20,000-digit integers). Out of
+    range results are refused from bit lengths before they are built. Done through gcd-free
+    helpers (`num::mul`, `num::add`, integer rounding and display) and cached powers of ten.
