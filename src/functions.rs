@@ -168,18 +168,20 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
     out
 }
 
-/// A `ROUND` digit count: any whole number; beyond `i64` it saturates
-/// (the result is the same as for any count that large).
-fn digit_count(v: &Value) -> Result<i64, Value> {
-    let n = num_arg(v, "the number of digits")?;
-    if !n.unit.is_none() || !num::is_integer(&n.v) {
-        return Err(arg_err("the number of digits must be a whole number"));
+/// A whole-number argument of any size: beyond `i64` it saturates, so a
+/// huge digit count or month count gives the same result as any count that
+/// large (unchanged value, or a date out of range) instead of an `arg` error.
+fn whole(v: &Value, what: &str) -> Result<i64, Value> {
+    match v {
+        Value::Num(n) if n.unit.is_none() && num::is_integer(&n.v) => {
+            Ok(n.v.numer().to_i64().unwrap_or(if n.v.is_negative() {
+                i64::MIN
+            } else {
+                i64::MAX
+            }))
+        }
+        _ => as_int(v, what),
     }
-    Ok(n.v.numer().to_i64().unwrap_or(if n.v.is_negative() {
-        i64::MIN
-    } else {
-        i64::MAX
-    }))
 }
 
 fn round_mode(name: &str) -> RoundMode {
@@ -509,7 +511,7 @@ impl<'d> Evaluator<'d> {
                 ar(1, 2)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 let dp = if args.len() == 2 {
-                    digit_count(&ev(1))?
+                    whole(&ev(1), "the number of digits")?
                 } else {
                     0
                 };
@@ -756,9 +758,9 @@ impl<'d> Evaluator<'d> {
             // ---- dates -------------------------------------------------
             "DATE" => {
                 ar(3, 3)?;
-                let y = as_int(&ev(0), "the year")?;
-                let m = as_int(&ev(1), "the month")?;
-                let d = as_int(&ev(2), "the day")?;
+                let y = whole(&ev(0), "the year")?;
+                let m = whole(&ev(1), "the month")?;
+                let d = whole(&ev(2), "the day")?;
                 Value::Date(dates::date(y, m, d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" | "WEEKDAY" => {
@@ -775,7 +777,7 @@ impl<'d> Evaluator<'d> {
             "EDATE" | "EOMONTH" => {
                 ar(2, 2)?;
                 let d = date_arg(&ev(0), "the start date")?;
-                let n = as_int(&ev(1), "the number of months")?;
+                let n = whole(&ev(1), "the number of months")?;
                 let moved = if name == "EDATE" {
                     dates::add_months(d, n)
                 } else {

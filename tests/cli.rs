@@ -459,3 +459,24 @@ fn exp_ln_log_and_fractional_powers_work_across_the_range() {
         "error[domain]: LN needs a positive number"
     );
 }
+
+#[test]
+fn date_functions_with_huge_whole_numbers_are_out_of_range() {
+    for expr in [
+        "EDATE(2026-01-01, 1e30)",
+        "EOMONTH(2026-01-01, -1e30)",
+        "DATE(2026, 1e30, 1)",
+        "DATE(2026, 1, 1e30)",
+        "DATE(-1e30, 1, 1)",
+    ] {
+        assert_eq!(
+            eval_error(expr),
+            "error[domain]: date is out of range (0001-01-01 to 9999-12-31)",
+            "{expr}"
+        );
+    }
+    assert_eq!(
+        eval_error("DATE(2026, 1.5, 1)"),
+        "error[arg]: the month must be a whole number"
+    );
+}
