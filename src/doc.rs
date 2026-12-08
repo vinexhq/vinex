@@ -1281,18 +1281,19 @@ impl<'a> Builder<'a> {
         while j < self.lines.len() && self.lines[j].block == block {
             let l = &self.lines[j];
             if l.text.trim().is_empty() {
+                // Blank lines belong to the grid when an indented line
+                // follows them; skip them all at once (linear time).
                 let more = self.lines[j + 1..]
                     .iter()
                     .take_while(|x| x.block == block)
-                    .find(|x| !x.text.trim().is_empty());
-                if more
-                    .map(|x| x.text.starts_with(char::is_whitespace))
-                    .unwrap_or(false)
-                {
-                    j += 1;
-                    continue;
+                    .position(|x| !x.text.trim().is_empty());
+                match more {
+                    Some(k) if self.lines[j + 1 + k].text.starts_with(char::is_whitespace) => {
+                        j += 1 + k;
+                        continue;
+                    }
+                    _ => break,
                 }
-                break;
             }
             if !l.text.starts_with(char::is_whitespace) {
                 break;
@@ -1640,5 +1641,16 @@ mod tests {
         assert_eq!(doc.grids[0].cells.len(), 1);
         let errors: Vec<usize> = doc.diags.iter().map(|d| d.line).collect();
         assert_eq!(errors, [4, 7], "{:?}", doc.diags);
+    }
+
+    #[test]
+    fn blank_lines_inside_a_grid_are_read_once() {
+        // Each blank line used to look ahead over all the blank lines after
+        // it: 100,000 of them took minutes.
+        let src = format!("grid g\n  A1: 1\n{}  A2: 2\n", "\n".repeat(50_000));
+        let start = std::time::Instant::now();
+        let doc = doc_of(&src);
+        assert_eq!(doc.grids[0].cells.len(), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 }
