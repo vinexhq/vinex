@@ -545,6 +545,26 @@ fn same_file(checked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
     }
 }
 
+fn changed(path: &Path) -> FileError {
+    FileError::Path(format!(
+        "`{}` changed while vinex was reading it",
+        path.display()
+    ))
+}
+
+/// A failed check or open while loading. A file renamed over at that moment
+/// can make the system say "invalid argument" (seen on macOS): that is the
+/// file changing, not an unreadable file.
+fn read_error(path: &Path, e: std::io::Error) -> FileError {
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::EINVAL) {
+        return changed(path);
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    FileError::Io(e)
+}
+
 /// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.
 pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
     if path.as_os_str() == "-" {
@@ -554,12 +574,15 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
     markdown_name(path).ok_or_else(|| refuse(path))?;
     // The type is checked before opening, so a FIFO or device never blocks,
     // and symlinks are resolved: the target decides what is read.
-    if !std::fs::metadata(path).map_err(FileError::Io)?.is_file() {
+    if !std::fs::metadata(path)
+        .map_err(|e| read_error(path, e))?
+        .is_file()
+    {
         return Err(refuse(path));
     }
-    let link = std::fs::symlink_metadata(path).map_err(FileError::Io)?;
+    let link = std::fs::symlink_metadata(path).map_err(|e| read_error(path, e))?;
     let resolved = if link.file_type().is_symlink() {
-        std::fs::canonicalize(path).map_err(FileError::Io)?
+        std::fs::canonicalize(path).map_err(|e| read_error(path, e))?
     } else {
         path.to_path_buf()
     };
@@ -567,18 +590,21 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
     // The file may be swapped (for a symlink, a FIFO, another file) between
     // these checks and the open: the open doesn't follow a symlink or block,
     // and what was opened must be the regular file that was checked.
-    let checked = std::fs::symlink_metadata(&resolved).map_err(FileError::Io)?;
+    let checked = std::fs::symlink_metadata(&resolved).map_err(|e| read_error(path, e))?;
     if !checked.is_file() {
         return Err(refuse(path));
     }
     let f = match open_no_follow(&resolved, false) {
         Ok(f) => f,
         Err(e) if is_symlink_error(&e) => return Err(refuse(path)),
-        Err(e) => return Err(FileError::Io(e)),
+        Err(e) => return Err(read_error(path, e)),
     };
-    let meta = f.metadata().map_err(FileError::Io)?;
-    if !meta.is_file() || !same_file(&checked, &meta) {
+    let meta = f.metadata().map_err(|e| read_error(path, e))?;
+    if !meta.is_file() {
         return Err(refuse(path));
+    }
+    if !same_file(&checked, &meta) {
+        return Err(changed(path));
     }
     if meta.len() > MAX_INPUT {
         return Err(FileError::TooLarge);
@@ -716,6 +742,18 @@ pub fn apply(file: &File, edits: &[Edit]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_renamed_over_while_checked_says_it_changed() {
+        let e = std::io::Error::from_raw_os_error(libc::EINVAL);
+        match read_error(Path::new("x.vx"), e) {
+            FileError::Path(m) => assert_eq!(m, "`x.vx` changed while vinex was reading it"),
+            other => panic!("{other:?}"),
+        }
+        let e = std::io::Error::from_raw_os_error(libc::ENOENT);
+        assert!(matches!(read_error(Path::new("x.vx"), e), FileError::Io(_)));
+    }
 
     #[test]
     fn replace_failures_say_whether_the_temporary_file_is_the_only_copy() {
