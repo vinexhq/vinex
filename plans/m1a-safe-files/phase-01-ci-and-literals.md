@@ -123,10 +123,10 @@ At the end of this phase only case 1 is delivered; everything else is in `PENDIN
   Exits 0 regardless. Standard library only.
 
 **Acceptance criteria:**
-- [ ] `cargo +nightly fuzz run lexer -- -max_total_time=30` runs locally without findings (if
+- [x] `cargo +nightly fuzz run lexer -- -max_total_time=30` runs locally without findings (if
       nightly/cargo-fuzz are installed; otherwise say so in the phase report)
-- [ ] `python3 scripts/perf.py target/release/vinex` prints the table (locally)
-- [ ] the main crate's `cargo test` / clippy / fmt are unaffected by `fuzz/`
+- [x] `python3 scripts/perf.py target/release/vinex` prints the table (locally)
+- [x] the main crate's `cargo test` / clippy / fmt are unaffected by `fuzz/`
 
 ### Task 5: POCs and results
 **Files:**
