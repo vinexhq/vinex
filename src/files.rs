@@ -149,7 +149,7 @@ pub struct Edit {
 pub fn apply(file: &File, edits: &[Edit]) -> String {
     let mut lines = file.lines.clone();
     let mut by_line: Vec<&Edit> = edits.iter().filter(|e| !e.insert).collect();
-    by_line.sort_by(|a, b| (b.line, b.start).cmp(&(a.line, a.start)));
+    by_line.sort_by_key(|e| std::cmp::Reverse((e.line, e.start)));
     for e in by_line {
         let l = &mut lines[e.line];
         let end = e.end.min(l.len());
@@ -157,7 +157,7 @@ pub fn apply(file: &File, edits: &[Edit]) -> String {
         l.replace_range(start..end, &e.text);
     }
     let mut inserts: Vec<&Edit> = edits.iter().filter(|e| e.insert).collect();
-    inserts.sort_by(|a, b| b.line.cmp(&a.line));
+    inserts.sort_by_key(|e| std::cmp::Reverse(e.line));
     for e in inserts {
         lines.insert(e.line, e.text.clone());
     }

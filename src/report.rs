@@ -89,7 +89,7 @@ fn annotate(a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
             line: a.line,
             start: a.code_end,
             end: line_text.len(),
-            text: format!("{}  # => {new}", &line_text[a.code_end..].trim_end()),
+            text: format!("{}  # => {new}", line_text[a.code_end..].trim_end()),
             insert: false,
         }),
     }
