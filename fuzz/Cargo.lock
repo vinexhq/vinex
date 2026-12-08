@@ -351,6 +351,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]
