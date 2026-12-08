@@ -1,0 +1,101 @@
+# vinex
+
+Plain-text, reactive calculations that humans and LLMs can both read, write,
+diff and trust. Spreadsheets, the way Markdown does documents.
+
+```vinex skip
+# vinex 0.1
+price   = 29 USD/month
+churn   = 4%/month
+cac     = 180 USD
+
+ltv     = price / churn   # => 725 USD
+payback = cac / price     # => 6.2069 months
+
+table customers
+| plan | seats | seat_price: USD/month | mrr = seats * seat_price |
+| ---- | ----: | --------------------: | -----------------------: |
+| pro  |    12 |                    29 |            348 USD/month |
+| team |    40 |                  23.2 |            928 USD/month |
+
+total_mrr = SUM(customers.mrr)  # => 1,276 USD/month
+```
+
+The language is defined in [SPEC.md](SPEC.md). This repository holds the
+**prototype** implementation in Rust.
+
+## Build
+
+```console
+cargo build --release
+./target/release/vinex --help
+```
+
+## Use
+
+```console
+$ vinex eval "1250 * 1.07^12"
+2,815.2395
+
+$ vinex eval "PMT(6%/year to %/month, 30 years, 300_000 USD)"
+-1,798.65 USD/month
+
+$ vinex calc examples/pricing.vx          # recompute and write `# =>` results
+$ vinex calc --check examples/pricing.vx  # CI: exit 3 if results are out of date
+$ vinex check examples/pricing.vx         # errors and warnings, writes nothing
+
+$ vinex get examples/pricing.vx ltv payback
+ltv = 725 USD
+payback = 6.2069 months
+
+$ vinex set examples/pricing.vx churn=3%/month --get ltv
+ltv = 966.67 USD    (was 725 USD)
+
+$ vinex get examples/pricing.vx "customers where seats > 20 select plan, mrr"
+| plan |             mrr |
+| ---- | --------------: |
+| team |   928 USD/month |
+| ent  | 3,000 USD/month |
+
+$ vinex inputs examples/pricing.vx
+```
+
+Every command accepts `--json`. Markdown files work too: only ` ```vinex `
+blocks are read and written (`isolated` and `skip` attributes are supported).
+`vinex calc --check SPEC.md` recomputes every example in the spec and is part
+of the test suite.
+
+## Prototype status
+
+Implemented from the spec:
+
+- exact rational arithmetic, percents, units and unit algebra, currencies and
+  `rate` declarations (with `rate-conflict` detection), dates
+- value declarations, `fn`, `unit`, `##` sections and descriptions
+- tables: typed and unit columns, computed columns, per-row overrides,
+  `prev()`, `row()`, `where`, `sort by`, `select`, `limit`, `t[i]`, `t[pred]`
+- grids with A1 references and ranges, and `table … excel`, in Excel mode
+- error values with codes, locations and hints; cycle detection
+- CLI: `eval`, `get`, `set` (including table cells, `--rate`, `--write`),
+  `check`, `calc`, `inputs`; Markdown files; `--json`; exit codes
+- about 75 built-in functions (logic, aggregates, maths, text, dates, `PMT`,
+  `PV`, `FV`, `NPV`, `XLOOKUP`, `NUMBER`, `UNITOF`)
+
+Not built yet:
+
+- `import` between files, `vinex fmt`, `explain`, `add`, `delete`, `query`
+  (use `get` with a table expression), `fx update`, the MCP server
+- Excel and CSV import/export
+- `OFFSET`, `INDIRECT`, `INDEX`, `MATCH`, `VLOOKUP`, `HLOOKUP`, whole-column
+  ranges (`A:A`), the conditional aggregates (`SUMIFS`, …), most statistics,
+  `IRR`/`XIRR`/`RATE`/`NPER`, and a few text and date functions
+- irrational results (`SQRT(2)`, `LN`, fractional powers) use 64-bit floats,
+  so they are accurate to about 16 digits instead of 34; they are still
+  flagged as inexact
+- `--precision` / `--exact`, shadowing warnings, memory limits
+
+## Test
+
+```console
+cargo test
+```

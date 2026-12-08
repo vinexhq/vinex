@@ -1,0 +1,1289 @@
+# vinex — Specification v0.1 (draft 2)
+
+> A plain-text, reactive calculation format that LLMs and humans can both read,
+> write, diff and trust. Spreadsheets, the way Markdown does documents.
+
+Status: **draft**. Everything here may change before 1.0. Open questions are
+collected in [§17](#17-open-questions).
+
+---
+
+## Contents
+
+1. [Goals and non-goals](#1-goals-and-non-goals)
+2. [Design principles](#2-design-principles)
+3. [A first look](#3-a-first-look)
+4. [Files and lexical structure](#4-files-and-lexical-structure)
+5. [Values and types](#5-values-and-types)
+6. [Declarations](#6-declarations)
+7. [Expressions](#7-expressions)
+8. [Numbers, precision and units](#8-numbers-precision-and-units)
+9. [Tables](#9-tables)
+10. [Grids](#10-grids)
+11. [Result annotations and display](#11-result-annotations-and-display)
+12. [Errors](#12-errors)
+13. [Standard library](#13-standard-library)
+14. [CLI](#14-cli)
+15. [MCP server and agent integration](#15-mcp-server-and-agent-integration)
+16. [Excel import and export](#16-excel-import-and-export)
+17. [Open questions](#17-open-questions)
+18. [Appendix A: grammar](#appendix-a-grammar)
+19. [Appendix B: complete example](#appendix-b-complete-example)
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+
+- **Text-native.** A `.vx` file is UTF-8 text that reads well raw, renders
+  sensibly as Markdown, and produces small, meaningful diffs.
+- **Correct by default.** Exact decimal arithmetic, dimensional analysis on
+  units and currencies, no silent coercions.
+- **Reactive.** A file is a dependency graph, not a script. Declaration order
+  does not matter; changing an input recomputes everything that depends on it.
+- **Agent-first tooling.** A small CLI and MCP server with JSON output, stable
+  error codes and error messages that tell the model how to fix the problem.
+- **Safe to run.** Evaluation is pure: no network, clock or randomness, and
+  file access limited to `import` inside a project root ([§14.6](#146-limits-and-safety)).
+- **Excel round-trip.** Any `.xlsx` can be imported, verified against Excel's
+  cached values. Any `.vx` can be exported, with every loss listed in a report.
+
+### Non-goals (v0.1)
+
+- Formatting, styling, charts, pivot tables, macros.
+- A GUI. Renderers and editors may come later; the format must stand alone.
+- Being a general-purpose programming language. No loops, no mutation, no I/O.
+- Live data connectors inside the language (those belong to tooling).
+- Temperatures and other units with offsets ([§17](#17-open-questions)).
+
+---
+
+## 2. Design principles
+
+1. **Names, not coordinates.** `revenue - costs`, never `=B7-C7`. Grid
+   coordinates exist only inside grids, as an import fallback ([§10](#10-grids)).
+2. **Borrow syntax models already know.** Excel function names, Markdown
+   tables, Python/JS-style operators. Invent nothing that isn't needed.
+3. **Explicit over clever.** Currencies never convert implicitly. `TODAY()`
+   doesn't exist; you declare `as_of = 2026-12-07`. `price + 7%` is an error with
+   a hint, not a guess.
+4. **One fact per line.** Inputs, formulas and results each live on one line.
+   Commands that change a value (`set`, `add`, `calc`) touch only the lines
+   involved. Only `vinex fmt` realigns neighbouring lines ([§14.6](#146-limits-and-safety)).
+5. **Computed output is never input.** Results written into the file
+   ([§11](#11-result-annotations-and-display)) are ignored by the parser.
+   Tools warn when they are stale.
+6. **Partial failure.** One broken declaration does not prevent the rest of the
+   file from evaluating.
+7. **Strict by default, Excel-compatible where imported.** Named values and
+   tables follow strict rules. Grids and `excel` tables follow Excel's
+   coercion rules so imports can be faithful.
+
+---
+
+## 3. A first look
+
+```vinex isolated
+# vinex 0.1
+# Pricing model for the Pro plan
+
+price   = 29 USD/month
+churn   = 4%/month
+cac     = 180 USD
+
+# Lifetime value of one customer
+ltv     = price / churn       # => 725 USD
+payback = cac / price         # => 6.2069 months
+ltv_cac = ltv / cac           # => 4.0278
+
+table customers
+| plan | seats | seat_price: USD/month | mrr = seats * seat_price |
+| ---- | ----: | --------------------: | -----------------------: |
+| pro  |    12 |                    29 |            348 USD/month |
+| team |    40 |                  23.2 |            928 USD/month |
+| ent  |   200 |                    18 |         = 3000 USD/month |  # negotiated flat fee
+
+total_mrr = SUM(customers.mrr)          # => 4,276 USD/month
+big       = customers where seats > 20  # => table (2 rows)
+```
+
+The units do real work: `USD/month ÷ %/month` gives `USD`, and
+`USD ÷ USD/month` gives `months`. A mistake such as `ltv = price * churn` would
+show up immediately as a nonsensical unit.
+
+---
+
+## 4. Files and lexical structure
+
+### 4.1 Files
+
+- Extension: `.vx`. Media type: `text/x-vinex`. Encoding: UTF-8, LF or CRLF.
+- Version pragma on the first line: `# vinex 0.1`. If it is missing, tools
+  assume the latest version and warn, and `vinex fmt` and `vinex calc` insert
+  it. Files should always carry it, so results stay reproducible when
+  semantics change.
+- vinex code may also be embedded in Markdown as fenced blocks
+  ([§14.5](#145-markdown-files)).
+
+### 4.2 Comments, headings and descriptions
+
+- `#` starts a comment that runs to end of line, except inside a string and
+  inside a table cell ([§9.1](#91-syntax)). In grid cells it does start a
+  comment, so quote grid text containing `#` ([§10.1](#101-syntax)).
+- A line starting with `##` is a **section heading** (`## Assumptions`).
+  Tools report the section each declaration belongs to.
+- A block of `#` comment lines **immediately above** a declaration (no blank
+  line between) is its **description**. A section heading or a blank line ends
+  the block, so in `# note` / `## Assumptions` / `price = …`, "note" is not
+  the description of `price`. Tools expose descriptions in `vinex inputs`, `vinex explain`
+  and MCP results.
+- `# =>` at the end of a declaration line begins a result annotation
+  ([§11](#11-result-annotations-and-display)). On a line of its own it is an
+  ordinary comment.
+
+### 4.3 Identifiers and keywords
+
+- Identifiers: `[\p{XID_Start}_][\p{XID_Continue}]*`. Unicode letters are allowed
+  (`preço`, `receita_total`). Convention: `snake_case`.
+- Case-sensitive. `vinex check` warns when two names differ only by case.
+- **Reserved words** (never usable as names): `and or not true false blank`.
+- **Contextual keywords** are ordinary identifiers everywhere else:
+  - `table grid fn import unit rate` start a declaration only at the start of
+    a line and only when the next token is not `=`. So `rate = 5%` and
+    `limit = 100 USD` are ordinary value declarations.
+  - `to where sort by asc desc select limit` are operators only in operator
+    position, that is directly after a complete operand. In operand position
+    they are names: `t where seats > limit limit 5` is legal, if unkind.
+  - Unit names may not be contextual keywords.
+- Function names are case-insensitive (`SUM`, `sum` and `Sum` are the same);
+  `vinex fmt` writes built-in functions in uppercase.
+- Names shaped like cell references (`Q1`, `FY27`, `H2`) are ordinary
+  identifiers outside grids. Inside grids see [§10](#10-grids).
+
+### 4.4 Literals
+
+| Kind      | Examples                                    | Notes |
+|-----------|---------------------------------------------|-------|
+| Number    | `42`, `3.14`, `1_000_000`, `1.5e6`, `.5`    | `.` is always the decimal point. In expressions `_` is the only digit separator, because `,` separates function arguments. Data cells also accept `,` grouping ([§9.3](#93-data-cells)). |
+| Percent   | `7%`, `0.5%`, `4%/month`                    | `7%` ≡ `0.07`, dimensionless, shown as a percent. `%` and `‰` attach to the number with no space. |
+| Basis points | `25 bp`                                  | `bp` is an ordinary unit word: `25 bp` ≡ `0.0025`. |
+| Quantity  | `29 USD`, `5 km/h`, `9.81 m/s^2`            | A number, a space, then a unit expression ([§8.3](#83-units)). |
+| Text      | `"hello"`, `"say \"hi\""`                   | Escapes: `\" \\ \n \t \|`. |
+| Boolean   | `true`, `false`                             | |
+| Date      | `2026-12-07`                                | `YYYY-MM-DD` with no spaces is always a date token. Write `2026 - 12 - 7` for subtraction. |
+| Blank     | `blank`                                     | Rarely needed; empty table cells are blank. |
+| List      | `[1, 2, 3]`, `[10 USD, 20 USD]`             | |
+
+Currency **symbols** (`$`, `€`, `R$`) are not supported, because `$` is
+ambiguous (USD, CAD, AUD…). Use ISO 4217 codes.
+
+### 4.5 Lines and continuation
+
+Each declaration starts at column 0. An expression continues onto following
+lines when the next line is indented, or while a `(` or `[` is open:
+
+```vinex skip
+gross_margin =
+    (revenue - cogs)
+    / revenue
+```
+
+---
+
+## 5. Values and types
+
+| Type      | Description |
+|-----------|-------------|
+| `number`  | Exact rational with an optional **unit** and a display hint. "Quantity" just means a number with a unit. |
+| `text`    | Unicode string. |
+| `bool`    | `true` / `false`. |
+| `date`    | Calendar date (proleptic Gregorian, no time zone). Date-times are deferred. |
+| `blank`   | The absence of a value (an empty cell). |
+| `error`   | A runtime error value with a code ([§12](#12-errors)). |
+| `list`    | Ordered sequence of values. A table column is a list. |
+| `row`     | One table row; fields accessed with `.col`. |
+| `table`   | Named columns of equal length. |
+
+Outside Excel mode there is no implicit conversion between types:
+
+- `"5" + 1` is a `type` error; use `VALUE("5") + 1`.
+- `true + 1` is a `type` error; use `IF(flag, 1, 0)`.
+- `IF(seats, …)` is a `type` error: conditions must be `bool`. Write
+  `IF(seats > 0, …)`.
+- Text comparison is case-sensitive: `"a" == "A"` is `false`. Use
+  `LOWER(a) == LOWER(b)` for a case-insensitive comparison.
+
+Grids and `excel` tables use Excel's rules instead ([§10.2](#102-excel-mode)).
+
+---
+
+## 6. Declarations
+
+A file is a set of top-level declarations. Value, function, table, grid and
+import-alias names share one namespace and must be unique (`duplicate-name`).
+Order is irrelevant.
+
+### 6.1 Values
+
+```vinex skip
+name = expression
+```
+
+A value declaration is an **input** if its expression references no names and
+calls no functions (literals and operators only, e.g. `fee = 2 * 5 USD`).
+Otherwise it is a **formula**. `vinex set` acts on inputs; it overrides
+formulas only with `--force`.
+
+### 6.2 Functions
+
+```vinex skip
+fn margin(revenue, cost) = (revenue - cost) / revenue
+fn with_tax(amount, rate) = amount * (1 + rate)
+```
+
+- Pure, single-expression. Parameters shadow top-level names.
+- May reference top-level names and other functions.
+- Recursion, direct or indirect, is a `cycle` error.
+- User function names follow identifier rules and are case-sensitive.
+
+### 6.3 Units and rates
+
+```vinex skip
+unit seat                       # new base dimension
+unit dozen = 12                 # dimensionless scale
+unit sprint = 2 weeks           # derived from an existing unit
+
+rate EUR = 1.08 USD             # currency rate, see §8.5
+```
+
+### 6.4 Tables and grids
+
+`table name` and `grid name` blocks declare tables ([§9](#9-tables)) and grids
+([§10](#10-grids)).
+
+### 6.5 Imports
+
+```vinex skip
+import "assumptions.vx" as a
+import "shared/fx.vx" as fx
+
+price_eur = a.price to EUR
+```
+
+- Paths are relative to the importing file and must resolve, after following
+  symlinks, inside the **project root** ([§14.6](#146-limits-and-safety)).
+  Anything else is an `import` error. No URLs.
+- Imported names are accessed through the alias only.
+- `unit` and `rate` declarations are the exception: they take effect in the
+  importing file too. Declaring the same unit or rate twice, across files or
+  within one, is allowed only if the definitions are identical; otherwise it
+  is a `duplicate-name` error.
+- `vinex set` on the importing file cannot change an imported input; it
+  must target the file that declares it.
+- Import cycles are an `import` error.
+
+### 6.6 Dependency graph
+
+The evaluator builds a graph from all references and evaluates in topological
+order. Dependencies are tracked per **cell**, not per table, so a computed
+column may read earlier rows of its own table ([§9.5](#95-name-resolution-inside-a-row)).
+
+A cycle is reported with its full path (`a → b → c → a`); only the
+declarations on the cycle and their dependents fail. Cycles found while
+building the graph are static errors. Some dependencies are only known at
+runtime: a table indexing its own rows with a computed index
+(`sales[row() + 1].revenue`), and `INDIRECT`/`OFFSET` in grids
+([§10.3](#103-evaluation)). A cycle found that way is a runtime `cycle` error on
+the cells involved. `prev()` only looks backwards, so it can never create one.
+
+---
+
+## 7. Expressions
+
+### 7.1 Operators (highest precedence first)
+
+| Level | Operators | Assoc. | Notes |
+|---|---|---|---|
+| 1 | literal, name, `( )`, call `f(x)`, member `a.b`, index `a[i]` | left | |
+| 2 | `??` | left | `x ?? d`: `d` if `x` is blank, otherwise `x`. Binds tightly: `a ?? 0 + b ?? 0` is `(a ?? 0) + (b ?? 0)`, and `x ?? 2 * 3` is `(x ?? 2) * 3`, unlike JS and C#. The right side may have a sign: `x ?? -1`. |
+| 3 | `^` | right | `2^3^2 = 2^9`. Excel is left-associative; the importer adds parentheses. |
+| 4 | unary `-`, `+` | — | **`-2^2 = -4`** (maths convention; Excel gives `4`, so the importer adds parentheses) |
+| 5 | `*`, `/` | left | |
+| 6 | `+`, `-` | left | |
+| 7 | `to` | — | Unit conversion ([§7.2](#72-conversion-with-to)). |
+| 8 | `&` | left | Text concatenation; numbers are formatted with their display rules. |
+| 9 | `==` `!=` `<` `<=` `>` `>=` | none | `<>` accepted as `!=`; `fmt` rewrites it. Chaining `a < b < c` is a parse error. |
+| 10 | `not` | — | |
+| 11 | `and` | left | Short-circuit. |
+| 12 | `or` | left | Short-circuit. |
+| 13 | `where`, `sort by`, `select`, `limit` | left | Table operators ([§9.6](#96-table-operators)). |
+
+`=` is **only** declaration. Equality is `==`. A single `=` inside an
+expression is a `parse` error with the hint "use `==` for comparison".
+
+### 7.2 Conversion with `to`
+
+`x to unit` converts the **whole arithmetic expression on its left**:
+`a + b to km` is `(a + b) to km`. Because a unit expression contains no spaces
+([§8.3](#83-units)), the unit ends at the first space. Arithmetic may not
+follow a `to` clause without parentheses:
+
+```vinex skip
+total = (a to km) + (b to km)       # ok
+total = a to km + b to km           # parse error, hint: add parentheses
+label = "ARR: " & total_arr to EUR  # ok: `to` binds tighter than `&`
+```
+
+`to %` and `to %/month` convert to percent display.
+
+### 7.3 Conditionals
+
+Use Excel's functions, which every model knows:
+
+```vinex skip
+discount = IF(seats >= 100, 20%, IF(seats >= 20, 10%, 0%))
+tier     = IFS(seats >= 100, "enterprise", seats >= 20, "team", true, "pro")
+```
+
+`IF` evaluates only the branch it takes, so the other one may contain an error.
+
+### 7.4 Member and index access
+
+- `module.name`: imported name
+- `table.col`: column as a list
+- `table[3]`: 3rd row (**1-based**, like Excel); `table[-1]` is the last row
+- `table[plan == "pro"]`: the **single** row matching the predicate.
+  No match → `not-found`; more than one → `ambiguous`.
+- `row.col`: field of a row
+- `list[i]`: element (1-based)
+- `grid.B2`, `grid.B1:B12`: grid cell or range ([§10](#10-grids))
+
+---
+
+## 8. Numbers, precision and units
+
+### 8.1 Exact arithmetic
+
+Numbers are **exact rationals**. `0.1 + 0.2 == 0.3` is `true`.
+`1 / 3 * 3 == 1` is `true`.
+
+A value becomes an **inexact** decimal with 34 significant digits (IEEE 754
+decimal128 precision) when:
+
+- an operation's result is irrational: `SQRT`, `LN`, `EXP`, `LOG`, `^` with a
+  non-integer exponent, and the solvers `IRR`, `XIRR` and `RATE`; or
+- the exact numerator or denominator would exceed **1,000 digits** (long
+  compounding chains, for example).
+
+Inexactness propagates and is reported in JSON output (`"exact": false`).
+
+`ROUND` uses round-half-away-from-zero (Excel behaviour). `ROUNDBANK` provides
+round-half-to-even.
+
+### 8.2 Percent
+
+`7%` is the number `0.07` with a percent **display hint**. The hint is kept by
+`+`/`-` between two percent values and by `to %`; any other operation drops it.
+
+```vinex skip
+margin = (revenue - cost) / revenue to %     # => 42.3%
+```
+
+Percent is dimensionless, so `price + 7%` (USD + dimensionless) is a
+`unit-mismatch` error:
+
+```
+error[unit-mismatch]: cannot add USD/month and a dimensionless percent
+  hint: to increase by 7%, write  price * (1 + 7%)
+```
+
+### 8.3 Units
+
+#### Syntax
+
+A unit expression follows a numeric literal after one space, and contains
+**no spaces itself**: `km/h`, `m/s^2`, `USD/month`, `kg*m/s^2`. Only unit names
+may appear in it, plus integer exponents after `^`.
+
+Units can only appear after a numeric literal, after `to`, in `unit`/`rate`
+declarations and in table column headers, so unit names never clash with value
+names. To give a computed number a unit, multiply: `n * 1 day`,
+`count * 1 seat`.
+
+#### Built-in units (v0.1)
+
+| Dimension   | Units |
+|-------------|-------|
+| dimensionless | `%`, `‰`, `bp` |
+| length      | `m km cm mm um nm mi yd ft in` |
+| mass        | `g kg mg t lb oz` |
+| time        | `s ms min h day week month year` (`month` = 1/12 year, `year` = 365.2425 days) |
+| data        | `bit B KB MB GB TB PB` (powers of 1000), `KiB MiB GiB TiB` (powers of 1024) |
+| volume      | `L mL m^3 gal` (US) |
+| energy, power | `J kJ kWh W kW MW` |
+| currency    | every ISO 4217 code (`USD EUR BRL JPY …`). Each currency is its own dimension. |
+
+Full words and plurals are accepted (`days`, `hours`, `months`, `meters`).
+Display uses the plural of a full word when the value isn't 1
+(`6.2069 months`).
+
+#### Unit algebra
+
+1. `+`, `-` and comparisons need **compatible** dimensions. The result takes
+   the unit of the left operand: `1 km + 500 m` → `1.5 km`.
+2. `*` and `/` multiply dimensions, adding or subtracting exponents. For each
+   dimension the result keeps the **first unit that introduced it**, reading
+   left to right; other units of that dimension are converted to it before
+   combining:
+   - `2 min * 60 km/h` → time is in `min`, so `60 km/h` = `1 km/min`, giving `2 km`
+   - `3 km * 500 m` → `1.5 km^2`
+   - `100 USD / 4 USD` → `25` (dimension cancels)
+3. Currencies and custom base units (`unit seat`) are separate dimensions and
+   never convert implicitly ([§8.5](#85-currencies)).
+4. `x to unit` converts within a dimension, and otherwise raises
+   `unit-mismatch`. `x / 1 km` or `NUMBER(x, "km")` gives a plain number.
+5. Functions declare how units flow: `SUM`, `MIN`, `MAX` need compatible
+   units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
+   `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
+   need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
+
+### 8.4 Dates
+
+- `date - date` → number in `days`. `DAYS(end, start)` returns the same.
+- `date + n` where `n` is in `days` or `weeks` → date. To add a computed count,
+  give it a unit: `start + n * 1 day`.
+- `date + 3 months` and `date + 1 year` are errors with the hint "use
+  `EDATE(date, n)`", because calendar months have different lengths.
+- There is no `TODAY()`/`NOW()`. Declare an input such as
+  `as_of = 2026-12-07`, so evaluation is reproducible.
+
+Excel mode follows Excel's date-serial rules instead ([§10.2](#102-excel-mode)).
+
+### 8.5 Currencies
+
+Currencies **never convert implicitly**, even when a rate is known. Conversion
+needs an explicit `to`.
+
+```vinex isolated
+# vinex 0.1
+rate EUR = 1.08 USD
+
+us_price = 29 USD
+eu_price = 25 EUR
+total    = us_price + (eu_price to USD)  # => 56 USD
+```
+
+`us_price + eu_price` would be `error[unit-mismatch]` with the hint
+"convert one side with `to USD`".
+
+- `rate X = n Y` declares that 1 X = n Y. Rates work in both directions
+  (`to EUR` from USD divides by 1.08).
+- Conversions may chain through declared rates (EUR → USD → BRL). If two
+  paths give results that differ by more than one part in 10⁹, it is a
+  `rate-conflict` error unless a direct rate between the two currencies is
+  declared; a direct rate always wins.
+- No rates are built in. Live rates are a tooling concern: `vinex fx update`
+  ([§14](#14-cli)) writes `rate` lines with a dated comment, so the file stays
+  self-contained and reproducible.
+
+---
+
+## 9. Tables
+
+### 9.1 Syntax
+
+A table is a `table name` line followed by a GitHub-flavoured Markdown table.
+It ends at the first line that does not start with `|`.
+
+```vinex isolated
+# vinex 0.1
+table customers
+| plan | seats | seat_price: USD/month | since: date | mrr = seats * seat_price |
+| ---- | ----: | --------------------: | ----------- | -----------------------: |
+| pro  |    12 |                    29 | 2026-01-15  |            348 USD/month |
+| team |    40 |                  23.2 | 2026-03-01  |            928 USD/month |
+| ent  |   200 |                    18 | 2026-06-10  |         = 3000 USD/month |  # negotiated
+```
+
+- The separator row (`| --- |`) is optional when parsing; `vinex fmt` always
+  writes it so the file renders as a table on GitHub.
+- Cells are delimited only by `|`. A `#` **inside a cell is literal text**
+  (`Item #3`), including inside formula cells, so a formula cell cannot carry a
+  comment; put it after the row instead.
+- `|` inside a cell must be escaped as `\|`.
+- **Cell counting uses the header.** With `n` columns, a row's cells are the
+  text between its first `n + 1` unescaped `|`. Anything after that must be a
+  `#` comment (which may itself contain `|`); otherwise it is a `parse` error,
+  "row has more cells than the header". A row with fewer cells is padded with
+  blanks and `check` warns; `fmt` writes the missing cells.
+- `table name excel` declares a table in **Excel mode**
+  ([§10.2](#102-excel-mode)). The importer produces these for Excel Tables.
+  Hand-written tables should stay strict.
+
+### 9.2 Header cells
+
+| Header form              | Meaning |
+|--------------------------|---------|
+| `name`                   | Data column. Cell types are inferred. |
+| `name: type`             | Data column with a type: `number text date bool`. |
+| `name: unit`             | Data column; bare numbers get this unit (`seat_price: USD/month`, `churn: %`, `churn: %/month`). In a `%` column, `4` means `4%`. |
+| `name = expression`      | **Computed column**: evaluated once per row. |
+| `name: unit = expression`| Computed column. The result is converted to `unit` within the same dimension. A different currency is a `unit-mismatch` error with the hint "write `= (expression) to USD`". The header never converts currencies. |
+
+Column names follow identifier rules and must be unique within the table.
+
+### 9.3 Data cells
+
+A cell in a data column is parsed, in order, as:
+
+1. empty → `blank`
+2. starting with `=` → formula
+3. number, percent or quantity. Here `,` grouping in strict groups of three
+   is accepted (`1,204,000`, `4,276 USD/month`), so results copied from
+   display output read back correctly.
+4. date
+5. `true` / `false`
+6. a quoted string
+7. otherwise **bare text** (`pro`, `São Paulo`, `Item #3`)
+
+Quote text that would otherwise parse as something else: `"12"`, `"true"`.
+A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
+`type` error on that cell.
+
+### 9.4 Computed columns and overrides
+
+- In a computed column, a cell **without** a leading `=` is **output**: the
+  last computed value, written by `vinex calc` and ignored by the parser (the
+  same rule as `# =>` annotations).
+- A cell **with** a leading `=` is a **per-row override** for that row only:
+  `= 3000 USD/month` or `= seats * seat_price * 0.8`. `vinex check --overrides`
+  lists them. This is the vinex equivalent of "the one row someone edited by
+  hand in Excel", made visible.
+
+### 9.5 Name resolution inside a row
+
+Inside a computed column or cell formula:
+
+1. Column names of the same table refer to **the current row's value**.
+2. Otherwise names resolve at top level.
+3. `$name` forces top-level resolution when a column has the same name.
+   `check` warns about such shadowing.
+
+Row functions:
+
+- `prev(col)`: the previous row's value of `col`; `prev(col, k)`: the value
+  `k` rows back. Before the first row the result is `blank`, so a starting
+  value is written with `??`.
+- `row()`: the current 1-based row number.
+- A formula may also name its own table: `sales[row() - 12].revenue`.
+  Indexes outside the table give `blank` from `prev` and `ref` from `[ ]`.
+  Looking forward (`row() + 1`) is allowed but can create a runtime `cycle`
+  ([§6.6](#66-dependency-graph)).
+
+```vinex isolated
+# vinex 0.1
+opening = 10_000 USD
+
+table cash
+| month: date | flow: USD | balance = prev(balance) ?? opening + flow |
+| ----------- | --------: | ----------------------------------------: |
+| 2027-01-01  |     -5000 |                                 5,000 USD |
+| 2027-02-01  |      1200 |                                 6,200 USD |
+```
+
+A computed column may use earlier rows of itself; that is not a cycle. A
+cycle within a single row is.
+
+### 9.6 Table operators
+
+Table expressions return tables and can be chained (lowest precedence):
+
+```vinex skip
+big     = customers where seats > 20
+top3    = customers sort by mrr desc limit 3
+summary = customers where plan != "pro" select plan, mrr
+```
+
+- `t where predicate`: rows for which the predicate (in row context) is `true`.
+  If the predicate gives an error for any row, including a `blank` error,
+  the whole expression is that error, with the row number in the message.
+  Rows are never dropped silently. Handle blanks explicitly:
+  `where not ISBLANK(since) and since > d` (`and` short-circuits) or
+  `where (since ?? 1900-01-01) > d`.
+- `t sort by col [asc|desc], …`: stable sort. Blanks sort last.
+- `t select col, …`: keep only these columns, in this order.
+- `t limit n`: first `n` rows.
+
+Aggregates take columns: `SUM(customers.mrr)`,
+`AVERAGE((customers where plan == "team").seats)`.
+Excel's conditional aggregates (`SUMIFS`, `COUNTIFS`, …) are also available.
+
+### 9.7 Blank handling
+
+Outside Excel mode, arithmetic or comparison on `blank` is a `blank` error, because
+a missing input should not quietly become zero. Aggregates (`SUM`, `AVERAGE`,
+`COUNT`, …) skip blanks. Use `x ?? 0` to opt into a default.
+
+---
+
+## 10. Grids
+
+A grid is a sparse block of cells with A1 references, mainly produced by
+`vinex import` for sheets without a clear table structure. Hand-written files
+should prefer named values and tables.
+
+### 10.1 Syntax
+
+```vinex isolated
+# vinex 0.1
+grid forecast
+  A1: Revenue
+  B1: 100
+  B2: = B1 * 1.1        # => 110
+  B3: = B2 * 1.1        # => 121
+  B4: = SUM(B1:B3)      # => 331
+
+revenue_total = forecast.B4  # => 331
+```
+
+- The block ends at the first non-indented line. One cell per line:
+  `REF: value` or `REF: = formula`.
+- Cell values follow table data-cell rules ([§9.3](#93-data-cells)), except
+  that `#` starts a comment; quote text that contains `#`.
+- **Cell references are only recognised inside grids** and after a grid name
+  (`forecast.B2`). Inside a grid, `B2`, `B1:B12`, `A:A` and `1:1` refer to that
+  grid's cells, and other grids are referenced as `other.B2`. A cell-shaped
+  name refers to the cell; use `$Q1` to reach a top-level value named `Q1`.
+- From outside: `forecast.B4`, `SUM(forecast.B1:B12)`.
+- `$` absolute markers (`$B$1`) are removed on import; they mean nothing
+  without copy-paste.
+
+### 10.2 Excel mode
+
+Inside grids and `excel` tables, values follow Excel's rules so imported
+formulas give Excel's results:
+
+- blanks are `0` in arithmetic and `""` in text
+- `TRUE`/`FALSE` are `1`/`0` in arithmetic; numbers are true when non-zero in
+  conditions
+- text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
+- dates are serial numbers in arithmetic (date ± number → date,
+  date − date → plain number) and display as dates
+- text comparison is case-insensitive
+- `SUM`, `AVERAGE` and the like skip text and booleans inside ranges but
+  convert direct arguments, as Excel does
+- `&` formats numbers with Excel's General format
+- `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
+  are available
+
+What stays vinex: exact arithmetic, operator precedence (the importer adds
+parentheses where Excel differs) and the no-implicit-currency rule. A grid
+produced by the faithful import pass has no units.
+
+### 10.3 Evaluation
+
+Grids are evaluated lazily, cell by cell. Static references (`B2`, `B1:B12`)
+enter the dependency graph when the file is built. References created by
+`OFFSET` and `INDIRECT` are resolved at runtime, and a cycle through them is a
+runtime `cycle` error on the cells involved.
+
+### 10.4 Naming cells
+
+`revenue_2027 = forecast.B13` at top level gives a cell a name. The readable
+import pass ([§16.3](#163-readable-pass)) does this for you.
+
+---
+
+## 11. Result annotations and display
+
+### 11.1 Annotations
+
+`vinex calc` writes each top-level value's result after `# =>` at the end of
+its line (or the last line of a multi-line declaration). It also fills
+computed-column cells and grid formula annotations.
+
+```vinex skip
+ltv = price / churn            # => 725 USD
+ltv = price / churn  # main KPI  # => 725 USD   (user comment kept)
+bad = 1 / 0                    # => !div-zero
+big = customers where seats > 20   # => table (2 rows)
+```
+
+- `calc` replaces everything from `# =>` to the end of the line, keeping the
+  annotation's column if one exists, otherwise placing it two spaces after the
+  code. It never realigns other lines.
+- Annotations are **never parsed as input**. Deleting them all changes nothing.
+- Every command that reads a file (`get`, `query`, `explain`, `inputs`,
+  `check`, and their MCP equivalents) reports a `stale-annotations` warning
+  with the count and line numbers if any annotation differs from the current
+  value.
+- `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
+  keep committed results up to date.
+- Inputs are not annotated (the value is already visible), unless the input
+  is a constant expression (`fee = 2 * 5 USD  # => 10 USD`).
+
+### 11.2 Display rules
+
+Display text is for humans and LLMs reading the file. JSON output carries the
+exact value.
+
+- Thousands separators `,` and decimal point `.`, regardless of locale: long
+  digit strings are hard for both humans and LLMs to read. Data cells accept
+  this form back ([§9.3](#93-data-cells)); expressions do not.
+- Currencies: the currency's minor unit (USD 2 decimals, JPY 0), with `.00`
+  dropped for whole amounts: `725 USD`, `12.50 USD`.
+- Percent: up to 2 decimals, trailing zeros trimmed: `4%`, `42.31%`.
+- Other numbers: 4 decimal places, or 6 significant digits when that shows
+  more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
+- Dates: ISO `2026-12-07`. Text: quoted. Lists: `[1, 2, 3]` (truncated after
+  10 items). Tables: `table (N rows)`.
+- `--precision N` and `--exact` override this on the CLI.
+
+---
+
+## 12. Errors
+
+### 12.1 Codes
+
+| Code             | Kind    | When |
+|------------------|---------|------|
+| `parse`          | static  | Syntax error. |
+| `unknown-name`   | static  | Name not defined. Hint lists the closest names. |
+| `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
+| `cycle`          | both    | Circular dependency (path reported). Runtime only through a table indexing its own rows with a computed index, or `OFFSET`/`INDIRECT` in grids ([§6.6](#66-dependency-graph)). |
+| `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
+| `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
+| `import`         | static  | Missing file, path outside the project root, or import cycle. |
+| `type`           | runtime | Wrong value type for the operation. |
+| `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
+| `div-zero`       | runtime | Division by zero. |
+| `blank`          | runtime | Arithmetic or comparison on a blank outside Excel mode. |
+| `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
+| `ambiguous`      | runtime | `t[pred]` matched more than one row. |
+| `ref`            | runtime | Invalid row index, column or cell. |
+| `arg`            | runtime | Wrong number or kind of function arguments. |
+| `domain`         | runtime | Maths domain error (`SQRT(-1)`, `LN(0)`), or a solver didn't converge. |
+| `limit`          | runtime | Resource limit exceeded ([§14.6](#146-limits-and-safety)). |
+
+### 12.2 Semantics
+
+- Static errors affect only the declarations involved and their dependents.
+- Runtime errors are **values**. Any operation on an error returns that error
+  (the first in evaluation order). `IFERROR(x, d)` and `ISERROR(x)` handle
+  them. Errors keep the location where they started, so a message on `total`
+  can say "caused by `churn` at model.vx:3".
+
+### 12.3 Message format
+
+Messages follow the compiler layout models already know:
+
+```
+model.vx:9:18: error[unit-mismatch]: cannot add USD/month and a dimensionless percent
+   9 | price_with_tax = price + 7%
+     |                  ^^^^^^^^^^
+  hint: to increase by 7%, write  price * (1 + 7%)
+```
+
+Every error has a code, a location, and when possible a **hint containing
+corrected code**.
+
+---
+
+## 13. Standard library
+
+### 13.1 Functions
+
+Function names and semantics match Excel unless stated otherwise. Units flow
+as described in [§8.3](#83-units).
+
+| Group | Functions |
+|-------|-----------|
+| Maths | `SUM PRODUCT MIN MAX ABS SIGN ROUND ROUNDUP ROUNDDOWN ROUNDBANK FLOOR CEILING INT MOD POWER SQRT EXP LN LOG LOG10 PI` |
+| Statistics | `COUNT COUNTA COUNTBLANK AVERAGE MEDIAN MODE STDEV STDEVP VAR VARP PERCENTILE QUARTILE CORREL LARGE SMALL RANK` |
+| Conditional aggregates | `SUMIF SUMIFS COUNTIF COUNTIFS AVERAGEIF AVERAGEIFS MINIFS MAXIFS` |
+| Logic | `IF IFS SWITCH AND OR NOT XOR IFERROR IFNA ISBLANK ISERROR ISNUMBER ISTEXT` |
+| Lookup | `XLOOKUP CHOOSE` everywhere; `VLOOKUP HLOOKUP INDEX MATCH OFFSET INDIRECT` in grids only |
+| Text | `CONCAT TEXTJOIN LEN LEFT RIGHT MID UPPER LOWER PROPER TRIM SUBSTITUTE REPLACE FIND SEARCH TEXT VALUE` |
+| Dates | `DATE YEAR MONTH DAY WEEKDAY EDATE EOMONTH DAYS DATEDIF NETWORKDAYS WORKDAY` |
+| Finance | `PMT IPMT PPMT PV FV NPV XNPV IRR XIRR RATE NPER` |
+| Tables & lists | `FILTER SORT UNIQUE ROWS SEQUENCE FIRST LAST` |
+| Units | `NUMBER(x, "unit")` → plain number · `UNITOF(x)` → text |
+
+Notes:
+
+- `TEXT(x, format)` accepts a subset of Excel format codes: `0`, `0.00`,
+  `#,##0`, `#,##0.00`, `0%`, `0.0%`, `yyyy-mm-dd`, `dd/mm/yyyy`, `mmm yyyy`.
+  This is a function for building text; it does not change how annotations
+  display ([§17](#17-open-questions)).
+- `VALUE(text)` parses what a data cell accepts ([§9.3](#93-data-cells)):
+  numbers with optional `,` grouping, percents, quantities with units and
+  dates. Anything else is a `type` error.
+- `DAYS` returns a quantity in `days` outside Excel mode and a plain number
+  in Excel mode, matching `date - date` in each context.
+- **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). The
+  importer turns `TODAY()` into an `as_of` input and reports it.
+
+### 13.2 Finance functions and units
+
+- **Rate arguments** are either dimensionless (a rate per period, Excel style)
+  or a percent per time (`6%/year`, `0.5%/month`).
+- When the rate has a time unit, a **period-count argument** (`nper`) may be a
+  time quantity. It is converted to the rate's period (`30 years` with a
+  `%/month` rate becomes `360`). A plain number is taken as a count of periods.
+  A time quantity with a dimensionless rate (`PMT(0.5%, 30 years, loan)`) is an
+  `arg` error with the hint "give the rate a period: `0.5%/month`".
+- **Results** carry the currency of the money arguments. Per-period results
+  (`PMT`, `IPMT`, `PPMT`) are `currency/period` when the rate has a period,
+  and plain currency otherwise. Excel's sign convention is kept (payments are
+  negative).
+- `IRR` returns a dimensionless per-period rate; `XIRR` returns `%/year`.
+- Converting a rate between periods with `to` is simple division
+  (`6%/year to %/month` = `0.5%/month`), which is the nominal-rate convention
+  used for loans. Compounded conversion needs explicit maths:
+  `(1 + r)^(1/12) - 1`.
+
+```vinex isolated
+# vinex 0.1
+loan    = 300_000 USD
+payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
+```
+
+---
+
+## 14. CLI
+
+Binary: `vinex`. Every command accepts `--json`. File arguments accept `-` for
+stdin.
+
+### 14.1 Commands
+
+| Command | Purpose |
+|---------|---------|
+| `vinex eval <expr> [-f file]` | Evaluate an expression, optionally in the context of a file. The "calculator" entry point. |
+| `vinex get <file> <name\|expr>…` | Print values. |
+| `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name…] [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes a `rate` line. |
+| `vinex calc <file>… [--check]` | Recompute and write annotations. `--check`: don't write, exit 3 if stale. |
+| `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. |
+| `vinex inputs <file>` | List inputs with their values, sections and descriptions. |
+| `vinex explain <file> <name>` | Show how a value is computed, step by step. |
+| `vinex add <file> <table> col=value…` | Append a row. |
+| `vinex delete <file> <table>[<index\|predicate>] [--all]` | Delete a row. A predicate must match exactly one row unless `--all` is given. |
+| `vinex query <file> <table-expr>` | Evaluate a table expression; output as a Markdown table or JSON. |
+| `vinex fmt <file>… [--check]` | Canonical formatting ([§14.6](#146-limits-and-safety)). |
+| `vinex import <file.xlsx\|csv> [-o out.vx] [--readable] [--report]` | [§16](#16-excel-import-and-export). |
+| `vinex export <file> -o out.xlsx\|csv` | [§16.6](#166-export). |
+| `vinex fx update <file> [--base USD] [--source …]` | Replace `rate` lines with current rates. This is the only command that uses the network. |
+| `vinex mcp [--root dir]` | Start the MCP server on stdio ([§15](#15-mcp-server-and-agent-integration)). |
+
+Values given on the command line (`set`, `add`) are expressions, except that a
+plain number with `,` grouping is accepted as in data cells.
+
+### 14.2 Examples
+
+```console
+$ vinex eval "1250 * 1.07^12"
+2,815.2395
+
+$ vinex eval "(42 km/h * 3 h) to mi"
+78.2928 mi
+
+$ vinex get model.vx ltv payback
+ltv = 725 USD
+payback = 6.2069 months
+
+$ vinex set model.vx churn=3%/month --get ltv
+ltv = 966.67 USD    (was 725 USD)
+
+$ vinex set model.vx 'customers[plan == "pro"].seats=14' --get total_mrr
+total_mrr = 4,334 USD/month    (was 4,276 USD/month)
+
+$ vinex explain model.vx ltv
+ltv = price / churn
+    = 29 USD/month / 4%/month
+    = 725 USD
+
+$ vinex query model.vx "customers where seats > 20 select plan, mrr"
+| plan |             mrr |
+| ---- | --------------: |
+| team |   928 USD/month |
+| ent  | 3,000 USD/month |
+
+$ vinex add model.vx customers plan=startup seats=5 seat_price=29
+added row 4 to customers (mrr = 145 USD/month)
+```
+
+### 14.3 JSON output
+
+```json
+{
+  "ok": true,
+  "values": {
+    "ltv": {
+      "type": "number",
+      "value": "725",
+      "fraction": "725/1",
+      "unit": "USD",
+      "display_hint": null,
+      "display": "725 USD",
+      "exact": true
+    }
+  },
+  "errors": [],
+  "warnings": []
+}
+```
+
+- `fraction` is authoritative when present (exact values only). `value` is a
+  decimal string with at most 34 significant digits and may be rounded.
+- `display_hint` is `"percent"` or `null`.
+- Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
+- Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
+  cell encoded like a value.
+
+### 14.4 Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | Success. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced. |
+| 2 | Usage error, unreadable file, or I/O error. |
+| 3 | `--check` found stale annotations or unformatted files. |
+
+When several apply, 2 takes precedence over 1, and 1 over 3.
+Illustrative snippets with deliberate errors belong in `vinex skip` blocks
+([§14.5](#145-markdown-files)).
+
+### 14.5 Markdown files
+
+Every command accepts `.md` files. Only fenced blocks whose info string starts
+with `vinex` are read or written; everything else is left byte-for-byte
+untouched. The fence attribute decides how a block is evaluated:
+
+| Fence | Meaning |
+|-------|---------|
+| ` ```vinex ` | Part of the document's shared namespace (all such blocks behave as one file). |
+| ` ```vinex isolated ` | Evaluated on its own, in a separate namespace. |
+| ` ```vinex skip ` | Not evaluated: syntax highlighting only. For fragments and deliberate errors. |
+
+Locations in messages refer to lines in the `.md` file. This spec uses
+`isolated` for complete examples and `skip` for fragments, so
+`vinex check SPEC.md` should pass.
+
+### 14.6 Limits and safety
+
+- Evaluation has no access to the network, the clock or randomness. File
+  access is limited to resolving `import` inside the **project root**: the
+  directory of the file given on the command line, the current directory when
+  reading from stdin (`-`), or `--root` when given. The MCP
+  server takes `--root` and refuses paths outside it.
+- Default limits (configurable, independent; whichever is hit first applies):
+  10 million evaluation steps, 1 million table rows, 256 MB memory, 50 MB per
+  file. Exceeding a limit gives a `limit` error.
+- Writing commands (`calc`, `set --write`, `add`, `delete`) change only the
+  lines they target, and never realign. A table may be left with uneven
+  padding; it still renders correctly as Markdown.
+- `vinex fmt` is the only command that reformats. Like `gofmt`, it aligns `=`
+  and `# =>` within a **contiguous block** of declarations (lines not
+  separated by a blank line), pads table columns, writes table separator rows,
+  uppercases built-in function names and inserts the version pragma. So a
+  formatted change can touch other lines in the same block. Keep blocks short
+  where minimal diffs matter.
+
+---
+
+## 15. MCP server and agent integration
+
+`vinex mcp` exposes the CLI as MCP tools. Each returns the same JSON as the
+CLI, including `stale-annotations` warnings.
+
+| Tool | Arguments |
+|------|-----------|
+| `vinex_eval` | `expr`, `file?` |
+| `vinex_get` | `file`, `names[]` |
+| `vinex_set` | `file`, `assignments{}` (names or cell paths), `rates{}?`, `get[]?`, `write?` |
+| `vinex_calc` | `file` |
+| `vinex_check` | `file` |
+| `vinex_inputs` | `file` |
+| `vinex_explain` | `file`, `name` |
+| `vinex_query` | `file`, `expr` |
+| `vinex_add_row` | `file`, `table`, `row{}` |
+| `vinex_delete_row` | `file`, `selector`, `all?` |
+| `vinex_import` | `path`, `readable?` |
+
+### 15.1 Agent instructions
+
+The project ships this snippet for `CLAUDE.md`, `AGENTS.md`, system prompts and
+skill files:
+
+```markdown
+## Calculations
+Never do arithmetic in your head. For any calculation, unit or currency
+conversion, percentage or date maths, use vinex:
+- one-off: `vinex eval "<expression>"` (e.g. `vinex eval "1200 USD * 1.07^3"`)
+- models and data: keep them in `.vx` files; read results with `vinex get`,
+  try scenarios with `vinex set --get`, and run `vinex calc` after editing.
+Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
+Don't trust `# =>` values you read in a file: they may be stale. Use
+`vinex get`. Quote vinex results verbatim.
+```
+
+---
+
+## 16. Excel import and export
+
+### 16.1 Overview
+
+```console
+$ vinex import budget.xlsx --readable
+✓ 1,204 formulas converted; 1,198 match Excel's cached values
+⚠ 6 differ beyond the 15th significant digit (Excel uses binary floating point)
+⚠ 3 cells have no cached value and could not be verified
+⚠ Sheet "Forecast" kept as grid: no table structure detected
+⚠ TODAY() replaced by input `as_of = 2026-11-28` (workbook last saved)
+✗ Not imported: 2 charts, 1 pivot table, VBA module "Macro1"
+→ budget.vx
+```
+
+Import runs in two passes. Both are **verified** ([§16.4](#164-verification)).
+`--report` writes the full report as JSON.
+
+### 16.2 Faithful pass (default, deterministic)
+
+The faithful pass reproduces Excel exactly. Every sheet becomes a grid and
+every Excel Table becomes a `table … excel`, both in Excel mode
+([§10.2](#102-excel-mode)), and **no units are inferred**.
+
+| Excel | vinex |
+|-------|-------|
+| Excel Table (ListObject) | `table name excel`; calculated columns → computed columns; cells that differ from the column formula → per-row overrides; structured references (`Table1[@qty]`) → row-context names |
+| Defined name for a single cell | top-level value |
+| Any other sheet | `grid`, named by the mangling rule below |
+| `Sheet2!B4` | `sheet2.B4` |
+| Dates (serials with a date format) | dates |
+| `=` in formulas | `==` |
+| `-A1^2` | `(-A1)^2` (Excel binds unary minus tighter) |
+| `2^3^2` | `(2^3)^2` (Excel's `^` is left-associative) |
+| `A1%` (postfix percent operator) | `(A1 / 100)` |
+| `TODAY()` / `NOW()` | `as_of` input set to the workbook's last-saved date (`dcterms:modified`), falling back to the import date, with a warning |
+| `RAND()` and friends | cell left as an error + warning |
+| Implicit intersection `@`, range union `(A1,B1)`, range intersection `A1:B2 B1:C2` | converted where the result is a single range; otherwise the cell is left as an error + warning |
+| Cell comments and notes | `#` comment above the cell |
+| Data validation lists | a comment listing the allowed values |
+| Iterative calculation (circular references) | `cycle` error + warning (not supported in v0.1) |
+| Charts, pivots, formatting, VBA, Power Query, external links | dropped and listed in the report |
+
+**Sheet name mangling:** lowercase; characters outside identifier rules become
+`_`; runs of `_` collapse; a leading digit gets an `s_` prefix; reserved words
+get a `_` suffix; collisions get `_2`, `_3`, … in sheet order. Excel Table
+names and Table column names (`Unit Price (USD)` → `unit_price_usd`) follow the
+same rule; column collisions are numbered within their table. The report lists
+every mapping.
+
+### 16.3 Readable pass (`--readable`)
+
+Optional, run after the faithful pass. Heuristics, optionally assisted by an
+LLM, rewrite grids into idiomatic vinex:
+
+1. Detect rectangular regions with a header row → `table`.
+2. Detect label + value pairs (`A5: Churn`, `B5: 4%`) → `churn = 4%`.
+3. Replace cell references with names (`=B7*C7` → `units * price`).
+4. Detect consistent formulas down a column → computed column; exceptions →
+   overrides.
+5. Infer units from number formats (`$#,##0` → USD, `R$` → BRL, `0.0%` →
+   percent).
+6. Remove the `excel` marker from tables, and turn grid regions into strict
+   tables and values, only when the strict rules give the same results.
+
+After **every** rewrite the file is re-verified, and the rewrite is rolled back
+if anything changes. A unit inference that causes a `unit-mismatch` (a subtotal
+formatted as currency added to an unformatted input, say) is dropped for that
+region with a warning. Making a file readable can never change a number.
+
+### 16.4 Verification
+
+Each converted formula is evaluated and compared with Excel's cached value:
+
+- Numbers match when `|a − b| ≤ 1e-9 × max(|a|, |b|)` or `|a − b| ≤ 1e-12`
+  (the absolute floor handles values near zero).
+- Cached error values are compared by kind: `#DIV/0!` ↔ `div-zero`,
+  `#N/A` ↔ `not-found`, `#REF!` ↔ `ref`, `#VALUE!` ↔ `type`,
+  `#NAME?` ↔ `unknown-name`, `#NUM!` ↔ `domain`.
+- Cells without a cached value (files written by tools that don't calculate)
+  are counted as **unverified**, not as matches.
+- A formula that doesn't match keeps its converted formula, is listed in the
+  report, and gets a comment:
+  - grid cell or top-level value: at the end of its line,
+    `B2: = B1 * 1.1  # ⚠ import: Excel 110.5, vinex 110`
+  - table cell: after the row, since cells can't carry comments
+    ([§9.1](#91-syntax)), naming each mismatching column,
+    `| … |  # ⚠ import: mrr Excel 348.5, vinex 348; arr Excel 4182, vinex 4176`
+
+  `vinex import --strict` exits 1 if any cell doesn't match.
+
+### 16.5 CSV import
+
+`vinex import data.csv` creates a single `table`. Types and units are inferred
+per column (`--units col=USD` overrides).
+
+### 16.6 Export
+
+`vinex export model.vx -o model.xlsx` writes:
+
+| vinex | Excel |
+|-------|-------|
+| top-level values | a `Model` sheet (name, formula, value, description), each value cell given a defined name |
+| tables | Excel Tables with calculated columns; overrides as plain cells |
+| grids | sheets |
+| `rate` lines | a `Rates` sheet with defined names |
+| currency and percent | number formats |
+| other units | dropped from the value, noted in the header (`distance (km)`); `to` becomes multiplication by the conversion factor |
+| `fn` | `LAMBDA` defined names (Excel 365), or inlined at each use with `--no-lambda` |
+| `where`, `sort by`, `select`, `limit` | `FILTER`, `SORTBY`, `CHOOSECOLS`, `TAKE` (Excel 365) |
+| `prev(col, k)` | an `INDEX` into the same column, `k` rows up |
+| `x ?? d` | `IF(ISBLANK(x), d, x)` |
+| exact rationals | binary floating point |
+
+Excel defined names are case-insensitive and may not look like cell
+references, so names that collide (`Revenue`, `revenue`) or are cell-shaped
+(`Q1`) get a `_` suffix (`Q1_`). The export report lists every renamed name and
+every loss. `export -o file.csv` requires a single table (or `--table name`).
+
+---
+
+## 17. Open questions
+
+1. **Implementation language.** TypeScript (npm, easy MCP, runs in browsers)
+   vs Rust (single fast binary, WASM for browsers). The spec is independent of
+   the choice; a conformance test suite will define behaviour.
+2. **`month` as 1/12 year.** It's convenient for SaaS maths (`USD/month`) but
+   isn't a calendar month. Should `month` require an explicit opt-in?
+3. **Display formats.** v0.1 has fixed display rules. Do annotations need
+   per-value formats, probably reusing `TEXT` format codes?
+4. **Inline values in Markdown prose** (e.g. `` `=ltv` `` rendered as
+   `725 USD`): useful for reports, but writing into prose is risky.
+5. **Iterative calculation** (circular references in financial models such as
+   interest on average balance): add an explicit `iterate` construct?
+6. **Dynamic arrays and `LAMBDA`** from modern Excel: map to lists and `fn`?
+7. **Grouping**: `customers group by plan summarize total = SUM(mrr)`, or rely
+   on `SUMIFS`?
+8. **Temperatures** and other units with offsets need separate units for
+   absolute values and differences. Deferred until there is demand.
+
+---
+
+## Appendix A: grammar
+
+Informal EBNF. Whitespace and comments are skipped between tokens except
+where noted; `NL` is a newline not inside `( [`. Contextual keywords are
+matched as described in [§4.3](#43-identifiers-and-keywords).
+
+```ebnf
+file        = { line } ;
+line        = [ decl ] [ comment ] NL | heading NL ;
+heading     = "##" { any } ;
+decl        = value_decl | fn_decl | unit_decl | rate_decl
+            | import_decl | table_decl | grid_decl ;
+
+value_decl  = IDENT "=" expr ;
+fn_decl     = "fn" IDENT "(" [ IDENT { "," IDENT } ] ")" "=" expr ;
+unit_decl   = "unit" UNIT_NAME [ "=" quantity ] ;
+rate_decl   = "rate" CURRENCY "=" quantity ;
+import_decl = "import" STRING "as" IDENT ;
+
+table_decl  = "table" IDENT [ "excel" ] NL header_row [ sep_row ] { data_row } ;
+header_row  = "|" header_cell { "|" header_cell } "|" NL ;
+header_cell = IDENT [ ":" ( type_name | unit_expr | percent_unit ) ] [ "=" expr ] ;
+type_name   = "number" | "text" | "date" | "bool" ;
+sep_row     = "|" { [ ":" ] "-" { "-" } [ ":" ] "|" } NL ;
+data_row    = "|" cell { "|" cell } "|" [ comment ] NL ;  (* cell count: §9.1 *)
+cell        = [ "=" expr | data_literal | bare_text ] ;   (* '#' is literal *)
+
+grid_decl   = "grid" IDENT NL { INDENT CELL_REF ":" grid_value [ comment ] NL } ;
+grid_value  = "=" grid_expr | data_literal | bare_text ;
+(* grid_expr is expr with CELL_REF and CELL_RANGE also allowed as primaries *)
+
+expr        = table_expr ;
+table_expr  = or_expr { "where" or_expr
+                      | "sort" "by" sort_key { "," sort_key }
+                      | "select" IDENT { "," IDENT }
+                      | "limit" or_expr } ;
+sort_key    = IDENT [ "asc" | "desc" ] ;
+or_expr     = and_expr { "or" and_expr } ;
+and_expr    = not_expr { "and" not_expr } ;
+not_expr    = "not" not_expr | compare ;
+compare     = concat [ ( "==" | "!=" | "<>" | "<" | "<=" | ">" | ">=" ) concat ] ;
+concat      = convert { "&" convert } ;
+convert     = additive [ "to" ( unit_expr | percent_unit ) ] ;
+additive    = term { ( "+" | "-" ) term } ;
+term        = unary { ( "*" | "/" ) unary } ;
+unary       = ( "-" | "+" ) unary | power ;
+power       = coalesce [ "^" unary ] ;
+coalesce    = postfix { "??" [ "-" | "+" ] postfix } ;
+postfix     = primary { "." IDENT [ ":" IDENT ]
+                      | "[" expr "]" | "(" [ args ] ")" } ;
+args        = expr { "," expr } ;
+primary     = literal | IDENT | "$" IDENT | "(" expr ")" | "[" [ args ] "]" ;
+
+literal     = quantity | percent | STRING | DATE | "true" | "false" | "blank" ;
+data_literal = literal | GROUPED_NUMBER [ " " unit_expr ] ;  (* 1,204 USD *)
+quantity    = NUMBER [ " " unit_expr ] ;          (* no space inside unit_expr *)
+percent     = NUMBER ( "%" | "‰" ) [ "/" unit_expr ] ;
+percent_unit = ( "%" | "‰" ) [ "/" unit_expr ] ;
+unit_expr   = unit_factor { ( "*" | "/" ) unit_factor } ;
+unit_factor = UNIT_NAME [ "^" [ "-" ] INTEGER ] ;
+```
+
+Outside grids, cell-shaped names lex as `IDENT`. A member access is a grid
+cell (`forecast.B2`) or range (`forecast.B1:B12`) when the left side is a grid
+and the names are cell-shaped; the `":" IDENT` form is valid only then. This is
+checked after parsing.
+
+---
+
+## Appendix B: complete example
+
+```vinex isolated
+# vinex 0.1
+# SaaS plan — FY2027
+# Reviewed by finance on 2026-12-01.
+
+rate EUR = 1.08 USD
+
+as_of = 2026-12-07
+
+## Assumptions
+
+price       = 29 USD/month
+churn       = 4%/month
+cac         = 180 USD
+annual_disc = 15%
+tax         = 8.5%
+
+## Unit economics
+
+ltv          = price / churn                          # => 725 USD
+payback      = cac / price                            # => 6.2069 months
+ltv_cac      = ltv / cac                              # => 4.0278
+annual_price = price * 12 months * (1 - annual_disc)  # => 295.80 USD
+
+fn with_tax(amount) = amount * (1 + tax)
+
+## Customers
+
+table customers
+| plan | seats | seat_price: USD/month | since: date | mrr = seats * seat_price | arr: USD = mrr * 12 months |
+| ---- | ----: | --------------------: | ----------- | -----------------------: | -------------------------: |
+| pro  |    12 |                    29 | 2026-01-15  |            348 USD/month |                  4,176 USD |
+| team |    40 |                  23.2 | 2026-03-01  |            928 USD/month |                 11,136 USD |
+| ent  |   200 |                    18 | 2026-06-10  |         = 3000 USD/month |                 36,000 USD |  # negotiated
+
+total_mrr  = SUM(customers.mrr)                  # => 4,276 USD/month
+total_arr  = SUM(customers.arr)                  # => 51,312 USD
+arr_eur    = total_arr to EUR                    # => 47,511.11 EUR
+billed     = with_tax(total_mrr)                 # => 4,639.46 USD/month
+enterprise = customers[plan == "ent"].seats      # => 200
+oldest     = MIN(customers.since)                # => 2026-01-15
+tenure     = as_of - oldest                      # => 326 days
+largest    = customers sort by mrr desc limit 1  # => table (1 row)
+```

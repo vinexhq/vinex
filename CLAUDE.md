@@ -1,0 +1,62 @@
+# vinex
+
+A plain-text, reactive calculation format that humans and LLMs can both read, write, diff
+and trust — spreadsheets, the way Markdown does documents. Named values, exact arithmetic,
+units and currencies, Markdown tables with computed columns, and a CLI built for agents.
+
+**[SPEC.md](SPEC.md) is the source of truth.** Read the relevant sections before changing
+language behaviour. Code that disagrees with the spec is a bug in one of them — decide which,
+and fix the spec first if the spec is what changes.
+
+## Stack
+
+- Rust (2021 edition), single crate: library (`src/lib.rs`) + binary (`src/main.rs`)
+- Exact arithmetic: `num-rational` / `num-bigint`; CLI: `clap`; JSON: `serde_json`
+- Linter: clippy · Formatter: rustfmt · Tests: `cargo test`
+
+## Layout
+
+| Path | What |
+|------|------|
+| `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | expressions (SPEC §7, Appendix A) |
+| `src/doc.rs` | file structure: declarations, tables, grids, annotations |
+| `src/eval.rs`, `src/ops.rs`, `src/functions.rs` | lazy memoised evaluation, operators, built-ins |
+| `src/units.rs`, `src/num.rs`, `src/dates.rs`, `src/value.rs` | units and rates, rationals, dates, display/JSON |
+| `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, file I/O and Markdown, CLI |
+| `tests/cli.rs` | end-to-end tests through the binary |
+| `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
+| `reviews/` | adversarial reviews for the feature in progress |
+
+## Commands
+
+```bash
+cargo build
+cargo test                                   # unit + CLI tests (includes SPEC.md conformance)
+cargo clippy --all-targets -- -D warnings    # lint
+cargo fmt --all -- --check                   # format check (cargo fmt --all to fix)
+cargo run -q -- calc --check SPEC.md         # every spec example recomputes to what's written
+```
+
+Never use `--release` for quality gates — debug builds catch the same issues, faster. The
+one exception is the performance job, which measures the shipped release artifacts.
+
+## Quality gates (must all pass before every commit)
+
+```bash
+cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
+```
+
+## Git
+
+- **Never commit or push directly to `main`.** Branch and open a PR.
+- Branches, commits, phases and PRs: see [workflow.md](.claude/rules/workflow.md).
+
+## Rules live in `.claude/rules/`
+
+Read the relevant file before working in that area:
+
+- [tdd.md](.claude/rules/tdd.md) — strict red → green → refactor, one test at a time
+- [design-and-planning.md](.claude/rules/design-and-planning.md) — design docs, spec changes, definition of done
+- [phases.md](.claude/rules/phases.md) — phase plans, phase loop, adversarial reviews
+- [workflow.md](.claude/rules/workflow.md) — autonomous loop, branches, commits, PRs
+- [policies.md](.claude/rules/policies.md) — pre-v1 posture, dependencies, Rust lint rules

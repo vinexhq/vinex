@@ -1,0 +1,52 @@
+# Strict TDD — One Test at a Time
+
+All vinex development follows strict test-driven development.
+
+## The loop
+
+1. **Red** — write exactly ONE failing test that describes a single behaviour. Run it and
+   confirm it fails **for the right reason** (not a compile error in unrelated code).
+2. **Green** — write the MINIMAL code to make that one test pass. **Green means ALL of:**
+   - `cargo test` passes
+   - `cargo clippy --all-targets -- -D warnings` is clean
+   - `cargo fmt --all -- --check` is clean
+   If any of these fail, you are NOT green. Fix before moving on.
+3. **Refactor** — clean up while everything stays green.
+4. **Repeat** with the next behaviour.
+
+## Rules
+
+- Never write multiple tests before implementing.
+- Never write implementation code without a failing test that asked for it.
+- One behaviour per cycle — not a batch.
+- **Tests are the specification** — if it isn't tested, it isn't guaranteed.
+- **Bugs get a reproducing test first**, then the fix. The test proves it's fixed and keeps it fixed.
+- A test that has never been seen failing proves nothing. If a new test passes immediately,
+  check it can fail (break the code briefly) before trusting it.
+
+## Where tests go
+
+| Kind | Location | Use for |
+|------|----------|---------|
+| Unit | `#[cfg(test)] mod tests` in the same file | pure logic: rationals, display rules, lexer, parser, units, dates |
+| CLI / end-to-end | `tests/cli.rs` (runs the real binary) | commands, exit codes, file edits, error rendering, JSON |
+| Conformance | `vinex isolated` blocks in `SPEC.md` | language behaviour; `spec_examples_are_up_to_date` recomputes them |
+
+- Prefer the narrowest test that pins the behaviour. A language rule usually wants a unit
+  test **and** a spec example.
+- When a behaviour is defined by the spec, add or update an `isolated` example in `SPEC.md`
+  with its `# =>` results — the conformance test then guards it forever.
+- Error behaviour is tested by code, location and hint text, not just "it fails".
+
+## Phase acceptance criteria
+
+- Every phase lists concrete end-to-end tests as acceptance criteria (input file or command →
+  exact output, exit code, file contents).
+- A phase is not done until those tests pass.
+- "Add integration tests" is not an acceptance criterion — name the test and what it asserts.
+
+## Never skip quality gates
+
+- Fix the code, not the lint: no `#[allow(clippy::…)]` without a comment explaining why.
+- No `#[ignore]`, no commented-out tests, no deleting a failing test to go green.
+- No `--no-verify`.

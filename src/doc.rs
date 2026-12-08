@@ -1,0 +1,1231 @@
+//! File structure: declarations, tables, grids, comments and annotations.
+
+use crate::ast::Expr;
+use crate::lexer::{lex, Tok};
+use crate::num::int;
+use crate::parser::{parse_expression, parse_tokens, parse_unit_text, ParseError};
+use crate::units::{Registry, Unit};
+use crate::util::{bracket_depth, is_ident, split_comment};
+use crate::value::{Num, Value};
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Clone, Debug)]
+pub struct SrcLine {
+    /// 0-based line number in the file.
+    pub no: usize,
+    pub text: String,
+}
+
+/// Text of one expression with a map back to file positions.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub text: String,
+    /// (byte offset in `text`, file line, byte column in that line)
+    pub map: Vec<(usize, usize, usize)>,
+}
+
+impl Source {
+    fn single(text: &str, line: usize, col: usize) -> Source {
+        Source {
+            text: text.to_string(),
+            map: vec![(0, line, col)],
+        }
+    }
+    pub fn loc(&self, off: usize) -> (usize, usize) {
+        let mut best = self.map[0];
+        for m in &self.map {
+            if m.0 <= off {
+                best = *m;
+            }
+        }
+        (best.1, best.2 + off.saturating_sub(best.0))
+    }
+    pub fn slice(&self, span: (usize, usize)) -> &str {
+        let e = span.1.min(self.text.len());
+        let s = span.0.min(e);
+        &self.text[s..e]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sev {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug)]
+pub struct Diag {
+    pub sev: Sev,
+    pub code: String,
+    pub msg: String,
+    pub hint: Option<String>,
+    /// 0-based file line and byte column.
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+    pub name: Option<String>,
+}
+
+/// Where `calc` writes a `# =>` annotation.
+#[derive(Clone, Debug)]
+pub struct Annot {
+    pub line: usize,
+    /// Byte index of an existing `# =>`.
+    pub at: Option<usize>,
+    /// Existing annotation text after `# =>`, trimmed.
+    pub existing: Option<String>,
+    /// End of the code on that line (trailing spaces excluded).
+    pub code_end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ValueDecl {
+    pub name: String,
+    pub expr: Result<Expr, ParseError>,
+    pub src: usize,
+    pub line: usize,
+    pub annot: Annot,
+    pub desc: Vec<String>,
+    pub section: Option<String>,
+    /// Single-line declarations: byte range of the expression, for `set --write`.
+    pub rhs: Option<(usize, usize, usize)>,
+}
+
+impl ValueDecl {
+    pub fn is_input(&self) -> bool {
+        matches!(&self.expr, Ok(e) if e.is_constant())
+    }
+    pub fn is_literal(&self) -> bool {
+        matches!(&self.expr, Ok(e) if e.is_literal())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FnDecl {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: Result<Expr, ParseError>,
+    pub src: usize,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum ColSpec {
+    Type(String),
+    Unit(Unit, bool),
+}
+
+#[derive(Clone, Debug)]
+pub struct Column {
+    pub name: String,
+    pub spec: Option<ColSpec>,
+    pub formula: Option<(Result<Expr, ParseError>, usize)>,
+    pub right: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum CellContent {
+    Blank,
+    Lit(Value),
+    Formula(Result<Expr, ParseError>, usize),
+    /// Last computed value in a computed column (ignored on read).
+    Output(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Cell {
+    pub content: CellContent,
+    pub line: usize,
+    /// Byte range between the cell's pipes.
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableDecl {
+    pub name: String,
+    pub excel: bool,
+    pub cols: Vec<Column>,
+    pub rows: Vec<Vec<Cell>>,
+    pub line: usize,
+    pub desc: Vec<String>,
+    pub section: Option<String>,
+}
+
+impl TableDecl {
+    pub fn col(&self, name: &str) -> Option<usize> {
+        self.cols.iter().position(|c| c.name == name)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct GridCell {
+    pub content: CellContent,
+    pub annot: Option<Annot>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GridDecl {
+    pub name: String,
+    pub cells: BTreeMap<(usize, usize), (String, GridCell)>,
+    pub line: usize,
+}
+
+#[derive(Debug)]
+pub struct Doc {
+    pub reg: Registry,
+    pub sources: Vec<Source>,
+    pub values: Vec<ValueDecl>,
+    pub value_idx: HashMap<String, usize>,
+    pub fns: HashMap<String, FnDecl>,
+    pub tables: Vec<TableDecl>,
+    pub table_idx: HashMap<String, usize>,
+    pub grids: Vec<GridDecl>,
+    pub grid_idx: HashMap<String, usize>,
+    pub diags: Vec<Diag>,
+    pub pragma: bool,
+    pub line_text: HashMap<usize, String>,
+}
+
+pub fn is_pragma(s: &str) -> bool {
+    let rest = s.trim_start_matches('#').trim();
+    rest.starts_with("vinex ")
+        && rest[6..]
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn diag_from(e: &ParseError, src: &Source, name: Option<&str>) -> Diag {
+    let (line, col) = src.loc(e.span.0);
+    Diag {
+        sev: Sev::Error,
+        code: e.code.into(),
+        msg: e.msg.clone(),
+        hint: e.hint.clone(),
+        line,
+        col,
+        len: (e.span.1.saturating_sub(e.span.0)).max(1),
+        name: name.map(|s| s.to_string()),
+    }
+}
+
+fn annot_for(text: &str, line: usize) -> Annot {
+    let (code, comment) = split_comment(text);
+    let code_end = code.trim_end().len();
+    match comment {
+        Some(c) => {
+            let base = code.len();
+            match c.find("# =>") {
+                Some(k) => Annot {
+                    line,
+                    at: Some(base + k),
+                    existing: Some(c[k + 4..].trim().to_string()),
+                    code_end,
+                },
+                None => Annot {
+                    line,
+                    at: None,
+                    existing: None,
+                    code_end: text.trim_end().len(),
+                },
+            }
+        }
+        None => Annot {
+            line,
+            at: None,
+            existing: None,
+            code_end,
+        },
+    }
+}
+
+/// Removes `,` thousands grouping from a leading number (`4,276 USD`).
+pub fn strip_grouping(s: &str) -> String {
+    let neg = s.starts_with('-');
+    let body = if neg { &s[1..] } else { s };
+    let num_end = body
+        .find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.'))
+        .unwrap_or(body.len());
+    let num = &body[..num_end];
+    if !num.contains(',') {
+        return s.to_string();
+    }
+    let int_part = num.split('.').next().unwrap();
+    let groups: Vec<&str> = int_part.split(',').collect();
+    let ok = !groups[0].is_empty()
+        && groups[0].len() <= 3
+        && groups[1..]
+            .iter()
+            .all(|g| g.len() == 3 && g.chars().all(|c| c.is_ascii_digit()));
+    if !ok {
+        return s.to_string();
+    }
+    format!(
+        "{}{}{}",
+        if neg { "-" } else { "" },
+        num.replace(',', ""),
+        &body[num_end..]
+    )
+}
+
+/// Parses a data cell or CLI value: number, quantity, percent, date, bool,
+/// quoted text. `None` means the text is bare text.
+pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
+    let s = strip_grouping(s.trim());
+    let e = parse_expression(&s, reg).ok()?;
+    if !e.is_literal() {
+        return None;
+    }
+    Some(literal_value(&e))
+}
+
+pub fn literal_value(e: &Expr) -> Value {
+    match e {
+        Expr::Num { v, unit, pct, .. } => Value::Num(Num {
+            v: v.clone(),
+            unit: unit.clone(),
+            pct: *pct,
+            exact: true,
+        }),
+        Expr::Neg(inner, _) => match literal_value(inner) {
+            Value::Num(mut n) => {
+                n.v = -n.v;
+                Value::Num(n)
+            }
+            v => v,
+        },
+        Expr::Str(s, _) => Value::Text(s.clone()),
+        Expr::Bool(b, _) => Value::Bool(*b),
+        Expr::Date(d, _) => Value::Date(*d),
+        _ => Value::Blank,
+    }
+}
+
+/// Positions of unescaped `|` in a table row.
+fn pipes(text: &str) -> Vec<usize> {
+    let b = text.as_bytes();
+    (0..b.len())
+        .filter(|&i| b[i] == b'|' && (i == 0 || b[i - 1] != b'\\'))
+        .collect()
+}
+
+fn is_sep_cell(s: &str) -> bool {
+    let t = s.trim();
+    let core = t.trim_start_matches(':').trim_end_matches(':');
+    !core.is_empty() && core.chars().all(|c| c == '-')
+}
+
+/// Applies a column's type or unit to a literal data cell (§9.2).
+pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -> Value {
+    let Some(spec) = spec else { return v };
+    match (spec, v) {
+        (_, Value::Blank) => Value::Blank,
+        (ColSpec::Unit(u, pct), Value::Num(mut n)) => {
+            if n.unit.is_none() && !n.pct {
+                if *pct {
+                    n.v /= int(100);
+                    n.pct = true;
+                }
+                n.unit = u.clone();
+                let (v, unit) = reg.normalize(n.v.clone(), n.unit.clone());
+                n.v = v;
+                n.unit = unit;
+                Value::Num(n)
+            } else if reg.dims(&n.unit) == reg.dims(u) {
+                Value::Num(n)
+            } else {
+                Value::err(
+                    "type",
+                    format!(
+                        "column `{col}` holds {}, not {}",
+                        reg.display(u),
+                        reg.display(&n.unit)
+                    ),
+                )
+            }
+        }
+        (ColSpec::Unit(u, _), v) => Value::err(
+            "type",
+            format!(
+                "column `{col}` holds {} values, found {}",
+                reg.display(u),
+                v.type_name()
+            ),
+        ),
+        (ColSpec::Type(t), v) => {
+            let ok = match t.as_str() {
+                "number" => matches!(v, Value::Num(_)),
+                "text" => matches!(v, Value::Text(_)),
+                "date" => matches!(v, Value::Date(_)),
+                "bool" => matches!(v, Value::Bool(_)),
+                _ => true,
+            };
+            if ok {
+                v
+            } else if t == "text" {
+                // Anything typed into a text column is text.
+                v
+            } else {
+                Value::err(
+                    "type",
+                    format!("column `{col}` holds {t} values, found {}", v.type_name()),
+                )
+            }
+        }
+    }
+}
+
+struct Builder<'a> {
+    lines: &'a [SrcLine],
+    doc: Doc,
+}
+
+pub fn parse_doc(lines: &[SrcLine]) -> Doc {
+    let doc = Doc {
+        reg: Registry::new(),
+        sources: Vec::new(),
+        values: Vec::new(),
+        value_idx: HashMap::new(),
+        fns: HashMap::new(),
+        tables: Vec::new(),
+        table_idx: HashMap::new(),
+        grids: Vec::new(),
+        grid_idx: HashMap::new(),
+        diags: Vec::new(),
+        pragma: false,
+        line_text: lines.iter().map(|l| (l.no, l.text.clone())).collect(),
+    };
+    let mut b = Builder { lines, doc };
+    b.units_and_rates();
+    b.declarations();
+    b.doc
+}
+
+impl<'a> Builder<'a> {
+    fn error(
+        &mut self,
+        line: usize,
+        col: usize,
+        len: usize,
+        code: &str,
+        msg: impl Into<String>,
+        hint: Option<String>,
+    ) {
+        self.doc.diags.push(Diag {
+            sev: Sev::Error,
+            code: code.into(),
+            msg: msg.into(),
+            hint,
+            line,
+            col,
+            len,
+            name: None,
+        });
+    }
+
+    fn warn(&mut self, line: usize, code: &str, msg: impl Into<String>) {
+        self.doc.diags.push(Diag {
+            sev: Sev::Warning,
+            code: code.into(),
+            msg: msg.into(),
+            hint: None,
+            line,
+            col: 0,
+            len: 1,
+            name: None,
+        });
+    }
+
+    fn add_source(&mut self, s: Source) -> usize {
+        self.doc.sources.push(s);
+        self.doc.sources.len() - 1
+    }
+
+    /// `unit` and `rate` lines are read first so that every expression in the
+    /// file can use them, whatever their position.
+    fn units_and_rates(&mut self) {
+        let mut pending: Vec<(usize, String)> = Vec::new();
+        for l in self.lines {
+            let (code, _) = split_comment(&l.text);
+            let t = code.trim_end();
+            if (t.starts_with("unit ") || t.starts_with("rate ")) && !t.starts_with(' ') {
+                let Ok(toks) = lex(t) else { continue };
+                if toks.len() >= 2 && toks[1].tok != Tok::Sym("=") {
+                    pending.push((l.no, t.to_string()));
+                }
+            }
+        }
+        // Bare units first, then derived units and rates, retrying until
+        // nothing changes so declarations may reference each other.
+        let mut progress = true;
+        let mut errors: HashMap<usize, (String, Option<String>)> = HashMap::new();
+        while progress && !pending.is_empty() {
+            progress = false;
+            let mut rest = Vec::new();
+            for (no, text) in pending {
+                match self.unit_or_rate(&text) {
+                    Ok(()) => progress = true,
+                    Err((msg, hint, retry)) => {
+                        if retry {
+                            errors.insert(no, (msg, hint));
+                            rest.push((no, text));
+                        } else {
+                            self.error(no, 0, text.len(), "parse", msg, hint);
+                        }
+                    }
+                }
+            }
+            pending = rest;
+        }
+        for (no, text) in pending {
+            let (msg, hint) = errors
+                .remove(&no)
+                .unwrap_or(("invalid declaration".into(), None));
+            let code = if msg.starts_with("unknown unit") {
+                "unknown-unit"
+            } else {
+                "parse"
+            };
+            self.error(no, 0, text.len(), code, msg, hint);
+        }
+    }
+
+    fn unit_or_rate(&mut self, text: &str) -> Result<(), (String, Option<String>, bool)> {
+        let toks = lex(text).map_err(|e| (e.msg, None, false))?;
+        let kw = match &toks[0].tok {
+            Tok::Ident(s) => s.clone(),
+            _ => unreachable!(),
+        };
+        let name = match &toks[1].tok {
+            Tok::Ident(s) => s.clone(),
+            _ => return Err((format!("expected a name after `{kw}`"), None, false)),
+        };
+        let value = if toks.len() > 2 {
+            if toks[2].tok != Tok::Sym("=") {
+                return Err((format!("expected `=` after `{kw} {name}`"), None, false));
+            }
+            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len())
+                .map_err(|e| (e.msg, e.hint, true))?;
+            match e {
+                Expr::Num { v, unit, .. } => Some((v, unit)),
+                _ => {
+                    return Err((
+                        "expected a number with an optional unit".into(),
+                        None,
+                        false,
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        if kw == "unit" {
+            self.doc
+                .reg
+                .define(&name, value)
+                .map_err(|m| (m, None, false))
+        } else {
+            if !self.doc.reg.is_currency(&name) {
+                return Err((
+                    format!("`{name}` is not an ISO 4217 currency code"),
+                    None,
+                    false,
+                ));
+            }
+            let Some((v, unit)) = value else {
+                return Err(("expected `rate XXX = n YYY`".into(), None, false));
+            };
+            let target = match unit.0.as_slice() {
+                [(c, 1)] if self.doc.reg.is_currency(c) => c.clone(),
+                _ => {
+                    return Err((
+                        "a rate must be an amount in another currency, e.g. `1.08 USD`".into(),
+                        None,
+                        false,
+                    ))
+                }
+            };
+            self.doc
+                .reg
+                .add_rate(&name, v, &target)
+                .map_err(|m| (m, None, false))
+        }
+    }
+
+    fn claim_name(&mut self, name: &str, line: usize) -> bool {
+        let taken = self.doc.value_idx.contains_key(name)
+            || self.doc.table_idx.contains_key(name)
+            || self.doc.grid_idx.contains_key(name)
+            || self.doc.fns.contains_key(name);
+        if taken {
+            self.error(
+                line,
+                0,
+                name.len(),
+                "duplicate-name",
+                format!("`{name}` is already defined"),
+                None,
+            );
+            return false;
+        }
+        if matches!(name, "and" | "or" | "not" | "true" | "false" | "blank") {
+            self.error(
+                line,
+                0,
+                name.len(),
+                "parse",
+                format!("`{name}` is a reserved word"),
+                None,
+            );
+            return false;
+        }
+        true
+    }
+
+    fn declarations(&mut self) {
+        let n = self.lines.len();
+        let mut i = 0;
+        let mut desc: Vec<String> = Vec::new();
+        let mut section: Option<String> = None;
+        let mut first = true;
+        while i < n {
+            let text = self.lines[i].text.clone();
+            let no = self.lines[i].no;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                desc.clear();
+                i += 1;
+                continue;
+            }
+            if text.starts_with(char::is_whitespace) {
+                self.error(
+                    no,
+                    0,
+                    1,
+                    "parse",
+                    "unexpected indentation",
+                    Some("declarations start at column 0; indent only continuation lines".into()),
+                );
+                i += 1;
+                continue;
+            }
+            if trimmed.starts_with("##") {
+                section = Some(trimmed.trim_start_matches('#').trim().to_string());
+                desc.clear();
+                first = false;
+                i += 1;
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                if first && is_pragma(trimmed) {
+                    self.doc.pragma = true;
+                } else if !trimmed.starts_with("# =>") {
+                    desc.push(trimmed.trim_start_matches('#').trim().to_string());
+                }
+                first = false;
+                i += 1;
+                continue;
+            }
+            first = false;
+            if trimmed.starts_with('|') {
+                self.error(
+                    no,
+                    0,
+                    1,
+                    "parse",
+                    "table row without a `table name` line",
+                    None,
+                );
+                i += 1;
+                continue;
+            }
+            let (code, _) = split_comment(&text);
+            let toks = lex(code).unwrap_or_default();
+            let kw = match toks.first().map(|t| &t.tok) {
+                Some(Tok::Ident(s)) => s.as_str(),
+                _ => "",
+            };
+            let second = toks.get(1).map(|t| t.tok.clone());
+            let second_is_ident = matches!(second, Some(Tok::Ident(_)));
+            let d = std::mem::take(&mut desc);
+            i = match kw {
+                "table" if second_is_ident => self.table(i, d, section.clone()),
+                "grid" if second_is_ident => self.grid(i),
+                "fn" if second_is_ident => self.function(i),
+                "unit" | "rate" if second.is_some() && second != Some(Tok::Sym("=")) => i + 1,
+                "import" if matches!(second, Some(Tok::Str(_))) => {
+                    self.error(
+                        no,
+                        0,
+                        code.trim_end().len(),
+                        "import",
+                        "imports are not supported by this prototype yet",
+                        None,
+                    );
+                    i + 1
+                }
+                _ => self.value(i, d, section.clone()),
+            };
+        }
+    }
+
+    /// Lines of a declaration: the first line plus indented continuation
+    /// lines, and any lines while brackets are open.
+    fn continuation(&self, i: usize) -> Vec<usize> {
+        let mut idx = vec![i];
+        let mut depth = bracket_depth(split_comment(&self.lines[i].text).0);
+        let mut j = i + 1;
+        while j < self.lines.len() {
+            let t = &self.lines[j].text;
+            if t.trim().is_empty() {
+                if depth > 0 {
+                    j += 1;
+                    continue;
+                }
+                break;
+            }
+            if depth > 0 || t.starts_with(char::is_whitespace) {
+                idx.push(j);
+                depth += bracket_depth(split_comment(t).0);
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        idx
+    }
+
+    fn source_of(&self, idx: &[usize]) -> Source {
+        let mut text = String::new();
+        let mut map = Vec::new();
+        for (k, &i) in idx.iter().enumerate() {
+            if k > 0 {
+                text.push('\n');
+            }
+            map.push((text.len(), self.lines[i].no, 0));
+            text.push_str(split_comment(&self.lines[i].text).0);
+        }
+        Source { text, map }
+    }
+
+    fn value(&mut self, i: usize, desc: Vec<String>, section: Option<String>) -> usize {
+        let idx = self.continuation(i);
+        let next = idx.last().unwrap() + 1;
+        let src = self.source_of(&idx);
+        let last = &self.lines[*idx.last().unwrap()];
+        let annot = annot_for(&last.text, last.no);
+        let no = self.lines[i].no;
+        let toks = match lex(&src.text) {
+            Ok(t) => t,
+            Err(e) => {
+                let pe = ParseError {
+                    code: "parse",
+                    msg: e.msg,
+                    hint: None,
+                    span: (e.pos, e.pos + 1),
+                };
+                self.doc.diags.push(diag_from(&pe, &src, None));
+                return next;
+            }
+        };
+        let name = match (toks.first().map(|t| &t.tok), toks.get(1).map(|t| &t.tok)) {
+            (Some(Tok::Ident(n)), Some(Tok::Sym("="))) => n.clone(),
+            _ => {
+                let hint = if toks
+                    .first()
+                    .map(|t| matches!(t.tok, Tok::Ident(_)))
+                    .unwrap_or(false)
+                {
+                    Some("declarations look like `name = expression`".into())
+                } else {
+                    None
+                };
+                self.error(
+                    no,
+                    0,
+                    src.text
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end()
+                        .len()
+                        .max(1),
+                    "parse",
+                    "expected `name = expression`",
+                    hint,
+                );
+                return next;
+            }
+        };
+        if !self.claim_name(&name, no) {
+            return next;
+        }
+        let expr = parse_tokens(&toks[2..], &self.doc.reg, src.text.len());
+        if let Err(e) = &expr {
+            self.doc.diags.push(diag_from(e, &src, Some(&name)));
+        }
+        let rhs = if idx.len() == 1 {
+            Some((
+                no,
+                toks[1].end,
+                split_comment(&self.lines[i].text).0.trim_end().len(),
+            ))
+        } else {
+            None
+        };
+        let src_id = self.add_source(src);
+        self.doc
+            .value_idx
+            .insert(name.clone(), self.doc.values.len());
+        self.doc.values.push(ValueDecl {
+            name,
+            expr,
+            src: src_id,
+            line: no,
+            annot,
+            desc,
+            section,
+            rhs,
+        });
+        next
+    }
+
+    fn function(&mut self, i: usize) -> usize {
+        let idx = self.continuation(i);
+        let next = idx.last().unwrap() + 1;
+        let src = self.source_of(&idx);
+        let no = self.lines[i].no;
+        let toks = match lex(&src.text) {
+            Ok(t) => t,
+            Err(e) => {
+                self.error(no, e.pos, 1, "parse", e.msg, None);
+                return next;
+            }
+        };
+        let name = match &toks[1].tok {
+            Tok::Ident(n) => n.clone(),
+            _ => unreachable!(),
+        };
+        let mut k = 2;
+        let mut params = Vec::new();
+        let bad = |b: &mut Builder, k: usize| {
+            let col = toks.get(k).map(|t| t.start).unwrap_or(src.text.len());
+            b.error(
+                no,
+                col,
+                1,
+                "parse",
+                "expected `fn name(param, …) = expression`",
+                None,
+            );
+        };
+        if toks.get(k).map(|t| &t.tok) != Some(&Tok::Sym("(")) {
+            bad(self, k);
+            return next;
+        }
+        k += 1;
+        loop {
+            match toks.get(k).map(|t| &t.tok) {
+                Some(Tok::Sym(")")) => {
+                    k += 1;
+                    break;
+                }
+                Some(Tok::Ident(p)) => {
+                    params.push(p.clone());
+                    k += 1;
+                    if toks.get(k).map(|t| &t.tok) == Some(&Tok::Sym(",")) {
+                        k += 1;
+                    }
+                }
+                _ => {
+                    bad(self, k);
+                    return next;
+                }
+            }
+        }
+        if toks.get(k).map(|t| &t.tok) != Some(&Tok::Sym("=")) {
+            bad(self, k);
+            return next;
+        }
+        if !self.claim_name(&name, no) {
+            return next;
+        }
+        let body = parse_tokens(&toks[k + 1..], &self.doc.reg, src.text.len());
+        if let Err(e) = &body {
+            self.doc.diags.push(diag_from(e, &src, Some(&name)));
+        }
+        let src_id = self.add_source(src);
+        self.doc.fns.insert(
+            name.clone(),
+            FnDecl {
+                name,
+                params,
+                body,
+                src: src_id,
+                line: no,
+            },
+        );
+        next
+    }
+
+    fn table(&mut self, i: usize, desc: Vec<String>, section: Option<String>) -> usize {
+        let no = self.lines[i].no;
+        let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
+        let words: Vec<&str> = head.split_whitespace().collect();
+        let name = words[1].to_string();
+        let excel = match words.get(2) {
+            None => false,
+            Some(&"excel") if words.len() == 3 => true,
+            _ => {
+                self.error(
+                    no,
+                    0,
+                    head.len(),
+                    "parse",
+                    "expected `table name` or `table name excel`",
+                    None,
+                );
+                false
+            }
+        };
+        let mut j = i + 1;
+        let mut rows: Vec<usize> = Vec::new();
+        while j < self.lines.len() && self.lines[j].text.trim_start().starts_with('|') {
+            rows.push(j);
+            j += 1;
+        }
+        if !self.claim_name(&name, no) {
+            return j;
+        }
+        if rows.is_empty() {
+            self.error(
+                no,
+                0,
+                head.len(),
+                "parse",
+                format!("table `{name}` has no header row"),
+                None,
+            );
+            return j;
+        }
+        // Header.
+        let hl = &self.lines[rows[0]];
+        let hp = pipes(&hl.text);
+        let mut cols: Vec<Column> = Vec::new();
+        for w in hp.windows(2) {
+            let raw = &hl.text[w[0] + 1..w[1]];
+            let lead = raw.len() - raw.trim_start().len();
+            match self.header_cell(raw.trim(), hl.no, w[0] + 1 + lead) {
+                Ok(c) => cols.push(c),
+                Err(()) => return j,
+            }
+        }
+        for (a, c) in cols.iter().enumerate() {
+            if cols[..a].iter().any(|x| x.name == c.name) {
+                self.error(
+                    hl.no,
+                    0,
+                    1,
+                    "duplicate-name",
+                    format!("column `{}` appears twice in `{name}`", c.name),
+                    None,
+                );
+            }
+        }
+        let n = cols.len();
+        let mut body = &rows[1..];
+        // Separator row.
+        if let Some(&s) = body.first() {
+            let sl = &self.lines[s];
+            let sp = pipes(&sl.text);
+            let segs: Vec<&str> = sp.windows(2).map(|w| &sl.text[w[0] + 1..w[1]]).collect();
+            if !segs.is_empty() && segs.iter().all(|c| is_sep_cell(c)) {
+                for (k, seg) in segs.iter().enumerate() {
+                    if let Some(c) = cols.get_mut(k) {
+                        c.right = seg.trim().ends_with(':');
+                    }
+                }
+                body = &body[1..];
+            }
+        }
+        let mut table_rows = Vec::new();
+        for &r in body {
+            let l = &self.lines[r];
+            let p = pipes(&l.text);
+            let mut cells = Vec::new();
+            let used = p.len().min(n + 1);
+            for w in p[..used].windows(2) {
+                cells.push((w[0] + 1, w[1]));
+            }
+            let after = p.get(used - 1).map(|x| x + 1).unwrap_or(l.text.len());
+            let rest = l.text[after..].trim();
+            if !rest.is_empty() && !rest.starts_with('#') {
+                if cells.len() < n {
+                    // GitHub tables may omit the trailing pipe.
+                    cells.push((after, l.text.len()));
+                } else {
+                    self.error(
+                        l.no,
+                        after,
+                        rest.len(),
+                        "parse",
+                        "row has more cells than the header",
+                        Some("start a row comment with `#`".into()),
+                    );
+                }
+            }
+            if cells.len() < n {
+                self.warn(
+                    l.no,
+                    "short-row",
+                    format!(
+                        "row has {} cells, the header has {n}; missing cells are blank",
+                        cells.len()
+                    ),
+                );
+            }
+            let mut row = Vec::new();
+            for (k, col) in cols.iter().enumerate() {
+                let (s, e) = cells
+                    .get(k)
+                    .copied()
+                    .unwrap_or((l.text.len(), l.text.len()));
+                let raw = &l.text[s..e];
+                let content = self.data_cell(raw, col, l.no, s);
+                row.push(Cell {
+                    content,
+                    line: l.no,
+                    start: s,
+                    end: e,
+                });
+            }
+            table_rows.push(row);
+        }
+        self.doc
+            .table_idx
+            .insert(name.clone(), self.doc.tables.len());
+        self.doc.tables.push(TableDecl {
+            name,
+            excel,
+            cols,
+            rows: table_rows,
+            line: no,
+            desc,
+            section,
+        });
+        j
+    }
+
+    fn header_cell(&mut self, text: &str, line: usize, col: usize) -> Result<Column, ()> {
+        let b = text.as_bytes();
+        let eq = (0..b.len()).find(|&k| {
+            b[k] == b'=' && (k == 0 || !b"=!<>".contains(&b[k - 1])) && b.get(k + 1) != Some(&b'=')
+        });
+        let (left, formula) = match eq {
+            Some(k) => (&text[..k], Some((k + 1, &text[k + 1..]))),
+            None => (text, None),
+        };
+        let (name, spec_text) = match left.find(':') {
+            Some(k) => (left[..k].trim(), Some(left[k + 1..].trim())),
+            None => (left.trim(), None),
+        };
+        if !is_ident(name) {
+            self.error(
+                line,
+                col,
+                text.len().max(1),
+                "parse",
+                format!("`{name}` is not a valid column name"),
+                Some("column names follow identifier rules, e.g. `unit_price`".into()),
+            );
+            return Err(());
+        }
+        let spec = match spec_text {
+            None => None,
+            Some(t) if ["number", "text", "date", "bool"].contains(&t) => {
+                Some(ColSpec::Type(t.to_string()))
+            }
+            Some("percent") => Some(ColSpec::Unit(Unit::none(), true)),
+            Some(t) => match parse_unit_text(t, &self.doc.reg) {
+                Ok((u, pct)) => Some(ColSpec::Unit(u, pct)),
+                Err(e) => {
+                    self.error(line, col, text.len(), e.code, e.msg, e.hint);
+                    return Err(());
+                }
+            },
+        };
+        let formula = formula.map(|(off, f)| {
+            let src = Source::single(f, line, col + off);
+            let r = parse_expression(f, &self.doc.reg);
+            if let Err(e) = &r {
+                self.doc.diags.push(diag_from(e, &src, Some(name)));
+            }
+            (r, self.add_source(src))
+        });
+        Ok(Column {
+            name: name.to_string(),
+            spec,
+            formula,
+            right: false,
+        })
+    }
+
+    fn data_cell(&mut self, raw: &str, col: &Column, line: usize, start: usize) -> CellContent {
+        let t = raw.trim();
+        let lead = raw.len() - raw.trim_start().len();
+        if let Some(f) = t.strip_prefix('=') {
+            let src = Source::single(f, line, start + lead + 1);
+            let r = parse_expression(f, &self.doc.reg);
+            if let Err(e) = &r {
+                self.doc.diags.push(diag_from(e, &src, None));
+            }
+            return CellContent::Formula(r, self.add_source(src));
+        }
+        if col.formula.is_some() {
+            return CellContent::Output(t.to_string());
+        }
+        if t.is_empty() {
+            return CellContent::Blank;
+        }
+        let v = match parse_data_literal(t, &self.doc.reg) {
+            Some(v) => v,
+            None => {
+                let text = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                    t[1..t.len() - 1].to_string()
+                } else {
+                    t.replace("\\|", "|")
+                };
+                Value::Text(text)
+            }
+        };
+        CellContent::Lit(apply_spec(v, &col.spec, &self.doc.reg, &col.name))
+    }
+
+    fn grid(&mut self, i: usize) -> usize {
+        let no = self.lines[i].no;
+        let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
+        let words: Vec<&str> = head.split_whitespace().collect();
+        let name = words[1].to_string();
+        if words.len() > 2 {
+            self.error(no, 0, head.len(), "parse", "expected `grid name`", None);
+        }
+        let mut j = i + 1;
+        let mut cells = BTreeMap::new();
+        while j < self.lines.len() {
+            let l = &self.lines[j];
+            if l.text.trim().is_empty() {
+                let more = self.lines[j + 1..]
+                    .iter()
+                    .find(|x| !x.text.trim().is_empty());
+                if more
+                    .map(|x| x.text.starts_with(char::is_whitespace))
+                    .unwrap_or(false)
+                {
+                    j += 1;
+                    continue;
+                }
+                break;
+            }
+            if !l.text.starts_with(char::is_whitespace) {
+                break;
+            }
+            let (code, _) = split_comment(&l.text);
+            let lead = code.len() - code.trim_start().len();
+            let body = code.trim();
+            if body.is_empty() {
+                j += 1;
+                continue;
+            }
+            let Some(colon) = body.find(':') else {
+                self.error(
+                    l.no,
+                    lead,
+                    body.len(),
+                    "parse",
+                    "expected `CELL: value`",
+                    None,
+                );
+                j += 1;
+                continue;
+            };
+            let r = body[..colon].trim();
+            let Some(pos) = crate::util::parse_cell_ref(r) else {
+                self.error(
+                    l.no,
+                    lead,
+                    colon.max(1),
+                    "parse",
+                    format!("`{r}` is not a cell reference"),
+                    None,
+                );
+                j += 1;
+                continue;
+            };
+            let rest = &body[colon + 1..];
+            let rlead = rest.len() - rest.trim_start().len();
+            let value = rest.trim();
+            let vstart = lead + colon + 1 + rlead;
+            let (content, annot) = if let Some(f) = value.strip_prefix('=') {
+                let src = Source::single(f, l.no, vstart + 1);
+                let r = parse_expression(f, &self.doc.reg);
+                if let Err(e) = &r {
+                    self.doc.diags.push(diag_from(e, &src, None));
+                }
+                (
+                    CellContent::Formula(r, self.add_source(src)),
+                    Some(annot_for(&l.text, l.no)),
+                )
+            } else if value.is_empty() {
+                (CellContent::Blank, None)
+            } else {
+                let v = parse_data_literal(value, &self.doc.reg).unwrap_or_else(|| {
+                    Value::Text(
+                        if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+                            value[1..value.len() - 1].to_string()
+                        } else {
+                            value.to_string()
+                        },
+                    )
+                });
+                (CellContent::Lit(v), None)
+            };
+            if cells
+                .insert((pos.1, pos.0), (r.to_string(), GridCell { content, annot }))
+                .is_some()
+            {
+                self.error(
+                    l.no,
+                    lead,
+                    r.len(),
+                    "duplicate-name",
+                    format!("cell {r} is defined twice"),
+                    None,
+                );
+            }
+            j += 1;
+        }
+        if self.claim_name(&name, no) {
+            self.doc.grid_idx.insert(name.clone(), self.doc.grids.len());
+            self.doc.grids.push(GridDecl {
+                name,
+                cells,
+                line: no,
+            });
+        }
+        j
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouping() {
+        assert_eq!(strip_grouping("4,276 USD/month"), "4276 USD/month");
+        assert_eq!(strip_grouping("-1,204,000.5"), "-1204000.5");
+        assert_eq!(strip_grouping("12,34"), "12,34");
+        assert_eq!(strip_grouping("pro"), "pro");
+    }
+}
