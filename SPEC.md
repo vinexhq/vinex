@@ -1230,7 +1230,8 @@ found as CommonMark finds them: a fenced code block (backticks or tildes)
 whose info string's first word is `vinex` is a vinex block. Only those blocks
 are read or written; everything else is left byte-for-byte untouched. Code
 inside other fences (a four-backtick block showing a ```` ```vinex ```` example),
-HTML blocks, indented code and inline code is never a vinex block.
+HTML blocks, indented code and inline code is never a vinex block. A leading
+byte order mark is skipped, as CommonMark renderers do, and kept on write.
 
 - **Top level only.** A vinex fence inside a list item or a blockquote is not
   evaluated or written, and gets a `fence-container` warning (none for

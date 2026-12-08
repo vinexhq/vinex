@@ -1265,3 +1265,19 @@ fn columns_in_an_indented_fence_are_the_file_columns() {
     let (_, _, err) = vinex(&["eval", "x", "-f", path]);
     assert!(err.contains("--> line 4:7"), "{err}");
 }
+
+#[test]
+fn a_markdown_file_with_a_byte_order_mark_is_read_as_commonmark_reads_it() {
+    let md =
+        "\u{feff}```vinex\nx = 1 + 1  # => 7\n```\n\nProse.\n\n```vinex\ny = 2 + 2  # => 5\n```\n";
+    let p = temp_copy("bom.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["calc", "--check", path]);
+    assert_eq!(code, 3, "{err}");
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        md.replace("# => 7", "# => 2").replace("# => 5", "# => 4")
+    );
+}
