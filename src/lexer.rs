@@ -175,6 +175,21 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 match at(j) {
                     None => return Err(LexError::at("unterminated string", start, start + 1)),
                     Some('"') => break,
+                    // A string ends on its line: `calc` annotates and splits
+                    // comments line by line.
+                    Some('\n' | '\r') => {
+                        let mut e = LexError::at(
+                            "unterminated string: text can't span lines",
+                            start,
+                            start + 1,
+                        );
+                        e.hint = Some("write a line break as `\\n`".into());
+                        return Err(e);
+                    }
+                    Some('\\') if matches!(at(j + 1), Some('\n' | '\r')) => {
+                        j += 1;
+                        continue;
+                    }
                     Some('\\') if at(j + 1) == Some('u') && at(j + 2) == Some('{') => {
                         // `\u{…}`: 1–6 hex digits naming a Unicode scalar value.
                         let digits = j + 3;
@@ -332,5 +347,18 @@ mod tests {
             e.hint.as_deref(),
             Some("for subtraction, put spaces around `-`: 2026 - 02 - 29")
         );
+    }
+
+    #[test]
+    fn text_cannot_span_lines() {
+        for src in ["\"a\nb\"", "\"a\\\nb\"", "\"a\r\nb\""] {
+            let e = lex(src).unwrap_err();
+            assert_eq!(
+                e.msg, "unterminated string: text can't span lines",
+                "{src:?}"
+            );
+            assert_eq!(e.hint.as_deref(), Some("write a line break as `\\n`"));
+        }
+        assert!(lex("\"a\\nb\"").is_ok());
     }
 }
