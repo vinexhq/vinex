@@ -57,7 +57,45 @@ land only inside vinex blocks (bytes outside blocks unchanged). SPEC §10: grids
 
 ## Phase acceptance
 
-- [ ] cases 35–39 delivered; `PENDING` in `tests/safety.rs` is **empty**
-- [ ] gates green; `cargo run -q -- calc --check SPEC.md` and `README.md` pass
-- [ ] SPEC §10, §12.1 (new codes), §14.5 updated
-- [ ] `CLAUDE.md` layout table mentions `tests/safety.rs`, `fuzz/` and any new module
+- [x] cases 35–39 delivered; `PENDING` in `tests/safety.rs` is **empty**
+- [x] gates green; `cargo run -q -- calc --check SPEC.md` and `README.md` pass
+- [x] SPEC §10, §12.1 (new codes), §14.5 updated
+- [x] `CLAUDE.md` layout table mentions `tests/safety.rs`, `fuzz/` and any new module
+
+## Implementation notes
+
+Status: tasks 1–4 done.
+
+**How the tasks were split** (the 5-files rule): task 1 → POC in design §5; task 2 →
+`feat(markdown): find vinex blocks` (module + dependency), `read and write Markdown blocks
+as CommonMark finds them` (cases 35, 36), `warn about vinex fences inside lists` (case 38),
+`evaluate but never write a block that can't be mapped back`; task 3 → `fence-attribute
+errors and unclosed-fence warnings` (case 37), `refactor(doc): SrcLine::new`, `each vinex
+block is a syntactic unit` (case 39), `messages give file columns inside indented fences`;
+task 4 → the `markdown` fuzz target and SPEC §10. The `SrcLine::new` refactor touched six
+files (five callers plus `fuzz/Cargo.lock`, refreshed for the new dependency).
+
+**Deviations** (user-visible ones marked ⚠):
+- ⚠ New warning code `fence-indent` for a block whose content CommonMark reads differently
+  from the file's bytes (a tab in the indentation an indented fence removes). The phase asked
+  for "a warning"; the code name is new. Such a block is evaluated; `calc` leaves it
+  unchanged (`check` and `calc --check` still report its stale results, so `calc --check`
+  exits 3 on it); `set --write` into it exits 2 with "line N is in a block vinex can't write
+  into (see `vinex check`)".
+- ⚠ Rules the design left open: `skip` blocks inside a container get no `fence-container`
+  warning; an unknown attribute is a `fence-attribute` error wherever the fence is (also
+  nested); `unclosed-fence` is reported for top-level vinex blocks only (including `skip`),
+  not for other languages' fences or nested ones. The info string is CommonMark's
+  (entity-decoded: `vin&#101;x` is `vinex`); the first word is split on any whitespace.
+- ⚠ The fence diagnostics (`fence-attribute`, `fence-container`, `unclosed-fence`,
+  `fence-indent`) are reported by `check` and `calc` (text and JSON). `get`, `set`, `eval -f`
+  and `inputs` don't print them, as they don't print other static errors.
+- SPEC §12.1 gained a warnings table (`pragma`, `short-row` and the new codes).
+- Fixed on the way: `set --write` on a cell in an indented fence placed the cell by the file
+  line instead of the block's text (panic on a multibyte cell); error columns inside an
+  indented fence were short by the indentation (text, JSON and `eval -f`); a grid followed
+  by many blank lines and an indented cell was quadratic (100,000 blank lines: 4 minutes →
+  0.05 s).
+- A blank separator line still joins the shared blocks in one unit; block boundaries are
+  carried by `SrcLine::block` (internal).
+

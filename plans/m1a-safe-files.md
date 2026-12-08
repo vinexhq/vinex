@@ -338,6 +338,9 @@ not by matching lines:
   from its content lines), and writes map back to the original bytes;
 - each block is a syntactic unit: a bracket still open at the end of a block is a `parse`
   error at the block's last line.
+- *(phase 5 deviation, user-visible)* a block whose content can't be mapped back to the
+  file's bytes (a tab in the indentation an indented fence removes) is evaluated with a
+  `fence-indent` warning and never written: `calc` leaves it, `set --write` exits 2.
 
 ### 1.10 CI
 

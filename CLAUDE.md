@@ -22,8 +22,11 @@ and fix the spec first if the spec is what changes.
 | `src/doc.rs` | file structure: declarations, tables, grids, annotations |
 | `src/eval.rs`, `src/ops.rs`, `src/functions.rs` | lazy memoised evaluation, operators, built-ins |
 | `src/units.rs`, `src/num.rs`, `src/dates.rs`, `src/value.rs` | units and rates, rationals, dates, display/JSON |
-| `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, file I/O and Markdown, CLI |
+| `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, safe file I/O and the write engine, CLI |
+| `src/markdown.rs` | `vinex` blocks in Markdown, found per CommonMark (`pulldown-cmark`) and mapped back to file bytes (SPEC §14.5) |
 | `tests/cli.rs` | end-to-end tests through the binary |
+| `tests/safety.rs` | M1a acceptance test: every crash, hang and unsafe-write case, through the binary |
+| `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown; run in CI), known findings in `fuzz/KNOWN.md` |
 | `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
 | `reviews/` | adversarial reviews for the feature in progress |
 
