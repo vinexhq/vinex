@@ -918,3 +918,32 @@ fn calc_updates_a_file_whose_acl_denies_delete() {
     );
     assert_eq!(leftovers, Vec::<String>::new());
 }
+
+#[test]
+fn set_write_refuses_two_assignments_to_one_target() {
+    let src = "# vinex 0.1\nchurn = 4%/month\n";
+    let p = temp_copy("twice.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "churn=5%/month", "churn=3%/month", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: `churn` is assigned more than once\n")
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+    let src = "# vinex 0.1\ntable c\n| plan | seats |\n| ---- | ----- |\n| pro  | 3     |\n";
+    let p = temp_copy("twice-cell.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&[
+        "set",
+        path,
+        "c[1].seats=5",
+        "c[plan == \"pro\"].seats=6",
+        "--write",
+    ]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        err,
+        "error: `c[plan == \"pro\"].seats` and `c[1].seats` are the same cell\n"
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+}

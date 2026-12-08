@@ -22,8 +22,9 @@ pub struct File {
     pub path: PathBuf,
     pub display: String,
     pub lines: Vec<String>,
-    pub crlf: bool,
-    pub trailing_newline: bool,
+    /// Each line's ending as read (`"\n"`, `"\r\n"`; the last line's may be
+    /// `""` or a lone `"\r"`), so untouched lines are written back as they were.
+    pub endings: Vec<&'static str>,
     pub markdown: bool,
     pub units: Vec<Unit>,
 }
@@ -39,6 +40,9 @@ pub enum FileError {
     Io(std::io::Error),
     /// Can't be written: exit 2.
     Write(std::io::Error),
+    /// A bug in vinex was caught before writing (e.g. overlapping edits):
+    /// exit 2, nothing written.
+    Internal(String),
 }
 
 /// The most vinex reads from a file or stdin (SPEC §14.6).
@@ -616,16 +620,24 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
 }
 
 pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
-    let crlf = text.contains("\r\n");
-    let trailing_newline = text.ends_with('\n');
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    let lines: Vec<String> = if text.is_empty() {
-        Vec::new()
-    } else {
-        body.split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
-            .collect()
-    };
+    let mut lines = Vec::new();
+    let mut endings = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (piece, ending, next) = match rest.find('\n') {
+            Some(k) => match rest[..k].strip_suffix('\r') {
+                Some(p) => (p, "\r\n", &rest[k + 1..]),
+                None => (&rest[..k], "\n", &rest[k + 1..]),
+            },
+            None => match rest.strip_suffix('\r') {
+                Some(p) => (p, "\r", ""),
+                None => (rest, "", ""),
+            },
+        };
+        lines.push(piece.to_string());
+        endings.push(ending);
+        rest = next;
+    }
     let units = if markdown {
         markdown_units(&lines)
     } else {
@@ -646,8 +658,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
         path: path.to_path_buf(),
         display: path.display().to_string(),
         lines,
-        crlf,
-        trailing_newline,
+        endings,
         markdown,
         units,
     }
@@ -718,27 +729,51 @@ pub struct Edit {
     pub insert: bool,
 }
 
-pub fn apply(file: &File, edits: &[Edit]) -> String {
-    let mut lines = file.lines.clone();
+/// Applies `edits` to the file's lines. Edits that overlap, or that fall
+/// outside their line, are a bug in vinex: they are refused (`Err` with a
+/// message) rather than applied in some order and corrupting the file.
+pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
+    let mut lines: Vec<(String, &str)> = file
+        .lines
+        .iter()
+        .cloned()
+        .zip(file.endings.iter().copied())
+        .collect();
     let mut by_line: Vec<&Edit> = edits.iter().filter(|e| !e.insert).collect();
-    by_line.sort_by_key(|e| std::cmp::Reverse((e.line, e.start)));
-    for e in by_line {
-        let l = &mut lines[e.line];
-        let end = e.end.min(l.len());
-        let start = e.start.min(end);
-        l.replace_range(start..end, &e.text);
+    by_line.sort_by_key(|e| (e.line, e.start, e.end));
+    for (i, e) in by_line.iter().enumerate() {
+        let valid = lines.get(e.line).is_some_and(|(l, _)| {
+            e.start <= e.end
+                && e.end <= l.len()
+                && l.is_char_boundary(e.start)
+                && l.is_char_boundary(e.end)
+        });
+        if !valid {
+            return Err(format!("an edit outside line {}", e.line + 1));
+        }
+        if let Some(next) = by_line.get(i + 1) {
+            if next.line == e.line && (next.start < e.end || next.start == e.start) {
+                return Err(format!("overlapping edits on line {}", e.line + 1));
+            }
+        }
     }
+    for e in by_line.iter().rev() {
+        lines[e.line].0.replace_range(e.start..e.end, &e.text);
+    }
+    // A new line takes the first line's ending, or `\n`.
+    let nl = match file.endings.first() {
+        Some(&"\r\n") => "\r\n",
+        _ => "\n",
+    };
     let mut inserts: Vec<&Edit> = edits.iter().filter(|e| e.insert).collect();
     inserts.sort_by_key(|e| std::cmp::Reverse(e.line));
     for e in inserts {
-        lines.insert(e.line, e.text.clone());
+        if e.line > lines.len() {
+            return Err(format!("a new line after the end at line {}", e.line + 1));
+        }
+        lines.insert(e.line, (e.text.clone(), nl));
     }
-    let nl = if file.crlf { "\r\n" } else { "\n" };
-    let mut s = lines.join(nl);
-    if file.trailing_newline {
-        s.push_str(nl);
-    }
-    s
+    Ok(lines.iter().flat_map(|(l, e)| [l.as_str(), e]).collect())
 }
 
 #[cfg(test)]
@@ -755,6 +790,45 @@ mod tests {
         }
         let e = std::io::Error::from_raw_os_error(libc::ENOENT);
         assert!(matches!(read_error(Path::new("x.vx"), e), FileError::Io(_)));
+    }
+
+    fn edit(line: usize, start: usize, end: usize, text: &str) -> Edit {
+        Edit {
+            line,
+            start,
+            end,
+            text: text.into(),
+            insert: false,
+        }
+    }
+
+    #[test]
+    fn overlapping_edits_are_rejected() {
+        let f = from_text(Path::new("x.vx"), "abcdef\n", false);
+        let e = apply(&f, &[edit(0, 0, 3, "X"), edit(0, 2, 4, "Y")]).unwrap_err();
+        assert_eq!(e, "overlapping edits on line 1");
+        // Touching edits are fine.
+        let ok = apply(&f, &[edit(0, 0, 3, "X"), edit(0, 3, 4, "Y")]).unwrap();
+        assert_eq!(ok, "XYef\n");
+    }
+
+    #[test]
+    fn each_line_keeps_its_own_ending() {
+        let f = from_text(Path::new("x.vx"), "a = 9\nb\r\nc", false);
+        assert_eq!(apply(&f, &[edit(0, 4, 5, "1")]).unwrap(), "a = 1\nb\r\nc");
+        // A new line takes the first line's ending.
+        let mut pragma = edit(0, 0, 0, "# vinex 0.1");
+        pragma.insert = true;
+        let f = from_text(Path::new("x.vx"), "a\r\nb\n", false);
+        assert_eq!(
+            apply(&f, &[pragma.clone()]).unwrap(),
+            "# vinex 0.1\r\na\r\nb\n"
+        );
+        // An empty file, or one line with no ending: `\n`.
+        let f = from_text(Path::new("x.vx"), "", false);
+        assert_eq!(apply(&f, &[pragma.clone()]).unwrap(), "# vinex 0.1\n");
+        let f = from_text(Path::new("x.vx"), "x = 1", false);
+        assert_eq!(apply(&f, &[pragma]).unwrap(), "# vinex 0.1\nx = 1");
     }
 
     #[test]

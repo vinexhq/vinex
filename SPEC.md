@@ -1163,6 +1163,11 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   created in the directory. An in-place write is not atomic: a crash or a full
   disk during it can leave the file incomplete. Either way, a file swapped for
   a symlink or another file while vinex works is refused and not written.
+
+  A write changes only the lines it edits: every other line keeps its bytes
+  and its own line ending (LF or CRLF, even when the file mixes them), and a
+  new line (the version line) takes the first line's ending, or LF. `calc` on
+  an empty `.vx` file writes exactly `# vinex 0.1` and a newline.
 - **Output.** Diagnostics, file paths, source lines, descriptions and
   displayed values never contain raw control characters: C0 controls except
   tab, DEL, C1 controls (U+0080–U+009F) and the bidirectional controls that

@@ -174,6 +174,12 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
         FileError::TooLarge => ("limit", 1, files::TOO_LARGE.to_string(), Some(1)),
         FileError::Io(e) => ("path", 2, format!("cannot read `{file}`: {e}"), None),
         FileError::Write(e) => ("path", 2, format!("cannot write `{file}`: {e}"), None),
+        FileError::Internal(m) => (
+            "internal",
+            2,
+            format!("internal error: {m}; nothing was written (please report this)"),
+            None,
+        ),
     };
     let text = match line {
         Some(_) => format!("{}:1:1: error[{code}]: {}", esc(&file), esc(&msg)),
@@ -405,6 +411,7 @@ fn split_assignment(s: &str) -> Option<(&str, &str)> {
     Some((s[..k].trim(), s[k + 1..].trim()))
 }
 
+#[derive(PartialEq)]
 enum Target {
     Value(usize),
     Cell(usize, usize, usize),
@@ -491,6 +498,9 @@ fn cmd_set(
                     }
                 }
             }
+            if write && targets.iter().any(|(_, t)| *t == Target::Value(i)) {
+                return fail(format!("`{target}` is assigned more than once"));
+            }
             targets.push((target.to_string(), Target::Value(i)));
             continue;
         }
@@ -525,6 +535,11 @@ fn cmd_set(
             Ok(r) => r,
             Err(v) => return fail(format!("{target}: {}", display_err(&v))),
         };
+        if write {
+            if let Some((other, _)) = targets.iter().find(|(_, x)| *x == Target::Cell(t, r, c)) {
+                return fail(format!("`{target}` and `{other}` are the same cell"));
+            }
+        }
         let computed = table.cols[c].formula.is_some();
         if computed && !force {
             return fail(format!(
@@ -672,8 +687,12 @@ fn cmd_set(
         }
     }
     let mut report = json!({"ok": code == 0, "values": out, "written": write && !to_stdout});
+    let applied = || files::apply(&file, &edits).map_err(FileError::Internal);
     if to_stdout {
-        let text = files::apply(&file, &edits);
+        let text = match applied() {
+            Ok(t) => t,
+            Err(e) => return load_failed(&file.path, e, json),
+        };
         if json {
             report["content"] = json!(text);
             report["stdout"] = json!(true);
@@ -681,8 +700,7 @@ fn cmd_set(
             print!("{text}");
         }
     } else if write && !edits.is_empty() {
-        let text = files::apply(&file, &edits);
-        if let Err(e) = files::save(&file.path, &text) {
+        if let Err(e) = applied().and_then(|text| files::save(&file.path, &text)) {
             return load_failed(&file.path, e, json);
         }
         if !json {
@@ -805,13 +823,24 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             Some(true) if !changes.is_empty() || edits.iter().any(|e| e.insert) => {
                 file_code = combine(file_code, 3)
             }
-            Some(false) if file.path.as_os_str() == "-" => {
-                document = Some(files::apply(&file, &edits));
-                changed = !edits.is_empty();
-            }
+            Some(false) if file.path.as_os_str() == "-" => match files::apply(&file, &edits) {
+                Ok(d) => {
+                    document = Some(d);
+                    changed = !edits.is_empty();
+                }
+                Err(m) => {
+                    let (exit, j, text) = file_error(&file.path, FileError::Internal(m));
+                    file_code = exit;
+                    errors.push(j);
+                    text_out.push_str(&text);
+                    text_out.push('\n');
+                }
+            },
             Some(false) if !edits.is_empty() => {
-                let text = files::apply(&file, &edits);
-                match files::save(&file.path, &text) {
+                let saved = files::apply(&file, &edits)
+                    .map_err(FileError::Internal)
+                    .and_then(|text| files::save(&file.path, &text));
+                match saved {
                     Ok(()) => {
                         wrote = true;
                         changed = true;
