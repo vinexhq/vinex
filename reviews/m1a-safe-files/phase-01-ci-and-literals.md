@@ -362,3 +362,78 @@ Fixes in 1710450..b6c10e6. Gates re-run from a clean `git archive` of b6c10e6 wi
 | B1-r | Fixed in 1710450. The parser reads the digits without building them (`parse_decimal_parts`), folds `%`/`‰` into the decimal exponent and passes the dimensionless-unit factor (from `normalize(1, unit)`) to `Decimal::build`, which bounds the final magnitude before building and multiplies by the factor with `mul_reduced` (cross-cancellation starting with one Euclid step, `new_raw`). `Registry::normalize` and `%` columns (`apply_spec`) use `mul_reduced` too. New test `scaled_max_range_literals_build_fast` (500 each of `1e9999%`, `1e-9997‰`, `7e-9990 bp`, plus 500 `%`-column cells `1e9999`, within 10 s on debug) timed out at 10 s before and passes in about 1.5 s; `mul_reduced_matches_ratio_multiplication` checks value and reduced parts against `Ratio`'s `*` (seen failing with a broken cancellation). Release, 20,000 lines: `1e9999%` 1.23 s (was 24.3), `1e10000 bp` 1.05 s (24.6), `1e-9998%` 0.90 s (24.6), `3e9999‰` 0.87 s (24.3), `7e-9990 bp` 0.99 s (24.2), `%` column of `1e9999` 1.00 s (24.2); plain `1e10000` 0.87 s, `1e-10000` 0.90 s. A `%` column now also re-checks the scaled cell's range (`1e-9999` in a `%` column → `!limit`; test `a_percent_column_can_scale_a_cell_out_of_range`, seen failing without the check). Boundaries re-checked: `1e-10000%`, `-1e-10000%`, `1e-10000 bp`, `1e-9998‰`, `2e-10000%`, `100e-10002%`, `1e10000 km/m`, `1.1e10002%`, `1e999999%` → `limit`; `1e-9998%`, `1e-9997‰`, `1e10000 bp`, `7e-9990 bp` evaluate. |
 | R1 | Final value only (1710450): `1e10002%`, `1e10003‰` and `1e10001 bp` evaluate (test `only_the_scaled_value_has_to_be_in_range`, seen failing first). SPEC §4.4 says only the scaled value counts, with `1e10002%` as the example (aaf137e). |
 | R2 | Fixed in b6c10e6: the bare "stack overflow" marker is gone, and only the runtime's own `thread '…'` lines reporting a panic or stack overflow count (with or without the thread id that recent Rust prints), besides exit codes outside 0–3. Test `an_error_quoting_crash_words_is_not_a_crash`. The injected panic in `set --rate` is still reported as "case 32b fails: … crashed". |
+
+## Re-review 2 (2026-12-08)
+
+- **Reviewer:** the same adversarial reviewer agent (not the author)
+- **Commits:** 1710450, aaf137e, b6c10e6 (diff `fadab5e..6b495b7`)
+
+### What was run
+
+All on a clean `git archive 6b495b7`, toolchain 1.100.1:
+
+- **Gates:** `cargo test` (lib 21, cli 21, safety 2), `clippy --all-targets -D warnings`,
+  `fmt --check` and `calc --check SPEC.md` are all clean.
+- **B1-r timings:** the earlier 20,000-line files on release, plus a `| r: bp |` column.
+- **Scaled-literal boundaries:** checked with `eval`.
+- **`mul_reduced` correctness:** a scratch crate linking the library compared
+  `mul_reduced(x, y)` with `num-rational`'s `x * y` on 20,000 random pairs, comparing
+  numerator and denominator, so reduction is checked too. The pairs cover zero,
+  negatives, 0–300 × 64-bit words, factors 2/4/5/10/100/1000/3/7/2^20 for 2-and-5
+  structure, and powers of ten up to 10^3000 as denominators. Result: 0 mismatches.
+- **Literals end to end:** the randomised literal check (new seed: 250 literals with
+  `%`/`‰`/`bp` suffixes against Python `Fraction`, exact value and reduced) gave
+  0 mismatches.
+- **R2:** re-injected `panic!` into `--rate`. The test reports "case 32b fails: … crashed:
+  exit Some(2)", so detection still works with the line-anchored markers. The real panic
+  line format (`thread '<unnamed>' (id) panicked at …`) starts with `thread '` as the
+  check expects.
+- **Reasoning checked by reading:**
+  - `Decimal::build`'s pre-check: the value lies in [10^lo, 10^(lo+2)) with
+    lo = lead + shift + ⌊log10 factor⌋. So `lo > 10000` and `lo + 2 ≤ -10000` are sound
+    early refusals; everything else is built and then checked exactly.
+  - Saturating `lead` and `k` can't be pulled back into range by a factor.
+  - `gcd_by_remainder` is sign-safe, and the zero operands give `0/1`.
+
+### Status
+
+| Finding | Status | Evidence |
+|---------|--------|----------|
+| B1-r | **Resolved** | Release, 20,000 lines each: `1e9999%` 0.86 s (was 24.3 s), `1e-9998%` 0.90 s (was 24.6 s), `3e9999‰` 0.86 s (was 24.3 s), `1e10000 bp` 1.05 s (was 24.6 s), `7e-9990 bp` 0.99 s (was 24.2 s). A `%` column with 20,000 cells `1e9999` takes 1.02 s (was 24.2 s); cells `1e9999%` 0.84 s; a `bp` column with 20,000 cells `7e-9990` 0.96 s. Bare `1e10000` 1.20 s and `1e-10000` 0.90 s are unchanged. Debug, 3,000 lines of `1e9999%`: **2.49 s** (was 113 s). `scaled_max_range_literals_build_fast` pins it. |
+| R1 | **Resolved for expressions; see R1-b for `%` columns** | `1e10002%`, `1e10003‰`, `1e10001 bp`, `-1e10002%` evaluate (value ≤ 10^10000). `1.1e10002%`, `1e10004‰`, `1e-9998‰`, `1e-10000%`, `1e-9997 bp`, `1e999999%`, `1e9999999999999999999999%` → `limit`. `0e999999%` → `0%`. SPEC §4.4 now says only the scaled value counts. |
+| R2 | Resolved | `crashed()` matches only `thread '…'` lines containing ` panicked at ` or ` has overflowed its stack`, plus non-0–3 exits. The unit test covers an echoed `"stack overflow"` source line, both panic line formats, the overflow line, a timeout-less `None` exit and a Windows exception status. |
+
+### New findings
+
+#### R1-b — nit: a `%` (or dimensionless-unit) column refuses a cell whose value is in range
+- **Where:** `src/doc.rs` `apply_spec`. The cell is parsed by `parse_data_literal`, which
+  builds and range-checks the written number before the column scales it.
+- **Scenario:** a table `| r: % | b: bp |` with the row `| 1e10002 | 1e10004 |`. Both
+  `t[1].r` and `t[1].b` are `!limit`, but their values are 10^10000 and 10^10000.
+  SPEC §4.4 (aaf137e) says: "Only the value counts, after `%`, `‰`, a dimensionless unit
+  **or a `%` column** has scaled the written number". The same text written as an
+  expression (`1e10002%`) or through `VALUE("1e10002%")` is accepted.
+- **Fix:** an edge of an edge, so the SPEC route is fine. Either drop "or a `%` column"
+  from §4.4 (a column's scaling then only adds the check that already exists, e.g.
+  `| r: % |` with `1e-9999` → `!limit`, which is tested), or let `apply_spec` scale the
+  unbuilt `Decimal`.
+
+#### Observation (not a phase 1 finding)
+`vinex eval "1 bp^20000"` takes 2.0 s on debug before reporting `limit`, because
+`normalize` computes `factor.pow(20000)` and then `floor_log10` of it. Unit exponents
+beyond ±100 are phase 2's (case 13, design §1.1), so this is recorded only so phase 2
+checks the exponent before raising the factor.
+
+### Verdict
+
+**APPROVE.** No blockers or should-fix items remain. R1-b is a nit: SPEC wording versus
+an edge case in `%` columns. The author may fix it or reject it with a reason.
+
+### Resolution (re-review 2)
+
+- R1-b: SPEC §4.4 now says the value rule applies to expressions; in a data cell the written
+  number must be in range too (so `1e10002` in a `%` column stays `limit`), matching the code.
+- `1 bp^20000` (2 s on debug before `limit`): moved to phase 2's plan, which owns unit exponents.
+
+Phase 1 approved.
+

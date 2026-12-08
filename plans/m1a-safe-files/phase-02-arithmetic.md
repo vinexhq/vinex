@@ -52,6 +52,9 @@ result outside the range → `domain` ("date is out of range (0001-01-01 to 9999
 `PMT`/`PV`/`FV`/`NPV` with a zero divisor (`1 + rate × type = 0`, a rate of −100%) →
 `div-zero`. `FV(5%, 0, -100, -1000)` → `1,000` and `PV` with zero periods are valid.
 
+**Also from the phase 1 review:** `vinex eval "1 bp^20000"` takes 2 s on debug before giving
+`limit` — the unit-exponent bound must be checked before building the power.
+
 **Nesting.** Parser nesting depth (brackets, calls, unary chains) ≤ 256; deeper → `limit`.
 
 ## Tasks
