@@ -120,14 +120,59 @@ pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
                     let _ = std::fs::remove_file(&tmp);
                     write_in_place(path, text)
                 }
-                Err(e) => {
+                Err(Failed { err, kept: false }) => {
                     let _ = std::fs::remove_file(&tmp);
-                    Err(FileError::Write(e))
+                    Err(FileError::Write(err))
                 }
+                // The new file is the only copy of the content: keep it.
+                Err(Failed { err, kept: true }) => Err(FileError::Write(std::io::Error::new(
+                    err.kind(),
+                    format!("{err}; the new content is in `{}`", tmp.display()),
+                ))),
             };
         }
     }
     write_in_place(path, text)
+}
+
+/// A failed replace; `kept` when the temporary file holds the only copy of
+/// the content and must not be removed.
+struct Failed {
+    err: std::io::Error,
+    kept: bool,
+}
+
+impl From<std::io::Error> for Failed {
+    fn from(err: std::io::Error) -> Failed {
+        Failed { err, kept: false }
+    }
+}
+
+/// What a `ReplaceFileW` error code means for the two files.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))] // only Windows replaces this way
+enum ReplaceFailure {
+    /// The original is no longer under its name; the temporary file must be
+    /// moved into place, never removed.
+    OriginalGone,
+    /// Another program has the file open (sharing violation, lock, access
+    /// denied, the original couldn't be removed): the original is untouched;
+    /// worth retrying.
+    Busy,
+    /// Anything else: the original is untouched.
+    OriginalKept,
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))] // only Windows replaces this way
+fn replace_failure(code: i32) -> ReplaceFailure {
+    match code {
+        // ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
+        1176 | 1177 => ReplaceFailure::OriginalGone,
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION,
+        // ERROR_UNABLE_TO_REMOVE_REPLACED
+        5 | 32 | 33 | 1175 => ReplaceFailure::Busy,
+        _ => ReplaceFailure::OriginalKept,
+    }
 }
 
 fn write_in_place(path: &Path, text: &str) -> Result<(), FileError> {
@@ -196,7 +241,7 @@ fn replace(
     mut f: std::fs::File,
     text: &str,
     meta: &std::fs::Metadata,
-) -> std::io::Result<bool> {
+) -> Result<bool, Failed> {
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let new = f.metadata()?;
@@ -238,8 +283,10 @@ fn several_links(path: &Path, _meta: &std::fs::Metadata) -> bool {
 }
 
 /// Moves `text` into place through `tmp` with `ReplaceFileW`, which keeps the
-/// original's attributes and security. Fails, keeping the original, when
-/// another program holds the file open without sharing deletion.
+/// original's attributes and security. A file another program has open is
+/// retried briefly, then fails with the original kept. If the original was
+/// removed but the new file couldn't take its name, the new file is moved into
+/// place, or kept and named in the error: its content is never lost.
 #[cfg(windows)]
 fn replace(
     path: &Path,
@@ -247,31 +294,64 @@ fn replace(
     mut f: std::fs::File,
     text: &str,
     _meta: &std::fs::Metadata,
-) -> std::io::Result<bool> {
+) -> Result<bool, Failed> {
     use std::io::Write;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, ReplaceFileW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        REPLACEFILE_IGNORE_MERGE_ERRORS,
+    };
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     drop(f);
     let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
     let (target, replacement) = (wide(path), wide(tmp));
-    // SAFETY: both names are NUL-terminated UTF-16 strings that outlive the
-    // call; the optional backup name and reserved pointers are null.
-    let ok = unsafe {
-        ReplaceFileW(
-            target.as_ptr(),
-            replacement.as_ptr(),
-            std::ptr::null(),
-            REPLACEFILE_IGNORE_MERGE_ERRORS,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
+    let pause = |attempt: u32| std::thread::sleep(std::time::Duration::from_millis(50 << attempt));
+    const ATTEMPTS: u32 = 5;
+    for attempt in 0..ATTEMPTS {
+        // SAFETY: both names are NUL-terminated UTF-16 strings that outlive
+        // the call; the optional backup name and reserved pointers are null.
+        let ok = unsafe {
+            ReplaceFileW(
+                target.as_ptr(),
+                replacement.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if ok != 0 {
+            return Ok(true);
+        }
+        let err = std::io::Error::last_os_error();
+        match replace_failure(err.raw_os_error().unwrap_or(0)) {
+            ReplaceFailure::Busy if attempt + 1 < ATTEMPTS => pause(attempt),
+            ReplaceFailure::Busy | ReplaceFailure::OriginalKept => return Err(err.into()),
+            ReplaceFailure::OriginalGone => {
+                for attempt in 0..ATTEMPTS {
+                    // SAFETY: as above; both strings outlive the call.
+                    let moved = unsafe {
+                        MoveFileExW(
+                            replacement.as_ptr(),
+                            target.as_ptr(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                        )
+                    };
+                    if moved != 0 {
+                        return Ok(true);
+                    }
+                    pause(attempt);
+                }
+                return Err(Failed {
+                    err: std::io::Error::last_os_error(),
+                    kept: true,
+                });
+            }
+        }
     }
-    Ok(true)
+    // Every last attempt returns above; this keeps the function total.
+    Err(std::io::Error::other("the file could not be replaced").into())
 }
 
 /// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.
@@ -429,4 +509,21 @@ pub fn apply(file: &File, edits: &[Edit]) -> String {
         s.push_str(nl);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_failures_say_whether_the_temporary_file_is_the_only_copy() {
+        // The original was removed or renamed: the new content must survive.
+        assert_eq!(replace_failure(1176), ReplaceFailure::OriginalGone);
+        assert_eq!(replace_failure(1177), ReplaceFailure::OriginalGone);
+        // The original is untouched: try again, then give up and clean up.
+        for code in [5, 32, 33, 1175] {
+            assert_eq!(replace_failure(code), ReplaceFailure::Busy, "{code}");
+        }
+        assert_eq!(replace_failure(3), ReplaceFailure::OriginalKept);
+    }
 }

@@ -1141,8 +1141,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   permissions and group, and then replaces the original (a rename on Unix,
   `ReplaceFileW` on Windows, which keeps the file's attributes and security);
   the directory is flushed where the system supports it. On Windows, a file
-  another program holds open can't be replaced: the command fails (exit 2), the
-  original is kept and the new file removed.
+  another program holds open can't be replaced: vinex retries for about a
+  second, then fails (exit 2), keeping the original and removing the new file.
+  If Windows removed the original but couldn't give the new file its name, the
+  new file is moved into place, or kept and named in the error.
 
   Replacing gives the file a new identity, so vinex writes **in place**
   instead (the new content prepared in full first, then written over the old)
