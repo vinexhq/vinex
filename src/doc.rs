@@ -505,7 +505,7 @@ impl<'a> Builder<'a> {
     }
 
     fn unit_or_rate(&mut self, text: &str) -> Result<(), (String, Option<String>, bool)> {
-        let toks = lex(text).map_err(|e| (e.msg, None, false))?;
+        let toks = lex(text).map_err(|e| (e.msg, e.hint, false))?;
         let kw = match &toks[0].tok {
             Tok::Ident(s) => s.clone(),
             _ => unreachable!(),
@@ -732,13 +732,9 @@ impl<'a> Builder<'a> {
         let toks = match lex(&src.text) {
             Ok(t) => t,
             Err(e) => {
-                let pe = ParseError {
-                    code: "parse",
-                    msg: e.msg,
-                    hint: None,
-                    span: (e.pos, e.pos + 1),
-                };
-                self.doc.diags.push(diag_from(&pe, &src, None));
+                self.doc
+                    .diags
+                    .push(diag_from(&ParseError::from(e), &src, None));
                 return next;
             }
         };
@@ -812,7 +808,9 @@ impl<'a> Builder<'a> {
         let toks = match lex(&src.text) {
             Ok(t) => t,
             Err(e) => {
-                self.error(no, e.pos, 1, "parse", e.msg, None);
+                self.doc
+                    .diags
+                    .push(diag_from(&ParseError::from(e), &src, None));
                 return next;
             }
         };
@@ -1267,5 +1265,41 @@ mod tests {
             error_code(parse_data_literal("-1e999999 USD", &reg)),
             Some("limit")
         );
+    }
+
+    fn doc_of(src: &str) -> Doc {
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine {
+                no,
+                text: text.to_string(),
+            })
+            .collect();
+        parse_doc(&lines)
+    }
+
+    #[test]
+    fn a_bad_date_in_a_declaration_keeps_its_span_and_hint() {
+        for src in [
+            "x = 2026-02-29",
+            "fn f(a) = 2026-02-29",
+            "unit z = 2026-02-29",
+        ] {
+            let doc = doc_of(src);
+            let d = doc
+                .diags
+                .first()
+                .unwrap_or_else(|| panic!("{src}: no error"));
+            assert_eq!(d.code, "parse", "{src}");
+            if !src.starts_with("unit") {
+                assert_eq!((d.col, d.len), (src.len() - 10, 10), "{src}");
+            }
+            assert_eq!(
+                d.hint.as_deref(),
+                Some("for subtraction, put spaces around `-`: 2026 - 02 - 29"),
+                "{src}"
+            );
+        }
     }
 }

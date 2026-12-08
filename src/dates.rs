@@ -56,6 +56,55 @@ pub fn parse_iso(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d))
 }
 
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// Reads a date token (`\d{4,}-\d+-\d+`, §4.4): only a valid `YYYY-MM-DD`
+/// date from 0001-01-01 to 9999-12-31 is accepted; anything else says why.
+pub fn parse_token(s: &str) -> Result<i64, String> {
+    let parts: Vec<&str> = s.split('-').collect();
+    let [y, m, d] = parts[..] else {
+        return Err("dates are written YYYY-MM-DD".into());
+    };
+    if (y.len(), m.len(), d.len()) != (4, 2, 2) {
+        let padded = format!("{y}-{m:0>2}-{d:0>2}");
+        let fixable = y.len() == 4 && m.len() <= 2 && d.len() <= 2 && parse_iso(&padded).is_some();
+        return Err(if fixable && !y.starts_with("0000") {
+            format!("dates are written YYYY-MM-DD: {padded}")
+        } else {
+            "dates are written YYYY-MM-DD".into()
+        });
+    }
+    let num = |t: &str| t.parse::<i64>().unwrap_or(0);
+    let (y, m, d) = (num(y), num(m), num(d));
+    if y == 0 {
+        return Err("dates start at 0001-01-01".into());
+    }
+    if !(1..=12).contains(&m) {
+        return Err(format!("{s} is not a valid date (months go from 01 to 12)"));
+    }
+    if !valid(y, m, d) {
+        return Err(format!(
+            "{s} is not a valid date ({} {y} has {} days)",
+            MONTHS[(m - 1) as usize],
+            days_in_month(y, m)
+        ));
+    }
+    Ok(days_from_civil(y, m, d))
+}
+
 pub fn fmt_iso(days: i64) -> String {
     let (y, m, d) = civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")

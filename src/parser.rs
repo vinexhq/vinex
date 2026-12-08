@@ -1,7 +1,7 @@
 //! Expression parser (§7.1 precedence, Appendix A).
 
 use crate::ast::{BinOp, Expr, Span};
-use crate::lexer::{lex, Tok, Token};
+use crate::lexer::{lex, LexError, Tok, Token};
 use crate::num::{int, parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS};
 use crate::util::is_cell_ref;
@@ -44,9 +44,20 @@ fn number_error(e: NumError, text: &str, span: Span) -> ParseError {
     }
 }
 
+impl From<LexError> for ParseError {
+    fn from(e: LexError) -> ParseError {
+        ParseError {
+            code: "parse",
+            msg: e.msg,
+            hint: e.hint,
+            span: (e.pos, e.end),
+        }
+    }
+}
+
 /// Lexes and parses a complete expression.
 pub fn parse_expression(src: &str, reg: &Registry) -> PResult<Expr> {
-    let toks = lex(src).map_err(|e| perr(e.msg, (e.pos, e.pos + 1)))?;
+    let toks = lex(src)?;
     parse_tokens(&toks, reg, src.len())
 }
 
@@ -73,7 +84,7 @@ pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr>
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
 pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
-    let toks = lex(src).map_err(|e| perr(e.msg, (e.pos, e.pos + 1)))?;
+    let toks = lex(src)?;
     let mut p = Parser {
         toks: &toks,
         pos: 0,
@@ -780,5 +791,17 @@ mod tests {
         }
         assert_eq!(perr_of("1.1e10002%").code, "limit");
         assert_eq!(perr_of("1e999999%").code, "limit");
+    }
+
+    #[test]
+    fn a_bad_date_token_is_a_parse_error_with_a_hint() {
+        let e = perr_of("2026-1-5 + 1");
+        assert_eq!(e.code, "parse");
+        assert_eq!(e.msg, "dates are written YYYY-MM-DD: 2026-01-05");
+        assert_eq!(e.span, (0, 8));
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("for subtraction, put spaces around `-`: 2026 - 1 - 5")
+        );
     }
 }
