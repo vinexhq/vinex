@@ -593,33 +593,38 @@ impl<'d> Evaluator<'d> {
                         None => return self.no_column(&t, k),
                     }
                 }
-                let mut rows = t.rows.clone();
-                let mut failure: Option<Value> = None;
-                rows.sort_by(|x, y| {
-                    for &(i, desc) in &idx {
-                        let (a, b) = (&x[i], &y[i]);
-                        let o = match (a, b) {
-                            (Value::Blank, Value::Blank) => std::cmp::Ordering::Equal,
-                            (Value::Blank, _) => return std::cmp::Ordering::Greater,
-                            (_, Value::Blank) => return std::cmp::Ordering::Less,
-                            _ => match ops::compare(a, b, reg, ctx.excel) {
-                                Ok(o) => o,
-                                Err(e) => {
-                                    failure.get_or_insert(e);
-                                    std::cmp::Ordering::Equal
-                                }
-                            },
+                // Keys are built and checked up front, so the sort itself
+                // never meets a failing or inconsistent comparison.
+                let mut keys: Vec<Vec<Option<ops::SortKey>>> = vec![Vec::new(); t.rows.len()];
+                for &(i, _) in &idx {
+                    let column: Vec<&Value> = t.rows.iter().map(|r| &r[i]).collect();
+                    match ops::sort_keys(&column, reg, ctx.excel) {
+                        Ok(ks) => {
+                            for (row, k) in keys.iter_mut().zip(ks) {
+                                row.push(k);
+                            }
+                        }
+                        Err(e) => return e,
+                    }
+                }
+                let mut order: Vec<usize> = (0..t.rows.len()).collect();
+                order.sort_by(|&x, &y| {
+                    for (k, &(_, desc)) in idx.iter().enumerate() {
+                        // Blanks sort last either way.
+                        let o = match (&keys[x][k], &keys[y][k]) {
+                            (None, None) => std::cmp::Ordering::Equal,
+                            (None, _) => return std::cmp::Ordering::Greater,
+                            (_, None) => return std::cmp::Ordering::Less,
+                            (Some(a), Some(b)) if desc => b.cmp(a),
+                            (Some(a), Some(b)) => a.cmp(b),
                         };
-                        let o = if desc { o.reverse() } else { o };
                         if o != std::cmp::Ordering::Equal {
                             return o;
                         }
                     }
                     std::cmp::Ordering::Equal
                 });
-                if let Some(f) = failure {
-                    return f;
-                }
+                let rows: Vec<_> = order.into_iter().map(|i| t.rows[i].clone()).collect();
                 Value::Table(Rc::new(TableVal {
                     cols: t.cols.clone(),
                     rows,

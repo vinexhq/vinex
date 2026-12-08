@@ -437,21 +437,17 @@ impl<'d> Evaluator<'d> {
             }
             "MEDIAN" => {
                 ar(1, usize::MAX)?;
-                let mut nums = self.numbers(args, ctx, name)?;
+                let nums = self.numbers(args, ctx, name)?;
                 if nums.is_empty() {
                     return Err(Value::err("arg", "MEDIAN of no values"));
                 }
-                let mut err = None;
-                nums.sort_by(|a, b| {
-                    ops::compare(&Value::Num(a.clone()), &Value::Num(b.clone()), reg, false)
-                        .unwrap_or_else(|e| {
-                            err = Some(e);
-                            Ordering::Equal
-                        })
-                });
-                if let Some(e) = err {
-                    return Err(e);
-                }
+                // Keys are checked up front: mixed units are an error, never
+                // an inconsistent sort.
+                let values: Vec<Value> = nums.iter().cloned().map(Value::Num).collect();
+                let keys = ops::sort_keys(&values.iter().collect::<Vec<_>>(), reg, false)?;
+                let mut order: Vec<usize> = (0..nums.len()).collect();
+                order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+                let nums: Vec<Num> = order.into_iter().map(|i| nums[i].clone()).collect();
                 let m = nums.len() / 2;
                 if nums.len() % 2 == 1 {
                     Value::Num(nums[m].clone())

@@ -506,6 +506,73 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
     }
 }
 
+/// A value's place in a sort: keys of one column are built against the same
+/// unit, so they compare exactly and in a total order.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SortKey {
+    Num(R),
+    Text(String),
+    Date(i64),
+    Bool(bool),
+    /// Excel mode: numbers and dates, then text, then the rest (§10.2).
+    Excel(u8, R, String),
+    /// A value that sorts with no order (a list alone in its column).
+    Other,
+}
+
+/// Sort keys for `values` (`None` for blanks), or the error comparing two of
+/// them gives. Every value is checked and converted up front, so a sort never
+/// meets a comparison that fails or isn't consistent.
+pub fn sort_keys(
+    values: &[&Value],
+    reg: &Registry,
+    excel: bool,
+) -> Result<Vec<Option<SortKey>>, Value> {
+    let pivot = values.iter().copied().find(|v| !matches!(v, Value::Blank));
+    let pivot_num = values.iter().find_map(|v| match v {
+        Value::Num(n) => Some(n),
+        _ => None,
+    });
+    let several = values.iter().filter(|v| !matches!(v, Value::Blank)).count() > 1;
+    let mut keys = Vec::with_capacity(values.len());
+    for &v in values {
+        if matches!(v, Value::Blank) {
+            keys.push(None);
+            continue;
+        }
+        let num_key = |n: &Num| -> Result<R, Value> {
+            let p = pivot_num.expect("a number was seen");
+            compare(&Value::Num(p.clone()), &Value::Num(n.clone()), reg, excel)?;
+            Ok(value_in(n, &p.unit, reg)?.0)
+        };
+        let key = if excel {
+            match v {
+                Value::Num(n) => SortKey::Excel(0, num_key(n)?, String::new()),
+                Value::Date(d) => SortKey::Excel(0, R::from_integer((*d).into()), String::new()),
+                Value::Text(t) => SortKey::Excel(1, R::zero(), t.to_lowercase()),
+                other => match excel_num(other, reg) {
+                    Value::Num(n) => SortKey::Excel(2, n.v, String::new()),
+                    _ => SortKey::Excel(2, R::zero(), String::new()),
+                },
+            }
+        } else {
+            // A lone value of a kind with no order (a list) still sorts.
+            if several {
+                compare(pivot.expect("a value was seen"), v, reg, false)?;
+            }
+            match v {
+                Value::Num(n) => SortKey::Num(num_key(n)?),
+                Value::Text(t) => SortKey::Text(t.clone()),
+                Value::Date(d) => SortKey::Date(*d),
+                Value::Bool(b) => SortKey::Bool(*b),
+                _ => SortKey::Other,
+            }
+        };
+        keys.push(Some(key));
+    }
+    Ok(keys)
+}
+
 pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
     let v = if excel && !matches!(v, Value::Date(_)) {
         excel_num(&v, reg)

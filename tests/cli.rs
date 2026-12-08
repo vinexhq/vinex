@@ -1065,3 +1065,32 @@ fn set_rate_write_edits_the_declared_rate_only() {
         "# vinex 0.1\nrate EUR = 1.10 USD  # ECB\n"
     );
 }
+
+#[test]
+fn sorting_values_that_cannot_be_compared_is_an_error_not_a_crash() {
+    let mut src = String::from("# vinex 0.1\ntable t\n| k |\n| - |\n");
+    for i in 0..40 {
+        if i % 3 == 0 {
+            src.push_str("| x |\n");
+        } else {
+            src.push_str(&format!("| {} |\n", (i * 37) % 101));
+        }
+    }
+    src.push_str("s = t sort by k\n");
+    let p = temp_copy("sort-mixed.vx", &src);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error[type]: cannot compare"), "{err}");
+    let values: Vec<String> = (0..40)
+        .map(|i| {
+            format!(
+                "{} {}",
+                (i * 37) % 101 + 1,
+                if i % 2 == 0 { "km" } else { "USD" }
+            )
+        })
+        .collect();
+    let (code, _, err) = vinex(&["eval", &format!("MEDIAN({})", values.join(", "))]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error[unit-mismatch]"), "{err}");
+}
