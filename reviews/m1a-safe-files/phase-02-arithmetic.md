@@ -210,3 +210,36 @@ Gates after the fixes: `cargo test` (54 unit, 24 CLI, 2 safety), clippy and fmt 
 findings. Debug timings unchanged or better: 6,000 large-number lines 4.9 s, 8,000
 ROUND/PMT lines 0.5 s, 15,000 error-case lines 2.3 s, 10,000 lines of EXP/LN/fractional
 powers and unit conversions 1.4 s.
+
+## Fix re-review (2026-12-08)
+
+Scoped to `git diff 18bf53f..eab986f`. At eab986f `cargo test` passes (54 unit, 24 CLI,
+2 safety) and `calc --check SPEC.md` is ok.
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| B1 | fixed | The original 40+40-unit file checks in 0.33 s; `c`, `d` and `e` are `limit` |
+| S1 | fixed | `unit planck_volume = 1 planck^3` is accepted; `1 planck^3 to m^3` still works |
+| S2 | fixed | The 700-digit pair is truly exact (true numerator 702 digits, matches the fraction shown); the author's test covers a rounded chain |
+| S3 | fixed | `EXP(-1000)` = 5.075958897549457e-435, `LN(1e-400)` = -921.0340371976183, `1e-400^0.5` = 1e-200, `EXP(23025)` matches Decimal to 16 digits, `EXP(±23026)` is `limit` |
+| S4 | fixed | `EDATE(2026-01-01, 1e30)`, `DATE(2026, 1e30, 1)` and `DATE(2026, 1, -1e30)` are `domain`; `EDATE(d, 0.5)` stays `arg` |
+| N1 | accepted (no change) | linear; fine for M1a |
+| N2 | fixed | the tie cases round to `…234` and `…236` (half-even); `ROUND(±2.5, 0)` is still ±3; SPEC §8.1 updated |
+| N3 | fixed | `fuzz/KNOWN.md` row owned by M1b; SPEC §4.5 sentence added |
+| N4 | fixed | a `date` column gives "2026-02-29 is not a valid date (February 2026 has 28 days)" and "dates are written YYYY-MM-DD: 2026-01-05"; real text still gives "found text" |
+
+Extra behaviour: `0^0.5` → `0` (exact), `0^-0.5` → `div-zero`, `0^0` → `1`. `LOG(8, 1)`,
+`LOG(8, 0)` and `LOG(8, -2)` → `domain` "LOG needs a positive base other than 1".
+`LOG(1e-400, 1e-400)` → `1`. All correct.
+
+Observations, no action needed:
+- `(2e-400)^0.25` gives `1.189207115002725e-100`; the true value is
+  `1.1892071150027211e-100`, so about 15 correct digits rather than the 16 the resolution
+  claims. That is within "≥ 15 digits like today".
+- With `unit u = 3e99 m`, `unit w = 3e99 s`, `a = 1 u^100*w^100` and a tiny `b`, `a > b` is
+  now `limit` where it used to be `true`. This is consistent with the new rule that a
+  conversion factor beyond 10^±10000 is a `limit` error, since `a`'s magnitude in base units
+  is itself out of range.
+- `LN(1 + 1e-30)` → `0`: f64 cancellation near 1. This predates the fixes; M8.
+
+**Verdict: APPROVE**
