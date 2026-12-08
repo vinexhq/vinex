@@ -94,7 +94,7 @@ fn minus_100(name: &str) -> Value {
     )
 }
 
-fn arg_err(msg: impl Into<String>) -> Value {
+pub(crate) fn arg_err(msg: impl Into<String>) -> Value {
     Value::err("arg", msg)
 }
 
@@ -252,7 +252,13 @@ impl<'d> Evaluator<'d> {
         Ok(acc.unwrap_or_else(|| Num::plain(int(0))))
     }
 
-    fn arity(&self, name: &str, args: &[NodeId], min: usize, max: usize) -> Option<Value> {
+    pub(crate) fn arity(
+        &self,
+        name: &str,
+        args: &[NodeId],
+        min: usize,
+        max: usize,
+    ) -> Option<Value> {
         if args.len() < min || args.len() > max {
             let want = if min == max {
                 format!("{min}")
@@ -293,64 +299,8 @@ impl<'d> Evaluator<'d> {
         let ev = |i: usize| self.eval_at(ast, args[i], ctx);
         Ok(match name {
             // ---- logic -------------------------------------------------
-            "IF" => {
-                ar(2, 3)?;
-                if as_bool(&ev(0), ctx.excel, "the IF condition")? {
-                    ev(1)
-                } else if args.len() == 3 {
-                    ev(2)
-                } else {
-                    Value::Bool(false)
-                }
-            }
-            "IFS" => {
-                if args.len() < 2 || !args.len().is_multiple_of(2) {
-                    return Err(arg_err("IFS takes condition, value pairs"));
-                }
-                for k in (0..args.len()).step_by(2) {
-                    if as_bool(&ev(k), ctx.excel, "an IFS condition")? {
-                        return Ok(ev(k + 1));
-                    }
-                }
-                Value::err_hint(
-                    "not-found",
-                    "no IFS condition is true",
-                    "add `true, default` as the last pair",
-                )
-            }
-            "SWITCH" => {
-                ar(3, usize::MAX)?;
-                let v = ev(0);
-                if v.is_error() {
-                    return Err(v);
-                }
-                let mut k = 1;
-                while k + 1 < args.len() {
-                    if ops::equal(&v, &ev(k), reg, ctx.excel).unwrap_or(false) {
-                        return Ok(ev(k + 1));
-                    }
-                    k += 2;
-                }
-                if k < args.len() {
-                    ev(k)
-                } else {
-                    Value::err("not-found", "no SWITCH case matches")
-                }
-            }
-            "IFERROR" => {
-                ar(2, 2)?;
-                match ev(0) {
-                    Value::Error(_) => ev(1),
-                    v => v,
-                }
-            }
-            "IFNA" => {
-                ar(2, 2)?;
-                match ev(0) {
-                    Value::Error(e) if e.code == "not-found" => ev(1),
-                    v => v,
-                }
-            }
+            // IF, IFS, SWITCH, IFERROR and IFNA short-circuit: they are
+            // evaluated on the work stack (`Evaluator::eval_at`).
             "ISERROR" | "ISBLANK" | "ISNUMBER" | "ISTEXT" => {
                 ar(1, 1)?;
                 let v = ev(0);

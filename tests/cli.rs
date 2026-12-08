@@ -69,6 +69,41 @@ fn exact_arithmetic_and_units() {
 }
 
 #[test]
+fn short_circuiting_functions_evaluate_only_what_they_return() {
+    // Each `bN` reads the value that names it: evaluating it as an untaken
+    // branch would make it a cycle.
+    let p = temp_copy(
+        "lazy.vx",
+        "# vinex 0.1\n\
+         s = SWITCH(2, 1, b1, 2, 10, b1)\nb1 = s + 1\n\
+         d = SWITCH(3, 1, b2, 2, b2, 20)\nb2 = d + 1\n\
+         i = IFS(false, b3, true, 30)\nb3 = i + 1\n\
+         n = IFNA(1, b4)\nb4 = n + 1\n\
+         e = IFERROR(2, b5)\nb5 = e + 1\n\
+         f = IF(false, b6, 40)\nb6 = f + 1\n\
+         o = false and b7\nb7 = NOT(o)\n\
+         c = 5 ?? b8\nb8 = c + 1\n\
+         none = IFNA(SWITCH(3, 1, 2), \"none\")\n\
+         other = ISERROR(IFNA(1/0, 5))\n\
+         first = SWITCH(1/0, 1, 2)\n",
+    );
+    let file = p.to_str().unwrap();
+    let names = [
+        "s", "b1", "d", "b2", "i", "b3", "n", "b4", "e", "b5", "f", "b6", "o", "b7", "c", "b8",
+        "none", "other", "first",
+    ];
+    let mut args = vec!["get", file];
+    args.extend(names);
+    let (code, out, err) = vinex(&args);
+    assert_eq!(code, 1, "{out}{err}");
+    let expected = "s = 10\nb1 = 11\nd = 20\nb2 = 21\ni = 30\nb3 = 31\nn = 1\nb4 = 2\n\
+                    e = 2\nb5 = 3\nf = 40\nb6 = 41\no = false\nb7 = true\nc = 5\nb8 = 6\n\
+                    none = \"none\"\nother = true\n";
+    assert_eq!(out, expected, "{err}");
+    assert!(err.contains("first: error[div-zero]"), "{err}");
+}
+
+#[test]
 fn errors_have_codes_and_hints() {
     let (code, _, err) = vinex(&["eval", "29 USD + 7%"]);
     assert_eq!(code, 1);

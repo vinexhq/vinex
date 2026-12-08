@@ -16,8 +16,7 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M1b is done when this is empty.
 const PENDING: &[&str] = &[
-    "1", "3", "4", "6", "7", "7b", "8", "9", "10", "11", "12", "13", "14", "16", "17", "18", "19",
-    "20",
+    "3", "4", "6", "7", "7b", "8", "9", "10", "11", "12", "13", "14", "16", "17", "18", "19", "20",
 ];
 
 /// "No hang": a delivered case's commands each finish within this (debug build).
