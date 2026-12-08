@@ -2,7 +2,7 @@
 
 use crate::ast::{BinOp, Expr, Span};
 use crate::lexer::{lex, Tok, Token};
-use crate::num::{int, parse_decimal, NumError};
+use crate::num::{check_range, int, parse_decimal, NumError};
 use crate::units::{Registry, Unit, KEYWORDS};
 use crate::util::is_cell_ref;
 
@@ -652,12 +652,10 @@ impl<'a> Parser<'a> {
             }
         }
         let (v, unit) = self.reg.normalize(v, Unit(unit));
-        Ok(Expr::Num {
-            v,
-            unit,
-            pct,
-            span: (span.0, self.prev_end()),
-        })
+        // `%`, `‰` and dimensionless units scale the written number: check again.
+        let span = (span.0, self.prev_end());
+        check_range(&v).map_err(|e| number_error(e, text, span))?;
+        Ok(Expr::Num { v, unit, pct, span })
     }
 }
 
@@ -755,5 +753,21 @@ mod tests {
         assert_eq!(e.code, "limit");
         assert_eq!(e.msg, "number has more than 1,000 digits");
         assert_eq!(e.span, (0, 1001));
+    }
+
+    #[test]
+    fn scaling_a_literal_past_the_range_is_a_limit_error() {
+        for (src, msg) in [
+            ("1e-10000%", "below 10^-10000"),
+            ("1e-9999‰", "below 10^-10000"),
+            ("1e-10000 bp", "below 10^-10000"),
+            ("1e10000 km/m", "beyond 10^10000"),
+        ] {
+            let e = perr_of(src);
+            assert_eq!(e.code, "limit", "{src}");
+            assert_eq!(e.msg, format!("number is out of range ({msg})"), "{src}");
+        }
+        assert!(parse_expression("1e-9998%", &Registry::new()).is_ok());
+        assert!(parse_expression("1e10000 km", &Registry::new()).is_ok());
     }
 }

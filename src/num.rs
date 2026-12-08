@@ -106,6 +106,31 @@ fn scale10(mut n: BigInt, k: i64) -> R {
     R::new_raw(n, twos * fives)
 }
 
+/// Checks that a non-zero value's magnitude is within 10^-10000 … 10^10000.
+/// Bit lengths decide quickly; only values near a bound are compared exactly.
+pub fn check_range(r: &R) -> Result<(), NumError> {
+    if r.is_zero() {
+        return Ok(());
+    }
+    // |r| is within a factor of 2 of 2^(bits(n) - bits(d)).
+    let log2 = r.numer().bits() as i64 - r.denom().bits() as i64;
+    // log2(10^10000) ≈ 33219.28
+    if log2.abs() < 33_218 {
+        return Ok(());
+    }
+    let (n, d) = (r.numer().abs(), r.denom().clone());
+    static BOUND: std::sync::OnceLock<BigInt> = std::sync::OnceLock::new();
+    let bound = BOUND.get_or_init(|| pow10(MAX_EXP10 as u32));
+    // Only one bound is near; compare against it alone.
+    if log2 > 0 && n > &d * bound {
+        Err(NumError::OutOfRange { above: true })
+    } else if log2 < 0 && &n * bound < d {
+        Err(NumError::OutOfRange { above: false })
+    } else {
+        Ok(())
+    }
+}
+
 /// An exponent like `+12` or `-9223372036854775808`; beyond `i64` it
 /// saturates (such literals are out of range unless the mantissa is zero).
 fn parse_exponent(s: &str) -> Result<i64, NumError> {
@@ -380,5 +405,23 @@ mod tests {
         assert_eq!(r.denom(), &(pow10(9999) * 2));
         assert_eq!(parse_decimal("120e-1"), Ok(int(12)));
         assert_eq!(parse_decimal("0.0007"), Ok(R::new(7.into(), 10_000.into())));
+    }
+
+    #[test]
+    fn check_range_decides_values_near_the_bounds_exactly() {
+        let top = pow10r(10_000);
+        assert_eq!(check_range(&top), Ok(()));
+        assert_eq!(check_range(&-top.clone()), Ok(()));
+        assert_eq!(
+            check_range(&(&top + int(1))),
+            Err(NumError::OutOfRange { above: true })
+        );
+        let bottom = pow10r(-10_000);
+        assert_eq!(check_range(&bottom), Ok(()));
+        assert_eq!(
+            check_range(&-(&bottom / int(2))),
+            Err(NumError::OutOfRange { above: false })
+        );
+        assert_eq!(check_range(&R::zero()), Ok(()));
     }
 }
