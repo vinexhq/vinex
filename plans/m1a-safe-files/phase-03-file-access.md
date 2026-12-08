@@ -127,3 +127,9 @@ the design's wording and need the human's sign-off at PR review.
     1 KB comment lines checks in 0.2 s, 270 MB RSS, debug). A 50 MB file of 52 million blank
     lines takes 32 s to check in debug: that is per-line parse cost, not reading, and is left
     for M1b's performance work.
+12. **After review** (`reviews/m1a-safe-files/phase-03-file-access.md`). User-visible:
+    missing, unreadable and unwritable files are `error[path]` (text and JSON) and every file
+    error has a JSON form under `--json`; stdin output is `"written": false, "stdout": true`;
+    bidi controls are escaped; long source lines are shown as a 200-character window. Files
+    with ACLs or extended attributes keep them (copied, or written in place). New dependency:
+    `libc`, Unix only (`O_NOFOLLOW`, `O_NONBLOCK`, `fcopyfile`, `*xattr`).

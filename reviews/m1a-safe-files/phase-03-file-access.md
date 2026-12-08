@@ -175,4 +175,36 @@ comments, table headers and cells, text values, rows, `get`, `inputs`, `check`,
 **CHANGES REQUESTED**
 
 ## Resolution
-Pending author response.
+
+Gates after the fixes (at ebe87c9): `cargo test` (62 unit, 40 CLI, 2 safety), clippy
+`-D warnings` for aarch64-apple-darwin, x86_64-pc-windows-msvc and x86_64-unknown-linux-gnu,
+fmt, `calc --check SPEC.md` ok. Race scripts at the final head (debug build):
+`racer.py` 3000 runs, 0 leaks (36 before); FIFO-swap variant 2000 runs, 0 hangs;
+`wracer.py` 4000 runs, 0 victims overwritten (5 before).
+
+- **B1** fixed (6d8ff36): `ReplaceFileW` errors are classified (unit test): 1176/1177 move the
+  temporary file into place with `MoveFileExW` (retried), else keep it and name it in the
+  error; it is removed only when the original is untouched. Windows-only, compiled, not run.
+- **S1** fixed (78e7b3f): open with `O_NOFOLLOW | O_NONBLOCK` (`FILE_FLAG_OPEN_REPARSE_POINT`
+  on Windows) and require the handle to be the checked regular file (same dev/inode on Unix;
+  on Windows a non-reparse regular handle). New Unix-only dependency `libc`.
+- **S2** fixed (6f6138f): in-place writes and the writability probe open the same way and
+  check the handle's identity against the metadata taken in `save`; mismatch → `error[path]`,
+  nothing written.
+- **S3** fixed (3d9eb1d): macOS copies ACL and xattrs with `fcopyfile`; Linux copies every
+  xattr (POSIX ACLs, labels); failure, or inherited extras on the new file, → in place; other
+  Unix always in place. Tests: macOS ACL + xattr kept (run here); Linux xattr kept (CI).
+- **S4** fixed (bddf993): every file error is JSON under `--json` (`check`/`calc` file entry;
+  others `{"ok":false,"errors":[…]}`); missing/unreadable/unwritable files are `path` too.
+- **S5** deferred to phase 4 (ebe87c9): the exact file is an acceptance case of phase 4 task 2
+  for `calc` and `calc -`.
+- **S6** fixed: §12.1 "stops work on that file; other files are still processed" (bddf993);
+  §14.6 says a replace is atomic, an in-place write isn't, and when each is taken (3d9eb1d).
+- **N1** fixed with B1: 5 attempts with 50–800 ms backoff on 5/32/33/1175.
+- **N2** fixed (d9122a0): stdin output has `"written": false, "stdout": true`; SPEC §14.1.
+- **N3** fixed (d9122a0): §14.6 says a hard link named `.vx` is read and written in place.
+- **N4** fixed (fa3ecd1): case 22 is `NotApplicable` and the read-only-directory test returns
+  early when the effective uid is 0.
+- **N5** fixed: bidi controls U+202A–U+202E, U+2066–U+2069 escaped (3baa3ae); source lines over
+  200 characters shown as a window around the caret (0c0af86; a 48 MB one-line file's
+  `check` prints 675 bytes in 0.16 s).
