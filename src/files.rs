@@ -244,7 +244,7 @@ fn several_links(_path: &Path, meta: &std::fs::Metadata) -> bool {
 }
 
 /// Moves `text` into place through `tmp`; `Ok(false)` when replacing would
-/// change the file's owner or group.
+/// change the file's owner or group, or lose its extended attributes or ACL.
 #[cfg(unix)]
 fn replace(
     path: &Path,
@@ -263,6 +263,12 @@ fn replace(
     if new.gid() != meta.gid() && std::os::unix::fs::fchown(&f, None, Some(meta.gid())).is_err() {
         return Ok(false);
     }
+    let Ok(original) = open_no_follow(path, false) else {
+        return Ok(false);
+    };
+    if !same_file(meta, &original.metadata()?) || !copy_extended(&original, &f) {
+        return Ok(false);
+    }
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
@@ -273,6 +279,105 @@ fn replace(
         let _ = d.sync_all();
     }
     Ok(true)
+}
+
+/// Gives `to` the ACL and extended attributes of `from`; `false` when that
+/// can't be done exactly (the file is then written in place).
+#[cfg(target_os = "macos")]
+fn copy_extended(from: &std::fs::File, to: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: both descriptors stay open for the call; a null state is
+    // allowed and the flags only name what to copy.
+    let r = unsafe {
+        libc::fcopyfile(
+            from.as_raw_fd(),
+            to.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+        )
+    };
+    r == 0
+}
+
+/// Gives `to` the extended attributes of `from` (POSIX ACLs and security
+/// labels are extended attributes); `false` when that can't be done exactly,
+/// e.g. the new file inherited attributes the original lacks.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn copy_extended(from: &std::fs::File, to: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let names = |f: &std::fs::File| -> Option<Vec<Vec<u8>>> {
+        let fd = f.as_raw_fd();
+        // SAFETY: a null buffer of size 0 asks for the size of the list.
+        let n = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            return (e.raw_os_error() == Some(libc::ENOTSUP)).then(Vec::new);
+        }
+        let mut buf = vec![0u8; n as usize];
+        // SAFETY: `buf` is writable for its whole length.
+        let n = unsafe { libc::flistxattr(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        let n = usize::try_from(n).ok()?;
+        Some(
+            buf[..n]
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect(),
+        )
+    };
+    let (Some(src), Some(dst)) = (names(from), names(to)) else {
+        return false;
+    };
+    if dst.iter().any(|n| !src.contains(n)) {
+        return false;
+    }
+    for name in src {
+        let Ok(name) = std::ffi::CString::new(name) else {
+            return false;
+        };
+        // SAFETY: `name` is NUL-terminated; a null buffer asks for the size.
+        let n =
+            unsafe { libc::fgetxattr(from.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        let Ok(n) = usize::try_from(n) else {
+            return false;
+        };
+        let mut value = vec![0u8; n];
+        // SAFETY: `value` is writable for its whole length.
+        let got = unsafe {
+            libc::fgetxattr(
+                from.as_raw_fd(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if usize::try_from(got).ok() != Some(n) {
+            return false;
+        }
+        // SAFETY: `name` is NUL-terminated and `value` readable for its length.
+        let set = unsafe {
+            libc::fsetxattr(
+                to.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        if set != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Elsewhere, extended attributes can't be checked: write in place.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "linux", target_os = "android"))
+))]
+fn copy_extended(_from: &std::fs::File, _to: &std::fs::File) -> bool {
+    false
 }
 
 /// Whether the file has other names; when it can't be told, assume so

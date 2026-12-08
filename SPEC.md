@@ -1135,22 +1135,26 @@ Locations in messages refer to lines in the `.md` file. This spec uses
     it);
   - a file the current user may not write: `` `locked.vx` is read-only ``.
 
-  A write never leaves a half-written file. The new content goes to a new
-  file in the same directory, `.<name>.vinex-<random>`, created exclusively and
-  readable only by its owner; it is flushed to disk, given the original's
-  permissions and group, and then replaces the original (a rename on Unix,
-  `ReplaceFileW` on Windows, which keeps the file's attributes and security);
-  the directory is flushed where the system supports it. On Windows, a file
-  another program holds open can't be replaced: vinex retries for about a
-  second, then fails (exit 2), keeping the original and removing the new file.
-  If Windows removed the original but couldn't give the new file its name, the
-  new file is moved into place, or kept and named in the error.
+  Normally a write **replaces** the file, which never leaves it half-written:
+  the new content goes to a new file in the same directory,
+  `.<name>.vinex-<random>`, created exclusively and readable only by its
+  owner; it is flushed to disk, given the original's permissions, group, ACL
+  and extended attributes, and then takes the original's place (a rename on
+  Unix, `ReplaceFileW` on Windows, which keeps the file's attributes and
+  security); the directory is flushed where the system supports it. On
+  Windows, a file another program holds open can't be replaced: vinex retries
+  for about a second, then fails (exit 2), keeping the original and removing
+  the new file. If Windows removed the original but couldn't give the new file
+  its name, the new file is moved into place, or kept and named in the error.
 
   Replacing gives the file a new identity, so vinex writes **in place**
   instead (the new content prepared in full first, then written over the old)
-  when the file has several hard links, belongs to another user, has a group
-  the new file can't be given, or when no new file can be created in the
-  directory. A crash during an in-place write can leave the file incomplete.
+  when the file has several hard links, belongs to another user, has a group,
+  ACL or extended attributes the new file can't be given exactly (on Unix
+  systems other than Linux and macOS, always), or when no new file can be
+  created in the directory. An in-place write is not atomic: a crash or a full
+  disk during it can leave the file incomplete. Either way, a file swapped for
+  a symlink or another file while vinex works is refused and not written.
 - **Output.** Diagnostics, file paths, source lines, descriptions and
   displayed values never contain raw control characters: C0 controls except
   tab, DEL and C1 controls (U+0080–U+009F) are shown as `\u{1b}`-style escapes,

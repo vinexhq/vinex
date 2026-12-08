@@ -773,3 +773,67 @@ fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["values"]["t"]["value"], "\u{9b}", "JSON keeps the text");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn calc_keeps_acls_and_extended_attributes() {
+    let p = temp_copy("acl.vx", "x = 1\n");
+    let run = |cmd: &str, args: &[&str]| {
+        let out = Command::new(cmd).args(args).arg(&p).output().unwrap();
+        assert!(out.status.success(), "{cmd} {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run("chmod", &["+a", "user:nobody allow write"]);
+    run("xattr", &["-w", "com.example.tag", "hello"]);
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
+    let acl = Command::new("ls")
+        .arg("-le")
+        .arg(&p)
+        .output()
+        .unwrap()
+        .stdout;
+    assert!(
+        String::from_utf8_lossy(&acl).contains("user:nobody allow write"),
+        "{}",
+        String::from_utf8_lossy(&acl)
+    );
+    assert_eq!(run("xattr", &["-p", "com.example.tag"]).trim(), "hello");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn calc_keeps_extended_attributes() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let p = temp_copy("xattr.vx", "x = 1\n");
+    let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+    let (name, value) = (c"user.vinex_test", b"hello");
+    // SAFETY: valid NUL-terminated path and name; `value` outlives the call.
+    let set = unsafe {
+        libc::setxattr(
+            c.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if set != 0 {
+        return; // this filesystem has no user extended attributes
+    }
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let mut buf = [0u8; 16];
+    // SAFETY: valid NUL-terminated path and name; `buf` is writable for its length.
+    let n = unsafe {
+        libc::getxattr(
+            c.as_ptr(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    assert_eq!(usize::try_from(n).ok().map(|n| &buf[..n]), Some(&value[..]));
+}
