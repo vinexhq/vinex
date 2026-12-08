@@ -333,3 +333,15 @@ fn set_refuses_a_formula_cell_that_does_not_parse() {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), src, "{assignment}");
     }
 }
+
+#[test]
+fn literals_are_exact_as_written_and_limit_errors_from_values_are_catchable() {
+    let exact = |expr: &str| {
+        let (_, out, _) = vinex(&["eval", expr, "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        v["value"]["exact"].clone()
+    };
+    assert_eq!(exact("1e5000"), true);
+    assert_eq!(exact("1e5000 + 0"), false);
+    assert_eq!(eval("IFERROR(VALUE(\"1e999999\"), 0)"), "0");
+}

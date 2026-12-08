@@ -373,8 +373,12 @@ decimal128 precision) when:
 
 - an operation's result is irrational: `SQRT`, `LN`, `EXP`, `LOG`, `^` with a
   non-integer exponent, and the solvers `IRR`, `XIRR` and `RATE`; or
-- the exact numerator or denominator would exceed **1,000 digits** (long
-  compounding chains, for example).
+- an operation's exact numerator or denominator would exceed **1,000 digits**
+  (long compounding chains, for example).
+
+Literals are exact as written: their limit is 1,000 written digits
+([§4.4](#44-literals)), so `1e5000` is exact, while `1e5000 + 0`, an operation
+whose exact result has more than 1,000 digits, is inexact.
 
 Inexactness propagates and is reported in JSON output (`"exact": false`).
 
@@ -764,7 +768,7 @@ exact value.
 | `ref`            | runtime | Invalid row index, column or cell. |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | runtime | Maths domain error (`SQRT(-1)`, `LN(0)`), or a solver didn't converge. |
-| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)). Static for a number literal with more than 1,000 digits or outside 10⁻¹⁰⁰⁰⁰ … 10¹⁰⁰⁰⁰ ([§4.4](#44-literals)). |
+| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)). A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
 
 ### 12.2 Semantics
 
