@@ -456,6 +456,66 @@ pub fn pow_int(x: &R, n: &BigInt) -> Result<(R, bool), PowError> {
     Ok((sign(v), false))
 }
 
+/// Π fᵢ^eᵢ for positive fᵢ (unit and rate factors). The magnitude is
+/// estimated from bit lengths first: beyond 10^±10000 it is an error and
+/// nothing is built. While the terms are small (Σ |eᵢ·log10 fᵢ| ≤ 20000)
+/// the product is exact; otherwise it is computed with 50 working digits
+/// and rounded to 34 (inexact), so cancelling huge terms never build huge
+/// integers. Returns the value and whether it is exact.
+pub fn pow_product(terms: &[(&R, i64)]) -> Result<(R, bool), NumError> {
+    let logs: Vec<f64> = terms
+        .iter()
+        .map(|(f, e)| {
+            if *e == 0 {
+                0.0
+            } else {
+                *e as f64 * log10_abs(f)
+            }
+        })
+        .collect();
+    let total: f64 = logs.iter().sum();
+    if total.abs() > MAX_EXP10 as f64 + 2.0 {
+        return Err(NumError::OutOfRange { above: total > 0.0 });
+    }
+    if logs.iter().map(|l| l.abs()).sum::<f64>() <= 2.0 * MAX_EXP10 as f64 {
+        let mut v = R::one();
+        for (f, e) in terms {
+            let k = e.unsigned_abs() as usize;
+            let (n, d) = (
+                num_traits::pow(f.numer().clone(), k),
+                num_traits::pow(f.denom().clone(), k),
+            );
+            let term = if *e < 0 {
+                R::new_raw(d, n)
+            } else {
+                R::new_raw(n, d)
+            };
+            v = mul_reduced(&v, &term);
+        }
+        check_range(&v)?;
+        return Ok((v, true));
+    }
+    const P: u32 = 50;
+    let mut acc = Dec::one();
+    for (f, e) in terms {
+        let mut t = Dec::one();
+        let base = Dec::of(f, P);
+        let k = e.unsigned_abs();
+        for i in (0..u64::BITS - k.leading_zeros()).rev() {
+            t = t.mul(&t, P);
+            if k >> i & 1 == 1 {
+                t = t.mul(&base, P);
+            }
+        }
+        acc = acc.mul(&if *e < 0 { t.recip(P) } else { t }, P);
+    }
+    let v = acc.round(SIG_DIGITS as u32).to_r().map_err(|e| match e {
+        PowError::OutOfRange { above } => NumError::OutOfRange { above },
+        PowError::DivZero => NumError::Invalid,
+    })?;
+    Ok((v, false))
+}
+
 fn range_to_pow(e: NumError) -> PowError {
     match e {
         NumError::OutOfRange { above } => PowError::OutOfRange { above },
@@ -1088,5 +1148,32 @@ mod tests {
             assert_eq!(m.to_string(), lead);
             assert_eq!(k + 33, e);
         }
+    }
+
+    #[test]
+    fn products_of_unit_factors_are_estimated_before_they_are_built() {
+        let big = parse_decimal("3e99").unwrap();
+        let small = parse_decimal("7e-100").unwrap();
+        let t = std::time::Instant::now();
+        let many: Vec<(&R, i64)> = (0..40).map(|_| (&big, 100)).collect();
+        assert_eq!(
+            pow_product(&many),
+            Err(NumError::OutOfRange { above: true })
+        );
+        // Huge terms that cancel: computed inexactly, never built in full.
+        let mut cancel: Vec<(&R, i64)> = (0..40).map(|_| (&big, 100)).collect();
+        cancel.extend((0..40).map(|_| (&big, -100)));
+        let (v, exact) = pow_product(&cancel).unwrap();
+        assert_eq!((v, exact), (R::one(), false));
+        assert!(t.elapsed().as_millis() < 300, "{:?}", t.elapsed());
+        let km = int(1000);
+        assert_eq!(
+            pow_product(&[(&km, 2), (&small, 0)]),
+            Ok((int(1_000_000), true))
+        );
+        assert_eq!(
+            pow_product(&[(&km, 3), (&int(10), -9)]),
+            Ok((R::one(), true))
+        );
     }
 }
