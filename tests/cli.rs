@@ -271,3 +271,44 @@ fn a_huge_rate_is_a_limit_error() {
     assert_eq!(code, 2);
     assert!(err.starts_with("error[limit]: "), "{err}");
 }
+
+/// Runs vinex, killing it after `limit`; `None` means it timed out.
+fn vinex_within(args: &[&str], limit: std::time::Duration) -> Option<i32> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run vinex");
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("wait for vinex") {
+            return Some(status.code().unwrap_or(-1));
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn max_range_literals_build_fast() {
+    // Building 10^10000 or 10^-10000 must not cost a gcd over the whole value.
+    let mut src = String::from("# vinex 0.1\n");
+    for i in 0..1000 {
+        src += &format!("a{i} = 1e10000\nb{i} = 1e-10000\nc{i} = 25e-10000\n");
+    }
+    let p = temp_copy("max-range.vx", &src);
+    let code = vinex_within(
+        &["check", p.to_str().unwrap()],
+        std::time::Duration::from_secs(10),
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "3,000 max-range literals took over 10 s (or failed)"
+    );
+}

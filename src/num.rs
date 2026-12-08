@@ -81,7 +81,29 @@ pub fn parse_decimal(s: &str) -> Result<R, NumError> {
         return Err(NumError::OutOfRange { above: false });
     }
     let n: BigInt = digits.parse().map_err(|_| NumError::Invalid)?;
-    Ok(R::from_integer(n) * pow10r(exp - fp.len() as i64))
+    Ok(scale10(n, exp - fp.len() as i64))
+}
+
+/// `n × 10^k` for `n > 0`, built without a gcd over the whole value: only the
+/// 2s and 5s `n` shares with `10^-k` are cancelled, so the fraction is already
+/// reduced and the cost is bounded by `n`'s digits, not by `k`.
+fn scale10(mut n: BigInt, k: i64) -> R {
+    if k >= 0 {
+        return R::from_integer(n * pow10(k as u32));
+    }
+    let k = k.unsigned_abs();
+    let mut strip = |p: u32| {
+        let p = BigInt::from(p);
+        let mut left = k;
+        while left > 0 && (&n % &p).is_zero() {
+            n /= &p;
+            left -= 1;
+        }
+        num_traits::pow(p, left as usize)
+    };
+    let twos = strip(2);
+    let fives = strip(5);
+    R::new_raw(n, twos * fives)
 }
 
 /// An exponent like `+12` or `-9223372036854775808`; beyond `i64` it
@@ -344,5 +366,19 @@ mod tests {
             parse_decimal(&format!("0.{ok}")),
             Err(NumError::TooManyDigits)
         );
+    }
+
+    #[test]
+    fn scaled_literals_are_reduced_fractions() {
+        let r = parse_decimal("25e-3").unwrap();
+        assert_eq!(
+            (r.numer().clone(), r.denom().clone()),
+            (1.into(), 40.into())
+        );
+        let r = parse_decimal("1.5e-9999").unwrap();
+        assert_eq!(r.numer(), &BigInt::from(3));
+        assert_eq!(r.denom(), &(pow10(9999) * 2));
+        assert_eq!(parse_decimal("120e-1"), Ok(int(12)));
+        assert_eq!(parse_decimal("0.0007"), Ok(R::new(7.into(), 10_000.into())));
     }
 }
