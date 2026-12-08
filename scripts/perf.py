@@ -58,6 +58,12 @@ def many_declarations(count, line_bytes=100):
     return "\n".join(out) + "\n"
 
 
+def max_range_literals(count):
+    """`count` declarations of the largest literal, 10^10000 (memory-heavy)."""
+    out = ["# vinex 0.1"] + [f"v{i} = 1e10000" for i in range(count)]
+    return "\n".join(out) + "\n"
+
+
 CASES = [
     ("100,000-row table, prev() balance + share of total", "share.vx",
      lambda: table_with_share(100_000)),
@@ -66,6 +72,8 @@ CASES = [
     ("100,000-cell grid chain", "grid.vx", lambda: grid_chain(100_000)),
     ("10 MB file of 100,000 value declarations", "decls.vx",
      lambda: many_declarations(100_000)),
+    ("20,000 max-range literals (1e10000)", "maxrange.vx",
+     lambda: max_range_literals(20_000)),
 ]
 
 

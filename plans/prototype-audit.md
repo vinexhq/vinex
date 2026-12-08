@@ -81,6 +81,12 @@ Static name resolution and dependency graph, iterative evaluation, limits.
 - Scope: B10 (predicates see function parameters and the current row; spec change for
   referring to the outer row)
 - Limits: B-S15 (step budget per value, not per command)
+- Memory: max-range literals amplify memory about 720× (found in the M1a phase 1 review,
+  S4). A 329 KB file of 20,000 `vN = 1e10000` lines peaks at 237 MB RSS for `check` and
+  `get` (release, macOS arm64, after the phase 1 fix that made building them fast: 1.0 s).
+  At the 50 MB file limit that is tens of GB, so the process is killed instead of reporting
+  `limit`. Owner: M1b's memory limit (SPEC §14.6's 256 MB); `scripts/perf.py` measures the
+  time of this case
 - Plus the roadmap's M1 items: iterative evaluation, nesting limit, work accounting,
   row-invariant caching, structural and resource limits, performance cases
 
