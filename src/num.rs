@@ -1,6 +1,7 @@
 //! Exact rational helpers: parsing, rounding and decimal formatting.
 
 use num_bigint::BigInt;
+use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
@@ -15,8 +16,39 @@ pub fn int(n: i64) -> R {
     R::from_integer(BigInt::from(n))
 }
 
+/// 10^n, cached: small powers all, large ones a few dozen at a time
+/// (cleared when full), since values near the range bounds need the same
+/// ~10,000-digit powers repeatedly.
 pub fn pow10(n: u32) -> BigInt {
-    num_traits::pow(BigInt::from(10u32), n as usize)
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static SMALL: RefCell<Vec<BigInt>> = RefCell::new(vec![BigInt::one()]);
+        static CACHE: RefCell<HashMap<u32, BigInt>> = RefCell::new(HashMap::new());
+    }
+    // Every power up to 10^1200 (working digits of powers): ~300 KB.
+    if n <= 1200 {
+        return SMALL.with(|c| {
+            let mut c = c.borrow_mut();
+            while c.len() <= n as usize {
+                let next = c.last().unwrap() * 10u32;
+                c.push(next);
+            }
+            c[n as usize].clone()
+        });
+    }
+    CACHE.with(|c| {
+        if let Some(v) = c.borrow().get(&n) {
+            return v.clone();
+        }
+        let v = num_traits::pow(BigInt::from(10u32), n as usize);
+        let mut c = c.borrow_mut();
+        if c.len() >= 64 {
+            c.clear();
+        }
+        c.insert(n, v.clone());
+        v
+    })
 }
 
 pub fn pow10r(e: i64) -> R {
@@ -147,36 +179,117 @@ pub fn mul_reduced(x: &R, y: &R) -> R {
     R::new_raw(n, d)
 }
 
-/// gcd(a, b), starting by reducing the larger modulo the smaller.
-fn gcd_by_remainder(a: &BigInt, b: &BigInt) -> BigInt {
-    use num_integer::Integer;
-    let (big, small) = if a.bits() >= b.bits() { (a, b) } else { (b, a) };
-    if small.is_zero() {
-        return big.abs();
+/// x × y (§8.1). Exact (reduced, possibly past the 1,000-digit bound for
+/// the caller to round) when `exact` or when the parts stay small; otherwise
+/// the unreduced product rounded to 34 significant digits, so no gcd runs
+/// over large inexact values. Results beyond 10^±10000 are errors.
+pub fn mul(x: &R, y: &R, exact: bool) -> Result<R, NumError> {
+    if x.is_zero() || y.is_zero() {
+        return Ok(R::zero());
     }
-    small.gcd(&(big % small))
+    // |x·y| is within a factor of 4 of 2^log2: refuse far-out products
+    // before building them.
+    let log2 = x.numer().bits() as i64 + y.numer().bits() as i64
+        - x.denom().bits() as i64
+        - y.denom().bits() as i64;
+    if log2.abs() > 33_230 {
+        return Err(NumError::OutOfRange { above: log2 > 0 });
+    }
+    let small = x.numer().bits() + y.numer().bits() <= MAX_BITS
+        && x.denom().bits() + y.denom().bits() <= MAX_BITS;
+    if exact || small {
+        let v = mul_reduced(x, y);
+        check_range(&v)?;
+        return Ok(v);
+    }
+    rounded(x.numer() * y.numer(), x.denom() * y.denom())
+}
+
+/// x + y, on the same terms as `mul`.
+pub fn add(x: &R, y: &R, exact: bool) -> Result<R, NumError> {
+    let (xn, xd, yn, yd) = (x.numer(), x.denom(), y.numer(), y.denom());
+    let small = (xn.bits() + yd.bits()).max(yn.bits() + xd.bits()) < MAX_BITS
+        && xd.bits() + yd.bits() <= MAX_BITS;
+    if exact || small {
+        let v = add_reduced(x, y);
+        check_range(&v)?;
+        return Ok(v);
+    }
+    rounded(xn * yd + yn * xd, xd * yd)
+}
+
+/// n / d (d > 0, not necessarily reduced) range-checked, then rounded to 34
+/// significant digits.
+fn rounded(n: BigInt, d: BigInt) -> Result<R, NumError> {
+    if n.is_zero() {
+        return Ok(R::zero());
+    }
+    let raw = R::new_raw(n, d);
+    check_range(&raw)?;
+    Ok(round_sig(&raw, SIG_DIGITS))
+}
+
+/// 1 / x for x ≠ 0, without a gcd (the parts are already coprime).
+pub fn recip(x: &R) -> R {
+    if x.numer().is_negative() {
+        R::new_raw(-x.denom(), -x.numer())
+    } else {
+        R::new_raw(x.denom().clone(), x.numer().clone())
+    }
+}
+
+/// x + y for reduced fractions, with gcds by remainder (Knuth 4.5.1).
+fn add_reduced(x: &R, y: &R) -> R {
+    let g = gcd_by_remainder(x.denom(), y.denom());
+    let n = x.numer() * (y.denom() / &g) + y.numer() * (x.denom() / &g);
+    if n.is_zero() {
+        return R::zero();
+    }
+    let d = (x.denom() / &g) * y.denom();
+    let g2 = gcd_by_remainder(&n, &g);
+    R::new_raw(n / &g2, d / g2)
+}
+
+/// gcd(a, b) ≥ 0, starting by reducing the larger modulo the smaller.
+fn gcd_by_remainder(a: &BigInt, b: &BigInt) -> BigInt {
+    let (big, small) = if a.bits() >= b.bits() { (a, b) } else { (b, a) };
+    let (mut a, mut b) = (big.abs(), small.abs());
+    // Euclid by remainder while the numbers are large: values shaped like
+    // literals (n × 10^k) finish in a few steps; then Stein's algorithm.
+    while b.bits() > 4096 {
+        let r = &a % &b;
+        a = b;
+        b = r;
+    }
+    if b.is_zero() {
+        return a;
+    }
+    b.gcd(&(a % &b))
 }
 
 /// `n × 10^k` for `n > 0`, built without a gcd over the whole value: only the
 /// 2s and 5s `n` shares with `10^-k` are cancelled, so the fraction is already
 /// reduced and the cost is bounded by `n`'s digits, not by `k`.
-fn scale10(mut n: BigInt, k: i64) -> R {
+fn scale10(n: BigInt, k: i64) -> R {
     if k >= 0 {
         return R::from_integer(n * pow10(k as u32));
     }
+    if n.is_zero() {
+        return R::zero();
+    }
     let k = k.unsigned_abs();
-    let mut strip = |p: u32| {
-        let p = BigInt::from(p);
-        let mut left = k;
-        while left > 0 && (&n % &p).is_zero() {
-            n /= &p;
-            left -= 1;
-        }
-        num_traits::pow(p, left as usize)
-    };
-    let twos = strip(2);
-    let fives = strip(5);
-    R::new_raw(n, twos * fives)
+    // Cancel the 2s (a shift) and the 5s (a few small divisions: n has
+    // few digits wherever this is hot) that n shares with 10^k.
+    let twos = n.trailing_zeros().unwrap_or(0).min(k);
+    let mut n = n >> twos;
+    let five = BigInt::from(5u32);
+    let mut fives = 0;
+    while fives < k && (&n % &five).is_zero() {
+        n /= &five;
+        fives += 1;
+    }
+    let d = (pow10(k as u32) >> twos) / num_traits::pow(five, fives as usize);
+    R::new_raw(n, d)
 }
 
 /// Checks that a non-zero value's magnitude is within 10^-10000 … 10^10000.
@@ -225,54 +338,314 @@ fn parse_exponent(s: &str) -> Result<i64, NumError> {
     Ok(e)
 }
 
-/// floor(x + 1/2) applied to |x|, sign restored: round half away from zero.
-pub fn round_half_away_int(r: &R) -> BigInt {
-    let two = BigInt::from(2);
-    let num = r.numer();
-    let den = r.denom();
-    let q = (num.abs() * &two + den) / (den * &two);
-    if num.is_negative() {
-        -q
+/// Why `x^n` has no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowError {
+    /// Zero raised to a negative power.
+    DivZero,
+    /// The magnitude is beyond 10^10000 (`above`) or below 10^-10000.
+    OutOfRange { above: bool },
+}
+
+/// log2|n| for n != 0, to f64 precision.
+fn log2_int(n: &BigInt) -> f64 {
+    let b = n.bits();
+    let top = if b <= 64 {
+        n.magnitude().to_u64().unwrap_or(u64::MAX)
     } else {
-        q
+        (n.magnitude() >> (b - 64)).to_u64().unwrap_or(u64::MAX)
+    };
+    (top as f64).log2() + b.saturating_sub(64) as f64
+}
+
+/// log10|r| for r != 0, from bit lengths (absolute error ~1e-15 × bits).
+pub fn log10_abs(r: &R) -> f64 {
+    (log2_int(r.numer()) - log2_int(r.denom())) * std::f64::consts::LOG10_2
+}
+
+/// The sign and log10 of |log10 |x^n||, for |x| ∉ {0, 1} and n ≠ 0: an
+/// estimate of the result's decimal exponent that can't overflow.
+fn pow_log10(ax: &R, n: &BigInt) -> (bool, f64) {
+    let lx = log10_abs(ax);
+    let (small, lg) = if lx.abs() > 1e-3 {
+        (lx < 0.0, lx.abs().log10())
+    } else {
+        // Near 1, log10 x = ln(1 + t) / ln 10 with t = x - 1, computed
+        // without the cancellation of the bit-length estimate.
+        let t = R::new_raw(ax.numer() - ax.denom(), ax.denom().clone());
+        let lt = log10_abs(&t);
+        let lg = if lt < -10.0 {
+            lt - std::f64::consts::LN_10.log10()
+        } else {
+            (to_f64(&t).ln_1p() / std::f64::consts::LN_10).abs().log10()
+        };
+        (t.is_negative(), lg)
+    };
+    (
+        small != n.is_negative(),
+        log2_int(n) * std::f64::consts::LOG10_2 + lg,
+    )
+}
+
+/// `x^n` for an integer `n` of any size (§8.1). Exact while the result's
+/// parts stay within 1,000 digits; otherwise computed by repeated squaring
+/// with 34 + ⌈log10 n⌉ + 10 working digits and rounded to 34 significant
+/// digits. A result beyond 10^±10000 is refused before it is built.
+/// Returns the value and whether it is exact.
+pub fn pow_int(x: &R, n: &BigInt) -> Result<(R, bool), PowError> {
+    if n.is_zero() {
+        return Ok((R::one(), true));
     }
+    if x.is_zero() {
+        return if n.is_negative() {
+            Err(PowError::DivZero)
+        } else {
+            Ok((R::zero(), true))
+        };
+    }
+    let negative = x.is_negative() && n.is_odd();
+    let ax = x.abs();
+    let sign = |v: R| if negative { -v } else { v };
+    if ax.is_one() {
+        return Ok((sign(R::one()), true));
+    }
+    let (below, lg) = pow_log10(&ax, n);
+    // |log10 result| > 10002: out of range whatever the estimate's error.
+    if lg > 10_002f64.log10() {
+        return Err(PowError::OutOfRange { above: !below });
+    }
+    let un = n.magnitude();
+    if let Some(k) = un.to_u64() {
+        let fits = |b: &BigInt| (b.bits() - 1).saturating_mul(k) < MAX_BITS;
+        if fits(ax.numer()) && fits(ax.denom()) {
+            let k = k as usize;
+            let (pn, pd) = (
+                num_traits::pow(ax.numer().clone(), k),
+                num_traits::pow(ax.denom().clone(), k),
+            );
+            let v = if n.is_negative() {
+                R::new_raw(pd, pn)
+            } else {
+                R::new_raw(pn, pd)
+            };
+            check_range(&v).map_err(range_to_pow)?;
+            // Past the bound it would be rounded anyway: round it now, so
+            // callers (finance) don't compute with 1,000-digit values.
+            if too_big(&v) {
+                return Ok((sign(round_sig(&v, SIG_DIGITS)), false));
+            }
+            return Ok((sign(v), true));
+        }
+    }
+    // Working digits: enough that the error amplified by n stays below
+    // the 34th digit. Capped: a base this close to 1 can't be a vinex value.
+    let p = (SIG_DIGITS as u64 + (log2_int(n) * std::f64::consts::LOG10_2).ceil() as u64 + 10)
+        .min(1_100) as u32;
+    let base = Dec::of(&ax, p);
+    let mut acc = Dec::one();
+    for i in (0..un.bits()).rev() {
+        acc = acc.mul(&acc, p);
+        if un.bit(i) {
+            acc = acc.mul(&base, p);
+        }
+    }
+    if n.is_negative() {
+        acc = acc.recip(p);
+    }
+    let v = acc.round(SIG_DIGITS as u32).to_r()?;
+    Ok((sign(v), false))
+}
+
+fn range_to_pow(e: NumError) -> PowError {
+    match e {
+        NumError::OutOfRange { above } => PowError::OutOfRange { above },
+        _ => PowError::OutOfRange { above: true },
+    }
+}
+
+/// A positive decimal `m × 10^k` for inexact work.
+#[derive(Clone, Debug)]
+struct Dec {
+    m: BigInt,
+    k: i64,
+}
+
+impl Dec {
+    fn one() -> Dec {
+        Dec {
+            m: BigInt::one(),
+            k: 0,
+        }
+    }
+
+    /// |r| rounded to `p` significant digits.
+    fn of(r: &R, p: u32) -> Dec {
+        let (m, k) = sig_digits(r, p);
+        Dec { m: m.abs(), k }
+    }
+
+    /// Rounds the mantissa half away from zero to at most `p` digits.
+    fn round(self, p: u32) -> Dec {
+        let digits = decimal_digits(&self.m);
+        if digits <= p as u64 {
+            return self;
+        }
+        let drop = digits - p as u64;
+        let unit = pow10(drop as u32);
+        let (mut q, r) = self.m.div_rem(&unit);
+        if r * 2 >= unit {
+            q += 1;
+        }
+        Dec {
+            m: q,
+            k: self.k + drop as i64,
+        }
+    }
+
+    fn mul(&self, o: &Dec, p: u32) -> Dec {
+        Dec {
+            m: &self.m * &o.m,
+            k: self.k + o.k,
+        }
+        .round(p)
+    }
+
+    /// 1 / self to `p` digits.
+    fn recip(&self, p: u32) -> Dec {
+        let shift = decimal_digits(&self.m) + p as u64 + 1;
+        Dec {
+            m: pow10(shift as u32) / &self.m,
+            k: -self.k - shift as i64,
+        }
+        .round(p)
+    }
+
+    /// The value, refused (before it is built) when beyond 10^±10000.
+    fn to_r(&self) -> Result<R, PowError> {
+        let lead = self.k + decimal_digits(&self.m) as i64 - 1;
+        if lead > MAX_EXP10 {
+            return Err(PowError::OutOfRange { above: true });
+        }
+        if lead < -MAX_EXP10 - 1 {
+            return Err(PowError::OutOfRange { above: false });
+        }
+        let v = scale10(self.m.clone(), self.k);
+        check_range(&v).map_err(range_to_pow)?;
+        Ok(v)
+    }
+}
+
+/// Number of decimal digits of |n| (1 for zero).
+fn decimal_digits(n: &BigInt) -> u64 {
+    if n.is_zero() {
+        return 1;
+    }
+    // bits·log10(2) is within one of the digit count; settle it exactly.
+    let est = ((n.bits() - 1) as f64 * std::f64::consts::LOG10_2).floor() as u64 + 1;
+    if n.magnitude() >= pow10(est as u32).magnitude() {
+        est + 1
+    } else {
+        est
+    }
+}
+
+/// r ≠ 0 rounded half away from zero to `p` significant digits, as
+/// `(m, k)` with r ≈ m × 10^k and 10^(p-1) ≤ |m| < 10^p. Integer
+/// arithmetic only: no gcd over the value.
+fn sig_digits(r: &R, p: u32) -> (BigInt, i64) {
+    let e = floor_log10(r);
+    let shift = p as i64 - 1 - e;
+    let (n, d) = (r.numer().abs(), r.denom().clone());
+    let (n, d) = if shift >= 0 {
+        (n * pow10(shift as u32), d)
+    } else {
+        (n, d * pow10((-shift) as u32))
+    };
+    let (mut q, rem) = n.div_rem(&d);
+    if rem * 2 >= d {
+        q += 1;
+    }
+    let mut k = -shift;
+    if q == pow10(p) {
+        q = pow10(p - 1);
+        k += 1;
+    }
+    (if r.is_negative() { -q } else { q }, k)
 }
 
 /// Rounds to `dp` decimal places (negative `dp` rounds to tens, hundreds…).
 pub fn round_dp(r: &R, dp: i64) -> R {
-    let scale = pow10r(dp);
-    R::from_integer(round_half_away_int(&(r * &scale))) / scale
+    round_dp_mode(r, dp, RoundMode::HalfAway)
 }
 
+/// Rounds to `dp` decimal places with integer division (no gcd over the
+/// value). `|dp|` must be within the range's digits (callers bound it).
 pub fn round_dp_mode(r: &R, dp: i64, mode: RoundMode) -> R {
-    let scale = pow10r(dp);
-    let x = r * &scale;
-    let n = match mode {
-        RoundMode::HalfAway => round_half_away_int(&x),
-        RoundMode::Up => {
-            let t = x.trunc();
-            if t == x {
-                t.to_integer()
-            } else if x.is_negative() {
-                t.to_integer() - 1
-            } else {
-                t.to_integer() + 1
-            }
-        }
-        RoundMode::Down => x.trunc().to_integer(),
-        RoundMode::HalfEven => {
-            let fl = x.floor();
-            let diff = &x - &fl;
-            let half = R::new(BigInt::one(), BigInt::from(2));
-            let f = fl.to_integer();
-            if diff > half || (diff == half && (&f % 2) != BigInt::zero()) {
-                f + 1
-            } else {
-                f
-            }
-        }
+    let scale = pow10(dp.unsigned_abs() as u32);
+    let (num, den) = if dp >= 0 {
+        (r.numer() * &scale, r.denom().clone())
+    } else {
+        (r.numer().clone(), r.denom() * &scale)
     };
-    R::from_integer(n) / scale
+    // Truncated toward zero; `rem` has the sign of `num`.
+    let (q, rem) = num.div_rem(&den);
+    let away = if num.is_negative() { -1 } else { 1 };
+    let twice = rem.abs() * 2;
+    let bump = match mode {
+        RoundMode::Down => false,
+        RoundMode::Up => !rem.is_zero(),
+        RoundMode::HalfAway => twice >= den,
+        RoundMode::HalfEven => twice > den || (twice == den && q.is_odd()),
+    };
+    let q = if bump { q + away } else { q };
+    if dp >= 0 {
+        scale10(q, -dp)
+    } else {
+        R::from_integer(q * scale)
+    }
+}
+
+/// Decimal places of `r`'s exact expansion, or `None` when it doesn't end
+/// (the denominator has a prime factor other than 2 and 5).
+pub fn decimal_places(r: &R) -> Option<u64> {
+    let d = r.denom();
+    let twos = d.trailing_zeros().unwrap_or(0);
+    let rest = d >> twos;
+    if rest.is_one() {
+        return Some(twos);
+    }
+    if !(&rest % 5u32).is_zero() {
+        return None;
+    }
+    // rest = 5^j has j·log2(5) < bits ≤ j·log2(5) + 1.
+    let j = ((rest.bits() - 1) as f64 / 5f64.log2()).floor() as u64;
+    (j.saturating_sub(1)..=j + 1)
+        .find(|&j| num_traits::pow(BigInt::from(5u32), j as usize) == rest)
+        .map(|fives| twos.max(fives))
+}
+
+/// `ROUND`-family rounding to `n` decimal places, for any `n` (§8.1):
+/// `n` at or past the value's exact decimals leaves it unchanged; a value
+/// without a finite expansion and `n > 1000` is rounded to 34 significant
+/// digits (inexact); `n < -10000` gives 0 (`ROUNDUP` of a non-zero value is
+/// out of range). Returns the value and whether it stays exact.
+pub fn round_digits(r: &R, n: i64, mode: RoundMode) -> Result<(R, bool), NumError> {
+    if r.is_zero() {
+        return Ok((R::zero(), true));
+    }
+    let places = decimal_places(r);
+    match places {
+        Some(dp) if n >= 0 && n as u64 >= dp => return Ok((r.clone(), true)),
+        None if n > MAX_LITERAL_DIGITS as i64 => return Ok((round_sig(r, SIG_DIGITS), false)),
+        _ => {}
+    }
+    if n < -MAX_EXP10 {
+        return match mode {
+            RoundMode::Up => Err(NumError::OutOfRange { above: true }),
+            _ => Ok((R::zero(), true)),
+        };
+    }
+    Ok((round_dp_mode(r, n, mode), true))
 }
 
 #[derive(Clone, Copy)]
@@ -283,20 +656,32 @@ pub enum RoundMode {
     HalfEven,
 }
 
-/// floor(log10(|r|)) for r != 0.
+/// floor(log10(|r|)) for r != 0, from bit lengths, settled exactly with
+/// integer comparisons.
 pub fn floor_log10(r: &R) -> i64 {
-    let a = r.abs();
-    let nd = a.numer().to_string().len() as i64;
-    let dd = a.denom().to_string().len() as i64;
-    let mut e = nd - dd;
+    let (n, d) = (r.numer().abs(), r.denom().clone());
+    // n/d ≥ 10^e
+    let at_least = |e: i64| {
+        if e >= 0 {
+            n >= &d * pow10(e as u32)
+        } else {
+            &n * pow10((-e) as u32) >= d
+        }
+    };
+    let est = log10_abs(r);
+    // The estimate is far more accurate than this margin; only values next
+    // to a power of ten need the exact comparison.
+    if (est - est.round()).abs() > 1e-6 {
+        return est.floor() as i64;
+    }
+    let mut e = est.floor() as i64;
     loop {
-        if a >= pow10r(e) {
-            if a < pow10r(e + 1) {
-                return e;
-            }
+        if !at_least(e) {
+            e -= 1;
+        } else if at_least(e + 1) {
             e += 1;
         } else {
-            e -= 1;
+            return e;
         }
     }
 }
@@ -305,8 +690,8 @@ pub fn round_sig(r: &R, sig: i64) -> R {
     if r.is_zero() {
         return r.clone();
     }
-    let e = floor_log10(r);
-    round_dp(r, sig - 1 - e)
+    let (m, k) = sig_digits(r, sig as u32);
+    scale10(m, k)
 }
 
 /// True when the value is too large to keep exact (§8.1).
@@ -327,9 +712,13 @@ pub fn to_f64(r: &R) -> f64 {
 
 /// Fixed-point digits: (negative, integer part, fractional part).
 pub fn fixed_parts(r: &R, dp: u32) -> (bool, String, String) {
-    let n = round_half_away_int(&(r * R::from_integer(pow10(dp))));
-    let neg = n.is_negative();
-    let mut s = n.abs().to_string();
+    // round(|r| × 10^dp) by integer division: no gcd over large values.
+    let (mut q, rem) = (r.numer().abs() * pow10(dp)).div_rem(r.denom());
+    if rem * 2 >= *r.denom() {
+        q += 1;
+    }
+    let neg = r.is_negative() && !q.is_zero();
+    let mut s = q.to_string();
     if s.len() <= dp as usize {
         s = format!("{}{}", "0".repeat(dp as usize + 1 - s.len()), s);
     }
@@ -520,5 +909,144 @@ mod tests {
                 assert_eq!((got.numer(), got.denom()), (want.numer(), want.denom()));
             }
         }
+    }
+
+    fn big(s: &str) -> BigInt {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_power_beyond_the_range_is_refused_before_it_is_built() {
+        let t = std::time::Instant::now();
+        assert_eq!(
+            pow_int(&int(10), &big("4294967296")),
+            Err(PowError::OutOfRange { above: true })
+        );
+        assert_eq!(
+            pow_int(
+                &R::new(1.into(), 2.into()),
+                &big("1000000000000000000000000000000000")
+            ),
+            Err(PowError::OutOfRange { above: false })
+        );
+        assert_eq!(
+            pow_int(&int(10), &big("-10001")),
+            Err(PowError::OutOfRange { above: false })
+        );
+        assert!(t.elapsed().as_millis() < 100);
+    }
+
+    #[test]
+    fn large_powers_are_rounded_while_they_are_computed() {
+        let (v, exact) = pow_int(&int(2), &big("5000")).unwrap();
+        assert!(!exact);
+        assert!(to_decimal_string(&v).starts_with("1412467032139426036835209667016147"));
+        assert_eq!(floor_log10(&v), 1505);
+        let (v, exact) = pow_int(&int(2), &big("3000")).unwrap();
+        assert!(exact);
+        assert_eq!(v, R::from_integer(num_traits::pow(BigInt::from(2), 3000)));
+        let (v, _) = pow_int(&int(-2), &big("-5001")).unwrap();
+        assert!(to_decimal_string(&v).starts_with("-0.0000"));
+        assert_eq!(floor_log10(&v), -1506);
+        assert_eq!(pow_int(&R::zero(), &big("-3")), Err(PowError::DivZero));
+        assert_eq!(
+            pow_int(&int(-1), &big("10000000000000000000001")),
+            Ok((int(-1), true))
+        );
+    }
+
+    #[test]
+    fn compounding_close_to_one_keeps_30_digits() {
+        let x = R::one() + pow10r(-33);
+        let n = pow10(33);
+        let t = std::time::Instant::now();
+        let (v, exact) = pow_int(&x, &n).unwrap();
+        assert!(!exact);
+        assert!(
+            to_decimal_string(&v).starts_with("2.718281828459045235360287471352"),
+            "{}",
+            to_decimal_string(&v)
+        );
+        assert!(t.elapsed().as_millis() < 1000);
+    }
+
+    #[test]
+    fn arithmetic_on_values_near_the_range_bounds_is_cheap() {
+        // Inexact values with ~10,000-digit parts: no gcd over them.
+        let a = round_sig(&(parse_decimal("7e9999").unwrap() / int(3)), 34);
+        let b = round_sig(&(parse_decimal("1e-9999").unwrap() / int(7)), 34);
+        let lit = parse_decimal("3e-9998").unwrap();
+        let (want_p, want_s) = (round_sig(&(&a * &b), 34), round_sig(&(&b + &lit), 34));
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            assert_eq!(mul(&a, &b, false).unwrap(), want_p);
+            assert_eq!(add(&b, &lit, false).unwrap(), want_s);
+            assert_eq!(add(&lit, &-lit.clone(), true), Ok(R::zero()));
+            assert_eq!(
+                mul(&lit, &lit, false),
+                Err(NumError::OutOfRange { above: false })
+            );
+        }
+        assert!(t.elapsed().as_millis() < 1500, "{:?}", t.elapsed());
+    }
+
+    fn q(n: i64, d: i64) -> R {
+        R::new(n.into(), d.into())
+    }
+
+    #[test]
+    fn rounding_past_the_exact_decimals_leaves_the_value_unchanged() {
+        let t = std::time::Instant::now();
+        for n in [1, 2, 100_000_000, 4_294_967_296, i64::MAX] {
+            assert_eq!(
+                round_digits(&q(3, 2), n, RoundMode::HalfAway),
+                Ok((q(3, 2), true))
+            );
+        }
+        assert_eq!(
+            round_digits(&q(3, 2), 0, RoundMode::HalfAway),
+            Ok((int(2), true))
+        );
+        assert!(t.elapsed().as_millis() < 100);
+    }
+
+    #[test]
+    fn round_digit_counts_far_from_the_value() {
+        let third = q(1, 3);
+        let (v, exact) = round_digits(&third, 100_000_000, RoundMode::HalfAway).unwrap();
+        assert!(!exact);
+        assert_eq!(v, round_sig(&third, 34));
+        let (v, exact) = round_digits(&third, 1000, RoundMode::Down).unwrap();
+        assert!(exact);
+        assert_eq!(v, R::new(pow10(1000) / 3, pow10(1000)));
+        for mode in [RoundMode::HalfAway, RoundMode::Down, RoundMode::HalfEven] {
+            assert_eq!(
+                round_digits(&int(1234), i64::MIN, mode),
+                Ok((R::zero(), true))
+            );
+            assert_eq!(round_digits(&third, -10_001, mode), Ok((R::zero(), true)));
+        }
+        assert_eq!(
+            round_digits(&int(1234), i64::MIN, RoundMode::Up),
+            Err(NumError::OutOfRange { above: true })
+        );
+        assert_eq!(
+            round_digits(&int(1234), -2, RoundMode::HalfAway),
+            Ok((int(1200), true))
+        );
+        assert_eq!(
+            round_digits(&int(-1250), -2, RoundMode::HalfEven),
+            Ok((int(-1200), true))
+        );
+        assert_eq!(
+            round_digits(&q(-5, 2), 0, RoundMode::Up),
+            Ok((int(-3), true))
+        );
+        assert_eq!(
+            round_digits(&q(-5, 2), 0, RoundMode::Down),
+            Ok((int(-2), true))
+        );
+        let (v, _) = round_digits(&int(1), -10_000, RoundMode::Up).unwrap();
+        assert_eq!(v, pow10r(10_000));
     }
 }

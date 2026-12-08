@@ -387,22 +387,63 @@ tier     = IFS(seats >= 100, "enterprise", seats >= 20, "team", true, "pro")
 Numbers are **exact rationals**. `0.1 + 0.2 == 0.3` is `true`.
 `1 / 3 * 3 == 1` is `true`.
 
-A value becomes an **inexact** decimal with 34 significant digits (IEEE 754
-decimal128 precision) when:
+Three rules bound every number:
 
-- an operation's result is irrational: `SQRT`, `LN`, `EXP`, `LOG`, `^` with a
-  non-integer exponent, and the solvers `IRR`, `XIRR` and `RATE`; or
-- an operation's exact numerator or denominator would exceed **1,000 digits**
-  (long compounding chains, for example).
+1. **Exact while small.** A number stays an exact fraction while its
+   numerator and denominator have at most **1,000 digits** each.
+2. **Rounded during the computation, not after.** A value becomes an
+   **inexact** decimal with 34 significant digits (IEEE 754 decimal128
+   precision) when an operation's result is irrational (`SQRT`, `LN`, `EXP`,
+   `LOG`, `^` with a non-integer exponent, and the solvers `IRR`, `XIRR` and
+   `RATE`), or when its exact result would pass the 1,000-digit bound (long
+   compounding chains, for example). Such results are computed inexactly
+   rather than built exactly and then rounded. `x^n` with an integer `n` of
+   any size uses repeated squaring, about log₂ n multiplications; once past
+   the bound, intermediate values carry 34 + ⌈log₁₀ n⌉ + 10 digits, so at
+   least 30 digits of the result are correct. Finance compounding
+   (`(1 + rate)^n` in `PMT`, `PV`, `FV`, `NPV`) uses the same power.
+3. **A fixed magnitude range.** Every non-zero number has magnitude between
+   10⁻¹⁰⁰⁰⁰ and 10¹⁰⁰⁰⁰, bounds included. A result outside it is a `limit`
+   error ("result is out of range (beyond 10^10000)", or "below
+   10^-10000"); powers are refused before they are built.
 
 Literals are exact as written: their limit is 1,000 written digits
-([§4.4](#44-literals)), so `1e5000` is exact, while `1e5000 + 0`, an operation
+([§4.4](#44-literals)), so `1e5000` is exact, while `1e5000 + 1`, an operation
 whose exact result has more than 1,000 digits, is inexact.
+
+```vinex isolated
+# vinex 0.1
+growth = (1 + 4.5%/12)^360          # => 3.8477
+e      = (1 + 1e-33)^(10^33) > 2.7  # => true
+```
+
+```
+$ vinex eval "10^4294967296"
+error[limit]: result is out of range (beyond 10^10000)
+```
 
 Inexactness propagates and is reported in JSON output (`"exact": false`).
 
 `ROUND` uses round-half-away-from-zero (Excel behaviour). `ROUNDBANK` provides
 round-half-to-even.
+
+`ROUND`, `ROUNDUP`, `ROUNDDOWN` and `ROUNDBANK` take any whole digit count
+`n` (beyond the 64-bit range it saturates):
+
+- `n` at or beyond the value's exact decimal places returns the value
+  unchanged (`ROUND(1.5, 4294967296)` → `1.5`);
+- for a value without a finite decimal expansion (`1/3`), `n > 1000` returns
+  the value rounded to 34 significant digits, inexact (the exact answer would
+  pass the 1,000-digit bound);
+- `n < -10000` gives `0`, since every number is below 10¹⁰⁰⁰⁰; `ROUNDUP` of a
+  non-zero value is then out of range, a `limit` error.
+
+```vinex isolated
+# vinex 0.1
+a = ROUND(1.5, 100000000)                  # => 1.5
+b = ROUND(1234, -9223372036854775808)      # => 0
+c = ROUND(1234.5678, -2)                   # => 1,200
+```
 
 ### 8.2 Percent
 

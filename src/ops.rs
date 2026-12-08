@@ -54,22 +54,23 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
     let bv = if a.unit == b.unit {
         b.v.clone()
     } else {
-        &b.v * reg.factor(&b.unit) / reg.factor(&a.unit)
+        num::mul_reduced(&b.v, &(reg.factor(&b.unit) / reg.factor(&a.unit)))
     };
-    let v = if sub { &a.v - bv } else { &a.v + bv };
+    let exact = a.exact && b.exact;
+    let bv = if sub { -bv } else { bv };
+    let v = num::add(&a.v, &bv, exact).map_err(range_of)?;
     // A dimensionless left side adopts the right side's compound unit.
     let unit = if a.unit.is_none() && !b.unit.is_none() && da.is_empty() {
         Unit::none()
     } else {
         a.unit.clone()
     };
-    Ok(Num {
+    fit(Num {
         v,
         unit,
         pct: a.pct && b.pct,
         exact: a.exact && b.exact,
-    }
-    .checked())
+    })
 }
 
 pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
@@ -77,19 +78,16 @@ pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
         return Err(Value::err("div-zero", "division by zero"));
     }
     let (scale, unit) = reg.mul(&a.unit, &b.unit, if div { -1 } else { 1 });
-    let v = if div {
-        &a.v / &b.v * scale
-    } else {
-        &a.v * &b.v * scale
-    };
+    let exact = a.exact && b.exact;
+    let bv = if div { num::recip(&b.v) } else { b.v.clone() };
+    let v = num::mul(&a.v, &num::mul_reduced(&bv, &scale), exact).map_err(range_of)?;
     let (v, unit) = reg.normalize(v, unit);
-    Ok(Num {
+    fit(Num {
         v,
         unit,
         pct: false,
         exact: a.exact && b.exact,
-    }
-    .checked())
+    })
 }
 
 pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
@@ -100,21 +98,27 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
         ));
     }
     let e = &b.v * reg.factor(&b.unit);
-    if let Some(n) = num::to_i64(&e).and_then(|n| i32::try_from(n).ok()) {
-        if a.v.is_zero() && n < 0 {
-            return Err(Value::err("div-zero", "zero raised to a negative power"));
-        }
-        if n.unsigned_abs() > 100_000 {
-            return Err(Value::err("limit", "exponent too large"));
-        }
-        let (v, unit) = reg.normalize(a.v.pow(n), a.unit.pow(n));
-        return Ok(Num {
+    if num::is_integer(&e) {
+        let n = e.numer();
+        let unit = if a.unit.is_none() {
+            Unit::none()
+        } else {
+            match n.to_i32() {
+                Some(k) => a.unit.pow(k),
+                None => return Err(Value::err("limit", "unit exponent is out of range")),
+            }
+        };
+        let (v, exact) = num::pow_int(&a.v, n).map_err(|e| match e {
+            num::PowError::DivZero => Value::err("div-zero", "zero raised to a negative power"),
+            num::PowError::OutOfRange { above } => range_error(above),
+        })?;
+        let (v, unit) = reg.normalize(v, unit);
+        return fit(Num {
             v,
             unit,
             pct: false,
-            exact: a.exact && b.exact,
-        }
-        .checked());
+            exact: exact && a.exact && b.exact,
+        });
     }
     if !a.unit.is_none() {
         return Err(Value::err(
@@ -140,6 +144,38 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
     }
 }
 
+/// The `limit` error for a result beyond 10^±10000 (§8.1).
+pub fn range_error(above: bool) -> Value {
+    Value::err(
+        "limit",
+        if above {
+            "result is out of range (beyond 10^10000)"
+        } else {
+            "result is out of range (below 10^-10000)"
+        },
+    )
+}
+
+/// The `limit` error for a number beyond the range or the digit limit.
+pub fn range_of(e: num::NumError) -> Value {
+    match e {
+        num::NumError::OutOfRange { above } => range_error(above),
+        other => Value::err("limit", other.message()),
+    }
+}
+
+/// Checks that a result is within 10^-10000 … 10^10000 and rounds it to
+/// 34 significant digits when it is inexact or too large to keep exact (§8.1).
+pub fn fit(mut n: Num) -> Result<Num, Value> {
+    if let Err(num::NumError::OutOfRange { above }) = num::check_range(&n.v) {
+        return Err(range_error(above));
+    }
+    if !n.exact && !n.v.is_zero() {
+        n.v = num::round_sig(&n.v, num::SIG_DIGITS);
+    }
+    Ok(n.checked())
+}
+
 /// `x to unit` (§7.2, §8.5).
 pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num, Value> {
     let mut src = n.clone();
@@ -159,7 +195,7 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
                 ))
             }
             Ok(Some(rate)) => {
-                src.v *= rate.pow(e);
+                src.v = num::mul_reduced(&src.v, &rate.pow(e));
                 for entry in src.unit.0.iter_mut() {
                     if entry.0 == from {
                         entry.0 = to.clone();
@@ -183,14 +219,13 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
             format!("cannot convert {} to {what}", describe_unit(n, reg)),
         ));
     }
-    let v = &src.v * reg.factor(&src.unit) / reg.factor(target);
-    Ok(Num {
+    let v = num::mul_reduced(&src.v, &(reg.factor(&src.unit) / reg.factor(target)));
+    fit(Num {
         v,
         unit: target.clone(),
         pct,
         exact: n.exact,
-    }
-    .checked())
+    })
 }
 
 fn blank_error() -> Value {
@@ -399,7 +434,7 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
                     ),
                 ));
             }
-            let yv = &y.v * reg.factor(&y.unit) / reg.factor(&x.unit);
+            let yv = num::mul_reduced(&y.v, &(reg.factor(&y.unit) / reg.factor(&x.unit)));
             Ok(x.v.cmp(&yv))
         }
         (Value::Text(x), Value::Text(y)) => Ok(if excel {
@@ -537,5 +572,62 @@ mod tests {
         }
         let v = date_shift(d, &days("7"), &reg, false, true);
         assert_eq!(v, Value::Date(d - 7));
+    }
+
+    fn plain(n: &str) -> Num {
+        Num::plain(num::parse_decimal(n).unwrap())
+    }
+
+    fn err_of(r: Result<Num, Value>) -> (&'static str, String) {
+        match r {
+            Err(Value::Error(e)) => (e.code, e.msg.clone()),
+            Ok(_) => panic!("expected an error, got a number"),
+            Err(_) => panic!("expected an error value"),
+        }
+    }
+
+    #[test]
+    fn powers_of_any_integer_size_are_range_checked() {
+        let reg = Registry::new();
+        let (code, msg) = err_of(pow(&plain("10"), &plain("4294967296"), &reg));
+        assert_eq!(code, "limit");
+        assert_eq!(msg, "result is out of range (beyond 10^10000)");
+        let (code, msg) = err_of(pow(&plain("0.5"), &plain("1e33"), &reg));
+        assert_eq!(code, "limit");
+        assert_eq!(msg, "result is out of range (below 10^-10000)");
+        let v = pow(
+            &plain("1.000000000000000000000000000000001"),
+            &plain("1e33"),
+            &reg,
+        )
+        .unwrap();
+        assert!(!v.exact);
+        assert!(num::to_decimal_string(&v.v).starts_with("2.71828182845904523536028747"));
+    }
+
+    #[test]
+    fn products_sums_and_conversions_are_range_checked() {
+        let reg = Registry::new();
+        let big = plain("9e9999");
+        let tiny = plain("1e-9999");
+        assert_eq!(err_of(mul(&big, &big, &reg, false)).0, "limit");
+        assert_eq!(err_of(mul(&tiny, &big, &reg, true)).0, "limit");
+        assert_eq!(err_of(add(&big, &big, &reg, false)).0, "limit");
+        let km = Num::with_unit(num::parse_decimal("9e9999").unwrap(), Unit::single("km"));
+        assert_eq!(
+            err_of(convert(&km, &Unit::single("mm"), false, &reg)).0,
+            "limit"
+        );
+        assert!(mul(&big, &tiny, &reg, false).is_ok());
+    }
+
+    #[test]
+    fn inexact_results_have_34_significant_digits() {
+        let reg = Registry::new();
+        let mut q = plain("1e400");
+        q.exact = false;
+        let v = add(&q, &plain("1"), &reg, true).unwrap();
+        assert_eq!(v.v, num::pow10r(400));
+        assert!(!v.exact);
     }
 }

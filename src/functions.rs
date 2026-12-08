@@ -7,7 +7,7 @@ use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
 use crate::value::{to_text, Num, RowVal, Value};
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -157,6 +157,20 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
         }
     }
     out
+}
+
+/// A `ROUND` digit count: any whole number; beyond `i64` it saturates
+/// (the result is the same as for any count that large).
+fn digit_count(v: &Value) -> Result<i64, Value> {
+    let n = num_arg(v, "the number of digits")?;
+    if !n.unit.is_none() || !num::is_integer(&n.v) {
+        return Err(arg_err("the number of digits must be a whole number"));
+    }
+    Ok(n.v.numer().to_i64().unwrap_or(if n.v.is_negative() {
+        i64::MIN
+    } else {
+        i64::MAX
+    }))
 }
 
 fn round_mode(name: &str) -> RoundMode {
@@ -486,11 +500,14 @@ impl<'d> Evaluator<'d> {
                 ar(1, 2)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 let dp = if args.len() == 2 {
-                    as_int(&ev(1), "the number of digits")?
+                    digit_count(&ev(1))?
                 } else {
                     0
                 };
-                n.v = num::round_dp_mode(&n.v, dp, round_mode(name));
+                let (v, exact) = num::round_digits(&n.v, dp, round_mode(name))
+                    .map_err(|_| ops::range_error(true))?;
+                n.v = v;
+                n.exact &= exact;
                 Value::Num(n)
             }
             "ABS" => {
@@ -926,14 +943,28 @@ impl<'d> Evaluator<'d> {
         } else {
             R::zero()
         };
-        // (1 + r)^n, exact when n is a whole number.
-        let (q, exact) = match num::to_i64(&n).and_then(|k| i32::try_from(k).ok()) {
-            Some(k) => ((R::one() + &r).pow(k), true),
-            None => (
+        // (1 + r)^n: the power of §8.1 for whole n, f64 otherwise.
+        let (q, exact) = if num::is_integer(&n) {
+            num::pow_int(&(R::one() + &r), n.numer()).map_err(|e| match e {
+                num::PowError::DivZero => Value::err("div-zero", "division by zero"),
+                num::PowError::OutOfRange { above } => ops::range_error(above),
+            })?
+        } else {
+            (
                 num::from_f64(num::to_f64(&(R::one() + &r)).powf(num::to_f64(&n)))
                     .ok_or_else(|| Value::err("domain", "result is not finite"))?,
                 false,
-            ),
+            )
+        };
+        // Arithmetic that rounds instead of building huge exact values.
+        let mul = |x: &R, y: &R| num::mul(x, y, exact).map_err(ops::range_of);
+        let add = |x: &R, y: &R| num::add(x, y, exact).map_err(ops::range_of);
+        let div = |x: &R, y: &R| {
+            if y.is_zero() {
+                Err(Value::err("div-zero", "division by zero"))
+            } else {
+                mul(x, &num::recip(y))
+            }
         };
         let per = |u: &Unit, sign: i32| -> Unit {
             match &period {
@@ -941,20 +972,19 @@ impl<'d> Evaluator<'d> {
                 None => u.clone(),
             }
         };
-        let finish = |v: R, unit: Unit| -> Value {
-            Value::Num(
-                Num {
-                    v,
-                    unit,
-                    pct: false,
-                    exact,
-                }
-                .checked(),
-            )
+        let finish = |v: R, unit: Unit| -> Result<Value, Value> {
+            Ok(Value::Num(ops::fit(Num {
+                v,
+                unit,
+                pct: false,
+                exact,
+            })?))
         };
         // Bring an amount to a reference unit.
         let to_unit =
             |m: &Num, u: &Unit| -> Result<R, Value> { Ok(ops::convert(m, u, false, reg)?.v) };
+        let one = R::one();
+        let timing = add(&one, &mul(&r, &typ)?)?;
         match name {
             "PMT" => {
                 let pv = money_arg(2)?.unwrap();
@@ -963,16 +993,16 @@ impl<'d> Evaluator<'d> {
                     None => R::zero(),
                 };
                 let v = if r.is_zero() {
-                    -(&pv.v + &fv) / &n
+                    -div(&add(&pv.v, &fv)?, &n)?
                 } else {
-                    -(&r * (&pv.v * &q + &fv)) / ((R::one() + &r * &typ) * (&q - R::one()))
+                    let owed = mul(&r, &add(&mul(&pv.v, &q)?, &fv)?)?;
+                    -div(&owed, &mul(&timing, &add(&q, &-one.clone())?)?)?
                 };
-                Ok(finish(v, per(&pv.unit, -1)))
+                finish(v, per(&pv.unit, -1))
             }
             "FV" | "PV" => {
                 let pmt = money_arg(2)?.unwrap();
                 let money = per(&pmt.unit, 1);
-                let pmt_v = &pmt.v;
                 let other = match money_arg(3)? {
                     Some(x) => to_unit(&x, &money)?,
                     None => R::zero(),
@@ -980,15 +1010,15 @@ impl<'d> Evaluator<'d> {
                 let growth = if r.is_zero() {
                     n.clone()
                 } else {
-                    (&q - R::one()) / &r
+                    div(&add(&q, &-one.clone())?, &r)?
                 };
-                let annuity = pmt_v * (R::one() + &r * &typ) * growth;
+                let annuity = mul(&mul(&pmt.v, &timing)?, &growth)?;
                 let v = if name == "FV" {
-                    -(&other * &q + annuity)
+                    -add(&mul(&other, &q)?, &annuity)?
                 } else {
-                    -(&other + annuity) / &q
+                    -div(&add(&other, &annuity)?, &q)?
                 };
-                Ok(finish(v, money))
+                finish(v, money)
             }
             _ => unreachable!(),
         }
