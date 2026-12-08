@@ -593,3 +593,14 @@ Acceptance: §6 cases 26–34 (including 28b, 28c, 28d, 32b).
 `pulldown-cmark` POC, then block extraction with it; attributes, containers, unclosed fences;
 blocks as syntactic units; Markdown fuzz target; SPEC §10 unstable note.
 Acceptance: §6 cases 35–39; `vinex calc --check SPEC.md` still passes.
+
+## Decisions at PR review (2026-12-08)
+
+The human approved every user-visible refinement listed in PR #3's "Decisions needed before
+merge" (rounding half to even for inexact results, `ROUND`-family edge cases, extra finance
+`div-zero` cases, real error codes in declarations, read-only files refused up front,
+column units for plain-number formulas, strings can't span lines, `get` cell encoding,
+`--markdown` as a global flag, stdin JSON fields, `fence-indent` and the open Markdown
+rules). Open question N4 is settled: `set` keeps the signed-off rule 3 — a value that parses
+as an expression over declared names is written as a formula, even if it evaluates to an
+error.
