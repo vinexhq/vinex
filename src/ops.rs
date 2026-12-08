@@ -250,9 +250,21 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         }
         &n.v * reg.factor(&n.unit) / int(86400)
     };
-    match num::to_i64(&days) {
-        Some(k) => Value::Date(if sub { d - k } else { d + k }),
-        None => Value::err("type", "dates can only move by whole days"),
+    if !num::is_integer(&days) {
+        return Value::err("type", "dates can only move by whole days");
+    }
+    let moved = num::to_i64(&days)
+        .and_then(|k| {
+            if sub {
+                d.checked_sub(k)
+            } else {
+                d.checked_add(k)
+            }
+        })
+        .and_then(|t| crate::dates::in_range(t.into()));
+    match moved {
+        Some(t) => Value::Date(t),
+        None => Value::err("domain", crate::dates::RANGE_ERROR),
     }
 }
 
@@ -491,5 +503,39 @@ pub fn to_usize(r: &R) -> Option<usize> {
         r.numer().to_usize()
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn days(n: &str) -> Num {
+        Num::with_unit(num::parse_decimal(n).unwrap(), Unit::single("day"))
+    }
+
+    fn code(v: &Value) -> Option<&'static str> {
+        match v {
+            Value::Error(e) => Some(e.code),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn moving_a_date_out_of_range_is_a_domain_error() {
+        let reg = Registry::new();
+        let d = crate::dates::date(2026, 1, 1).unwrap();
+        for (n, sub) in [
+            ("9223372036854775000", false),
+            ("9223372036854775000", true),
+            ("100000000000", false),
+            ("1e400", false),
+            ("3000000", false),
+        ] {
+            let v = date_shift(d, &days(n), &reg, false, sub);
+            assert_eq!(code(&v), Some("domain"), "{n} {sub}: {v:?}");
+        }
+        let v = date_shift(d, &days("7"), &reg, false, true);
+        assert_eq!(v, Value::Date(d - 7));
     }
 }

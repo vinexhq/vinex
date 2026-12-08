@@ -467,6 +467,12 @@ Display uses the plural of a full word when the value isn't 1
 
 ### 8.4 Dates
 
+Dates range from `0001-01-01` to `9999-12-31` (proleptic Gregorian calendar).
+A computed date outside that range (`DATE(10000, 1, 1)`,
+`2026-01-01 + 10000000 days`, `EDATE(d, n)` past year 9999) is a `domain`
+error: "date is out of range (0001-01-01 to 9999-12-31)". Arithmetic on dates
+never overflows or wraps.
+
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
 - `date + n` where `n` is in `days` or `weeks` → date. To add a computed count,
   give it a unit: `start + n * 1 day`.

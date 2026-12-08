@@ -1,13 +1,43 @@
 //! Proleptic Gregorian dates as days since 1970-01-01.
 
+/// 0001-01-01 and 9999-12-31 in days since 1970-01-01: the date range (§8.4).
+pub const MIN_DAYS: i64 = -719_162;
+pub const MAX_DAYS: i64 = 2_932_896;
+
+/// The `domain` message for a computed date outside the range.
+pub const RANGE_ERROR: &str = "date is out of range (0001-01-01 to 9999-12-31)";
+
+/// Days since 1970-01-01 of a valid date with a year within 0001…9999.
 pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    wide_days(y.into(), m.into(), d.into()) as i64
+}
+
+/// `days_from_civil` without overflow for any `i64` inputs.
+fn wide_days(y: i128, m: i128, d: i128) -> i128 {
     let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
+}
+
+/// A day count if it is within 0001-01-01 … 9999-12-31.
+pub fn in_range(days: i128) -> Option<i64> {
+    if (MIN_DAYS as i128..=MAX_DAYS as i128).contains(&days) {
+        Some(days as i64)
+    } else {
+        None
+    }
+}
+
+/// Excel's `DATE(y, m, d)`: months and days past the end roll over.
+/// `None` when the result is outside the date range.
+pub fn date(y: i64, m: i64, d: i64) -> Option<i64> {
+    let total = i128::from(y) * 12 + i128::from(m) - 1;
+    let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+    in_range(wide_days(ny, nm, 1) + i128::from(d) - 1)
 }
 
 pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
@@ -111,17 +141,21 @@ pub fn fmt_iso(days: i64) -> String {
 }
 
 /// Adds calendar months, clamping the day to the end of the month (EDATE).
-pub fn add_months(days: i64, months: i64) -> i64 {
+/// `None` when the result is outside the date range.
+pub fn add_months(days: i64, months: i64) -> Option<i64> {
     let (y, m, d) = civil_from_days(days);
-    let total = y * 12 + (m - 1) + months;
-    let ny = total.div_euclid(12);
-    let nm = total.rem_euclid(12) + 1;
-    days_from_civil(ny, nm, d.min(days_in_month(ny, nm)))
+    let total = i128::from(y) * 12 + i128::from(m - 1) + i128::from(months);
+    let ny = i64::try_from(total.div_euclid(12)).ok()?;
+    if !(1..=9999).contains(&ny) {
+        return None;
+    }
+    let nm = (total.rem_euclid(12) + 1) as i64;
+    Some(days_from_civil(ny, nm, d.min(days_in_month(ny, nm))))
 }
 
-pub fn end_of_month(days: i64, months: i64) -> i64 {
-    let (y, m, _) = civil_from_days(add_months(days, months));
-    days_from_civil(y, m, days_in_month(y, m))
+pub fn end_of_month(days: i64, months: i64) -> Option<i64> {
+    let (y, m, _) = civil_from_days(add_months(days, months)?);
+    Some(days_from_civil(y, m, days_in_month(y, m)))
 }
 
 /// Excel WEEKDAY type 1: Sunday = 1 … Saturday = 7.
@@ -146,9 +180,43 @@ mod tests {
             326
         );
         assert_eq!(
-            fmt_iso(add_months(parse_iso("2026-01-31").unwrap(), 1)),
+            fmt_iso(add_months(parse_iso("2026-01-31").unwrap(), 1).unwrap()),
             "2026-02-28"
         );
         assert_eq!(weekday(parse_iso("2026-12-07").unwrap()), 2); // Monday
+        assert_eq!(days_from_civil(1, 1, 1), MIN_DAYS);
+        assert_eq!(days_from_civil(9999, 12, 31), MAX_DAYS);
+    }
+
+    #[test]
+    fn date_outside_the_range_is_none() {
+        assert_eq!(date(1_000_000_000_000_000_000, 1, 1), None);
+        assert_eq!(date(i64::MAX, i64::MAX, i64::MAX), None);
+        assert_eq!(date(2026, 1, i64::MIN), None);
+        assert_eq!(date(0, 12, 31), None);
+        assert_eq!(date(10_000, 1, 1), None);
+        assert_eq!(
+            date(2026, 14, 1).map(fmt_iso).as_deref(),
+            Some("2027-02-01")
+        );
+        assert_eq!(
+            date(10_000, 1, -5).map(fmt_iso).as_deref(),
+            Some("9999-12-26")
+        );
+        assert_eq!(date(1, 1, 0), None);
+    }
+
+    #[test]
+    fn months_past_the_range_are_none() {
+        let d = parse_iso("2026-01-31").unwrap();
+        assert_eq!(add_months(d, 9_223_372_036_854_775_000), None);
+        assert_eq!(add_months(d, i64::MIN), None);
+        assert_eq!(end_of_month(d, i64::MAX), None);
+        assert_eq!(add_months(d, 1).map(fmt_iso).as_deref(), Some("2026-02-28"));
+        assert_eq!(
+            end_of_month(d, 95_687).map(fmt_iso).as_deref(),
+            Some("9999-12-31")
+        );
+        assert_eq!(end_of_month(d, 95_688), None);
     }
 }

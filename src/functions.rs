@@ -126,6 +126,10 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
     }
 }
 
+fn date_range_error() -> Value {
+    Value::err("domain", dates::RANGE_ERROR)
+}
+
 fn date_arg(v: &Value, what: &str) -> Result<i64, Value> {
     match v {
         Value::Date(d) => Ok(*d),
@@ -705,8 +709,7 @@ impl<'d> Evaluator<'d> {
                 let y = as_int(&ev(0), "the year")?;
                 let m = as_int(&ev(1), "the month")?;
                 let d = as_int(&ev(2), "the day")?;
-                let first = dates::days_from_civil(y, 1, 1);
-                Value::Date(dates::add_months(first, m - 1) + d - 1)
+                Value::Date(dates::date(y, m, d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" | "WEEKDAY" => {
                 ar(1, 1)?;
@@ -723,11 +726,12 @@ impl<'d> Evaluator<'d> {
                 ar(2, 2)?;
                 let d = date_arg(&ev(0), "the start date")?;
                 let n = as_int(&ev(1), "the number of months")?;
-                Value::Date(if name == "EDATE" {
+                let moved = if name == "EDATE" {
                     dates::add_months(d, n)
                 } else {
                     dates::end_of_month(d, n)
-                })
+                };
+                Value::Date(moved.ok_or_else(date_range_error)?)
             }
             "DAYS" => {
                 ar(2, 2)?;
