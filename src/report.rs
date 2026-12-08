@@ -449,10 +449,7 @@ mod tests {
     use crate::doc::{parse_doc, SrcLine};
 
     fn rendered(line: &str) -> String {
-        let doc = parse_doc(&[SrcLine {
-            no: 0,
-            text: line.into(),
-        }]);
+        let doc = parse_doc(&[SrcLine::new(0, line)]);
         let ev = Evaluator::new(&doc);
         let a = analyze(&doc, &ev, true);
         let d = a

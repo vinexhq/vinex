@@ -25,10 +25,7 @@ fuzz_target!(|data: &[u8]| {
     let lines: Vec<SrcLine> = src
         .lines()
         .enumerate()
-        .map(|(no, text)| SrcLine {
-            no,
-            text: text.to_string(),
-        })
+        .map(|(no, text)| SrcLine::new(no, text))
         .collect();
     on_cli_stack(move || {
         let doc = parse_doc(&lines);

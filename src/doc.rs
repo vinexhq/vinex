@@ -16,6 +16,16 @@ pub struct SrcLine {
     pub text: String,
 }
 
+impl SrcLine {
+    /// A whole line of a `.vx` file.
+    pub fn new(no: usize, text: impl Into<String>) -> SrcLine {
+        SrcLine {
+            no,
+            text: text.into(),
+        }
+    }
+}
+
 /// Text of one expression with a map back to file positions.
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -1403,10 +1413,7 @@ mod tests {
         let lines: Vec<SrcLine> = src
             .lines()
             .enumerate()
-            .map(|(no, text)| SrcLine {
-                no,
-                text: text.to_string(),
-            })
+            .map(|(no, text)| SrcLine::new(no, text))
             .collect();
         parse_doc(&lines)
     }

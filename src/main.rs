@@ -1199,10 +1199,7 @@ mod tests {
         let lines: Vec<doc::SrcLine> = src
             .lines()
             .enumerate()
-            .map(|(no, text)| doc::SrcLine {
-                no,
-                text: text.into(),
-            })
+            .map(|(no, text)| doc::SrcLine::new(no, text))
             .collect();
         parse_doc(&lines)
     }

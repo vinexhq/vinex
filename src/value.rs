@@ -510,7 +510,7 @@ mod tests {
                 .map(String::from)
                 .chain([format!("| {written} |")])
                 .enumerate()
-                .map(|(no, text)| crate::doc::SrcLine { no, text })
+                .map(|(no, text)| crate::doc::SrcLine::new(no, text))
                 .collect();
             let doc = crate::doc::parse_doc(&lines);
             let ev = crate::eval::Evaluator::new(&doc);
