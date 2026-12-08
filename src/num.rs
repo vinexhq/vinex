@@ -544,7 +544,7 @@ impl Dec {
         Dec { m: m.abs(), k }
     }
 
-    /// Rounds the mantissa half away from zero to at most `p` digits.
+    /// Rounds the mantissa half to even to at most `p` digits.
     fn round(self, p: u32) -> Dec {
         let digits = decimal_digits(&self.m);
         if digits <= p as u64 {
@@ -553,7 +553,7 @@ impl Dec {
         let drop = digits - p as u64;
         let unit = pow10(drop as u32);
         let (mut q, r) = self.m.div_rem(&unit);
-        if r * 2 >= unit {
+        if half_even_up(&q, &(r * 2), &unit) {
             q += 1;
         }
         Dec {
@@ -609,7 +609,13 @@ fn decimal_digits(n: &BigInt) -> u64 {
     }
 }
 
-/// r ≠ 0 rounded half away from zero to `p` significant digits, as
+/// Whether a quotient `q` with remainder `twice / 2` of `d` rounds up,
+/// half to even (IEEE 754 decimal128's default, §8.1).
+fn half_even_up(q: &BigInt, twice: &BigInt, d: &BigInt) -> bool {
+    twice > d || (twice == d && q.is_odd())
+}
+
+/// r ≠ 0 rounded half to even to `p` significant digits, as
 /// `(m, k)` with r ≈ m × 10^k and 10^(p-1) ≤ |m| < 10^p. Integer
 /// arithmetic only: no gcd over the value.
 fn sig_digits(r: &R, p: u32) -> (BigInt, i64) {
@@ -622,7 +628,7 @@ fn sig_digits(r: &R, p: u32) -> (BigInt, i64) {
         (n, d * pow10((-shift) as u32))
     };
     let (mut q, rem) = n.div_rem(&d);
-    if rem * 2 >= d {
+    if half_even_up(&q, &(rem * 2), &d) {
         q += 1;
     }
     let mut k = -shift;
@@ -1356,5 +1362,38 @@ mod tests {
             ("3350289022569948".into(), 4375)
         );
         assert_eq!(pow_frac(&d("1e-400"), &d("0.5")), Ok(pow10r(-200)));
+    }
+
+    #[test]
+    fn inexact_results_round_half_to_even() {
+        let at = |d: &str| {
+            digits(
+                &round_sig(&(parse_decimal(d).unwrap() * pow10r(1000)), 34),
+                34,
+            )
+            .0
+        };
+        assert_eq!(
+            at("12345678901234567890123456789012345"),
+            "1234567890123456789012345678901234"
+        );
+        assert_eq!(
+            at("12345678901234567890123456789012365"),
+            "1234567890123456789012345678901236"
+        );
+        assert_eq!(
+            at("12345678901234567890123456789012345.1"),
+            "1234567890123456789012345678901235"
+        );
+        let neg = -parse_decimal("12345678901234567890123456789012345").unwrap();
+        assert_eq!(
+            digits(&round_sig(&neg, 34), 34).0,
+            "-1234567890123456789012345678901234"
+        );
+        let r = |m: i64| Dec { m: m.into(), k: 0 }.round(2).m;
+        assert_eq!(
+            (r(125), r(135), r(126), r(124)),
+            (12.into(), 14.into(), 13.into(), 12.into())
+        );
     }
 }

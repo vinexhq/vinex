@@ -412,7 +412,7 @@ Three rules bound every number:
    numerator and denominator have at most **1,000 digits** each.
 2. **Rounded during the computation, not after.** A value becomes an
    **inexact** decimal with 34 significant digits (IEEE 754 decimal128
-   precision) when an operation's result is irrational (`SQRT`, `LN`, `EXP`,
+   precision, rounded half to even) when an operation's result is irrational (`SQRT`, `LN`, `EXP`,
    `LOG`, `^` with a non-integer exponent, and the solvers `IRR`, `XIRR` and
    `RATE`), or when its exact result would pass the 1,000-digit bound (long
    compounding chains, for example). Such results are computed inexactly
@@ -450,7 +450,9 @@ comes later.)
 Inexactness propagates and is reported in JSON output (`"exact": false`).
 
 `ROUND` uses round-half-away-from-zero (Excel behaviour). `ROUNDBANK` provides
-round-half-to-even.
+round-half-to-even. (Inexact results are rounded to 34 digits half to even,
+whatever function produced them; `ROUND` only decides how its own digit count
+is applied.)
 
 `ROUND`, `ROUNDUP`, `ROUNDDOWN` and `ROUNDBANK` take any whole digit count
 `n` (beyond the 64-bit range it saturates):
