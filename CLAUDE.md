@@ -24,7 +24,7 @@ and fix the spec first if the spec is what changes.
 | `src/units.rs`, `src/num.rs`, `src/dates.rs`, `src/value.rs` | units and rates, rationals, dates, display/JSON |
 | `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, file I/O and Markdown, CLI |
 | `tests/cli.rs` | end-to-end tests through the binary |
-| `plans/` | design docs and phase plans (see rules) |
+| `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
 | `reviews/` | adversarial reviews for the feature in progress |
 
 ## Commands
@@ -37,7 +37,8 @@ cargo fmt --all -- --check                   # format check (cargo fmt --all to 
 cargo run -q -- calc --check SPEC.md         # every spec example recomputes to what's written
 ```
 
-Never use `--release` for quality gates — debug builds catch the same issues, faster.
+Never use `--release` for quality gates — debug builds catch the same issues, faster. The
+one exception is the performance job, which measures the shipped release artifacts.
 
 ## Quality gates (must all pass before every commit)
 

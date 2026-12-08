@@ -10,9 +10,13 @@
 
 ## Versioning
 
-- The crate stays at `0.1.x`. Refer to future work as `0.1.x`, never `0.2`, unless the human
-  says otherwise.
+- The crate stays at `0.1.x` until the 0.1.0 release. Features the roadmap defers to
+  0.2.0 (Excel import and export) may be referred to as 0.2; otherwise refer to future work
+  as `0.1.x` unless the human says otherwise.
 - The format version in the pragma (`# vinex 0.1`) changes only by explicit decision.
+- **After the 0.1 contract is frozen** (roadmap §2), "breaking changes are fine" no longer
+  applies to it: file semantics change only under a new pragma, and the CLI, JSON schema
+  and MCP tools change only in a new minor release, announced in the CHANGELOG.
 
 ## Dependencies
 

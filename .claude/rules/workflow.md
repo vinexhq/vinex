@@ -12,6 +12,12 @@ When assigned a feature with an approved design and phase plans:
 - **The human sees the finished PR, already reviewed.** Don't ask for input between phases.
 - Ask only when genuinely blocked: an ambiguous requirement, a design conflict, or a
   user-visible deviation from the approved design.
+- **Stop at the human gates.** Agents never publish (GitHub Releases, crates.io, npm,
+  Homebrew, VS Code Marketplace), never create accounts or hold their credentials, and
+  never perform checks that need a person (a GUI app, the announcement). Prepare everything,
+  then ask. The current list is in the active roadmap.
+- Packaging for registries is tested locally first (e.g. a local npm registry or packed
+  tarballs) — never by publishing a real version to see what happens.
 
 ## After all phases
 

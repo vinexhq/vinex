@@ -7,6 +7,14 @@
 - **Feature** (a new command, a new language construct, import/export, the MCP server):
   design doc first, then phase plans. See below.
 
+## Roadmaps
+
+Work that spans several features (a release, a major capability) starts with a **roadmap**
+at `plans/roadmap-<name>.md`: goal, the contract it commits to, release criteria,
+milestones in order with dependencies, decisions for sign-off, risks and non-goals. A
+roadmap gets the same adversarial review and human sign-off as a design doc, but it is not
+one: **each milestone is a feature with its own design doc**, review, phases and PR.
+
 ## Design doc
 
 Every feature gets a design doc at `plans/<feature>.md` before implementation:

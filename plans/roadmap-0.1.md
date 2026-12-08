@@ -1,0 +1,402 @@
+# Roadmap — vinex 0.1.0, the first public release
+
+- **Status:** signed off 2026-12-08 (draft 4, after three adversarial review rounds in
+  `reviews/public-release/design.md`). Decisions recorded in §11.
+- **Date:** 2026-12-08
+- **Kind:** roadmap. It sets the goal, the contract, the release criteria, the milestones and
+  the decisions. **It is not a design doc.** Each milestone is a feature with its own design
+  doc, adversarial design review, phases, phase reviews and PR, following `.claude/rules/`.
+
+## 1. Goal
+
+Anyone can install vinex with one command on macOS, Linux or Windows, connect it to an
+agent with one line of config, and trust what it computes: no crash or hang on any input,
+safe to run on files and requests it didn't write, every documented behaviour tested, every
+spec example verified.
+
+The launch story: **"your agent stops doing maths in its head."** An LLM calls vinex for any
+calculation, and keeps models and data in `.vx` files people can read in a pull request.
+
+**Audience for 0.1.0:** agent users (Claude Code, Claude Desktop, Cursor and similar), and
+developers or analysts who want spreadsheet-style models as text in git. Not yet: teams
+migrating Excel workbooks — Excel import and export move to 0.2.0 (D1).
+
+## 2. The 0.1 contract
+
+Frozen at the **release candidate** (M12), not earlier.
+
+1. **File semantics** — what a file with `# vinex 0.1` evaluates to, and the display text
+   written in annotations and computed cells. Changing it requires a new pragma
+   (`# vinex 0.2`); tools evaluate each file by its pragma or refuse it with a clear error.
+2. **CLI** — command names, flags, exit codes (SPEC §14.4).
+3. **JSON schema v1** — one documented shape for values, errors and warnings across every
+   command, with a `"schema": 1` field (SPEC §14.3, rewritten in M3).
+4. **MCP** — tool names, input schemas and result shapes (SPEC §15, rewritten in M5).
+
+Items 2–4 have no per-request versioning: they change only in a new minor release (0.2.0),
+announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
+
+**Not covered** (may change in any 0.1.x release, documented as unstable):
+- grids and `table … excel` (Excel mode), until 0.2's importer validates them against
+  Excel's cached values (SPEC §10 gets an "unstable in 0.1" note)
+- the Rust library API (D11), message and hint wording, performance
+
+**Limits and determinism.** A file's results must not depend on the machine or the shell:
+- **Structural limits** — syntactic nesting depth, table rows, list size, file size —
+  are measured on the input itself, so any implementation counts them the same way. They
+  have fixed values in 0.1, are part of item 1, and are not configurable. Exceeding one
+  gives a `limit` error value.
+- **Resource limits** — evaluation work (steps), wall-clock time, memory, output size —
+  depend on the implementation and the machine, so they are tool-level: the command fails
+  (CLI exit 2, MCP `isError` with code `resource`) and the file being processed is not
+  written. They have generous defaults and are configurable (flags, MCP server arguments),
+  because they never change a result — only whether the command finishes. With several
+  files, each file is written only if its own evaluation completes.
+
+## 3. Release criteria (go / no-go for 0.1.0)
+
+**Contract and spec**
+- [ ] SPEC status is "0.1"; every §17 question resolved or listed as deferred; every
+      feature implemented, marked "not in 0.1", or marked "unstable in 0.1"
+- [ ] Conformance suite for 0.1: every `vinex isolated` block in SPEC, plus
+      `tests/conformance/<section>/*.vx` with expected `*.json` (data files, usable by a
+      second implementation), all passing; cases for unstable features (grids, Excel mode)
+      live under `tests/conformance/unstable/`
+
+**Correctness**
+- [ ] Every built-in in SPEC §13 has characterisation tests: reference values checked
+      against LibreOffice (pinned version) or hand-verified Excel results, error cases, and
+      unit flow
+- [ ] Irrational functions and solvers meet the SPEC §8.1 contract (§6), verified against
+      a checked-in mpmath vector file, with identical output on every CI OS
+- [ ] Mutation testing (`cargo-mutants`) on `src/functions.rs`, `src/ops.rs`,
+      `src/units.rs`, `src/num.rs` as a scheduled CI job with recorded duration: at M12,
+      every surviving mutant is either killed or listed as equivalent with a reason
+
+**Robustness and security**
+- [ ] No process abort on any input. Evaluation uses no stack proportional to
+      dependency-chain length; the only depth limit is syntactic nesting
+- [ ] Fuzzing: each target in this list runs 4 CPU-hours with `-timeout=10` and
+      `-rss_limit_mb=2048`, with **zero unfixed findings**; every fixed finding has a
+      regression test; a 10-minute fuzz job runs on every PR. Targets: lexer, expression
+      parser, document parser, evaluator, `calc` write-back, Markdown block extraction
+      (M1), MCP request handling (M5), `fmt` (M6), CSV reader (M9)
+- [ ] Performance, measured on the shipped release artifacts for `x86_64-unknown-linux-musl`,
+      `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`, each on a GitHub-hosted runner
+      of the same OS and architecture, in a separate CI job; each case at most 3× its
+      recorded baseline, under these ceilings, and within the default resource limits:
+      - 100,000-row table, `prev()` running balance plus per-row share-of-total
+        (`= value / SUM(t.value)`): 2 s
+      - 1,000,000-row `prev()` running balance: 10 s
+      - 100,000-cell grid chain (`B{n} = B{n-1} + 1`): 2 s
+      - 100,000-row table with a per-row `SUMIFS` over the same table (M8): 3 s
+      - 100,000-row orders table with a per-row `XLOOKUP` into a 100,000-row products
+        table (M8): 3 s
+      - 100,000-row table with a per-row range criterion,
+        `COUNTIF(t.amount, ">" & amount)` (M8): 3 s
+      - 10 MB file of 100,000 value declarations: 3 s
+- [ ] Threat model (§7) implemented, specified in SPEC §14.6/§15, and tested
+- [ ] `cargo deny` (advisories, licences, bans) clean; third-party notices bundled
+
+**Distribution**
+- [ ] Binaries for exactly these targets, each executed in CI (native runner or QEMU):
+      `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl`,
+      `aarch64-unknown-linux-musl`, `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`
+- [ ] Installable via the install script (sh and PowerShell), `cargo install vinex`, the
+      Homebrew tap and npm; every channel installs the same version, checked in CI from a
+      clean runner
+- [ ] Artifact attestations on every release artifact; npm published with provenance;
+      signing decision D9 implemented
+
+**Docs and proof**
+- [ ] Docs site live; CI runs `vinex calc --check` on every page and transcript tests on
+      every `console` block (README, SPEC §14.2, docs)
+- [ ] Accuracy benchmark published under M11's methodology, re-scored on `0.1.0-rc.1`
+- [ ] LICENSE, CHANGELOG, CONTRIBUTING (with D2's DCO), SECURITY present
+- [ ] `REVIEW.md` and all `reviews/` files removed from the repo before it goes public
+
+## 4. Where the prototype stands
+
+From the design review (verified by running the prototype) and the author's checks. M0
+replaces this with a full audit.
+
+| Area | State | Gap |
+|------|-------|-----|
+| Robustness | aborts: deep nesting (≈400 KB of parentheses), dependency chains ≥100k (debug) or ≥500k (release); quadratic share-of-total (4,000 rows: 5.9 s release); step limit doesn't count work inside aggregates; 1 GB stack workaround | iterative evaluation, nesting limit, row-invariant caching, work accounting |
+| Safety | `calc` writes a pragma into any file (`calc s.py` edits Python); `check .env` echoes file contents; writes follow symlinks and aren't atomic; control characters printed raw | input rules, atomic writes, output sanitising |
+| Text | UTF-8 BOM rejected; no confusable or bidi checks | M2 |
+| Contract | JSON differs between `eval`, `get`, `check`; error `file`/`line`/`col`/`cause` partly missing; `get` error text differs from SPEC §12.3; `exact` inconsistent (`SQRT(4)` exact, `4^0.5` not) | JSON schema v1, consistent errors |
+| Spec gaps | `check --overrides`; `A:A` / `1:1` ranges; `FLOOR`, `CEILING`; Excel mode incomplete (date serials in arithmetic, General format in `&`, uppercase `TRUE`/`FALSE`); `inputs` lacks stale warnings; huge magnitudes print every digit | M3 |
+| Tests | 17 tests; ~70 built-ins effectively untested | characterisation tests (M3, M8) |
+| Precision | irrational results via platform f64 (~16 digits, may differ by OS) | M8 |
+| Missing commands | `explain`, `add`, `delete`, `query`, `fmt`, `import` (between files), `mcp`, `--precision`, `--exact` | M5–M8 |
+| Missing built-ins | ~45 (lookups, conditional aggregates, statistics, solvers, date and text functions) | M8 |
+| Distribution, docs | none beyond `cargo build`, README, SPEC | M4, M10 |
+
+## 5. Scope
+
+**Deferred to 0.2.0** (each marked "not in 0.1" in SPEC):
+- Excel `.xlsx` import **and** export (SPEC §16.1–16.4, the xlsx part of §16.6) — D1
+- `vinex fx update`; currency conversion uses declared `rate` lines only
+- SPEC §17 items 4–8: inline Markdown values, iterative calculation, dynamic arrays /
+  `LAMBDA`, grouping, temperatures
+- Language server and editor features beyond syntax highlighting; anything hosted
+
+**In 0.1.0 but specified first** (spec text written in the milestone's design doc):
+CSV import/export (§16.5 rewritten in full), resource-limit configuration,
+`vinex agent-instructions`, the `month` note (D5), confusable and bidi rules.
+
+## 6. Spec changes before the freeze
+
+| Change | Milestone |
+|--------|-----------|
+| §1: Excel round-trip promise moved to 0.2 | M0 |
+| §14.6: threat model (§7); input rules and the `--markdown` flag for stdin; safe writes; output sanitising; structural vs resource limits (§2), structural limit values fixed; new request-level error code `path` (outside the root, not an allowed input) and tool-level `resource` | M1 |
+| §10: grids and Excel mode marked "unstable in 0.1" | M1 |
+| §4.1: UTF-8 with optional BOM; UTF-16 and invalid UTF-8 rejected with a clear error | M2 |
+| §4.3: confusable / mixed-script identifier warnings (UTS #39 skeletons); bidi controls rejected outside strings, warned inside | M2 |
+| §10.2 / §4.3: `TRUE` / `FALSE` accepted in Excel mode | M3 |
+| §11.2: compact display for huge and tiny magnitudes (scientific form beyond a threshold) | M3 |
+| §14.3: JSON schema v1 for every command; error `cause` chain | M3 |
+| §8.3: `convention` warning only for conversions between `month`/`year` and fixed-length time units (`day`, `week`, `h`, …); `month` ↔ `year` never warns (D5) | M3 |
+| §15: MCP tool input schemas, result shapes, `isError` mapping, required `--root`, path resolution, which tools write, resource-limit arguments | M5 |
+| §8.1: precision contract — results correctly rounded to 34 significant digits, half-even, identical on every platform; `exact` is true when the result is rational and within the 1,000-digit bound (so `4^0.5` is exact, `(1 + 1/3)^5000` is not) | M8 |
+| §8.1 / §13.2: solver semantics — the root found by a specified bracketing method starting from `guess` (default 10%), searching outward; a sample point where the function is exactly zero is a root (so double roots such as Excel's 0% case are found); `domain` when neither a zero nor a sign change is found within the specified range; correct rounding applied to that root | M8 |
+| §16.5: CSV import/export specified in full; §16.6 xlsx export marked 0.2 | M9 |
+| §17.1: the conformance suite is SPEC isolated blocks + `tests/conformance/` data files | M12 |
+| Status "draft" → "0.1" | M12 |
+
+## 7. Threat model
+
+vinex runs on files and MCP requests it didn't write. Written into SPEC §14.6 (M1) and §15
+(M5).
+
+**Never:** execute anything; reach the network during evaluation; print raw control
+characters (they're escaped); print the contents of a file that isn't an accepted input.
+
+**Inputs.**
+- Readable: files ending in `.vx`, `.md` or `.markdown` (case-insensitive), and `-` (stdin,
+  read as `.vx` unless `--markdown`); `.csv` only by `vinex import`. Anything else: exit 2
+  (`path`), nothing printed from it.
+- Writable: `.vx`, `.md`, `.markdown`; `.csv` only as the `vinex export -o` target; never
+  `-` (`calc -` prints the updated file to stdout).
+- `import` resolves only inside the project root.
+
+**Project root.**
+- CLI: the directory of the target file, or `--root`.
+- MCP: `--root` is **required**. The server refuses to start (exit 2, with a hint) when the
+  resolved root is a filesystem or drive root, or the user's home directory. Every
+  copy-paste config includes `--root`.
+
+**Writing.**
+- Resolve the path fully; refuse (`path`) if the resolved file is outside the resolved
+  root, or if the final path component is a symlink. Symlinked **parent** directories are
+  fine (macOS `/tmp`, `/var`, monorepos).
+- Write to a temporary file in the same directory with the target's permissions copied,
+  then rename it over the target; on Windows, use the replace-file API and report a locked
+  target as exit 2. If the target has several hard links, or the directory isn't writable,
+  write the target in place instead (prepared in full first, so a failure leaves the
+  original untouched up to the moment of writing); this case is documented.
+
+**Running.** Deterministic limits bound every evaluation (§2). MCP requests also carry
+wall-clock, memory and output-size limits and can be cancelled; exceeding one returns
+`isError` with code `resource` and writes nothing.
+
+## 8. Milestones
+
+Each milestone: own branch, design doc in `plans/<milestone>.md`, adversarial design review,
+phases with reviews, one PR, human merge. **Milestones run in sequence**, except M11, which
+runs on its own branch alongside M6–M10 and touches only `bench/`. Sizes are relative
+(S < M < L).
+
+| # | Milestone | Size | Depends on |
+|---|-----------|------|------------|
+| M0 | Baseline | S | — |
+| M1 | Safe core | L | M0 |
+| M2 | Text safety | S | M1 |
+| M3 | Correct core and JSON contract | L | M2 |
+| M4 | Installable alpha | M | M3; D2, D3, D6, D8, D9 decided |
+| M5 | Agents (MCP) | M | M4 |
+| M6 | Read and edit commands | M | M5 |
+| M7 | Imports between files | S | M6 |
+| M8 | Precision and remaining built-ins | L | M7 |
+| M9 | CSV import and export | M | M8 |
+| M10 | Docs and editor | M | M9 |
+| M11 | Accuracy benchmark | S | M5 (re-scored at M12) |
+| M12 | Release candidate and launch | M | all |
+
+**M0 — Baseline.** Merge PR #1. Remove `REVIEW.md` from the tree. Run a full adversarial
+audit of the prototype (all of `src/` against SPEC) and record it in
+`plans/prototype-audit.md`, which stays in the repo for later milestones. Re-baseline §4 and
+the sizes; **human re-sign-off of this roadmap** if scope moves. Acceptance: the audit file
+maps every finding to a milestone or rejects it with a reason.
+
+**M1 — Safe core.** Phase 1 is the CI skeleton: the quality gates on Linux, macOS and
+Windows, the performance job (building the shipped musl/macOS/Windows release targets, with
+the allocator decision for musl made here), and the fuzz job. Then: iterative evaluation
+(no stack proportional to chain length; remove the 1 GB stack workaround); nesting-depth
+limit in the parser; work accounting inside aggregates and ranges; row-invariant
+subexpression caching; structural limits fixed and resource limits added (§2); input
+rules, atomic writes and symlink rules (§7); output sanitising; fuzz targets for lexer,
+expression parser, document parser, evaluator, `calc` write-back and Markdown block
+extraction. Acceptance (each a named test):
+- 1,000,000 nested parentheses → `error[limit]`, exit 1, no abort
+- the 100,000-row, 1,000,000-row, grid-chain and 10 MB cases in §3 meet their ceilings
+- `vinex calc s.py` → exit 2, file byte-identical; `vinex check .env` → exit 2, no content
+  printed; `echo 'x = 2 * 3' | vinex get - x` → `6`
+- `calc` on a file whose final component is a symlink → exit 2 (`path`); `calc` through a
+  symlinked parent directory (`/tmp` on macOS) → succeeds
+- on Windows, `calc` on a read-only target → exit 2, original unchanged
+- `calc` on a `chmod 600` file keeps mode `600`; on a hard-linked file both links see the
+  update
+
+**M2 — Text safety.** UTF-8 BOM accepted; UTF-16 and invalid UTF-8 rejected; confusable and
+mixed-script identifier warnings; bidi rules. Acceptance: `price` and `prіce` (Cyrillic)
+give a `confusable-name` warning naming both lines; a bidi override outside a string is a
+`parse` error; a BOM file passes `check` with no warning.
+
+**M3 — Correct core and JSON contract.** Characterisation tests for every existing
+built-in; Excel-mode fixes; `check --overrides`; `A:A` and `1:1` ranges; `FLOOR`,
+`CEILING`; stale warnings in `inputs`; huge-magnitude display; JSON schema v1 with `cause`
+chains; error text identical to §12.3 everywhere; the `convention` warning. Acceptance: a
+JSON Schema file in the repo validates the output of every command across the CLI test
+suite; `vinex eval "3 months to days" --json` carries a `convention` warning and the SPEC
+§13.2 `PMT` example carries none; mutation testing runs and its survivors are recorded.
+
+**M4 — Installable alpha.** Release pipeline (`cargo-dist`, six targets, install scripts,
+attestations, third-party notices); LICENSE, CONTRIBUTING (DCO), SECURITY, CHANGELOG.
+Phase 1 is one target and the sh installer only, with a red end-to-end test. Acceptance: on
+a clean runner per target, the installer installs `0.1.0-alpha.N` and
+`vinex eval "1 + 1"` prints `2`. Publishing the alpha is a human gate (§9).
+
+**M5 — Agents.** `vinex mcp --root <dir>` exposing tools for the commands that exist
+(`eval`, `get`, `set`, `check`, `calc`, `inputs`); later milestones add their tools with
+their commands. SPEC §15 rewritten; `vinex agent-instructions`; MCP fuzz target. npm
+packaging chosen by a POC that must answer: per-platform optional dependencies vs download;
+publish ordering so a partial publish can't leave the main package pointing at missing
+platform packages; behaviour with `--ignore-scripts`. Tested against a local registry
+before any real publish. Copy-paste configs pin a version and include `--root`, with
+absolute-path guidance for GUI apps. Acceptance:
+- `vinex mcp` started with cwd `/` and no `--root` → exit 2 with a hint
+- a stdio test performs the handshake and lists exactly the six tools with their schemas
+- `vinex_eval` with `{"expr": "29 USD + 7%"}` → `isError: true`, code `unit-mismatch`, hint
+  `to increase by 7%, write  29 USD * (1 + 7%)`
+- `vinex_set` on `tests/fixtures/pricing.vx` with
+  `{"assignments": {"churn": "3%/month"}, "get": ["ltv"]}` → `966.67 USD`, was `725 USD`
+- a `file` outside the root → `isError: true`, code `path`
+
+The full request and response shapes are fixed in the M5 design doc. Human gates: npm
+publish; Claude Desktop check from a Dock-launched app.
+
+**M6 — Read and edit commands.** One phase per capability, each with its MCP tool:
+`explain`; `query`; `add` and `delete`; `fmt` (with a fuzz target asserting idempotence).
+Acceptance per phase: exact output on `tests/fixtures/` files; `fmt` is idempotent on every
+example and on SPEC.
+
+**M7 — Imports between files.** SPEC §6.5. Acceptance: tests for `..` escape, symlink
+escape, import cycles, `unit` and `rate` propagation with conflicts, and `set` on an
+imported input exiting 2 with the declaring file named.
+
+**M8 — Precision and remaining built-ins.** Pure-Rust 34-digit arithmetic (no GMP; library
+chosen by POC under the dependency policy); solver semantics (§6); `IRR`, `XIRR`, `RATE`,
+`NPER`; `--precision` and `--exact`; the ~45 missing built-ins with characterisation tests;
+per-table indexes so row-dependent lookups and conditional aggregates aren't quadratic:
+hash indexes for exact matches (`SUMIFS`, `COUNTIFS`, `XLOOKUP`, `MATCH` exact) and sorted
+indexes with prefix sums for range criteria (`">"`, `"<="`, …). Acceptance: the mpmath vector file (every irrational function
+and solver, hard rounding cases, multi-root cash flows such as `[-100, 230, -132]` with a
+stated expected root per guess, and `domain` cases) passes on every CI OS with identical
+output; the `SUMIFS`, `XLOOKUP` and range-criterion performance cases in §3 meet their ceilings;
+mutation testing re-run.
+
+**M9 — CSV import and export.** SPEC §16.5 written in full first; CSV fuzz target.
+Acceptance: fixtures for quoting, embedded newlines, BOM, `;` delimiters, locale decimals,
+dates and blank cells; round trip `display(read(display(x))) == display(x)` for every cell.
+
+**M10 — Docs and editor.** mdBook site (D6); tutorial, language guide, CLI and MCP
+reference, agent guide, five worked examples; transcript tests for every `console` block;
+VS Code grammar package (publishing is a human gate). Launch materials note that GitHub
+won't highlight `.vx` until Linguist accepts the language, which needs real-world usage;
+a Linguist PR is filed once its usage threshold is met. Acceptance: the tutorial runs as a
+transcript test in CI on all three OSes.
+
+**M11 — Accuracy benchmark.** 200 tasks with answers computed independently (Python
+`decimal`/`fractions`, hand-checked) — never by vinex; currency tasks give rates in the
+prompt; pinned model IDs; runs with and without vinex; raw transcripts published; the
+claim is "re-scorable", not "reproducible". Built against the M5 build, then re-run on
+`0.1.0-rc.1` before publishing. A null or negative result doesn't block the release; it
+changes the launch message (D10). API keys stay with the human.
+
+**M12 — Release candidate and launch.** Fuzz soak (§3); final mutation-testing pass;
+contract freeze (SPEC "0.1"); `0.1.0-rc.1` through every channel from one tag; benchmark
+re-run; fresh-runner install checks; then `0.1.0`. Human gates: every publish, the
+announcement.
+
+## 9. Human gates
+
+The autonomous loop stops and asks at each of these; agents never hold the credentials:
+- every publish: GitHub Release, crates.io, npm, Homebrew tap, VS Code Marketplace
+- creating accounts and secrets: registry tokens, signing certificates, Apple developer
+  account, benchmark API keys
+- manual checks: Claude Desktop from a Dock-launched app, the announcement
+- re-sign-off of this roadmap after M0 if scope moves, and of each milestone design
+
+## 10. Supply chain
+
+- GitHub artifact attestations on every release artifact; `npm publish --provenance`;
+  crates.io trusted publishing from CI
+- Checksums signed with minisign; the public key published in the README and in at least
+  two places not deployed from the vinex repository (e.g. the maintainer's own website and
+  the launch announcement), so a compromised repository alone can't swap it
+- macOS notarisation and Windows signing per D9
+- MCP configs pin a version (`npx -y vinex@0.1.0 mcp --root …`); the docs explain the
+  trade-off
+- `cargo deny`, `cargo-about` notices, GitHub Actions pinned by commit SHA
+
+## 11. Decisions
+
+Signed off 2026-12-08: every recommendation accepted, except where the **Outcome** column says otherwise.
+
+| # | Decision | Recommendation and outcome |
+|---|----------|----------------|
+| D1 | Excel `.xlsx` import and export | **Both in 0.2.0.** Overrides the policy note "never 0.2" for this purpose; CSV covers data exchange in 0.1.0. |
+| D2 | Licensing | Code **MIT OR Apache-2.0**; spec text **CC BY 4.0**; contributions under the **DCO** (sign-off), not a CLA — the open-core plan builds paid products on top rather than relicensing the core. |
+| D3 | Channels and name | Install script + GitHub Releases, crates.io, Homebrew tap, npm. Names are free on all four registries (checked 2026-12-07); **trademark search** (USPTO, EUIPO, INPI) and npm scope `@vinex` check before M4. Names get reserved by publishing the real alpha, not placeholders. |
+| D4 | Compatibility | The §2 contract, frozen at M12. |
+| D5 | `month` = 1/12 year | Keep, with the narrowly triggered `convention` warning (§6) on every surface and one line in the agent instructions. |
+| D6 | Docs domain | mdBook on GitHub Pages. **Outcome: domain still open** — choose before M4 (e.g. vinex.dev, availability not checked). |
+| D7 | Telemetry | None. |
+| D8 | Repository home | **Outcome: move to a GitHub organisation** before M4. `vinex` is taken by a user account; `vinex-dev` is free (checked 2026-12-08) and matches the maintainer's other organisations. The organisation is created by the human (GitHub's API can't create one); the repository is then transferred. |
+| D9 | Signing | macOS notarisation (needs an Apple developer account) — recommended, since browser-downloaded binaries are blocked otherwise; Windows signing deferred, documented. |
+| D10 | Benchmark outcome | Doesn't block the release; publish whatever it shows. |
+| D11 | Rust library API | The crate keeps its library (fuzz targets and tests use it), but every module is `#[doc(hidden)]` and the README states there's no API promise in 0.1. |
+
+## 12. Process changes (applied when this roadmap is signed off)
+
+- `design-and-planning.md`: define **roadmaps** (goal, contract, criteria, milestones,
+  decisions); each milestone needs its own design doc.
+- `workflow.md`: the autonomous loop stops at the human gates in §9; the npm path is tested
+  against a local registry before publishing.
+- `policies.md`: 0.2.0 is allowed for features deferred by D1; after the M12 freeze,
+  breaking changes go through §2 (new pragma for file semantics, new minor for items 2–4).
+- `CLAUDE.md`: the performance job is the one place release builds are used.
+
+## 13. Risks
+
+| Risk | Mitigation |
+|------|------------|
+| Iterative evaluation is an architectural change | M1 first; fuzz and performance gates from then on |
+| Untrusted files and MCP requests (DoS, writes, disclosure, confusables) | §7, M1/M2/M5 tests, fuzzing |
+| Supply chain compromise | §10 |
+| 34-digit functions and solvers are subtle | mpmath vectors, hard cases, multi-root cases, all OSes |
+| Freezing the contract too early | Freeze at M12, after every surface exists; Excel mode stays unstable until 0.2 |
+| Structural limits too tight for real models | Sized against the §3 workloads with margin in M1's design doc; changing them later needs a new pragma. Work limits are resource limits, so evaluator changes can't flip a committed result |
+| Models don't call the tool unless prompted | M11 measures it; tool descriptions and instructions tuned |
+| MCP protocol changes | Pin a protocol version; handshake test |
+| Name or trademark conflict | D3 search before M4 |
+| One maintainer, many channels | One tag drives every channel; drop a channel rather than let it rot |
+| Bad release after launch | Patch process: CHANGELOG, yank rules for crates.io and npm, MSRV stated |
+
+## 14. Non-goals for 0.1.0
+
+Excel parity; a GUI, web app or hosted service; live data connectors; network access during
+evaluation; a stable Rust library API; guarantees beyond §2.
