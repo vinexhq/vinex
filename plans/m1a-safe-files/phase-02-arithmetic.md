@@ -101,7 +101,7 @@ only if its fix needs M1b's evaluator rewrite.
 
 ## Deviations
 
-Recorded during implementation. Items 2, 4, 5, 6, 7 and 8 change what users see beyond
+Recorded during implementation. Items 2, 4, 5, 6 and 7 change what users see beyond
 the design's wording and need the human's sign-off at PR review.
 
 1. **Task splits for the 5-file budget.** Task 1 is two commits: 1a date tokens
@@ -137,13 +137,17 @@ the design's wording and need the human's sign-off at PR review.
 7. **Declarations.** A derived unit's dimension exponents follow the ±100 rule (a chain of
    five `unit x = 1 y^100` declarations overflowed `i32` and panicked), and `unit`/`rate`
    declarations keep their parse error's code (`limit`, `unknown-unit`) instead of `parse`.
-8. **A declared unit's size is within 10^±100 base units** (`limit` "a unit's size is out of
-   range (beyond 10^±100 base units)"). Not in the design: found while checking performance —
-   `unit a = 1e9000 m` then `x = 1 a^100 to m^100` built 10^900000 and ran past 60 s.
-   Bounding the size keeps every unit power within ±100 inside the number range. Rates got
-   no new rule: a rate to a power uses the §8.1 power, and conversion paths through several
-   rates multiply with rounding and a range check (a chain of forty `1e9999` rates also ran
-   past 60 s; it is now a `limit` error).
+8. **Conversion factors are estimated before they are built** (replaces the first
+   version's "unit size within 10^±100 base units" rule, which rejected real derived
+   units such as `unit planck_volume = 1 planck^3` and didn't stop products of many unit
+   powers from blowing up: review B1/S1). Every conversion factor — between units
+   (`Registry::ratio`, used by `+`, `-`, comparisons, `to`, date shifts, unit products and
+   folding), a rate to a power, and chains of rates — is a product Π fᵢ^eᵢ whose magnitude
+   is estimated from bit lengths: beyond 10^±10000 it is a `limit` error without building
+   anything; small terms give the exact product; huge cancelling terms are combined with 50
+   working digits (inexact). A unit's size only has to be within the number range itself
+   (`unit a = 1e9000 m` is valid; `1 a^100 to m^100` is `limit`). The review's 80-unit file
+   checks in 0.3 s; `unit a = 1e9000 m` with `1 a^100 to m^100` used to run past 60 s.
 9. **Fuzzing.** Each target (lexer, expr, document) ran 240 s during the phase and 60 s on
    the final code, without findings. Seed corpora (SPEC.md expressions and vinex blocks)
    are local only (`fuzz/corpus` is git-ignored).

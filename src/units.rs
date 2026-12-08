@@ -1,6 +1,6 @@
 //! Units, dimensions, unit algebra and currency rates (§8.3, §8.5).
 
-use crate::num::{int, mul_reduced, parse_decimal, pow_product, NumError, R};
+use crate::num::{int, parse_decimal, pow_product, NumError, R};
 use num_traits::{One, Signed};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -23,10 +23,6 @@ pub struct UnitDef {
 pub const MAX_UNIT_EXP: i32 = 100;
 /// The `limit` message for a unit exponent beyond ±100.
 pub const UNIT_EXP_ERROR: &str = "unit exponent is out of range (beyond ±100)";
-
-/// A declared unit's size is within 10^±MAX_SIZE_EXP base units (§6.3).
-const MAX_SIZE_EXP: i64 = 100;
-const UNIT_SIZE_ERROR: &str = "a unit's size is out of range (beyond 10^±100 base units)";
 
 /// The `domain` message for a rate that isn't positive (§6.3).
 pub const RATE_ERROR: &str = "a rate must be positive";
@@ -399,18 +395,16 @@ impl Registry {
                 minor: 0,
             },
             Some((v, u)) => {
-                let (size, _) = self
-                    .ratio(&u, &Unit::none())
-                    .map_err(|e| ("limit", e.message().to_string()))?;
-                let factor = mul_reduced(&v, &size);
-                // Within 10^±100, every power up to ±100 stays inside the
-                // number range, so conversions never build huge factors.
-                let e = crate::num::floor_log10(&factor);
-                if !(-MAX_SIZE_EXP..MAX_SIZE_EXP).contains(&e)
-                    && factor != crate::num::pow10r(MAX_SIZE_EXP)
-                {
-                    return Err(("limit", UNIT_SIZE_ERROR.into()));
-                }
+                // A unit's size is a number: within 10^±10000 (§6.3).
+                let size_error = |e: NumError| {
+                    let side = match e {
+                        NumError::OutOfRange { above: false } => "below 10^-10000",
+                        _ => "beyond 10^10000",
+                    };
+                    ("limit", format!("a unit's size is out of range ({side})"))
+                };
+                let (size, _) = self.ratio(&u, &Unit::none()).map_err(size_error)?;
+                let factor = crate::num::mul(&v, &size, true).map_err(size_error)?;
                 UnitDef {
                     dims: self.dims(&u),
                     factor,

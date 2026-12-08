@@ -1378,19 +1378,37 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_size_is_within_10_to_the_100_base_units() {
+    fn a_unit_size_only_has_to_be_in_the_number_range() {
         let doc = doc_of(
-            "unit a = 1e9000 m\nunit b = 1e100 m\nunit c = 1e-101 m\nunit d = 1e-100 km\nunit e = 1e60 b",
+            "unit planck = 1.616255e-35 m\nunit planck_volume = 1 planck^3\nunit a = 1e9000 m\nunit b = 1 a^2",
         );
         let errs: Vec<(usize, &str, &str)> = doc
             .diags
             .iter()
             .map(|d| (d.line, d.code.as_str(), d.msg.as_str()))
             .collect();
-        let msg = "a unit's size is out of range (beyond 10^±100 base units)";
         assert_eq!(
             errs,
-            vec![(0, "limit", msg), (2, "limit", msg), (4, "limit", msg)]
+            vec![(
+                3,
+                "limit",
+                "a unit's size is out of range (beyond 10^10000)"
+            )]
         );
+        let mut ev = crate::eval::Evaluator::new(&doc);
+        let src = ev.add_source(Source {
+            text: String::new(),
+            map: vec![(0, usize::MAX, 0)],
+        });
+        let t = std::time::Instant::now();
+        for (expr, ok) in [
+            ("1 planck_volume to m^3", true),
+            ("1 a^100 to m^100", false),
+        ] {
+            let e = crate::parser::parse_expression(expr, &ev.reg).unwrap();
+            let v = ev.eval(&e, crate::eval::Ctx::top(src));
+            assert_eq!(!v.is_error(), ok, "{expr}");
+        }
+        assert!(t.elapsed().as_millis() < 300);
     }
 }
