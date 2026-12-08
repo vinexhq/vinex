@@ -1207,9 +1207,22 @@ Illustrative snippets with deliberate errors belong in `vinex skip` blocks
 
 ### 14.5 Markdown files
 
-Every command accepts `.md` files. Only fenced blocks whose info string starts
-with `vinex` are read or written; everything else is left byte-for-byte
-untouched. The fence attribute decides how a block is evaluated:
+Every command accepts `.md` and `.markdown` files (in any case). Blocks are
+found as CommonMark finds them: a fenced code block (backticks or tildes)
+whose info string's first word is `vinex` is a vinex block. Only those blocks
+are read or written; everything else is left byte-for-byte untouched. Code
+inside other fences (a four-backtick block showing a ```` ```vinex ```` example),
+HTML blocks, indented code and inline code is never a vinex block.
+
+- **Top level only.** A vinex fence inside a list item or a blockquote is not
+  evaluated or written.
+- **Indentation** follows CommonMark: a fence indented by *n* spaces (at most 3)
+  removes up to *n* spaces from each content line, and `calc` writes back into
+  the original bytes. When CommonMark expands a tab in that indentation into
+  spaces, the content isn't the file's bytes: the block is evaluated, but
+  `calc` and `set --write` don't write into it.
+
+The fence attribute decides how a block is evaluated:
 
 | Fence | Meaning |
 |-------|---------|

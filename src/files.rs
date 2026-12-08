@@ -27,6 +27,11 @@ pub struct File {
     pub endings: Vec<&'static str>,
     pub markdown: bool,
     pub units: Vec<Unit>,
+    /// For each line, the byte column where its unit's text starts when
+    /// vinex may write into it: every line of a `.vx` file, the content
+    /// lines of a Markdown file's evaluated blocks that map back exactly.
+    /// Edits are made in unit text and land here.
+    pub writable: Vec<Option<usize>>,
 }
 
 /// Why a file argument couldn't be read or written.
@@ -638,10 +643,10 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
         endings.push(ending);
         rest = next;
     }
-    let units = if markdown {
-        markdown_units(&lines)
+    let (units, writable) = if markdown {
+        markdown_units(text, &lines, &endings)
     } else {
-        vec![Unit {
+        let units = vec![Unit {
             mode: Mode::Shared,
             fence: None,
             lines: lines
@@ -652,7 +657,8 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
                     text: t.clone(),
                 })
                 .collect(),
-        }]
+        }];
+        (units, vec![Some(0); lines.len()])
     };
     File {
         path: path.to_path_buf(),
@@ -661,61 +667,63 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
         endings,
         markdown,
         units,
+        writable,
     }
 }
 
-fn markdown_units(lines: &[String]) -> Vec<Unit> {
+/// The units of a Markdown document (SPEC §14.5), and for each file line the
+/// byte column its unit text starts at when vinex may write into it.
+fn markdown_units(
+    text: &str,
+    lines: &[String],
+    endings: &[&str],
+) -> (Vec<Unit>, Vec<Option<usize>>) {
+    let mut writable = vec![None; lines.len()];
     let mut shared = Unit {
         mode: Mode::Shared,
         fence: None,
         lines: Vec::new(),
     };
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let t = lines[i].trim_start();
-        if let Some(info) = t.strip_prefix("```") {
-            let info = info.trim();
-            let mut j = i + 1;
-            while j < lines.len() && !lines[j].trim_start().starts_with("```") {
-                j += 1;
-            }
-            if let Some(attr) = info.strip_prefix("vinex") {
-                if attr.is_empty() || attr.starts_with(' ') {
-                    let body: Vec<SrcLine> = (i + 1..j)
-                        .map(|no| SrcLine {
-                            no,
-                            text: lines[no].clone(),
-                        })
-                        .collect();
-                    match attr.trim() {
-                        "" => {
-                            if !shared.lines.is_empty() {
-                                shared.lines.push(SrcLine {
-                                    no: i,
-                                    text: String::new(),
-                                });
-                            }
-                            shared.lines.extend(body);
-                        }
-                        "isolated" => out.push(Unit {
-                            mode: Mode::Isolated,
-                            fence: Some(i),
-                            lines: body,
-                        }),
-                        _ => {} // `skip` and unknown attributes are not evaluated.
-                    }
-                }
-            }
-            i = j + 1;
+    for b in crate::markdown::blocks(text, lines, endings) {
+        if b.nested {
             continue;
         }
-        i += 1;
+        let mode = match b.attr.as_str() {
+            "" => Mode::Shared,
+            "isolated" => Mode::Isolated,
+            _ => continue, // `skip` and unknown attributes are not evaluated.
+        };
+        if b.exact {
+            for l in &b.lines {
+                writable[l.no] = Some(l.col);
+            }
+        }
+        let body = b.lines.into_iter().map(|l| SrcLine {
+            no: l.no,
+            text: l.text,
+        });
+        match mode {
+            Mode::Shared => {
+                if !shared.lines.is_empty() {
+                    shared.lines.push(SrcLine {
+                        no: b.fence,
+                        text: String::new(),
+                    });
+                }
+                shared.lines.extend(body);
+            }
+            Mode::Isolated => out.push(Unit {
+                mode,
+                fence: Some(b.fence),
+                lines: body.collect(),
+            }),
+        }
     }
     if !shared.lines.is_empty() {
         out.insert(0, shared);
     }
-    out
+    (out, writable)
 }
 
 /// A replacement of bytes `start..end` on one line, or a whole new line
@@ -739,7 +747,30 @@ pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
         .cloned()
         .zip(file.endings.iter().copied())
         .collect();
-    let mut by_line: Vec<&Edit> = edits.iter().filter(|e| !e.insert).collect();
+    if file.markdown {
+        if let Some(e) = edits.iter().find(|e| e.insert) {
+            return Err(format!(
+                "a new line in a Markdown file at line {}",
+                e.line + 1
+            ));
+        }
+    }
+    // Edits are made in unit text: they move to the file's columns, and only
+    // into lines vinex may write.
+    let mut by_line = Vec::new();
+    for e in edits.iter().filter(|e| !e.insert) {
+        let Some(at) = file.writable.get(e.line).copied().flatten() else {
+            return Err(format!(
+                "an edit outside a vinex block at line {}",
+                e.line + 1
+            ));
+        };
+        by_line.push(Edit {
+            start: e.start + at,
+            end: e.end + at,
+            ..e.clone()
+        });
+    }
     by_line.sort_by_key(|e| (e.line, e.start, e.end));
     for (i, e) in by_line.iter().enumerate() {
         let valid = lines.get(e.line).is_some_and(|(l, _)| {
@@ -841,5 +872,44 @@ mod tests {
             assert_eq!(replace_failure(code), ReplaceFailure::Busy, "{code}");
         }
         assert_eq!(replace_failure(3), ReplaceFailure::OriginalKept);
+    }
+
+    fn calc(src: &str, markdown: bool) -> Result<String, String> {
+        let f = from_text(Path::new("d.md"), src, markdown);
+        let mut edits = Vec::new();
+        for u in &f.units {
+            let doc = crate::doc::parse_doc(&u.lines);
+            let ev = crate::eval::Evaluator::new(&doc);
+            edits.extend(crate::report::analyze(&doc, &ev, markdown).edits);
+        }
+        apply(&f, &edits)
+    }
+
+    #[test]
+    fn writes_into_an_indented_fence_land_in_its_lines() {
+        let src = "Prose.\n\n  ```vinex\n  x = 1 + 1  # => 5\n y = x * 3\nz = y\n  ```\n";
+        assert_eq!(
+            calc(src, true).unwrap(),
+            "Prose.\n\n  ```vinex\n  x = 1 + 1  # => 2\n y = x * 3  # => 6\nz = y  # => 6\n  ```\n"
+        );
+    }
+
+    #[test]
+    fn edits_outside_evaluated_blocks_are_refused() {
+        let f = from_text(Path::new("d.md"), "x = 1\n```vinex\ny = 2\n```\n", true);
+        assert_eq!(
+            apply(&f, &[edit(0, 0, 1, "z")]).unwrap_err(),
+            "an edit outside a vinex block at line 1"
+        );
+        assert_eq!(
+            apply(&f, &[edit(2, 0, 1, "z")]).unwrap(),
+            "x = 1\n```vinex\nz = 2\n```\n"
+        );
+        let mut pragma = edit(0, 0, 0, "# vinex 0.1");
+        pragma.insert = true;
+        assert_eq!(
+            apply(&f, &[pragma]).unwrap_err(),
+            "a new line in a Markdown file at line 1"
+        );
     }
 }
