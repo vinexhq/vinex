@@ -8,6 +8,7 @@
 //! are `unsafe_while_pending` and are not run until delivered.
 
 use serde_json::Value as Json;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,10 +42,13 @@ struct Case {
     run: fn(&Cx) -> Outcome,
 }
 
-/// Per-case context: a private temp directory and the time limit per command.
+/// Per-case context: a private temp directory, the time limit per command, and
+/// what went wrong in any command the case ran (crashes fail every case).
 struct Cx {
     dir: PathBuf,
     limit: Duration,
+    crashes: RefCell<Vec<String>>,
+    timed_out: Cell<bool>,
 }
 
 struct Out {
@@ -55,6 +59,15 @@ struct Out {
 }
 
 impl Out {
+    /// A panic, a stack overflow, or an exit that isn't one of vinex's codes
+    /// (§14.4: 0–3) — e.g. killed by a signal, or a Windows exception status.
+    fn crashed(&self) -> bool {
+        !matches!(self.code, Some(0..=3))
+            || ["panicked at", "has overflowed its stack", "stack overflow"]
+                .iter()
+                .any(|m| self.stderr.contains(m))
+    }
+
     fn all(&self) -> String {
         format!("{}{}", self.stdout, self.stderr)
     }
@@ -200,12 +213,20 @@ impl Cx {
         if let Some(w) = writer {
             let _ = w.join();
         }
-        Out {
+        let out = Out {
             code: status.and_then(|s| s.code()),
             stdout: out.join().unwrap(),
             stderr: err.join().unwrap(),
             timed_out,
+        };
+        if out.timed_out {
+            self.timed_out.set(true);
+        } else if out.crashed() {
+            self.crashes
+                .borrow_mut()
+                .push(format!("vinex {args:?} crashed: {}", out.describe()));
         }
+        out
     }
 
     fn eval(&self, expr: &str) -> Out {
@@ -543,7 +564,9 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let src = "x = 1\n";
                 cx.write("script.py", src);
-                cx.vinex(&["calc", "script.py"]).exit(2)?;
+                cx.vinex(&["calc", "script.py"])
+                    .exit(2)?
+                    .stderr_has("error")?;
                 cx.unchanged("script.py", src)?;
                 Ok(Done::Passed)
             },
@@ -870,7 +893,8 @@ fn cases() -> Vec<Case> {
                 let src = "# vinex 0.1\nx = \"hi\"\n";
                 cx.write("p.vx", src);
                 cx.vinex(&["set", "p.vx", "x=\"a\ny = 5 # \"", "--write"])
-                    .exit(2)?;
+                    .exit(2)?
+                    .stderr_has("error")?;
                 cx.unchanged("p.vx", src)?;
                 Ok(Done::Passed)
             },
@@ -882,7 +906,8 @@ fn cases() -> Vec<Case> {
                 let src = "# vinex 0.1\nchurn = 4%/month\n";
                 cx.write("p.vx", src);
                 cx.vinex(&["set", "p.vx", "churn=5%/month", "churn=3%/month", "--write"])
-                    .exit(2)?;
+                    .exit(2)?
+                    .stderr_has("error")?;
                 cx.unchanged("p.vx", src)?;
                 let src = "# vinex 0.1\ntable customers\n| name | plan | seats |\n\
                            | ---- | ---- | ----- |\n| acme | pro  | 3     |\n\
@@ -895,7 +920,8 @@ fn cases() -> Vec<Case> {
                     "customers[plan == \"pro\"].seats=6",
                     "--write",
                 ])
-                .exit(2)?;
+                .exit(2)?
+                .stderr_has("error")?;
                 cx.unchanged("c.vx", src)?;
                 Ok(Done::Passed)
             },
@@ -904,7 +930,9 @@ fn cases() -> Vec<Case> {
             id: "32",
             unsafe_while_pending: false,
             run: |cx| {
-                let src = "# Rates\n\nWe once wrote rate EUR = 1.05 USD in prose.\n\n\
+                // The prose's second line starts with `rate EUR`, so editing the first
+                // line that does would change prose.
+                let src = "# Rates\n\nIn 2025 we used\nrate EUR = 1.05 USD in our plan.\n\n\
                            ```vinex skip\nrate EUR = 1.06 USD\n```\n\n\
                            ```vinex\nrate EUR = 1.08 USD\nprice = 10 EUR to USD\n```\n";
                 cx.write("m.md", src);
@@ -916,7 +944,7 @@ fn cases() -> Vec<Case> {
                     format!("line count changed:\n{after}")
                 })?;
                 for (i, (x, y)) in a.iter().zip(&b).enumerate() {
-                    let ok = if i == 9 {
+                    let ok = if i == 10 {
                         y.starts_with("rate EUR = 1.1 USD")
                     } else {
                         x == y
@@ -933,7 +961,8 @@ fn cases() -> Vec<Case> {
                 let src = "# vinex 0.1\nrate USD = 0.92 EUR\nx = 10 EUR to USD\n";
                 cx.write("r.vx", src);
                 cx.vinex(&["set", "r.vx", "--rate", "EUR=1.10 USD", "--write"])
-                    .exit(2)?;
+                    .exit(2)?
+                    .stderr_has("error")?;
                 cx.unchanged("r.vx", src)?;
                 Ok(Done::Passed)
             },
@@ -1077,6 +1106,24 @@ impl Cx {
     }
 }
 
+/// Runs a case in a fresh directory. A crash in any of its commands fails it,
+/// whatever its checks said. Also reports whether any command timed out.
+fn run_case(c: &Case, limit: Duration) -> (Outcome, bool) {
+    let cx = Cx {
+        dir: case_dir(c.id),
+        limit,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    };
+    let mut outcome = (c.run)(&cx);
+    remove_dir(&cx.dir);
+    let crashes = cx.crashes.take();
+    if !crashes.is_empty() {
+        outcome = Err(crashes.join("\n\n"));
+    }
+    (outcome, cx.timed_out.get())
+}
+
 fn case_dir(id: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("vinex-safety-{}-{id}", std::process::id()));
     remove_dir(&dir);
@@ -1127,12 +1174,14 @@ fn m1a_acceptance() {
             .map(|c| {
                 s.spawn(move || {
                     let pending = PENDING.contains(&c.id);
-                    let cx = Cx {
-                        dir: case_dir(c.id),
-                        limit: if pending { PENDING_LIMIT } else { NO_HANG },
-                    };
-                    let outcome = (c.run)(&cx);
-                    remove_dir(&cx.dir);
+                    let limit = if pending { PENDING_LIMIT } else { NO_HANG };
+                    let (mut outcome, timed_out) = run_case(c, limit);
+                    let rerun = pending && outcome.is_err() && timed_out;
+                    if rerun {
+                        // It timed out: give it the full no-hang limit, so a case a
+                        // phase fixed but that is slow isn't left in PENDING unnoticed.
+                        outcome = run_case(c, NO_HANG).0;
+                    }
                     if let (true, Err(e)) = (pending, &outcome) {
                         if std::env::var_os("VINEX_SAFETY_VERBOSE").is_some() {
                             eprintln!("pending case {} fails: {e}\n", c.id);
@@ -1143,9 +1192,15 @@ fn m1a_acceptance() {
                         (_, Ok(Done::NotApplicable)) => Ok(()),
                         (false, Ok(Done::Passed)) => Ok(()),
                         (false, Err(e)) => Err(format!("case {} fails: {e}", c.id)),
-                        (true, Ok(Done::Passed)) => {
-                            Err(format!("case {} now passes — remove it from PENDING", c.id))
-                        }
+                        (true, Ok(Done::Passed)) => Err(format!(
+                            "case {} now passes{} — remove it from PENDING",
+                            c.id,
+                            if rerun {
+                                " (within the 10 s no-hang limit, not within 2 s)"
+                            } else {
+                                ""
+                            }
+                        )),
                         (true, Err(_)) => Ok(()),
                     };
                     (c.id, verdict)
