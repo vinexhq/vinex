@@ -80,6 +80,12 @@ Implemented from the spec:
   `check`, `calc`, `inputs`; Markdown files; `--json`; exit codes
 - about 75 built-in functions (logic, aggregates, maths, text, dates, `PMT`,
   `PV`, `FV`, `NPV`, `XLOOKUP`, `NUMBER`, `UNITOF`)
+- safety (milestone M1a): no crash or hang on any known input; numbers bounded
+  to 10^±10000 and rounded to 34 digits past 1,000; dates 0001-01-01 to
+  9999-12-31; vinex reads and writes only `.vx` and Markdown files, never
+  through symlinks, and replaces files atomically; `calc` and `set --write`
+  edits are exact and idempotent; Markdown blocks found per CommonMark; CI on
+  Linux, macOS and Windows with fuzzing
 
 Not built yet:
 
@@ -89,10 +95,11 @@ Not built yet:
 - `OFFSET`, `INDIRECT`, `INDEX`, `MATCH`, `VLOOKUP`, `HLOOKUP`, whole-column
   ranges (`A:A`), the conditional aggregates (`SUMIFS`, …), most statistics,
   `IRR`/`XIRR`/`RATE`/`NPER`, and a few text and date functions
-- irrational results (`SQRT(2)`, `LN`, fractional powers) use 64-bit floats,
-  so they are accurate to about 16 digits instead of 34; they are still
-  flagged as inexact
-- `--precision` / `--exact`, shadowing warnings, memory limits
+- irrational results (`SQRT(2)`, `LN`, fractional powers) are accurate to
+  about 16 digits instead of 34; they are flagged as inexact (M8)
+- static name resolution and iterative evaluation: long dependency chains can
+  still exhaust the stack, and cycle detection happens during evaluation (M1b)
+- `--precision` / `--exact`, shadowing warnings
 
 ## Test
 

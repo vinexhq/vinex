@@ -67,6 +67,9 @@ For each phase:
       repeats heavy checks (large-input timings, long fuzz runs) only when the fix is about
       them. The full review happens once per phase, on the whole phase diff.
 6. Record the resolution in the review file, then **move to the next phase** — no pause.
+   If the phase introduced **user-visible deviations** from the signed-off design, list them
+   for the human in one short message at the end of the phase (don't wait for the PR); keep
+   working while they decide.
 
 ## Review files
 
