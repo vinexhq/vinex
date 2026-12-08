@@ -229,7 +229,59 @@ member; `IFERROR(nosuch, 0)` and `IFERROR(<cycle>, 0)` are now errors instead of
 
 ## 7. POC results
 
-Pending — phases 1, 2 and 5.
+### Phase 1: arena AST and explicit-stack expression evaluation
+
+**Question.** Can expressions be stored and evaluated without recursion per operator, with
+short-circuiting, user-function calls, table operators and today's name lookup, and with
+every existing result unchanged?
+
+**Tried.** Built directly in `src/ast.rs`, `src/parser.rs` and `src/eval.rs`; scratch
+measurements on a 1,000,000-term `1+1+…+1` (2 MB file) and on chains of `and`, `or`, `??`,
+`&`, `*`, list items and an `IF` branch on a 2 MB thread stack.
+
+**Design chosen.**
+- **Arena.** `Expr { nodes: Vec<Node>, root: NodeId }`; `NodeId` is a `u32` index; children
+  are pushed before their parents. Nodes own only leaf data (`String`, `R`, `Unit`) and
+  `Vec<NodeId>` for argument lists, so drop, clone and `Debug` are flat. Spans stay on every
+  node. Walks (`names`, `is_constant`) use an explicit stack over `Node::children`.
+- **Parsing.** The parser already climbed precedence in loops (one loop per level), so
+  operator chains never recursed; it now pushes nodes into a `Builder` and returns
+  `NodeId`s. Nesting (brackets, calls, unary chains, `^`) still recurses, bounded at 256.
+- **Evaluation.** `Evaluator::eval_at(ast, id, ctx)` runs a machine with three stacks:
+  `frames` (an `&Expr` and an owned scope: source, `Rc` locals, current row, grid, Excel
+  mode), `tasks` and `vals`. Tasks are `Eval(frame, node)`, `Cont(frame, node, step)` (the
+  node's continuation once its last scheduled child's value is on `vals`), `Locate` (a
+  result that came from a child: an `IF` branch, `??`'s right side, a function body),
+  `Leave` (pop a function or row frame) and `Rows` (the next row of `where` / `t[pred]`).
+  A task is 24 bytes; a left-deep chain needs one `Cont` per pending operator.
+- **Short-circuiting** is a continuation step: `and`/`or`/`??`, binary operators stopping at
+  a left error, `IF`, `IFS`, `SWITCH` (the subject stays on `vals` while cases are tried),
+  `IFERROR` and `IFNA`. These five built-ins left `functions.rs`.
+- **User-function calls** evaluate their arguments on the stack, then push a frame for the
+  body with the parameters as `Rc` locals, a `Leave` that pops the frame and the function,
+  and a `Locate` at the call.
+- **Table operators**: `where` and `t[pred]` push a frame per tested row; `sort`, `select`,
+  `limit`, members and indexing are continuations.
+- **Not yet on the stack** (bounded, or phase 2): name lookups call `value()`/`cell()`,
+  which evaluate their own expression with a new machine; other built-ins evaluate their
+  arguments with `eval_at` (one machine per argument), so Rust recursion follows the
+  expression's nesting (≤ 256) plus the dependency chain (phase 2).
+
+**Learned.**
+- Results unchanged: every unit, CLI and safety test and `calc --check SPEC.md` pass
+  without edits to expected values. `SWITCH` and `IFNA` had no tests; a CLI test now pins
+  that each short-circuiting form evaluates only what it returns.
+- 1,000,000 terms: `get` takes 1.2 s in release (4.4 s debug) and peaks at 560 MB. Memory
+  is the arena and the tokens: a `Node` is 112 bytes (the `Num` variant: `R` + `Unit` +
+  span) and a `Token` 56, plus a heap allocation per number. For phase 5's memory limit and
+  ceilings, boxing the `Num` payload and dropping tokens per declaration are the obvious
+  cuts.
+- `&` chains are quadratic in the text length (each step copies the text so far), as before;
+  phase 5's text-length limit bounds it.
+
+### Phases 2 and 5
+
+Pending.
 
 ## 8. E2E acceptance test
 
