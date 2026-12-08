@@ -39,8 +39,8 @@ After merging duplicates (below): **112 distinct findings**. None rejected.
    expressions divide (`100 USD/users`), text functions see display-formatted numbers.
 4. **About 20 spec questions** need answers in the milestone design docs (listed below).
 
-The proposed roadmap change: split M1 and M3, each into two milestones (see "Roadmap
-impact"). This needs human re-sign-off, as M0 requires when scope moves.
+Roadmap change: M1 and M3 are each split into two milestones (see "Roadmap impact").
+Re-signed off 2026-12-08 and applied to `plans/roadmap-0.1.md`.
 
 ## Duplicates merged
 
@@ -153,9 +153,9 @@ Each goes through the milestone's design review and human sign-off.
 
 ## Roadmap impact
 
-Proposed changes to `plans/roadmap-0.1.md` (applied after re-sign-off):
+Changes to `plans/roadmap-0.1.md` (re-signed off and applied 2026-12-08):
 
-| Milestone | Was | Proposed |
+| Milestone | Was | Now |
 |-----------|-----|----------|
 | M1 Safe core (L) | one milestone | **M1a Safe files and no crashes (M)** then **M1b Evaluator rewrite (L)** |
 | M3 Correct core and JSON contract (L) | one milestone | **M3a Correct language core (L)** then **M3b Built-in semantics (M)** |

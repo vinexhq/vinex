@@ -30,7 +30,7 @@ Frozen at the **release candidate** (M12), not earlier.
    (`# vinex 0.2`); tools evaluate each file by its pragma or refuse it with a clear error.
 2. **CLI** — command names, flags, exit codes (SPEC §14.4).
 3. **JSON schema v1** — one documented shape for values, errors and warnings across every
-   command, with a `"schema": 1` field (SPEC §14.3, rewritten in M3).
+   command, with a `"schema": 1` field (SPEC §14.3, rewritten in M3a).
 4. **MCP** — tool names, input schemas and result shapes (SPEC §15, rewritten in M5).
 
 Items 2–4 have no per-request versioning: they change only in a new minor release (0.2.0),
@@ -80,7 +80,7 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
       `-rss_limit_mb=2048`, with **zero unfixed findings**; every fixed finding has a
       regression test; a 10-minute fuzz job runs on every PR. Targets: lexer, expression
       parser, document parser, evaluator, `calc` write-back, Markdown block extraction
-      (M1), MCP request handling (M5), `fmt` (M6), CSV reader (M9)
+      (M1a), MCP request handling (M5), `fmt` (M6), CSV reader (M9)
 - [ ] Performance, measured on the shipped release artifacts for `x86_64-unknown-linux-musl`,
       `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`, each on a GitHub-hosted runner
       of the same OS and architecture, in a separate CI job; each case at most 3× its
@@ -119,7 +119,8 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
 
 From the design review (verified by running the prototype) and the author's checks. The M0
 audit ([prototype-audit.md](prototype-audit.md), 2026-12-08) adds 112 distinct findings
-and proposes splitting M1 and M3; that change is **pending human re-sign-off**.
+and splits M1 and M3 into M1a/M1b and M3a/M3b (re-signed off 2026-12-08). Each
+milestone's findings are listed in the audit's mapping.
 
 | Area | State | Gap |
 |------|-------|-----|
@@ -127,8 +128,8 @@ and proposes splitting M1 and M3; that change is **pending human re-sign-off**.
 | Safety | `calc` writes a pragma into any file (`calc s.py` edits Python); `check .env` echoes file contents; writes follow symlinks and aren't atomic; control characters printed raw | input rules, atomic writes, output sanitising |
 | Text | UTF-8 BOM rejected; no confusable or bidi checks | M2 |
 | Contract | JSON differs between `eval`, `get`, `check`; error `file`/`line`/`col`/`cause` partly missing; `get` error text differs from SPEC §12.3; `exact` inconsistent (`SQRT(4)` exact, `4^0.5` not) | JSON schema v1, consistent errors |
-| Spec gaps | `check --overrides`; `A:A` / `1:1` ranges; `FLOOR`, `CEILING`; Excel mode incomplete (date serials in arithmetic, General format in `&`, uppercase `TRUE`/`FALSE`); `inputs` lacks stale warnings; huge magnitudes print every digit | M3 |
-| Tests | 17 tests; ~70 built-ins effectively untested | characterisation tests (M3, M8) |
+| Spec gaps | `check --overrides`; `A:A` / `1:1` ranges; `FLOOR`, `CEILING`; Excel mode incomplete (date serials in arithmetic, General format in `&`, uppercase `TRUE`/`FALSE`); `inputs` lacks stale warnings; huge magnitudes print every digit | M3a, M3b |
+| Tests | 17 tests; ~70 built-ins effectively untested | characterisation tests (M3b, M8) |
 | Precision | irrational results via platform f64 (~16 digits, may differ by OS) | M8 |
 | Missing commands | `explain`, `add`, `delete`, `query`, `fmt`, `import` (between files), `mcp`, `--precision`, `--exact` | M5–M8 |
 | Missing built-ins | ~45 (lookups, conditional aggregates, statistics, solvers, date and text functions) | M8 |
@@ -152,14 +153,14 @@ CSV import/export (§16.5 rewritten in full), resource-limit configuration,
 | Change | Milestone |
 |--------|-----------|
 | §1: Excel round-trip promise moved to 0.2 | M0 |
-| §14.6: threat model (§7); input rules and the `--markdown` flag for stdin; safe writes; output sanitising; structural vs resource limits (§2), structural limit values fixed; new request-level error code `path` (outside the root, not an allowed input) and tool-level `resource` | M1 |
-| §10: grids and Excel mode marked "unstable in 0.1" | M1 |
+| §14.6: threat model (§7); input rules and the `--markdown` flag for stdin; safe writes; output sanitising; structural vs resource limits (§2), structural limit values fixed; new request-level error code `path` (outside the root, not an allowed input) and tool-level `resource` | M1a (limits: M1b) |
+| §10: grids and Excel mode marked "unstable in 0.1" | M1a |
 | §4.1: UTF-8 with optional BOM; UTF-16 and invalid UTF-8 rejected with a clear error | M2 |
 | §4.3: confusable / mixed-script identifier warnings (UTS #39 skeletons); bidi controls rejected outside strings, warned inside | M2 |
-| §10.2 / §4.3: `TRUE` / `FALSE` accepted in Excel mode | M3 |
-| §11.2: compact display for huge and tiny magnitudes (scientific form beyond a threshold) | M3 |
-| §14.3: JSON schema v1 for every command; error `cause` chain | M3 |
-| §8.3: `convention` warning only for conversions between `month`/`year` and fixed-length time units (`day`, `week`, `h`, …); `month` ↔ `year` never warns (D5) | M3 |
+| §10.2 / §4.3: `TRUE` / `FALSE` accepted in Excel mode | M3b |
+| §11.2: compact display for huge and tiny magnitudes (scientific form beyond a threshold) | M3a |
+| §14.3: JSON schema v1 for every command; error `cause` chain | M3a |
+| §8.3: `convention` warning only for conversions between `month`/`year` and fixed-length time units (`day`, `week`, `h`, …); `month` ↔ `year` never warns (D5) | M3a |
 | §15: MCP tool input schemas, result shapes, `isError` mapping, required `--root`, path resolution, which tools write, resource-limit arguments | M5 |
 | §8.1: precision contract — results correctly rounded to 34 significant digits, half-even, identical on every platform; `exact` is true when the result is rational and within the 1,000-digit bound (so `4^0.5` is exact, `(1 + 1/3)^5000` is not) | M8 |
 | §8.1 / §13.2: solver semantics — the root found by a specified bracketing method starting from `guess` (default 10%), searching outward; a sample point where the function is exactly zero is a root (so double roots such as Excel's 0% case are found); `domain` when neither a zero nor a sign change is found within the specified range; correct rounding applied to that root | M8 |
@@ -169,7 +170,7 @@ CSV import/export (§16.5 rewritten in full), resource-limit configuration,
 
 ## 7. Threat model
 
-vinex runs on files and MCP requests it didn't write. Written into SPEC §14.6 (M1) and §15
+vinex runs on files and MCP requests it didn't write. Written into SPEC §14.6 (M1a) and §15
 (M5).
 
 **Never:** execute anything; reach the network during evaluation; print raw control
@@ -213,10 +214,12 @@ runs on its own branch alongside M6–M10 and touches only `bench/`. Sizes are r
 | # | Milestone | Size | Depends on |
 |---|-----------|------|------------|
 | M0 | Baseline | S | — |
-| M1 | Safe core | L | M0 |
-| M2 | Text safety | S | M1 |
-| M3 | Correct core and JSON contract | L | M2 |
-| M4 | Installable alpha | M | M3; D2, D3, D6, D8, D9 decided |
+| M1a | Safe files and no crashes | M | M0 |
+| M1b | Evaluator rewrite | L | M1a |
+| M2 | Text safety | S | M1b |
+| M3a | Correct language core and JSON contract | L | M2 |
+| M3b | Built-in semantics | M | M3a |
+| M4 | Installable alpha | M | M3b; D2, D3, D6, D8, D9 decided |
 | M5 | Agents (MCP) | M | M4 |
 | M6 | Read and edit commands | M | M5 |
 | M7 | Imports between files | S | M6 |
@@ -230,39 +233,90 @@ runs on its own branch alongside M6–M10 and touches only `bench/`. Sizes are r
 audit of the prototype (all of `src/` against SPEC) and record it in
 `plans/prototype-audit.md`, which stays in the repo for later milestones. Re-baseline §4 and
 the sizes; **human re-sign-off of this roadmap** if scope moves. Acceptance: the audit file
-maps every finding to a milestone or rejects it with a reason.
+maps every finding to a milestone or rejects it with a reason. **Done 2026-12-08:** 112
+distinct findings, none rejected; M1 and M3 split (re-signed off).
 
-**M1 — Safe core.** Phase 1 is the CI skeleton: the quality gates on Linux, macOS and
-Windows, the performance job (building the shipped musl/macOS/Windows release targets, with
-the allocator decision for musl made here), and the fuzz job. Then: iterative evaluation
-(no stack proportional to chain length; remove the 1 GB stack workaround); nesting-depth
-limit in the parser; work accounting inside aggregates and ranges; row-invariant
-subexpression caching; structural limits fixed and resource limits added (§2); input
-rules, atomic writes and symlink rules (§7); output sanitising; fuzz targets for lexer,
-expression parser, document parser, evaluator, `calc` write-back and Markdown block
-extraction. Acceptance (each a named test):
-- 1,000,000 nested parentheses → `error[limit]`, exit 1, no abort
-- the 100,000-row, 1,000,000-row, grid-chain and 10 MB cases in §3 meet their ceilings
+Each milestone below also owns the audit findings mapped to it in
+[prototype-audit.md](prototype-audit.md), and settles the spec questions the audit assigns
+to it.
+
+**M1a — Safe files and no crashes.** Phase 1 is the CI skeleton: the quality gates on
+Linux, macOS and Windows, the performance job (building the shipped musl/macOS/Windows
+release targets, with the allocator decision for musl made here), and the fuzz job. Then:
+every crash and hang the audit found on one-line inputs (huge exponents and digit counts,
+zero unit and rate factors, finance divisions by zero, date overflow, oversized exact
+powers); correct and idempotent writes (short table rows, escaping of `|` and newlines,
+`set --rate --write` targeting the right line, overlapping edits rejected, line endings
+preserved); Markdown block extraction per CommonMark; input rules, atomic writes and
+symlink rules (§7); output sanitising; grids and Excel mode marked unstable in SPEC; fuzz
+targets for lexer, expression parser, document parser, `calc` write-back (asserting
+idempotence) and Markdown block extraction. Acceptance (each a named test):
+- `x = 1e999999`, `ROUND(1.5, 100000000)`, `PMT(0, 0, 100)`, `rate EUR = 0 USD` with a
+  conversion, `DATE(9999999999, 1, 1)` → error values or `parse` errors, exit 1, within 1 s,
+  no abort
+- `calc` on a table with a short row, a computed text containing `|` and a newline, and a
+  CRLF file → correct cells, every other line byte-identical, second `calc` changes nothing
+- `set --rate "EUR=1.1 USD" --write` on a Markdown file with a `rate EUR` line in prose and
+  in a `skip` block → only the evaluated declaration changes
+- a ```` ```vinex ```` block nested inside a four-backtick fence is not evaluated
 - `vinex calc s.py` → exit 2, file byte-identical; `vinex check .env` → exit 2, no content
-  printed; `echo 'x = 2 * 3' | vinex get - x` → `6`
+  printed; `echo 'x = 2 * 3' | vinex get - x` → `6`; `calc -` prints to stdout and creates
+  no file
 - `calc` on a file whose final component is a symlink → exit 2 (`path`); `calc` through a
   symlinked parent directory (`/tmp` on macOS) → succeeds
 - on Windows, `calc` on a read-only target → exit 2, original unchanged
 - `calc` on a `chmod 600` file keeps mode `600`; on a hard-linked file both links see the
   update
 
+**M1b — Evaluator rewrite.** A static resolution pass and dependency graph built before
+evaluation (names, cycles and function recursion found without evaluating), then iterative
+evaluation over it (no stack proportional to chain length; remove the 1 GB stack
+workaround); nesting-depth limit in the parser; predicates see function parameters and the
+current row, with a spec rule for the outer row; work accounting inside aggregates and
+ranges, per value; row-invariant subexpression caching; structural limits fixed and
+resource limits added (§2); evaluator fuzz target. Acceptance (each a named test):
+- 1,000,000 nested parentheses → `error[limit]`, exit 1, no abort
+- the 100,000-row, 1,000,000-row, grid-chain and 10 MB cases in §3 meet their ceilings
+- `a = IFERROR(b, 0)` with `b = a + 1` → both `!cycle` regardless of declaration order or
+  which name `get` asks for first; `check` reports the cycle path once
+- `x = IF(false, nosuch, 1)` → `check` reports `unknown-name` for `nosuch`, exit 1
+- `fn big(tab, n) = ROWS(tab where seats > n)` with a top-level `n = 1000` → `big(t, 20)`
+  counts the rows with more than 20 seats
+- the audit's false-cycle cases (computed-column warm-up, function recursion, a table
+  filtering itself in its own computed column) → no `!cycle`, same result in any order
+
 **M2 — Text safety.** UTF-8 BOM accepted; UTF-16 and invalid UTF-8 rejected; confusable and
-mixed-script identifier warnings; bidi rules. Acceptance: `price` and `prіce` (Cyrillic)
+mixed-script identifier warnings; warnings for names differing only by case; identifier
+characters per XID; bidi rules. Acceptance: `price` and `prіce` (Cyrillic)
 give a `confusable-name` warning naming both lines; a bidi override outside a string is a
 `parse` error; a BOM file passes `check` with no warning.
 
-**M3 — Correct core and JSON contract.** Characterisation tests for every existing
-built-in; Excel-mode fixes; `check --overrides`; `A:A` and `1:1` ranges; `FLOOR`,
-`CEILING`; stale warnings in `inputs`; huge-magnitude display; JSON schema v1 with `cause`
-chains; error text identical to §12.3 everywhere; the `convention` warning. Acceptance: a
-JSON Schema file in the repo validates the output of every command across the CLI test
-suite; `vinex eval "3 months to days" --json` carries a `convention` warning and the SPEC
-§13.2 `PMT` example carries none; mutation testing runs and its survivors are recorded.
+**M3a — Correct language core and JSON contract.** Lexing and parsing (invalid dates are
+errors, not subtraction; table operators inside function arguments; unclosed brackets);
+tables and grids (typed columns scale units once, `‰` columns, `: text` columns,
+accounting negatives, short and malformed rows, error locations per cell,
+`check --overrides`, `A:A` and `1:1` ranges); annotations (every stale annotation found and
+fixed, the annotation-marker rule); units and rates (value names inside unit expressions
+are errors, rate conflicts found statically at every path length, contradictory rates and
+unit redefinitions rejected, display that reads back, a current ISO 4217 table); display
+(small per-unit currency amounts, huge and tiny magnitudes, percent rules); consistent
+blank and error propagation; `inputs` reports errors and stale warnings; JSON schema v1 with
+`cause` chains; error text identical to §12.3 everywhere; the `convention` warning.
+Acceptance: a JSON Schema file in the repo validates the output of every command across
+the CLI test suite; `x = 2026-02-29` → `parse` error at its column; `25 bp` in a `%`
+column → `0.25%`; `100 USD/users` with a value named `users` → `unknown-unit` error;
+`vinex eval "3 months to days" --json` carries a `convention` warning and the SPEC §13.2
+`PMT` example carries none.
+
+**M3b — Built-in semantics.** Characterisation tests for every existing built-in against
+reference values (LibreOffice at a pinned version, or hand-verified Excel results), with
+error cases and unit flow: finance units and Excel conventions (`FV`/`PV` with a payment
+period, `type` as a 0/1 flag, `fv = 0` with a currency), text functions on raw values
+rather than display text, lookups, counts, `MOD`, `TEXT`, `VALUE`, the date range and the
+`DATE` year rule, text ordering, `FLOOR`, `CEILING`, and Excel-mode coercions including
+`TRUE`/`FALSE`. Acceptance: `FV(6%/year, 10 years, -100 USD/month)` → `15,816.95 USD`;
+`LEN(1234567)` → `7`; every built-in has a characterisation test; mutation testing runs and
+its survivors are recorded.
 
 **M4 — Installable alpha.** Release pipeline (`cargo-dist`, six targets, install scripts,
 attestations, third-party notices); LICENSE, CONTRIBUTING (DCO), SECURITY, CHANGELOG.
@@ -385,12 +439,12 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 
 | Risk | Mitigation |
 |------|------------|
-| Iterative evaluation is an architectural change | M1 first; fuzz and performance gates from then on |
-| Untrusted files and MCP requests (DoS, writes, disclosure, confusables) | §7, M1/M2/M5 tests, fuzzing |
+| The evaluator rewrite is an architectural change | M1b early, right after M1a makes I/O safe; fuzz and performance gates from then on |
+| Untrusted files and MCP requests (DoS, writes, disclosure, confusables) | §7, M1a/M1b/M2/M5 tests, fuzzing |
 | Supply chain compromise | §10 |
 | 34-digit functions and solvers are subtle | mpmath vectors, hard cases, multi-root cases, all OSes |
 | Freezing the contract too early | Freeze at M12, after every surface exists; Excel mode stays unstable until 0.2 |
-| Structural limits too tight for real models | Sized against the §3 workloads with margin in M1's design doc; changing them later needs a new pragma. Work limits are resource limits, so evaluator changes can't flip a committed result |
+| Structural limits too tight for real models | Sized against the §3 workloads with margin in M1b's design doc; changing them later needs a new pragma. Work limits are resource limits, so evaluator changes can't flip a committed result |
 | Models don't call the tool unless prompted | M11 measures it; tool descriptions and instructions tuned |
 | MCP protocol changes | Pin a protocol version; handshake test |
 | Name or trademark conflict | D3 search before M4 |
