@@ -726,7 +726,11 @@ fn cmd_set(
                 .collect();
             for w in &here {
                 if w.2 < table.shapes[r].present {
-                    let line = &file.lines[table.rows[r][w.2].line];
+                    // Cells are placed in the unit's text, not the file's.
+                    let line = doc
+                        .line_text
+                        .get(&table.rows[r][w.2].line)
+                        .map_or("", String::as_str);
                     edits.push(report::cell_edit(table, r, w.2, line, &w.3));
                 }
             }

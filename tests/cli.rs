@@ -1234,3 +1234,16 @@ fn set_does_not_write_into_a_block_it_cannot_map_back() {
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), md);
 }
+
+#[test]
+fn set_writes_a_cell_of_an_indented_fence_in_place() {
+    let md = "  ```vinex\n  table t\n  | n | a |\n  | - | - |\n  | é | 1 |\n  ```\n";
+    let p = temp_copy("indented-set.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "t[1].n=ü", "--write"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        md.replace("| é | 1 |", "| ü | 1 |")
+    );
+}
