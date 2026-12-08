@@ -592,13 +592,14 @@ fn cmd_set(
             (Some(Value::Error(e)), _) if e.code == "limit" => {
                 return fail_with("limit", e.msg.clone())
             }
+            // Read back the way the file reader reads the cell, so memory
+            // and the file agree and a column's type error is the real one.
             (Some(v), _) => {
                 let shown = match &v {
                     Value::Text(t) => vinex::value::text_cell(t, &ev.reg),
                     _ => typed.to_string(),
                 };
-                let v = doc::apply_spec(v, &table.cols[c].spec, &ev.reg, col);
-                (CellContent::Lit(v), shown)
+                (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
             }
             (None, Some(f)) => {
                 if write && f.chars().any(vinex::value::is_control) {
@@ -620,7 +621,7 @@ fn cmd_set(
             (None, None) if typed.is_empty() => (CellContent::Blank, String::new()),
             (None, None) => {
                 let shown = vinex::value::text_cell(typed, &ev.reg);
-                (CellContent::Lit(Value::Text(typed.to_string())), shown)
+                (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
             }
         };
         ev.cell_overrides.insert((t, r, c), content);

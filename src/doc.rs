@@ -365,6 +365,26 @@ pub fn literal_value(e: &Expr) -> Value {
     }
 }
 
+/// A data cell that isn't a formula, as the file reader reads its trimmed
+/// text `t` in column `col` (§9.3).
+pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
+    if t.is_empty() {
+        return CellContent::Blank;
+    }
+    let v = match parse_data_literal(t, reg) {
+        Some(v) => v,
+        None => {
+            let text = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                t[1..t.len() - 1].to_string()
+            } else {
+                t.replace("\\|", "|")
+            };
+            Value::Text(text)
+        }
+    };
+    CellContent::Lit(apply_spec(v, &col.spec, reg, &col.name))
+}
+
 /// Positions of unescaped `|` in a table row.
 fn pipes(text: &str) -> Vec<usize> {
     let b = text.as_bytes();
@@ -1222,21 +1242,7 @@ impl<'a> Builder<'a> {
         if col.formula.is_some() {
             return CellContent::Output(t.to_string());
         }
-        if t.is_empty() {
-            return CellContent::Blank;
-        }
-        let v = match parse_data_literal(t, &self.doc.reg) {
-            Some(v) => v,
-            None => {
-                let text = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-                    t[1..t.len() - 1].to_string()
-                } else {
-                    t.replace("\\|", "|")
-                };
-                Value::Text(text)
-            }
-        };
-        CellContent::Lit(apply_spec(v, &col.spec, &self.doc.reg, &col.name))
+        literal_cell(t, col, &self.doc.reg)
     }
 
     fn grid(&mut self, i: usize) -> usize {

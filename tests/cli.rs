@@ -1121,3 +1121,28 @@ fn set_rate_targets_the_declared_pair() {
     }
     assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
 }
+
+#[test]
+fn set_reports_a_typed_column_error_with_and_without_write() {
+    let src = "# vinex 0.1\ntable t\n| d: date | price: USD |\n| - | - |\n| 2026-01-01 | 5 |\n";
+    let p = temp_copy("typed-col.vx", src);
+    let path = p.to_str().unwrap();
+    for write in [false, true] {
+        std::fs::write(&p, src).unwrap();
+        let mut args = vec!["set", path, "t[1].d=2026-02-30", "t[1].price=abc"];
+        if write {
+            args.push("--write");
+        }
+        let (code, out, err) = vinex(&args);
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(out.contains("t[1].d = !type"), "{out}");
+        assert!(
+            err.contains("2026-02-30 is not a valid date (February 2026 has 28 days)"),
+            "{err}"
+        );
+        assert!(out.contains("t[1].price = !type"), "{out}");
+        assert!(!err.contains("would not read back"), "{err}");
+    }
+    let (code, out, _) = vinex(&["check", path]);
+    assert_eq!(code, 1, "{out}");
+}
