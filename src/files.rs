@@ -28,15 +28,17 @@ pub struct File {
     pub units: Vec<Unit>,
 }
 
-/// Why a file argument couldn't be loaded.
+/// Why a file argument couldn't be read or written.
 #[derive(Debug)]
-pub enum LoadError {
+pub enum FileError {
     /// Not a file vinex reads (SPEC §14.6): `error[path]`, exit 2.
     Path(String),
     /// Larger than [`MAX_INPUT`]: `error[limit]` at line 1, exit 1.
     TooLarge,
     /// Missing or unreadable: exit 2.
     Io(std::io::Error),
+    /// Can't be written: exit 2.
+    Write(std::io::Error),
 }
 
 /// The most vinex reads from a file or stdin (SPEC §14.6).
@@ -44,14 +46,14 @@ pub const MAX_INPUT: u64 = 50 * 1024 * 1024;
 pub const TOO_LARGE: &str = "the input is larger than 50 MB, the most vinex reads";
 
 /// Reads at most [`MAX_INPUT`] bytes (one more to tell that there is more).
-fn read_bounded(r: impl std::io::Read) -> Result<String, LoadError> {
+fn read_bounded(r: impl std::io::Read) -> Result<String, FileError> {
     let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut r.take(MAX_INPUT + 1), &mut buf).map_err(LoadError::Io)?;
+    std::io::Read::read_to_end(&mut r.take(MAX_INPUT + 1), &mut buf).map_err(FileError::Io)?;
     if buf.len() as u64 > MAX_INPUT {
-        return Err(LoadError::TooLarge);
+        return Err(FileError::TooLarge);
     }
     String::from_utf8(buf)
-        .map_err(|e| LoadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+        .map_err(|e| FileError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
 }
 
 /// For a name ending in `.vx`, `.md` or `.markdown` (in any case), whether
@@ -65,15 +67,37 @@ pub fn markdown_name(path: &Path) -> Option<bool> {
     }
 }
 
-fn refuse(path: &Path) -> LoadError {
-    LoadError::Path(format!(
+fn refuse(path: &Path) -> FileError {
+    FileError::Path(format!(
         "vinex reads .vx and Markdown files; refusing `{}`",
         path.display()
     ))
 }
 
+/// Whether `calc` or `set --write` may write `path` (not stdin): never
+/// through a symlink, and only when the current user may write it, even if
+/// nothing would change.
+pub fn check_writable(path: &Path) -> Result<(), FileError> {
+    let meta = std::fs::symlink_metadata(path).map_err(FileError::Write)?;
+    if meta.file_type().is_symlink() {
+        return Err(FileError::Path(format!(
+            "refusing to write through the symlink `{}`; run vinex on its target",
+            path.display()
+        )));
+    }
+    // Opening for writing (without truncating) changes nothing; it asks the
+    // OS whether this user may write the file, ACLs included.
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(FileError::Path(
+            format!("`{}` is read-only", path.display()),
+        )),
+        Err(e) => Err(FileError::Write(e)),
+    }
+}
+
 /// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.
-pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, LoadError> {
+pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
     if path.as_os_str() == "-" {
         let s = read_bounded(std::io::stdin().lock())?;
         return Ok(from_text(path, &s, stdin_markdown));
@@ -81,23 +105,23 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, LoadError> {
     markdown_name(path).ok_or_else(|| refuse(path))?;
     // The type is checked before opening, so a FIFO or device never blocks,
     // and symlinks are resolved: the target decides what is read.
-    if !std::fs::metadata(path).map_err(LoadError::Io)?.is_file() {
+    if !std::fs::metadata(path).map_err(FileError::Io)?.is_file() {
         return Err(refuse(path));
     }
-    let link = std::fs::symlink_metadata(path).map_err(LoadError::Io)?;
+    let link = std::fs::symlink_metadata(path).map_err(FileError::Io)?;
     let resolved = if link.file_type().is_symlink() {
-        std::fs::canonicalize(path).map_err(LoadError::Io)?
+        std::fs::canonicalize(path).map_err(FileError::Io)?
     } else {
         path.to_path_buf()
     };
     let markdown = markdown_name(&resolved).ok_or_else(|| refuse(path))?;
-    let f = std::fs::File::open(&resolved).map_err(LoadError::Io)?;
-    let meta = f.metadata().map_err(LoadError::Io)?;
+    let f = std::fs::File::open(&resolved).map_err(FileError::Io)?;
+    let meta = f.metadata().map_err(FileError::Io)?;
     if !meta.is_file() {
         return Err(refuse(path));
     }
     if meta.len() > MAX_INPUT {
-        return Err(LoadError::TooLarge);
+        return Err(FileError::TooLarge);
     }
     let text = read_bounded(f)?;
     Ok(from_text(path, &text, markdown))

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use vinex::ast::Expr;
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
-use vinex::files::{self, Edit, File, LoadError, Mode};
+use vinex::files::{self, Edit, File, FileError, Mode};
 use vinex::parser::{parse_expression, ParseError};
 use vinex::report::{self, analyze};
 use vinex::value::{display, table_markdown, to_json, Value};
@@ -165,14 +165,15 @@ fn load(path: &Path) -> Result<File, u8> {
 }
 
 /// Prints why `path` couldn't be loaded; returns the exit code.
-fn load_failed(path: &Path, e: LoadError) -> u8 {
+fn load_failed(path: &Path, e: FileError) -> u8 {
     match e {
-        LoadError::Path(msg) => eprintln!("error[path]: {msg}"),
-        LoadError::TooLarge => {
+        FileError::Path(msg) => eprintln!("error[path]: {msg}"),
+        FileError::TooLarge => {
             eprintln!("{}", too_large(path));
             return 1;
         }
-        LoadError::Io(e) => eprintln!("error: cannot read {}: {e}", path.display()),
+        FileError::Io(e) => eprintln!("error: cannot read {}: {e}", path.display()),
+        FileError::Write(e) => eprintln!("error: cannot write {}: {e}", path.display()),
     }
     2
 }
@@ -383,6 +384,11 @@ fn cmd_set(
         Ok(f) => f,
         Err(c) => return c,
     };
+    if write && path.as_os_str() != "-" {
+        if let Err(e) = files::check_writable(path) {
+            return load_failed(path, e);
+        }
+    }
     let doc = match main_doc(&file) {
         Ok(d) => d,
         Err(c) => return c,
@@ -584,6 +590,15 @@ fn cmd_set(
     } else {
         get.to_vec()
     };
+    // `set - --write` prints the document to stdout; the values go to stderr.
+    let to_stdout = write && path.as_os_str() == "-";
+    let say = |line: String| {
+        if to_stdout {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    };
     let mut code = 0;
     let mut out = serde_json::Map::new();
     for name in &shown {
@@ -609,16 +624,24 @@ fn cmd_set(
         } else {
             let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
             if o == n {
-                println!("{name} = {n}");
+                say(format!("{name} = {n}"));
             } else {
-                println!("{name} = {n}    (was {o})");
+                say(format!("{name} = {n}    (was {o})"));
             }
             if new.is_error() {
                 eprint!("{}", render_expr_error(&new, &ev, None));
             }
         }
     }
-    if write && !edits.is_empty() {
+    let mut report = json!({"ok": code == 0, "values": out, "written": write});
+    if to_stdout {
+        let text = files::apply(&file, &edits);
+        if json {
+            report["content"] = json!(text);
+        } else {
+            print!("{text}");
+        }
+    } else if write && !edits.is_empty() {
         let text = files::apply(&file, &edits);
         if let Err(e) = std::fs::write(&file.path, text) {
             eprintln!("error: cannot write {}: {e}", file.display);
@@ -632,10 +655,7 @@ fn cmd_set(
         }
     }
     if json {
-        println!(
-            "{}",
-            json!({"ok": code == 0, "values": out, "written": write})
-        );
+        println!("{report}");
     }
     code
 }
@@ -654,7 +674,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let file = match files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)) {
             Ok(f) => f,
             // Too large is an error in the file: it gets a report like any other.
-            Err(LoadError::TooLarge) => {
+            Err(FileError::TooLarge) => {
                 code = combine(code, 1);
                 let display = path.display().to_string();
                 if json {
@@ -677,6 +697,12 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 continue;
             }
         };
+        if calc == Some(false) && path.as_os_str() != "-" {
+            if let Err(e) = files::check_writable(path) {
+                code = combine(code, load_failed(path, e));
+                continue;
+            }
+        }
         let mut edits = Vec::new();
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
@@ -689,6 +715,10 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             let ev = Evaluator::new(&doc);
             let a = analyze(&doc, &ev, file.markdown);
             for d in &a.diags {
+                // `calc` adds the missing version line rather than warn about it.
+                if calc == Some(false) && d.code == "pragma" {
+                    continue;
+                }
                 let j = report::diag_json(d, &file.display, &doc);
                 if d.sev == Sev::Error {
                     n_errors += 1;
@@ -722,9 +752,15 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let stale = changes.iter().filter(|c| !c["old"].is_null()).count();
         let mut file_code = if n_errors > 0 { 1 } else { 0 };
         let mut wrote = false;
+        // `calc -` writes the document to stdout instead of a file.
+        let mut document = None;
         match calc {
             Some(true) if !changes.is_empty() || edits.iter().any(|e| e.insert) => {
                 file_code = combine(file_code, 3)
+            }
+            Some(false) if file.path.as_os_str() == "-" => {
+                document = Some(files::apply(&file, &edits));
+                wrote = !edits.is_empty();
             }
             Some(false) if !edits.is_empty() => {
                 let text = files::apply(&file, &edits);
@@ -739,14 +775,21 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         }
         code = combine(code, file_code);
         if json {
-            reports.push(json!({
+            let mut report = json!({
                 "file": file.display,
                 "errors": errors,
                 "warnings": warnings,
                 "changes": changes,
                 "written": wrote,
-            }));
+            });
+            if let Some(d) = document {
+                report["content"] = json!(d);
+            }
+            reports.push(report);
         } else {
+            if let Some(d) = document {
+                print!("{d}");
+            }
             eprint!("{text_out}");
             let mut summary = vec![];
             if n_errors > 0 {
@@ -757,7 +800,12 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             match calc {
                 Some(false) if wrote => {
-                    summary.push(format!("updated {} result(s)", changes.len()))
+                    if !changes.is_empty() {
+                        summary.push(format!("updated {} result(s)", changes.len()));
+                    }
+                    if edits.iter().any(|e| e.insert) {
+                        summary.push("added the version line".into());
+                    }
                 }
                 Some(true) if !changes.is_empty() => {
                     summary.push(format!("{} result(s) out of date", changes.len()))

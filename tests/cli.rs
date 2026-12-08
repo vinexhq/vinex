@@ -581,3 +581,67 @@ fn a_symlink_is_read_as_its_target() {
     let (code, _, err) = vinex(&["check", link.to_str().unwrap()]);
     assert_eq!(code, 0, "{err}");
 }
+
+#[test]
+fn calc_on_stdin_with_json_puts_the_document_in_content() {
+    let (code, out, err) = vinex_stdin(&["calc", "-", "--json"], "x = 1 + 1\n");
+    assert_eq!(code, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("stdout is JSON");
+    assert_eq!(
+        report["files"][0]["content"],
+        "# vinex 0.1\nx = 1 + 1  # => 2\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn set_write_refuses_a_symlink() {
+    let real = temp_copy("set-real.vx", "# vinex 0.1\nx = 1\n");
+    let link = real.with_file_name("set-link.vx");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (code, _, err) = vinex(&["set", link.to_str().unwrap(), "x=2", "--write"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("error[path]: refusing to write through the symlink"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "# vinex 0.1\nx = 1\n"
+    );
+    // Up to date: still refused.
+    let (code, _, err) = vinex(&["calc", link.to_str().unwrap()]);
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn set_write_on_stdin_prints_the_document() {
+    let src = "# vinex 0.1\nx = 1\ny = x * 2  # => 2\n";
+    let (code, out, err) = vinex_stdin(&["set", "-", "x=5", "--write"], src);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "# vinex 0.1\nx = 5\ny = x * 2  # => 2\n");
+    assert!(err.contains("x = 5    (was 1)"), "{err}");
+    let (code, out, err) = vinex_stdin(&["set", "-", "x=5", "--write", "--json"], src);
+    assert_eq!(code, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("stdout is JSON");
+    assert_eq!(report["content"], "# vinex 0.1\nx = 5\ny = x * 2  # => 2\n");
+}
+
+#[test]
+fn calc_says_when_it_added_the_version_line() {
+    let p = temp_copy("pragma.vx", "x = 1\n");
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.ends_with("pragma.vx: ok, added the version line\n"),
+        "{err}"
+    );
+    assert!(!err.contains("warning[pragma]"), "{err}");
+    std::fs::write(&p, "x = 1\ny = x + 1\n").unwrap();
+    let (_, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert!(
+        err.ends_with("pragma.vx: ok, updated 1 result(s), added the version line\n"),
+        "{err}"
+    );
+}

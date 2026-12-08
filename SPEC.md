@@ -987,7 +987,7 @@ reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex eval <expr> [-f file]` | Evaluate an expression, optionally in the context of a file. The "calculator" entry point. |
 | `vinex get <file> <name\|expr>…` | Print values. |
 | `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name…] [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes a `rate` line. |
-| `vinex calc <file>… [--check]` | Recompute and write annotations. `--check`: don't write, exit 3 if stale. |
+| `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
 | `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. |
 | `vinex inputs <file>` | List inputs with their values, sections and descriptions. |
 | `vinex explain <file> <name>` | Show how a value is computed, step by step. |
@@ -999,6 +999,11 @@ reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex export <file> -o out.xlsx\|csv` | [§16.6](#166-export). |
 | `vinex fx update <file> [--base USD] [--source …]` | Replace `rate` lines with current rates. This is the only command that uses the network. |
 | `vinex mcp [--root dir]` | Start the MCP server on stdio ([§15](#15-mcp-server-and-agent-integration)). |
+
+`calc -` and `set - --write` write the updated document to stdout, never to a
+file; status lines, values and diagnostics go to stderr. With `--json`, stdout
+is the JSON report and the document is its `content` field (for `calc`, in the
+file's entry). The document is not escaped.
 
 Values given on the command line (`set`, `add`) are expressions, except that a
 plain number with `,` grouping is accepted as in data cells. A value that doesn't
@@ -1119,6 +1124,14 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   error[path]: vinex reads .vx and Markdown files; refusing `secrets.env`
   ```
 
+- **Writing** (`calc`, `set --write`). vinex writes only files it may read,
+  never `-` (stdin goes to stdout instead, [§14.1](#141-commands)). It refuses,
+  with `error[path]` (exit 2) and before evaluating, even when nothing would
+  change:
+  - a symlink: `` refusing to write through the symlink `link.vx`; run vinex
+    on its target `` (`calc --check` and the commands that only read follow
+    it);
+  - a file the current user may not write: `` `locked.vx` is read-only ``.
 - **Size.** A file or stdin larger than 50 MB (a fixed limit) is a `limit`
   error at line 1 (exit 1): it is not evaluated, nothing from it is printed and
   it is never written.
