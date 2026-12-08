@@ -7,3 +7,4 @@ Everything else found by fuzzing is fixed in M1a.
 
 | Finding | Cause | Input | Owner milestone | Why it needs that milestone | Skip predicate |
 |---------|-------|-------|-----------------|-----------------------------|----------------|
+| A long binary-operator chain aborts with a stack overflow | Parsing builds a left-deep tree and evaluation recurses once per operator: about 100,000 operators exhaust the 1 GB stack (60,000 work) | `vinex eval "1+1+…+1"` with 100,000 terms (200 KB) | M1b | The iterative evaluator (and an iterative or bounded parse of operator chains) is M1b's rewrite; the 256 nesting limit of SPEC §4.5 doesn't cover chains | None needed: 4,096-byte fuzz inputs hold at most ~2,000 operators |

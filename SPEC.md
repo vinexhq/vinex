@@ -204,7 +204,10 @@ gross_margin =
 
 Expressions nest at most **256** deep: each open bracket, function call, index
 and each operator of a unary chain (`-`, `+`, `not`, the right side of `^`)
-counts one level. Deeper nesting is a static `limit` error
+counts one level. A chain of binary operators (`1 + 1 + … + 1`, `a * b * c`)
+is not nesting and doesn't count; very long chains are bounded separately in
+a later version (until then about 100,000 operators in one expression can
+exhaust the stack). Deeper nesting is a static `limit` error
 ("expression is nested more than 256 deep") at the token that opens the 257th
 level.
 
