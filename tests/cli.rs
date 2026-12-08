@@ -758,14 +758,20 @@ fn no_raw_controls(s: &str) -> bool {
 
 #[test]
 fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
-    let bad = temp_copy("se\u{1b}[2Jcret.env", "SECRET=1\n");
-    let (code, out, err) = vinex(&["check", bad.to_str().unwrap()]);
-    assert_eq!(code, 2);
-    assert!(err.contains("se\\u{1b}[2Jcret.env"), "{err}");
-    assert!(no_raw_controls(&out) && no_raw_controls(&err), "{err:?}");
+    // Windows doesn't allow control characters in file names.
+    #[cfg(unix)]
+    {
+        let bad = temp_copy("se\u{1b}[2Jcret.env", "SECRET=1\n");
+        let (code, out, err) = vinex(&["check", bad.to_str().unwrap()]);
+        assert_eq!(code, 2);
+        assert!(err.contains("se\\u{1b}[2Jcret.env"), "{err}");
+        assert!(no_raw_controls(&out) && no_raw_controls(&err), "{err:?}");
+    }
 
+    // A C1 character in the name is exercised where the OS allows it.
+    let name = if cfg!(unix) { "e\u{9b}sc.vx" } else { "esc.vx" };
     let p = temp_copy(
-        "e\u{9b}sc.vx",
+        name,
         "# vinex 0.1\n## Sec\u{1b}tion\n# The \u{7f}price\nprice = 1\nt = \"\u{9b}\"\n\ntable tb\n| name |\n| a\u{1b}b |\n",
     );
     for args in [
