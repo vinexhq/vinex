@@ -9,7 +9,7 @@ use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
 use vinex::parser::{parse_expression, ParseError};
 use vinex::report::{self, analyze};
-use vinex::value::{display, table_markdown, to_json, Value};
+use vinex::value::{display, escape_controls, table_markdown, to_json, Value};
 
 #[derive(Parser)]
 #[command(
@@ -167,19 +167,48 @@ fn load(path: &Path) -> Result<File, u8> {
 /// Prints why `path` couldn't be loaded; returns the exit code.
 fn load_failed(path: &Path, e: FileError) -> u8 {
     match e {
-        FileError::Path(msg) => eprintln!("error[path]: {msg}"),
+        FileError::Path(msg) => eprintln!("error[path]: {}", esc(&msg)),
         FileError::TooLarge => {
             eprintln!("{}", too_large(path));
             return 1;
         }
-        FileError::Io(e) => eprintln!("error: cannot read {}: {e}", path.display()),
-        FileError::Write(e) => eprintln!("error: cannot write {}: {e}", path.display()),
+        FileError::Io(e) => eprintln!("error: cannot read {}: {e}", esc_path(path)),
+        FileError::Write(e) => eprintln!("error: cannot write {}: {e}", esc_path(path)),
     }
     2
 }
 
 fn too_large(path: &Path) -> String {
-    format!("{}:1:1: error[limit]: {}", path.display(), files::TOO_LARGE)
+    format!("{}:1:1: error[limit]: {}", esc_path(path), files::TOO_LARGE)
+}
+
+/// Text from a file or the command line, safe to print (SPEC §14.6).
+fn esc(s: &str) -> std::borrow::Cow<'_, str> {
+    escape_controls(s)
+}
+
+fn esc_path(p: &Path) -> String {
+    escape_controls(&p.display().to_string()).into_owned()
+}
+
+/// Like `esc`, line by line.
+fn esc_lines(s: &str) -> String {
+    s.split('\n').map(esc).collect::<Vec<_>>().join("\n")
+}
+
+/// Prints JSON with DEL and C1 characters escaped too (`\u009b`); JSON
+/// already escapes C0. Both read back as the same text.
+fn print_json(v: &serde_json::Value) {
+    let s = v.to_string();
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    println!("{out}");
 }
 
 /// The namespace commands like `get` operate on.
@@ -187,7 +216,10 @@ fn main_doc(file: &File) -> Result<Doc, u8> {
     match file.units.iter().find(|u| u.mode == Mode::Shared) {
         Some(u) => Ok(parse_doc(&u.lines)),
         None if file.markdown => {
-            eprintln!("error: {} has no shared ```vinex blocks", file.display);
+            eprintln!(
+                "error: {} has no shared ```vinex blocks",
+                esc(&file.display)
+            );
             Err(2)
         }
         None => Ok(parse_doc(&[])),
@@ -205,30 +237,25 @@ fn render_expr_error(v: &Value, ev: &Evaluator, expr_src: Option<usize>) -> Stri
     let Value::Error(e) = v else {
         return String::new();
     };
-    let mut s = format!("error[{}]: {}\n", e.code, e.msg);
+    let mut s = format!("error[{}]: {}\n", e.code, escape_controls(&e.msg));
     if let Some((src, span)) = e.origin {
         if Some(src) == expr_src {
-            let text = &ev.source(src).text;
-            let col = text[..span.0.min(text.len())].chars().count();
-            let w = text
-                .get(span.0..span.1.min(text.len()))
-                .map(|x| x.chars().count())
-                .unwrap_or(1)
-                .max(1);
-            s.push_str(&format!(
-                "  | {text}\n  | {}{}\n",
-                " ".repeat(col),
-                "^".repeat(w)
-            ));
+            let (shown, caret) = report::underline(&ev.source(src).text, span.0, span.1);
+            s.push_str(&format!("  | {shown}\n  | {caret}\n"));
         } else {
             let (line, col) = ev.source(src).loc(span.0);
             if let Some(t) = ev.doc.line_text.get(&line) {
-                s.push_str(&format!("  --> line {}:{}\n  | {t}\n", line + 1, col + 1));
+                s.push_str(&format!(
+                    "  --> line {}:{}\n  | {}\n",
+                    line + 1,
+                    col + 1,
+                    escape_controls(t)
+                ));
             }
         }
     }
     if let Some(h) = &e.hint {
-        s.push_str(&format!("  hint: {h}\n"));
+        s.push_str(&format!("  hint: {}\n", escape_controls(h)));
     }
     s
 }
@@ -251,9 +278,13 @@ fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize) {
 
 fn print_value(v: &Value, ev: &Evaluator, label: Option<&str>) {
     match (v, label) {
-        (Value::Table(t), Some(l)) => println!("{l} =\n{}", table_markdown(t, &ev.reg).trim_end()),
-        (Value::Table(t), None) => print!("{}", table_markdown(t, &ev.reg)),
-        (_, Some(l)) => println!("{l} = {}", display(v, &ev.reg)),
+        (Value::Table(t), Some(l)) => println!(
+            "{} =\n{}",
+            esc(l),
+            esc_lines(table_markdown(t, &ev.reg).trim_end())
+        ),
+        (Value::Table(t), None) => print!("{}", esc_lines(&table_markdown(t, &ev.reg))),
+        (_, Some(l)) => println!("{} = {}", esc(l), display(v, &ev.reg)),
         (_, None) => println!("{}", display(v, &ev.reg)),
     }
 }
@@ -272,7 +303,7 @@ fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
     Some(format!(
         "{} stale annotation(s) in {} (line {}); run `vinex calc`",
         lines.len(),
-        file.display,
+        esc(&file.display),
         lines.join(", ")
     ))
 }
@@ -292,10 +323,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let mut ev = Evaluator::new(&doc);
     let (v, src) = eval_text(&mut ev, expr);
     if json {
-        println!(
-            "{}",
-            json!({"ok": !v.is_error(), "value": to_json(&v, &ev.reg)})
-        );
+        print_json(&json!({"ok": !v.is_error(), "value": to_json(&v, &ev.reg)}));
     } else if v.is_error() {
         eprint!("{}", render_expr_error(&v, &ev, Some(src)));
     } else {
@@ -332,7 +360,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         if v.is_error() {
             code = 1;
             if !json {
-                eprint!("{name}: {}", render_expr_error(&v, &ev, src));
+                eprint!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
             }
         }
         if json {
@@ -347,9 +375,8 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     }
     let warning = stale_warning(&doc, &ev, &file);
     if json {
-        println!(
-            "{}",
-            json!({"ok": code == 0, "values": values, "errors": errors, "warnings": warning.iter().collect::<Vec<_>>()})
+        print_json(
+            &json!({"ok": code == 0, "values": values, "errors": errors, "warnings": warning.iter().collect::<Vec<_>>()}),
         );
     } else if let Some(w) = warning {
         eprintln!("warning: {w}");
@@ -395,14 +422,11 @@ fn cmd_set(
     };
     let fail_with = |code: &str, msg: String| {
         if json {
-            println!(
-                "{}",
-                json!({"ok": false, "errors": [{"code": code, "message": msg}]})
-            );
+            print_json(&json!({"ok": false, "errors": [{"code": code, "message": msg}]}));
         } else if code == "arg" {
-            eprintln!("error: {msg}");
+            eprintln!("error: {}", esc(&msg));
         } else {
-            eprintln!("error[{code}]: {msg}");
+            eprintln!("error[{code}]: {}", esc(&msg));
         }
         2u8
     };
@@ -623,6 +647,7 @@ fn cmd_set(
             );
         } else {
             let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
+            let name = esc(name);
             if o == n {
                 say(format!("{name} = {n}"));
             } else {
@@ -649,12 +674,13 @@ fn cmd_set(
         if !json {
             eprintln!(
                 "saved {}; run `vinex calc {}` to update annotations",
-                file.display, file.display
+                esc(&file.display),
+                esc(&file.display)
             );
         }
     }
     if json {
-        println!("{report}");
+        print_json(&report);
     }
     code
 }
@@ -687,7 +713,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                     }));
                 } else {
                     eprintln!("{}", too_large(path));
-                    eprintln!("{display}: failed, 1 error(s)");
+                    eprintln!("{}: failed, 1 error(s)", esc(&display));
                 }
                 continue;
             }
@@ -732,15 +758,19 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 changes.push(json!({"line": line + 1, "old": old, "new": new}));
                 if calc == Some(true) || (calc.is_none() && old.is_some()) {
                     let what = match old {
-                        Some(o) => format!("`{o}` → `{new}`"),
-                        None => format!("missing → `{new}`"),
+                        Some(o) => format!("`{}` → `{}`", esc(o), esc(new)),
+                        None => format!("missing → `{}`", esc(new)),
                     };
                     let label = if calc.is_none() {
                         "warning[stale-annotation]"
                     } else {
                         "would change"
                     };
-                    text_out.push_str(&format!("{}:{}: {label}: {what}\n", file.display, line + 1));
+                    text_out.push_str(&format!(
+                        "{}:{}: {label}: {what}\n",
+                        esc(&file.display),
+                        line + 1
+                    ));
                     if calc.is_none() {
                         n_warnings += 1;
                     }
@@ -812,14 +842,14 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             let mark = if file_code == 0 { "ok" } else { "failed" };
             if summary.is_empty() {
-                eprintln!("{}: {mark}", file.display);
+                eprintln!("{}: {mark}", esc(&file.display));
             } else {
-                eprintln!("{}: {mark}, {}", file.display, summary.join(", "));
+                eprintln!("{}: {mark}, {}", esc(&file.display), summary.join(", "));
             }
         }
     }
     if json {
-        println!("{}", json!({"ok": code == 0, "files": reports}));
+        print_json(&json!({"ok": code == 0, "files": reports}));
     }
     code
 }
@@ -854,19 +884,19 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         }
         if d.section.as_ref() != section {
             if let Some(s) = &d.section {
-                println!("## {s}");
+                println!("## {}", esc(s));
             }
             section = d.section.as_ref();
         }
         let desc = if d.desc.is_empty() {
             String::new()
         } else {
-            format!("  # {}", d.desc.join(" "))
+            format!("  # {}", esc(&d.desc.join(" ")))
         };
         println!("{} = {}{desc}", d.name, display(&v, &ev.reg));
     }
     if json {
-        println!("{}", json!({"ok": true, "inputs": items}));
+        print_json(&json!({"ok": true, "inputs": items}));
     }
     0
 }

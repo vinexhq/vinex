@@ -728,4 +728,48 @@ fn calc_keeps_the_file_group() {
 fn text_with_control_characters_displays_escaped_and_reads_back() {
     assert_eq!(eval(r#""a\u{1b}b""#), r#""a\u{1b}b""#);
     assert_eq!(eval(r#"LEN("a\u{1b}b")"#), "3");
+    // An error quoting a raw control character shows it escaped.
+    let (code, _, err) = vinex(&["eval", "\"\u{1b}[2J\" + nope\u{9b}"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("\\u{1b}[2J"), "{err}");
+    assert!(
+        !err.contains('\u{1b}') && !err.contains('\u{9b}'),
+        "{err:?}"
+    );
+}
+
+/// No raw C0 (but tab), DEL or C1 control character anywhere in `s`.
+fn no_raw_controls(s: &str) -> bool {
+    !s.chars()
+        .any(|c| (c.is_control() && c != '\t' && c != '\n') || ('\u{80}'..='\u{9f}').contains(&c))
+}
+
+#[test]
+fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
+    let bad = temp_copy("se\u{1b}[2Jcret.env", "SECRET=1\n");
+    let (code, out, err) = vinex(&["check", bad.to_str().unwrap()]);
+    assert_eq!(code, 2);
+    assert!(err.contains("se\\u{1b}[2Jcret.env"), "{err}");
+    assert!(no_raw_controls(&out) && no_raw_controls(&err), "{err:?}");
+
+    let p = temp_copy(
+        "e\u{9b}sc.vx",
+        "# vinex 0.1\n## Sec\u{1b}tion\n# The \u{7f}price\nprice = 1\nt = \"\u{9b}\"\n\ntable tb\n| name |\n| a\u{1b}b |\n",
+    );
+    for args in [
+        vec!["get", p.to_str().unwrap(), "tb"],
+        vec!["get", p.to_str().unwrap(), "tb", "t"],
+        vec!["inputs", p.to_str().unwrap()],
+        vec!["inputs", p.to_str().unwrap(), "--json"],
+        vec!["check", p.to_str().unwrap()],
+        vec!["get", p.to_str().unwrap(), "t", "--json"],
+        vec!["calc", "--check", p.to_str().unwrap()],
+    ] {
+        let (_, out, err) = vinex(&args);
+        assert!(no_raw_controls(&out), "{args:?}: {out:?}");
+        assert!(no_raw_controls(&err), "{args:?}: {err:?}");
+    }
+    let (_, out, _) = vinex(&["get", p.to_str().unwrap(), "t", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t"]["value"], "\u{9b}", "JSON keeps the text");
 }

@@ -4,7 +4,7 @@
 use crate::doc::{Annot, CellContent, Diag, Doc, Sev};
 use crate::eval::Evaluator;
 use crate::files::Edit;
-use crate::value::{display, display_cell, Value};
+use crate::value::{display, display_cell, escape_controls, Value};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -200,6 +200,30 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     out
 }
 
+/// A source line as shown (control characters escaped) and the caret line
+/// under bytes `start..end` of it. The carets line up with the escaped text,
+/// and tabs before them are kept so they line up whatever the tab width.
+pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
+    let start = start.min(text.len());
+    let end = end.min(text.len()).max(start);
+    let mut caret: String = text
+        .get(..start)
+        .map(|p| {
+            escape_controls(p)
+                .chars()
+                .map(|c| if c == '\t' { '\t' } else { ' ' })
+                .collect()
+        })
+        .unwrap_or_default();
+    let width = text
+        .get(start..end)
+        .map(|t| escape_controls(t).chars().count())
+        .unwrap_or(1)
+        .max(1);
+    caret.push_str(&"^".repeat(width));
+    (escape_controls(text).into_owned(), caret)
+}
+
 /// Compiler-style text (§12.3).
 pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
     let line_text = doc.line_text.get(&d.line).cloned().unwrap_or_default();
@@ -213,33 +237,26 @@ pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
         "warning"
     };
     let mut s = format!(
-        "{file}:{}:{}: {kind}[{}]: {}\n",
+        "{}:{}:{}: {kind}[{}]: {}\n",
+        escape_controls(file),
         d.line + 1,
         col_chars + 1,
         d.code,
-        d.msg
+        escape_controls(&d.msg)
     );
     if !line_text.trim().is_empty() {
         let n = format!("{}", d.line + 1);
         let pad = " ".repeat(n.len());
-        let width = line_text
-            .get(d.col.min(line_text.len())..(d.col + d.len).min(line_text.len()))
-            .map(|s| s.chars().count())
-            .unwrap_or(1)
-            .max(1);
-        s.push_str(&format!(" {n} | {line_text}\n"));
-        s.push_str(&format!(
-            " {pad} | {}{}\n",
-            " ".repeat(col_chars),
-            "^".repeat(width)
-        ));
+        let (shown, caret) = underline(&line_text, d.col, d.col + d.len);
+        s.push_str(&format!(" {n} | {shown}\n"));
+        s.push_str(&format!(" {pad} | {caret}\n"));
     }
     if let Some(h) = &d.hint {
-        s.push_str(&format!("  hint: {h}\n"));
+        s.push_str(&format!("  hint: {}\n", escape_controls(h)));
     }
     if let Some(n) = &d.name {
         if n.contains(", ") {
-            s.push_str(&format!("  affects: {n}\n"));
+            s.push_str(&format!("  affects: {}\n", escape_controls(n)));
         }
     }
     s
@@ -260,4 +277,40 @@ pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
         "col": col_chars + 1,
         "name": d.name,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{parse_doc, SrcLine};
+
+    fn rendered(line: &str) -> String {
+        let doc = parse_doc(&[SrcLine {
+            no: 0,
+            text: line.into(),
+        }]);
+        let ev = Evaluator::new(&doc);
+        let a = analyze(&doc, &ev, true);
+        let d = a
+            .diags
+            .iter()
+            .find(|d| d.sev == Sev::Error)
+            .expect("an error");
+        render(d, "f.vx", &doc)
+    }
+
+    #[test]
+    fn the_caret_lines_up_with_escaped_control_characters() {
+        let out = rendered("x = \"\u{1b}\u{9b}\" & nope");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[1], " 1 | x = \"\\u{1b}\\u{9b}\" & nope", "{out}");
+        // `x = "` + two 6-character escapes + `" & `: 21 columns.
+        assert_eq!(lines[2], format!("   | {}^^^^", " ".repeat(21)), "{out}");
+    }
+
+    #[test]
+    fn the_caret_keeps_tabs_from_the_line() {
+        let out = rendered("x = 1 +\tnope");
+        assert_eq!(out.lines().nth(2), Some("   |        \t^^^^"), "{out}");
+    }
 }

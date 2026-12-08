@@ -1149,6 +1149,20 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   when the file has several hard links, belongs to another user, has a group
   the new file can't be given, or when no new file can be created in the
   directory. A crash during an in-place write can leave the file incomplete.
+- **Output.** Diagnostics, file paths, source lines, descriptions and
+  displayed values never contain raw control characters: C0 controls except
+  tab, DEL and C1 controls (U+0080–U+009F) are shown as `\u{1b}`-style escapes,
+  and the caret under a source line lines up with the escaped text. JSON output
+  escapes them as JSON does (`\u001b`, `\u009b`), so JSON strings keep the
+  exact text. The document `calc -` and `set - --write` print is the file's
+  content and is not escaped.
+
+  ```
+  esc.vx:2:5: error[type]: cannot multiply text and number
+   2 | x = "a\u{1b}[31mb" * 2
+     |     ^^^^^^^^^^^^^^^^^^
+  ```
+
 - **Size.** A file or stdin larger than 50 MB (a fixed limit) is a `limit`
   error at line 1 (exit 1): it is not evaluated, nothing from it is printed and
   it is never written.
