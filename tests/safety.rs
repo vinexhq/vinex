@@ -60,12 +60,15 @@ struct Out {
 
 impl Out {
     /// A panic, a stack overflow, or an exit that isn't one of vinex's codes
-    /// (§14.4: 0–3) — e.g. killed by a signal, or a Windows exception status.
+    /// (§14.4: 0–3) — e.g. killed by a signal, or a Windows exception status
+    /// (a Windows stack overflow prints nothing). Only the runtime's own
+    /// `thread '…'` lines count, not source lines vinex echoes in an error.
     fn crashed(&self) -> bool {
         !matches!(self.code, Some(0..=3))
-            || ["panicked at", "has overflowed its stack", "stack overflow"]
-                .iter()
-                .any(|m| self.stderr.contains(m))
+            || self.stderr.lines().any(|l| {
+                l.starts_with("thread '")
+                    && (l.contains(" panicked at ") || l.contains(" has overflowed its stack"))
+            })
     }
 
     fn all(&self) -> String {
@@ -1211,4 +1214,29 @@ fn m1a_acceptance() {
     });
     let failures: Vec<String> = results.into_iter().filter_map(|(_, r)| r.err()).collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+#[test]
+fn an_error_quoting_crash_words_is_not_a_crash() {
+    let out = |code, stderr: &str| Out {
+        code,
+        stdout: String::new(),
+        stderr: stderr.to_string(),
+        timed_out: false,
+    };
+    // vinex echoes the source line, which may contain any text.
+    let echoed = "f.vx:2:5: error[type]: cannot multiply text and number\n \
+                  2 | x = \"stack overflow\" * 2\n";
+    assert!(!out(Some(1), echoed).crashed());
+    assert!(out(
+        Some(2),
+        "thread 'main' panicked at src/main.rs:1:1:\nboom\n"
+    )
+    .crashed());
+    // Recent Rust prints the thread id too.
+    let with_id = "thread '<unnamed>' (1234) panicked at src/main.rs:1:1:\nboom\n";
+    assert!(out(Some(2), with_id).crashed());
+    assert!(out(Some(2), "\nthread '<unnamed>' has overflowed its stack\n").crashed());
+    assert!(out(None, "").crashed());
+    assert!(out(Some(-1073741571), "").crashed());
 }
