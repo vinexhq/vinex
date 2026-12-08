@@ -1,7 +1,8 @@
 # M1b — Evaluator rewrite
 
-- **Status:** draft 3 — revised after two adversarial review rounds in
-  `reviews/m1b-evaluator/design.md`; awaiting human sign-off
+- **Status:** signed off 2026-12-08 (draft 3, after two adversarial review rounds in
+  `reviews/m1b-evaluator/design.md`), with decisions D1 (`@name`), uncatchable `cycle` and
+  `unknown-name`, and the limits in §3
 - **Date:** 2026-12-08
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M1b
 - **Audit findings owned:** B6, B7, B8, B9, B10, B11, B-S13, B-S15, B-N6, and the memory
