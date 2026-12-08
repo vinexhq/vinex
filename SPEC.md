@@ -1165,7 +1165,8 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   a symlink or another file while vinex works is refused and not written.
 - **Output.** Diagnostics, file paths, source lines, descriptions and
   displayed values never contain raw control characters: C0 controls except
-  tab, DEL and C1 controls (U+0080–U+009F) are shown as `\u{1b}`-style escapes,
+  tab, DEL, C1 controls (U+0080–U+009F) and the bidirectional controls that
+  reorder text (U+202A–U+202E, U+2066–U+2069) are shown as `\u{1b}`-style escapes,
   and the caret under a source line lines up with the escaped text. JSON output
   escapes them as JSON does (`\u001b`, `\u009b`), so JSON strings keep the
   exact text. The document `calc -` and `set - --write` print is the file's

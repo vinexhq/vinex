@@ -189,9 +189,13 @@ pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
 }
 
 /// Whether `c` is a control character a terminal could act on: C0 except
-/// tab, DEL, and C1 (U+0080–U+009F).
+/// tab, DEL, C1 (U+0080–U+009F), and the bidirectional embeddings, overrides
+/// and isolates (U+202A–U+202E, U+2066–U+2069) that reorder what is shown.
 fn is_control(c: char) -> bool {
-    (c.is_control() && c != '\t') || ('\u{80}'..='\u{9f}').contains(&c)
+    (c.is_control() && c != '\t')
+        || ('\u{80}'..='\u{9f}').contains(&c)
+        || ('\u{202a}'..='\u{202e}').contains(&c)
+        || ('\u{2066}'..='\u{2069}').contains(&c)
 }
 
 /// `s` with control characters shown as `\u{1b}`-style escapes, so output
@@ -397,6 +401,18 @@ mod tests {
         assert_eq!(
             quote("a\u{1b}[31m\u{7f}\u{9b}\n\tb"),
             "\"a\\u{1b}[31m\\u{7f}\\u{9b}\\n\\tb\""
+        );
+    }
+
+    #[test]
+    fn bidirectional_controls_are_escaped() {
+        assert_eq!(
+            escape_controls("a\u{202e}b\u{2066}c\u{2069}"),
+            "a\\u{202e}b\\u{2066}c\\u{2069}"
+        );
+        assert_eq!(
+            escape_controls("\u{2029}\u{202f}\u{2065}"),
+            "\u{2029}\u{202f}\u{2065}"
         );
     }
 
