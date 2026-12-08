@@ -228,9 +228,21 @@ pub struct Doc {
     pub diags: Vec<Diag>,
     pub pragma: bool,
     pub line_text: HashMap<usize, String>,
+    /// Byte column in the file where a line's text starts, when not 0 (an
+    /// indented Markdown fence): messages give file columns.
+    pub line_col: HashMap<usize, usize>,
     /// Every rate declaration whose currencies are valid, even if its
     /// amount is not (so `set --rate` can fix it).
     pub rates: Vec<RateDecl>,
+}
+
+impl Doc {
+    /// The 1-based file column, in characters, of byte `col` of line
+    /// `line`'s text. The indentation before the text is spaces.
+    pub fn file_col(&self, line: usize, col: usize) -> usize {
+        let text = self.line_text.get(&line).map_or("", String::as_str);
+        self.line_col.get(&line).copied().unwrap_or(0) + crate::report::char_col(text, col)
+    }
 }
 
 pub fn is_pragma(s: &str) -> bool {
@@ -541,6 +553,11 @@ pub fn parse_doc(lines: &[SrcLine]) -> Doc {
         diags: Vec::new(),
         pragma: false,
         line_text: lines.iter().map(|l| (l.no, l.text.clone())).collect(),
+        line_col: lines
+            .iter()
+            .filter(|l| l.col > 0)
+            .map(|l| (l.no, l.col))
+            .collect(),
         rates: Vec::new(),
     };
     let mut b = Builder { lines, doc };

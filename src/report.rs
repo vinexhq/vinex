@@ -372,21 +372,22 @@ pub fn shown_line(text: &str) -> String {
     underline(text, 0, 0).0
 }
 
-/// Compiler-style text (§12.3).
-pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
-    render_on(
-        d,
-        file,
-        doc.line_text.get(&d.line).map_or("", String::as_str),
-    )
+/// The 1-based column, in characters, of byte `col` of `text`.
+pub fn char_col(text: &str, col: usize) -> usize {
+    text.get(..col.min(text.len()))
+        .map_or(0, |s| s.chars().count())
+        + 1
 }
 
-/// Like [`render`], for a diagnostic on the source line `line_text`.
-pub fn render_on(d: &Diag, file: &str, line_text: &str) -> String {
-    let col_chars = line_text
-        .get(..d.col.min(line_text.len()))
-        .map(|s| s.chars().count())
-        .unwrap_or(0);
+/// Compiler-style text (§12.3).
+pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
+    let text = doc.line_text.get(&d.line).map_or("", String::as_str);
+    render_on(d, file, text, doc.file_col(d.line, d.col))
+}
+
+/// Like [`render`], for a diagnostic on the source line `line_text`, at the
+/// 1-based file column `col`.
+pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
     let kind = if d.sev == Sev::Error {
         "error"
     } else {
@@ -396,7 +397,7 @@ pub fn render_on(d: &Diag, file: &str, line_text: &str) -> String {
         "{}:{}:{}: {kind}[{}]: {}\n",
         escape_controls(file),
         d.line + 1,
-        col_chars + 1,
+        col,
         d.code,
         escape_controls(&d.msg)
     );
@@ -419,26 +420,18 @@ pub fn render_on(d: &Diag, file: &str, line_text: &str) -> String {
 }
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
-    diag_json_on(
-        d,
-        file,
-        doc.line_text.get(&d.line).map_or("", String::as_str),
-    )
+    diag_json_on(d, file, doc.file_col(d.line, d.col))
 }
 
-/// Like [`diag_json`], for a diagnostic on the source line `line_text`.
-pub fn diag_json_on(d: &Diag, file: &str, line_text: &str) -> serde_json::Value {
-    let col_chars = line_text
-        .get(..d.col.min(line_text.len()))
-        .map(|s| s.chars().count())
-        .unwrap_or(0);
+/// Like [`diag_json`], at the 1-based file column `col`.
+pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
     json!({
         "code": d.code,
         "message": d.msg,
         "hint": d.hint,
         "file": file,
         "line": d.line + 1,
-        "col": col_chars + 1,
+        "col": col,
         "name": d.name,
     })
 }

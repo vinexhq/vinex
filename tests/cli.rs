@@ -1247,3 +1247,21 @@ fn set_writes_a_cell_of_an_indented_fence_in_place() {
         md.replace("| é | 1 |", "| ü | 1 |")
     );
 }
+
+#[test]
+fn columns_in_an_indented_fence_are_the_file_columns() {
+    let md = "Prose.\n\n  ```vinex\n  x = 1 / 0\n  ```\n";
+    let p = temp_copy("indented-col.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["check", path]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("indented-col.md:4:7: error[div-zero]"),
+        "{err}"
+    );
+    let (_, out, _) = vinex(&["check", path, "--json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["files"][0]["errors"][0]["col"], 7, "{out}");
+    let (_, _, err) = vinex(&["eval", "x", "-f", path]);
+    assert!(err.contains("--> line 4:7"), "{err}");
+}

@@ -267,7 +267,7 @@ fn render_expr_error(v: &Value, ev: &Evaluator, expr_src: Option<usize>) -> Stri
                 s.push_str(&format!(
                     "  --> line {}:{}\n  | {}\n",
                     line + 1,
-                    col + 1,
+                    ev.doc.file_col(line, col),
                     report::shown_line(t)
                 ));
             }
@@ -984,7 +984,8 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let mut n_warnings = 0;
         for d in &file.diags {
             let line = file.lines.get(d.line).map_or("", String::as_str);
-            let j = report::diag_json_on(d, &file.display, line);
+            let col = report::char_col(line, d.col);
+            let j = report::diag_json_on(d, &file.display, col);
             if d.sev == Sev::Error {
                 n_errors += 1;
                 errors.push(j);
@@ -992,7 +993,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 n_warnings += 1;
                 warnings.push(j);
             }
-            text_out.push_str(&report::render_on(d, &file.display, line));
+            text_out.push_str(&report::render_on(d, &file.display, line, col));
         }
         let unmapped = |line: usize| file.places.get(line) == Some(&files::Place::Unmapped);
         for unit in &file.units {
