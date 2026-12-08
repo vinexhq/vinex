@@ -233,3 +233,41 @@ fn value_of_a_huge_number_is_a_limit_error() {
     assert_eq!(code, 1);
     assert!(err.starts_with("error[limit]: "), "{err}");
 }
+
+#[test]
+fn set_with_a_huge_number_gives_a_limit_error() {
+    let p = temp_copy(
+        "huge-set.vx",
+        "# vinex 0.1\nx = 1\ntable t\n| item | price: USD |\n| ---- | ---------- |\n| a | 5 |\n",
+    );
+    let file = p.to_str().unwrap();
+    for assignment in ["x=1e999999", "t[1].price=1e999999"] {
+        let (code, out, err) = vinex(&["set", file, assignment]);
+        assert_eq!(code, 1, "{assignment}: {out}{err}");
+        assert!(out.contains("= !limit"), "{assignment}: {out}");
+        assert!(err.contains("error[limit]"), "{assignment}: {err}");
+    }
+}
+
+#[test]
+fn excel_text_with_a_huge_number_is_a_limit_error() {
+    let p = temp_copy(
+        "huge-excel.vx",
+        "# vinex 0.1\ngrid g\n  A1: = \"1e999999\" + 1\n\nx = g.A1\n",
+    );
+    let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "x", "--json"]);
+    assert_eq!(code, 1);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["x"]["code"], "limit", "{out}");
+}
+
+#[test]
+fn a_huge_rate_is_a_limit_error() {
+    let p = temp_copy(
+        "huge-rate.vx",
+        "# vinex 0.1\nrate EUR = 1.1 USD\nx = 10 EUR to USD\n",
+    );
+    let (code, _, err) = vinex(&["set", p.to_str().unwrap(), "--rate", "EUR=1e999999 USD"]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("error[limit]: "), "{err}");
+}

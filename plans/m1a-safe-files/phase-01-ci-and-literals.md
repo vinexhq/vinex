@@ -67,8 +67,8 @@ At the end of this phase only case 1 is delivered; everything else is in `PENDIN
 
 **Acceptance criteria:**
 - [ ] `cargo test --test safety` passes with `PENDING` = every case except 1
-- [ ] temporarily removing a delivered case's fix makes the test fail (checked once, by hand)
-- [ ] no `#[ignore]`
+- [x] temporarily removing a delivered case's fix makes the test fail (checked once, by hand)
+- [x] no `#[ignore]`
 
 ### Task 3: number literal range and digit limit
 **Files:**
@@ -94,11 +94,11 @@ At the end of this phase only case 1 is delivered; everything else is in `PENDIN
 - SPEC §12.1: `limit` can be static (literals) as well as runtime.
 
 **Acceptance criteria:**
-- [ ] `vinex eval "1e999999"` → exit 1, `error[limit]`, within 10 s (case 1)
-- [ ] `vinex eval "1.5e-9223372036854775808"` → exit 1, `error[limit]`, no panic (unit test now; case 2 is delivered in phase 2 with `10^4294967296`)
-- [ ] `vinex eval "1e9999"` and `"1e-9999"` still evaluate
-- [ ] a 1,001-digit literal → `error[limit]`; a 1,000-digit literal evaluates
-- [ ] `cargo run -q -- calc --check SPEC.md` passes
+- [x] `vinex eval "1e999999"` → exit 1, `error[limit]`, within 10 s (case 1)
+- [x] `vinex eval "1.5e-9223372036854775808"` → exit 1, `error[limit]`, no panic (unit test now; case 2 is delivered in phase 2 with `10^4294967296`)
+- [x] `vinex eval "1e9999"` and `"1e-9999"` still evaluate
+- [x] a 1,001-digit literal → `error[limit]`; a 1,000-digit literal evaluates
+- [x] `cargo run -q -- calc --check SPEC.md` passes
 
 ### Task 4: fuzzing and performance scaffolding
 **Files:**

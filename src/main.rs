@@ -344,17 +344,20 @@ fn cmd_set(
         Ok(d) => d,
         Err(c) => return c,
     };
-    let fail = |msg: String| {
+    let fail_with = |code: &str, msg: String| {
         if json {
             println!(
                 "{}",
-                json!({"ok": false, "errors": [{"code": "arg", "message": msg}]})
+                json!({"ok": false, "errors": [{"code": code, "message": msg}]})
             );
-        } else {
+        } else if code == "arg" {
             eprintln!("error: {msg}");
+        } else {
+            eprintln!("error[{code}]: {msg}");
         }
         2u8
     };
+    let fail = |msg: String| fail_with("arg", msg);
     if assignments.is_empty() && rates.is_empty() {
         return fail("nothing to set: give `name=value` or --rate".into());
     }
@@ -382,8 +385,12 @@ fn cmd_set(
                 map: vec![(0, usize::MAX, 0)],
             });
             let e = parse_expression(&value, &ev.reg);
+            // A number beyond the literal limits is a `limit` error value,
+            // as in a table cell; any other parse error is a usage error.
             if let Err(pe) = &e {
-                return fail(format!("cannot parse `{value}`: {}", pe.msg));
+                if pe.code != "limit" {
+                    return fail(format!("cannot parse `{value}`: {}", pe.msg));
+                }
             }
             ev.value_overrides.insert(i, (e, src));
             if write {
@@ -508,6 +515,7 @@ fn cmd_set(
                     }
                 }
             }
+            Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg),
             _ => return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`")),
         }
     }
