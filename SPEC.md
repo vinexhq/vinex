@@ -1167,7 +1167,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   displayed values never contain raw control characters: C0 controls except
   tab, DEL, C1 controls (U+0080–U+009F) and the bidirectional controls that
   reorder text (U+202A–U+202E, U+2066–U+2069) are shown as `\u{1b}`-style escapes,
-  and the caret under a source line lines up with the escaped text. JSON output
+  and the caret under a source line lines up with the escaped text. A source
+  line longer than 200 characters is shown as a 200-character window around
+  the caret, with `…` where text was left out. JSON output
   escapes them as JSON does (`\u001b`, `\u009b`), so JSON strings keep the
   exact text. The document `calc -` and `set - --write` print is the file's
   content and is not escaped.

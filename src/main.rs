@@ -262,7 +262,7 @@ fn render_expr_error(v: &Value, ev: &Evaluator, expr_src: Option<usize>) -> Stri
                     "  --> line {}:{}\n  | {}\n",
                     line + 1,
                     col + 1,
-                    escape_controls(t)
+                    report::shown_line(t)
                 ));
             }
         }

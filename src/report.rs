@@ -200,12 +200,45 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     out
 }
 
+/// The most characters of a source line shown in a message.
+const SHOWN: usize = 200;
+
 /// A source line as shown (control characters escaped) and the caret line
 /// under bytes `start..end` of it. The carets line up with the escaped text,
-/// and tabs before them are kept so they line up whatever the tab width.
+/// and tabs before them are kept so they line up whatever the tab width. A
+/// line longer than 200 characters is cut to a window around the caret, with
+/// `…` where text was left out; only that window is escaped, so a huge line
+/// costs one pass.
 pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
     let start = start.min(text.len());
     let end = end.min(text.len()).max(start);
+    let n = text.chars().count();
+    if n <= SHOWN {
+        return underline_short(text, start, end);
+    }
+    let col = text.get(..start).map(|p| p.chars().count()).unwrap_or(0);
+    let from = col.saturating_sub(SHOWN / 4).min(n - SHOWN);
+    let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
+    let (b0, b1) = (byte(from), byte(from + SHOWN));
+    let (shown, caret) = underline_short(
+        &text[b0..b1],
+        start.saturating_sub(b0),
+        end.saturating_sub(b0).min(b1 - b0),
+    );
+    // Escapes make the window longer; cut it back.
+    let mut shown: String = shown.chars().take(SHOWN).collect();
+    let mut caret: String = caret.chars().take(SHOWN).collect();
+    if b0 > 0 {
+        shown.insert(0, '…');
+        caret.insert(0, ' ');
+    }
+    if b1 < text.len() {
+        shown.push('…');
+    }
+    (shown, caret)
+}
+
+fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
     let mut caret: String = text
         .get(..start)
         .map(|p| {
@@ -222,6 +255,11 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
         .max(1);
     caret.push_str(&"^".repeat(width));
     (escape_controls(text).into_owned(), caret)
+}
+
+/// A source line for a message, escaped and cut to 200 characters.
+pub fn shown_line(text: &str) -> String {
+    underline(text, 0, 0).0
 }
 
 /// Compiler-style text (§12.3).
@@ -312,5 +350,29 @@ mod tests {
     fn the_caret_keeps_tabs_from_the_line() {
         let out = rendered("x = 1 +\tnope");
         assert_eq!(out.lines().nth(2), Some("   |        \t^^^^"), "{out}");
+    }
+
+    #[test]
+    fn long_source_lines_are_shown_as_a_window_around_the_caret() {
+        let line = format!(
+            "x = 1 + {}nope + {}",
+            "1 + ".repeat(300),
+            "2 + ".repeat(300)
+        );
+        let (shown, caret) = underline(
+            &line,
+            line.find("nope").unwrap(),
+            line.find("nope").unwrap() + 4,
+        );
+        assert!(shown.chars().count() <= 202, "{}", shown.len());
+        assert!(shown.starts_with('…') && shown.ends_with('…'), "{shown}");
+        let col = caret.find('^').unwrap();
+        assert_eq!(&shown.chars().skip(col).take(4).collect::<String>(), "nope");
+        assert_eq!(caret.trim_start(), "^^^^");
+        // Short lines are unchanged.
+        assert_eq!(
+            underline("x = nope", 4, 8),
+            ("x = nope".into(), "    ^^^^".into())
+        );
     }
 }
