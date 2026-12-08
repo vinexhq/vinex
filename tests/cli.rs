@@ -837,3 +837,34 @@ fn calc_keeps_extended_attributes() {
     };
     assert_eq!(usize::try_from(n).ok().map(|n| &buf[..n]), Some(&value[..]));
 }
+
+#[test]
+fn refusals_and_read_errors_are_json_under_json() {
+    let bad = temp_copy("refused.env", "SECRET=hunter2\n");
+    let bad = bad.to_str().unwrap();
+    let missing = bad.replace("refused.env", "missing.vx");
+    let json = |args: &[&str]| -> serde_json::Value {
+        let (code, out, err) = vinex(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out:?}"))
+    };
+    for args in [
+        vec!["get", bad, "x", "--json"],
+        vec!["eval", "1", "-f", bad, "--json"],
+        vec!["set", bad, "x=2", "--json"],
+        vec!["inputs", bad, "--json"],
+        vec!["get", &missing, "x", "--json"],
+    ] {
+        let v = json(&args);
+        assert_eq!(v["ok"], false, "{args:?}: {v}");
+        assert_eq!(v["errors"][0]["code"], "path", "{args:?}: {v}");
+        assert!(v["errors"][0]["file"].is_string(), "{args:?}: {v}");
+    }
+    for cmd in ["check", "calc"] {
+        let v = json(&[cmd, bad, "--json"]);
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(v["files"][0]["file"], bad, "{v}");
+        assert_eq!(v["files"][0]["errors"][0]["code"], "path", "{v}");
+        assert!(!v.to_string().contains("hunter2"), "{v}");
+    }
+}

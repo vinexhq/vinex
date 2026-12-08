@@ -877,12 +877,13 @@ exact value.
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
 | `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
 
-Request-level errors are not about a file's content and stop the command
-(exit 2, [§14.4](#144-exit-codes)):
+Request-level errors are not about a file's content. They stop work on that
+file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
+(`check`, `calc`), the others are still processed:
 
 | Code   | When |
 |--------|------|
-| `path` | A file vinex won't read or write ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
+| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable. Nothing from the file is printed. |
 
 ### 12.2 Semantics
 
@@ -1071,6 +1072,10 @@ added row 4 to customers (mrr = 145 USD/month)
   decimal string with at most 34 significant digits and may be rounded.
 - `display_hint` is `"percent"` or `null`.
 - Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
+- A file that can't be read or written (`path`, or `limit` for one over 50 MB)
+  is reported in JSON too: `check` and `calc` give it an entry in `files` with
+  that one error; the other commands print
+  `{ "ok": false, "errors": [ … ] }`. `line` and `col` are `null` for `path`.
 - Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
   cell encoded like a value.
 

@@ -160,26 +160,39 @@ fn run() -> u8 {
     code
 }
 
-fn load(path: &Path) -> Result<File, u8> {
-    files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)).map_err(|e| load_failed(path, e))
+fn load(path: &Path, json: bool) -> Result<File, u8> {
+    files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed))
+        .map_err(|e| load_failed(path, e, json))
 }
 
-/// Prints why `path` couldn't be loaded; returns the exit code.
-fn load_failed(path: &Path, e: FileError) -> u8 {
-    match e {
-        FileError::Path(msg) => eprintln!("error[path]: {}", esc(&msg)),
-        FileError::TooLarge => {
-            eprintln!("{}", too_large(path));
-            return 1;
-        }
-        FileError::Io(e) => eprintln!("error: cannot read {}: {e}", esc_path(path)),
-        FileError::Write(e) => eprintln!("error: cannot write {}: {e}", esc_path(path)),
+/// A file that couldn't be read or written: its exit code, its JSON error
+/// (§14.3) and its text.
+fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
+    let file = path.display().to_string();
+    let (code, exit, msg, line) = match e {
+        FileError::Path(msg) => ("path", 2, msg, None),
+        FileError::TooLarge => ("limit", 1, files::TOO_LARGE.to_string(), Some(1)),
+        FileError::Io(e) => ("path", 2, format!("cannot read `{file}`: {e}"), None),
+        FileError::Write(e) => ("path", 2, format!("cannot write `{file}`: {e}"), None),
+    };
+    let text = match line {
+        Some(_) => format!("{}:1:1: error[{code}]: {}", esc(&file), esc(&msg)),
+        None => format!("error[{code}]: {}", esc(&msg)),
+    };
+    let j = json!({"code": code, "message": msg, "hint": null, "file": file,
+                   "line": line, "col": line, "name": null});
+    (exit, j, text)
+}
+
+/// Reports why `path` couldn't be read or written; returns the exit code.
+fn load_failed(path: &Path, e: FileError, json: bool) -> u8 {
+    let (exit, j, text) = file_error(path, e);
+    if json {
+        print_json(&json!({"ok": false, "errors": [j]}));
+    } else {
+        eprintln!("{text}");
     }
-    2
-}
-
-fn too_large(path: &Path) -> String {
-    format!("{}:1:1: error[limit]: {}", esc_path(path), files::TOO_LARGE)
+    exit
 }
 
 /// Text from a file or the command line, safe to print (SPEC §14.6).
@@ -309,7 +322,7 @@ fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
 }
 
 fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
-    let loaded = match file.map(load).transpose() {
+    let loaded = match file.map(|f| load(f, json)).transpose() {
         Ok(f) => f,
         Err(c) => return c,
     };
@@ -337,7 +350,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
 }
 
 fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
-    let file = match load(path) {
+    let file = match load(path, json) {
         Ok(f) => f,
         Err(c) => return c,
     };
@@ -407,13 +420,13 @@ fn cmd_set(
     force: bool,
     json: bool,
 ) -> u8 {
-    let file = match load(path) {
+    let file = match load(path, json) {
         Ok(f) => f,
         Err(c) => return c,
     };
     if write && path.as_os_str() != "-" {
         if let Err(e) = files::check_writable(path) {
-            return load_failed(path, e);
+            return load_failed(path, e, json);
         }
     }
     let doc = match main_doc(&file) {
@@ -669,7 +682,7 @@ fn cmd_set(
     } else if write && !edits.is_empty() {
         let text = files::apply(&file, &edits);
         if let Err(e) = files::save(&file.path, &text) {
-            return load_failed(&file.path, e);
+            return load_failed(&file.path, e, json);
         }
         if !json {
             eprintln!(
@@ -696,35 +709,36 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
     let mut code = 0u8;
     let mut reports = Vec::new();
     for path in paths {
+        // A file that can't be read (or, for `calc`, written) gets a report
+        // with that one error; the other files are still processed.
+        let refused = |e: FileError, reports: &mut Vec<serde_json::Value>| -> u8 {
+            let (exit, j, text) = file_error(path, e);
+            if json {
+                reports.push(json!({
+                    "file": path.display().to_string(),
+                    "errors": [j],
+                    "warnings": [],
+                    "changes": [],
+                    "written": false,
+                }));
+            } else {
+                eprintln!("{text}");
+                if exit == 1 {
+                    eprintln!("{}: failed, 1 error(s)", esc_path(path));
+                }
+            }
+            exit
+        };
         let file = match files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)) {
             Ok(f) => f,
-            // Too large is an error in the file: it gets a report like any other.
-            Err(FileError::TooLarge) => {
-                code = combine(code, 1);
-                let display = path.display().to_string();
-                if json {
-                    reports.push(json!({
-                        "file": display,
-                        "errors": [{"code": "limit", "message": files::TOO_LARGE, "hint": null,
-                                    "file": display, "line": 1, "col": 1, "name": null}],
-                        "warnings": [],
-                        "changes": [],
-                        "written": false,
-                    }));
-                } else {
-                    eprintln!("{}", too_large(path));
-                    eprintln!("{}: failed, 1 error(s)", esc(&display));
-                }
-                continue;
-            }
             Err(e) => {
-                code = combine(code, load_failed(path, e));
+                code = combine(code, refused(e, &mut reports));
                 continue;
             }
         };
         if calc == Some(false) && path.as_os_str() != "-" {
             if let Err(e) = files::check_writable(path) {
-                code = combine(code, load_failed(path, e));
+                code = combine(code, refused(e, &mut reports));
                 continue;
             }
         }
@@ -795,7 +809,13 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 let text = files::apply(&file, &edits);
                 match files::save(&file.path, &text) {
                     Ok(()) => wrote = true,
-                    Err(e) => file_code = load_failed(&file.path, e),
+                    Err(e) => {
+                        let (exit, j, text) = file_error(&file.path, e);
+                        file_code = exit;
+                        errors.push(j);
+                        text_out.push_str(&text);
+                        text_out.push('\n');
+                    }
                 }
             }
             _ => {}
@@ -855,7 +875,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
 }
 
 fn cmd_inputs(path: &Path, json: bool) -> u8 {
-    let file = match load(path) {
+    let file = match load(path, json) {
         Ok(f) => f,
         Err(c) => return c,
     };
