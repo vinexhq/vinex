@@ -16,7 +16,9 @@ All vinex development follows strict test-driven development.
 
 ## Rules
 
-- Never write multiple tests before implementing.
+- Never write multiple tests before implementing. The one exception is a feature's E2E
+  acceptance test, written in full in phase 1 with undelivered cases in a `PENDING` list
+  (see design-and-planning.md).
 - Never write implementation code without a failing test that asked for it.
 - One behaviour per cycle — not a batch.
 - **Tests are the specification** — if it isn't tested, it isn't guaranteed.

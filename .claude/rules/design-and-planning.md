@@ -47,7 +47,9 @@ Before implementation starts:
 - Each phase is usable end-to-end: something a user or agent can run and see working.
   Not "internals first, integrate later".
 - **Phase 1 is the thinnest possible end-to-end path**, and writes the feature's E2E
-  acceptance test as a failing (red) test.
+  acceptance test as a failing (red) test. Because every commit must be green, cases not
+  yet delivered sit in a `PENDING` list that the test asserts **still fail**; when a phase
+  makes one pass, the test fails until the case leaves `PENDING`. Never `#[ignore]`.
 - Each phase lists concrete acceptance tests. Dependencies between phases are explicit.
 - Break the approved design into phase files: see [phases.md](./phases.md).
 

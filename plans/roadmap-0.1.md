@@ -240,7 +240,7 @@ Each milestone below also owns the audit findings mapped to it in
 [prototype-audit.md](prototype-audit.md), and settles the spec questions the audit assigns
 to it.
 
-**M1a — Safe files and no crashes.** Phase 1 is the CI skeleton: the quality gates on
+**M1a — Safe files and no crashes.** *(Design `plans/m1a-safe-files.md` refines this: it also takes the parser nesting-depth limit from M1b and the date token and range from M3a/M3b, and `ROUND` with a huge digit count returns the value rather than an error.)* Phase 1 is the CI skeleton: the quality gates on
 Linux, macOS and Windows, the performance job (building the shipped musl/macOS/Windows
 release targets, with the allocator decision for musl made here), and the fuzz job. Then:
 every crash and hang the audit found on one-line inputs (huge exponents and digit counts,

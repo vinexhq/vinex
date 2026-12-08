@@ -61,6 +61,8 @@ Re-signed off 2026-12-08 and applied to `plans/roadmap-0.1.md`.
 
 ### M1a — Safe files and no crashes *(new split of M1)*
 
+*Updated by the M1a design (2026-12-08): A11, C29 and the date-range part of B-S19 move here from M3a/M3b (the `DATE` year rule stays in M3b), and the parser nesting limit moves here from M1b.*
+
 No process abort or hang on any input; every write correct and idempotent.
 
 - Crashes and hangs: A1, A2, B1, B2 (crash; exact value in M8), B3 (crash part), B4, B5,
