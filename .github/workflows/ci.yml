@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded PR runs are cancelled; every push to main gets a complete run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,6 +20,7 @@ jobs:
   gates:
     name: gates (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -40,9 +42,10 @@ jobs:
   fuzz:
     name: fuzz
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # cargo-fuzz needs nightly; RUSTUP_TOOLCHAIN overrides rust-toolchain.toml.
+      # cargo-fuzz needs nightly; `cargo +nightly` overrides rust-toolchain.toml.
       - name: Install the nightly toolchain
         run: rustup toolchain install nightly --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -56,15 +59,24 @@ jobs:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
+      # Every target runs even if an earlier one finds a crash; the step fails at the end.
       - name: Run every fuzz target for 120 s
         run: |
-          set -euo pipefail
-          for target in $(cargo +nightly fuzz list); do
+          set -uo pipefail
+          targets=$(cargo +nightly fuzz list) || exit 1
+          failed=""
+          for target in $targets; do
             echo "::group::fuzz $target"
-            cargo +nightly fuzz run "$target" -- \
-              -max_total_time=120 -timeout=10 -rss_limit_mb=2048 -max_len=4096
+            if ! cargo +nightly fuzz run "$target" -- \
+              -max_total_time=120 -timeout=10 -rss_limit_mb=2048 -max_len=4096; then
+              failed="$failed $target"
+            fi
             echo "::endgroup::"
           done
+          if [ -n "$failed" ]; then
+            echo "::error::fuzz targets with findings:$failed"
+            exit 1
+          fi
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -76,6 +88,7 @@ jobs:
   perf:
     name: perf (${{ matrix.target }}${{ matrix.features && format(', {0}', matrix.features) || '' }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
