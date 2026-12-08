@@ -211,7 +211,22 @@ impl<'d> Evaluator<'d> {
             let v = match self.cell_content(t, r, c) {
                 CellContent::Blank => return Value::Blank,
                 CellContent::Lit(v) => return v.clone(),
-                CellContent::Formula(Ok(e), src) => self.eval(e, ctx(*src)),
+                CellContent::Formula(Ok(e), src) => {
+                    let v = self.eval(e, ctx(*src));
+                    // In a data column with a unit, a plain number takes the
+                    // unit, as a bare number does (§9.2).
+                    match (&col.spec, &v) {
+                        (Some(ColSpec::Unit(u, false)), Value::Num(n))
+                            if col.formula.is_none()
+                                && n.unit.is_none()
+                                && !n.pct
+                                && !u.is_none() =>
+                        {
+                            crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name)
+                        }
+                        _ => v,
+                    }
+                }
                 CellContent::Formula(Err(pe), src) => return parse_error_value(pe, *src),
                 CellContent::Output(_) => match &col.formula {
                     Some((Ok(e), src)) => self.eval(e, ctx(*src)),

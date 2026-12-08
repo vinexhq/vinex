@@ -680,11 +680,22 @@ total = SUM(colors.n)   # => 3
 |--------------------------|---------|
 | `name`                   | Data column. Cell types are inferred. |
 | `name: type`             | Data column with a type: `number text date bool`. |
-| `name: unit`             | Data column; bare numbers get this unit (`seat_price: USD/month`, `churn: %`, `churn: %/month`). In a `%` column, `4` means `4%`. |
+| `name: unit`             | Data column; bare numbers get this unit (`seat_price: USD/month`, `churn: %`, `churn: %/month`). In a `%` column, `4` means `4%`. A formula cell (`= 1/3`) whose result is a plain number gets the unit too, unscaled (in a `%` column it is converted, so `= 0.04` is `4%`); other results convert within the dimension. |
 | `name = expression`      | **Computed column**: evaluated once per row. |
 | `name: unit = expression`| Computed column. The result is converted to `unit` within the same dimension. A different currency is a `unit-mismatch` error with the hint "write `= (expression) to USD`". The header never converts currencies. |
 
 Column names follow identifier rules and must be unique within the table.
+
+```vinex isolated
+# vinex 0.1
+table prices
+| item | price: USD | churn: % |
+| ---- | ---------- | -------- |
+| a    | 29.999     | 4        |
+| b    | = 1/3      | = 0.04   |
+third = prices[2].price * 3   # => 1 USD
+same  = prices[1].churn == prices[2].churn   # => true
+```
 
 ### 9.3 Data cells
 

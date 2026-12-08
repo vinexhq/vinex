@@ -1540,4 +1540,15 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_formula_cell_giving_a_plain_number_takes_its_unit_columns_unit() {
+        let doc = doc_of(
+            "table t\n| price: USD | rate: % |\n| - | - |\n| = 1/3 | = 0.04 |\n| = 2 km | = 4% |",
+        );
+        assert_eq!(
+            texts(&doc, 0),
+            [["0.33 USD", "4%"], ["!unit-mismatch", "4%"]]
+        );
+    }
 }
