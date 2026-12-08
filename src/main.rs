@@ -627,10 +627,18 @@ fn cmd_set(
         cell_writes.push((t, r, c, shown));
         targets.push((target.to_string(), Target::Cell(t, r, c)));
     }
+    let mut rated: Vec<&str> = Vec::new();
     for r in rates {
         let Some((code, value)) = split_assignment(r) else {
             return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`"));
         };
+        if write && rated.contains(&code) {
+            return fail(format!("--rate `{code}` is given more than once"));
+        }
+        rated.push(code);
+        if write && value.chars().any(vinex::value::is_control) {
+            return fail("the value must be a single line".into());
+        }
         let parsed = parse_expression(value, &ev.reg);
         // `-2 USD` reads as a negation; its sign is refused like a zero.
         let negative =
@@ -648,25 +656,42 @@ fn cmd_set(
                 let to = unit.0[0].0.clone();
                 ev.reg.set_rate(code, v, &to);
                 if write {
-                    let line = file.lines.iter().position(|l| {
-                        l.trim_start().starts_with("rate ")
-                            && l.split_whitespace().nth(1) == Some(code)
-                    });
-                    match line {
-                        Some(l) => {
-                            let code_end = vinex::util::split_comment(&file.lines[l])
-                                .0
-                                .trim_end()
-                                .len();
-                            edits.push(Edit {
-                                line: l,
-                                start: 0,
-                                end: code_end,
-                                text: format!("rate {code} = {value}"),
-                                insert: false,
+                    // The declaration the parser read, in the evaluated
+                    // namespace: never prose, a skip block or another file.
+                    let lines = |pred: &dyn Fn(&doc::RateDecl) -> bool| -> Vec<&doc::RateDecl> {
+                        doc.rates.iter().filter(|d| pred(d)).collect()
+                    };
+                    let numbers = |ds: &[&doc::RateDecl]| -> String {
+                        ds.iter()
+                            .map(|d| (d.line + 1).to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    match lines(&|d| d.from == code).as_slice() {
+                        [d] => edits.push(Edit {
+                            line: d.line,
+                            start: 0,
+                            end: d.end,
+                            text: format!("rate {code} = {value}"),
+                            insert: false,
+                        }),
+                        [] => {
+                            let reverse = lines(&|d| d.from == to && d.to == code);
+                            return fail(if reverse.is_empty() {
+                                format!("no `rate {code}` declaration to update")
+                            } else {
+                                format!(
+                                    "only the reverse rate is declared (line {}); edit it by hand",
+                                    numbers(&reverse)
+                                )
                             });
                         }
-                        None => return fail(format!("no `rate {code}` line to update")),
+                        many => {
+                            return fail(format!(
+                                "`rate {code}` is declared more than once (lines {})",
+                                numbers(many)
+                            ))
+                        }
                     }
                 }
             }

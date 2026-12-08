@@ -187,6 +187,15 @@ pub struct GridDecl {
     pub line: usize,
 }
 
+/// A `rate FROM = n TO` declaration: its line and the end of its code.
+#[derive(Clone, Debug)]
+pub struct RateDecl {
+    pub from: String,
+    pub to: String,
+    pub line: usize,
+    pub end: usize,
+}
+
 #[derive(Debug)]
 pub struct Doc {
     pub reg: Registry,
@@ -201,6 +210,9 @@ pub struct Doc {
     pub diags: Vec<Diag>,
     pub pragma: bool,
     pub line_text: HashMap<usize, String>,
+    /// Every rate declaration whose currencies are valid, even if its
+    /// amount is not (so `set --rate` can fix it).
+    pub rates: Vec<RateDecl>,
 }
 
 pub fn is_pragma(s: &str) -> bool {
@@ -491,6 +503,7 @@ pub fn parse_doc(lines: &[SrcLine]) -> Doc {
         diags: Vec::new(),
         pragma: false,
         line_text: lines.iter().map(|l| (l.no, l.text.clone())).collect(),
+        rates: Vec::new(),
     };
     let mut b = Builder { lines, doc };
     b.units_and_rates();
@@ -560,7 +573,7 @@ impl<'a> Builder<'a> {
             progress = false;
             let mut rest = Vec::new();
             for (no, text) in pending {
-                match self.unit_or_rate(&text) {
+                match self.unit_or_rate(no, &text) {
                     Ok(()) => progress = true,
                     Err(e) if e.retry => {
                         errors.insert(no, e);
@@ -579,7 +592,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn unit_or_rate(&mut self, text: &str) -> Result<(), DeclError> {
+    fn unit_or_rate(&mut self, no: usize, text: &str) -> Result<(), DeclError> {
         let toks = lex(text).map_err(|e| DeclError::parse(e.msg, e.hint))?;
         let kw = match &toks[0].tok {
             Tok::Ident(s) => s.clone(),
@@ -648,6 +661,14 @@ impl<'a> Builder<'a> {
                     ))
                 }
             };
+            if !self.doc.rates.iter().any(|r| r.line == no) {
+                self.doc.rates.push(RateDecl {
+                    from: name.clone(),
+                    to: target.clone(),
+                    line: no,
+                    end: text.len(),
+                });
+            }
             self.doc
                 .reg
                 .add_rate(&name, v, &target)
@@ -1550,5 +1571,16 @@ mod tests {
             texts(&doc, 0),
             [["0.33 USD", "4%"], ["!unit-mismatch", "4%"]]
         );
+    }
+
+    #[test]
+    fn rate_declarations_are_recorded_with_their_line_and_code_range() {
+        let doc = doc_of("x = 1\nrate EUR = 1.08 USD  # c\nrate GBP = 0 USD\nrate XX = 1 USD");
+        let rates: Vec<(&str, &str, usize, usize)> = doc
+            .rates
+            .iter()
+            .map(|r| (r.from.as_str(), r.to.as_str(), r.line, r.end))
+            .collect();
+        assert_eq!(rates, [("EUR", "USD", 1, 19), ("GBP", "USD", 2, 16)]);
     }
 }

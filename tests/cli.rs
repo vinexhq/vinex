@@ -1016,3 +1016,52 @@ fn set_write_writes_what_was_typed_as_a_data_cell() {
         (2, "error: the value must not contain control characters\n")
     );
 }
+
+#[test]
+fn set_rate_write_edits_the_declared_rate_only() {
+    let src = "# vinex 0.1\nrate USD = 0.92 EUR\nx = 10 EUR to USD\n";
+    let p = temp_copy("reverse.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.10 USD", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: only the reverse rate is declared (line 2); edit it by hand\n"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+    let src = "# vinex 0.1\nrate EUR = 1.08 USD\nrate EUR = 1.09 USD\n";
+    let p = temp_copy("twice-rate.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.10 USD", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: `rate EUR` is declared more than once (lines 2, 3)\n"
+        )
+    );
+    let src = "# vinex 0.1\nrate EUR = 1.08 USD  # ECB\n";
+    let p = temp_copy("rate.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&[
+        "set",
+        path,
+        "--rate",
+        "EUR=1.10 USD",
+        "--rate",
+        "EUR=1.2 USD",
+        "--write",
+    ]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: --rate `EUR` is given more than once\n")
+    );
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.10 USD", "--write"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "# vinex 0.1\nrate EUR = 1.10 USD  # ECB\n"
+    );
+}

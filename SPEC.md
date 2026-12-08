@@ -1061,7 +1061,7 @@ reads and writes: [§14.6](#146-limits-and-safety).
 |---------|---------|
 | `vinex eval <expr> [-f file]` | Evaluate an expression, optionally in the context of a file. The "calculator" entry point. |
 | `vinex get <file> <name\|expr>…` | Print values. |
-| `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name…] [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes a `rate` line. |
+| `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name…] [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). |
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
 | `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. |
 | `vinex inputs <file>` | List inputs with their values, sections and descriptions. |
@@ -1108,9 +1108,18 @@ With `--write`, the value must be one line (otherwise "the value must be a
 single line"), and a value assignment or formula may not contain control
 characters; two assignments that resolve to the same value or the same cell
 (`customers[1].seats` and `customers[plan == "pro"].seats`) are refused
-("`churn` is assigned more than once"). Before saving, `set` reads the edited
-file back and refuses if any target doesn't hold the value that was set.
-Each of these is a usage error (exit 2) and nothing is written.
+("`churn` is assigned more than once"), as is the same `--rate` given twice.
+
+`--rate "EUR=1.10 USD" --write` edits the `rate EUR` declaration of the
+evaluated namespace (the file, or a Markdown file's shared `vinex` blocks),
+never prose, a `skip` block or another file. If the namespace declares
+`rate EUR` more than once, it is refused naming the lines; if it declares
+only the reverse pair (`rate USD = 0.92 EUR`), it is refused with "only the
+reverse rate is declared (line 2); edit it by hand".
+
+Before saving, `set` reads the edited file back and refuses if any target
+doesn't hold the value that was set. Each of these refusals is a usage error
+(exit 2) and nothing is written.
 
 ### 14.2 Examples
 
