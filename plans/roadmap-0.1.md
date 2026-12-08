@@ -365,7 +365,7 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 | D5 | `month` = 1/12 year | Keep, with the narrowly triggered `convention` warning (§6) on every surface and one line in the agent instructions. |
 | D6 | Docs domain | mdBook on GitHub Pages. **Outcome: domain still open** — choose before M4 (e.g. vinex.dev, availability not checked). |
 | D7 | Telemetry | None. |
-| D8 | Repository home | **Outcome: move to a GitHub organisation** before M4. `vinex` is taken by a user account; `vinex-dev` is free (checked 2026-12-08) and matches the maintainer's other organisations. The organisation is created by the human (GitHub's API can't create one); the repository is then transferred. |
+| D8 | Repository home | **Outcome: done 2026-12-08** — moved to the `vinexhq` organisation: `github.com/vinexhq/vinex` (still private). |
 | D9 | Signing | macOS notarisation (needs an Apple developer account) — recommended, since browser-downloaded binaries are blocked otherwise; Windows signing deferred, documented. |
 | D10 | Benchmark outcome | Doesn't block the release; publish whatever it shows. |
 | D11 | Rust library API | The crate keeps its library (fuzz targets and tests use it), but every module is `#[doc(hidden)]` and the README states there's no API promise in 0.1. |
