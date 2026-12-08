@@ -125,7 +125,7 @@ fn plain_arg(v: &Value, what: &str, ev: &Evaluator) -> Result<R, Value> {
             ),
         ));
     }
-    Ok(&n.v * ev.reg.factor(&n.unit))
+    Ok(ops::value_in(&n, &Unit::none(), &ev.reg)?.0)
 }
 
 fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
@@ -548,7 +548,7 @@ impl<'d> Evaluator<'d> {
                 let b = num_arg(&ev(1), "the divisor")?;
                 let q = ops::mul(&a, &b, reg, true)?;
                 let fl = Num {
-                    v: (&q.v * reg.factor(&q.unit)).floor(),
+                    v: ops::value_in(&q, &Unit::none(), reg)?.0.floor(),
                     unit: Unit::none(),
                     pct: false,
                     exact: q.exact,
@@ -945,7 +945,7 @@ impl<'d> Evaluator<'d> {
             )));
         }
         match period {
-            Some(p) => Ok(&n.v * self.reg.factor(&n.unit) / self.reg.factor(p)),
+            Some(p) => Ok(ops::value_in(&n, p, &self.reg)?.0),
             None => Err(Value::err_hint(
                 "arg",
                 "a time period count needs a rate with a period",
@@ -988,10 +988,10 @@ impl<'d> Evaluator<'d> {
         let add = |x: &R, y: &R| num::add(x, y, exact).map_err(ops::range_of);
         // Divisors are checked to be non-zero before they are used.
         let div = |x: &R, y: &R| mul(x, &num::recip(y));
-        let per = |u: &Unit, sign: i32| -> Unit {
+        let per = |u: &Unit, sign: i32| -> Result<Unit, Value> {
             match &period {
-                Some(p) => reg.mul(u, p, sign).1,
-                None => u.clone(),
+                Some(p) => Ok(reg.mul(u, p, sign).map_err(ops::range_of)?.2),
+                None => Ok(u.clone()),
             }
         };
         let finish = |v: R, unit: Unit| -> Result<Value, Value> {
@@ -1037,11 +1037,11 @@ impl<'d> Evaluator<'d> {
                     let owed = mul(&r, &add(&mul(&pv.v, &q)?, &fv)?)?;
                     -div(&owed, &mul(&timing, &add(&q, &-one.clone())?)?)?
                 };
-                finish(v, per(&pv.unit, -1))
+                finish(v, per(&pv.unit, -1)?)
             }
             "FV" | "PV" => {
                 let pmt = money_arg(2)?.unwrap();
-                let money = per(&pmt.unit, 1);
+                let money = per(&pmt.unit, 1)?;
                 let other = match money_arg(3)? {
                     Some(x) => to_unit(&x, &money)?,
                     None => R::zero(),

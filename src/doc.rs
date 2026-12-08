@@ -364,11 +364,14 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                     n.pct = true;
                 }
                 n.unit = u.clone();
-                let (v, unit) = reg.normalize(n.v.clone(), n.unit.clone());
                 // The column's `%` or unit scales the number: check it again (§4.4).
-                if let Err(e) = check_range(&v) {
-                    return Value::err("limit", e.message());
-                }
+                let (v, unit) = match reg
+                    .normalize(n.v.clone(), n.unit.clone())
+                    .and_then(|(v, unit, _)| check_range(&v).map(|()| (v, unit)))
+                {
+                    Ok(x) => x,
+                    Err(e) => return Value::err("limit", e.message()),
+                };
                 n.v = v;
                 n.unit = unit;
                 Value::Num(n)

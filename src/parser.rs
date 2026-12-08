@@ -725,8 +725,11 @@ impl<'a> Parser<'a> {
         }
         // `%`, `‰` and dimensionless units scale the written number; only the
         // scaled value has to be in range (§4.4).
-        let (factor, unit) = self.reg.normalize(int(1), Unit(unit));
         let span = (span.0, self.prev_end());
+        let (factor, unit, _) = self
+            .reg
+            .normalize(int(1), Unit(unit))
+            .map_err(|e| number_error(e, text, span))?;
         let v = digits
             .build(shift, &factor)
             .map_err(|e| number_error(e, text, span))?;

@@ -1,7 +1,7 @@
 //! Units, dimensions, unit algebra and currency rates (§8.3, §8.5).
 
-use crate::num::{int, mul_reduced, parse_decimal, R};
-use num_traits::{One, Signed, Zero};
+use crate::num::{int, mul_reduced, parse_decimal, pow_product, NumError, R};
+use num_traits::{One, Signed};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Base dimensions with exponents, e.g. {length: 1, time: -1}.
@@ -399,7 +399,10 @@ impl Registry {
                 minor: 0,
             },
             Some((v, u)) => {
-                let factor = mul_reduced(&v, &self.factor(&u));
+                let (size, _) = self
+                    .ratio(&u, &Unit::none())
+                    .map_err(|e| ("limit", e.message().to_string()))?;
+                let factor = mul_reduced(&v, &size);
                 // Within 10^±100, every power up to ±100 stays inside the
                 // number range, so conversions never build huge factors.
                 let e = crate::num::floor_log10(&factor);
@@ -474,17 +477,27 @@ impl Registry {
         out
     }
 
-    pub fn factor(&self, u: &Unit) -> R {
-        let mut f = R::one();
-        for (name, e) in &u.0 {
-            f *= self.def(name).factor.pow(*e);
-        }
-        f
+    /// The factor converting a value in `from` to `to` (same dimensions):
+    /// size(from) / size(to). Estimated before it is built, so a factor
+    /// beyond 10^±10000 is an error, never a huge integer (§8.1). Returns
+    /// the factor and whether it is exact.
+    pub fn ratio(&self, from: &Unit, to: &Unit) -> Result<(R, bool), NumError> {
+        let terms: Vec<(&R, i64)> = from
+            .0
+            .iter()
+            .map(|(n, e)| (&self.def(n).factor, i64::from(*e)))
+            .chain(
+                to.0.iter()
+                    .map(|(n, e)| (&self.def(n).factor, -i64::from(*e))),
+            )
+            .collect();
+        pow_product(&terms)
     }
 
     /// Merges repeated names, folds dimensionless scale units (bp, dozen)
     /// into the value, and drops the unit when all dimensions cancel.
-    pub fn normalize(&self, mut v: R, u: Unit) -> (R, Unit) {
+    /// Returns the value, the unit and whether the folding was exact.
+    pub fn normalize(&self, v: R, u: Unit) -> Result<(R, Unit, bool), NumError> {
         let mut merged: Vec<(String, i32)> = Vec::new();
         for (name, e) in u.0 {
             if let Some(x) = merged.iter_mut().find(|(n, _)| *n == name) {
@@ -493,39 +506,42 @@ impl Registry {
                 merged.push((name, e));
             }
         }
+        let mut folded = Vec::new();
         let mut out = Vec::new();
         for (name, e) in merged {
             if e == 0 {
                 continue;
             }
-            let d = self.def(&name);
-            if d.dims.is_empty() {
-                v = mul_reduced(&v, &d.factor.pow(e));
+            if self.def(&name).dims.is_empty() {
+                folded.push((name, e));
             } else {
                 out.push((name, e));
             }
         }
-        let unit = Unit(out);
+        let mut unit = Unit(out);
         if !unit.is_none() && self.dims(&unit).is_empty() {
-            v = mul_reduced(&v, &self.factor(&unit));
-            return (v, Unit::none());
+            folded.append(&mut unit.0);
         }
-        (v, unit)
+        if folded.is_empty() {
+            return Ok((v, unit, true));
+        }
+        let (f, exact) = self.ratio(&Unit(folded), &Unit::none())?;
+        Ok((crate::num::mul(&v, &f, exact)?, unit, exact))
     }
 
     /// Multiplies (sign = 1) or divides (sign = -1) units. For each dimension
     /// the first unit that introduced it wins (§8.3); returns the scale to
-    /// apply to the right operand's value.
-    pub fn mul(&self, a: &Unit, b: &Unit, sign: i32) -> (R, Unit) {
+    /// apply to the right operand's value, whether it is exact, and the unit.
+    pub fn mul(&self, a: &Unit, b: &Unit, sign: i32) -> Result<(R, bool, Unit), NumError> {
         let mut out = a.0.clone();
-        let mut scale = R::one();
+        let (mut from, mut to) = (Vec::new(), Vec::new());
         for (name, e) in &b.0 {
             let e = e * sign;
             let sig = &self.def(name).dims;
             if let Some(slot) = out.iter_mut().find(|(n, _)| &self.def(n).dims == sig) {
                 if slot.0 != *name {
-                    let ratio = &self.def(name).factor / &self.def(&slot.0).factor;
-                    scale *= ratio.pow(e);
+                    from.push((name.clone(), e));
+                    to.push((slot.0.clone(), e));
                 }
                 slot.1 += e;
             } else {
@@ -533,7 +549,8 @@ impl Registry {
             }
         }
         out.retain(|(_, e)| *e != 0);
-        (scale, Unit(out))
+        let (scale, exact) = self.ratio(&Unit(from), &Unit(to))?;
+        Ok((scale, exact, Unit(out)))
     }
 
     pub fn currencies(&self, u: &Unit) -> Vec<(String, i32)> {
@@ -633,10 +650,6 @@ impl Registry {
             return format!("{}s", u.0[0].0);
         }
         self.display(u)
-    }
-
-    pub fn is_zero_factor(&self, u: &Unit) -> bool {
-        self.factor(u).is_zero()
     }
 
     /// Unit names similar to `name`, for `unknown-unit` hints.

@@ -51,12 +51,8 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
             None => Value::err("unit-mismatch", msg),
         });
     }
-    let bv = if a.unit == b.unit {
-        b.v.clone()
-    } else {
-        num::mul_reduced(&b.v, &(reg.factor(&b.unit) / reg.factor(&a.unit)))
-    };
-    let exact = a.exact && b.exact;
+    let (bv, b_exact) = value_in(b, &a.unit, reg)?;
+    let exact = a.exact && b_exact;
     let bv = if sub { -bv } else { bv };
     let v = num::add(&a.v, &bv, exact).map_err(range_of)?;
     // A dimensionless left side adopts the right side's compound unit.
@@ -69,7 +65,7 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
         v,
         unit,
         pct: a.pct && b.pct,
-        exact: a.exact && b.exact,
+        exact,
     })
 }
 
@@ -77,19 +73,22 @@ pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
     if div && b.v.is_zero() {
         return Err(Value::err("div-zero", "division by zero"));
     }
-    let (scale, unit) = reg.mul(&a.unit, &b.unit, if div { -1 } else { 1 });
+    let (scale, scale_exact, unit) = reg
+        .mul(&a.unit, &b.unit, if div { -1 } else { 1 })
+        .map_err(range_of)?;
     if !unit.in_bounds() {
         return Err(unit_exp_error());
     }
-    let exact = a.exact && b.exact;
+    let exact = a.exact && b.exact && scale_exact;
     let bv = if div { num::recip(&b.v) } else { b.v.clone() };
-    let v = num::mul(&a.v, &num::mul_reduced(&bv, &scale), exact).map_err(range_of)?;
-    let (v, unit) = reg.normalize(v, unit);
+    let bv = num::mul(&bv, &scale, exact).map_err(range_of)?;
+    let v = num::mul(&a.v, &bv, exact).map_err(range_of)?;
+    let (v, unit, folded_exact) = reg.normalize(v, unit).map_err(range_of)?;
     fit(Num {
         v,
         unit,
         pct: false,
-        exact: a.exact && b.exact,
+        exact: exact && folded_exact,
     })
 }
 
@@ -100,7 +99,7 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
             "an exponent must be a plain number",
         ));
     }
-    let e = &b.v * reg.factor(&b.unit);
+    let (e, _) = value_in(b, &Unit::none(), reg)?;
     if num::is_integer(&e) {
         let n = e.numer();
         let unit = if a.unit.is_none() {
@@ -114,12 +113,12 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
             num::PowError::DivZero => Value::err("div-zero", "zero raised to a negative power"),
             num::PowError::OutOfRange { above } => range_error(above),
         })?;
-        let (v, unit) = reg.normalize(v, unit);
+        let (v, unit, folded_exact) = reg.normalize(v, unit).map_err(range_of)?;
         return fit(Num {
             v,
             unit,
             pct: false,
-            exact: exact && a.exact && b.exact,
+            exact: exact && folded_exact && a.exact && b.exact,
         });
     }
     if !a.unit.is_none() {
@@ -182,6 +181,18 @@ pub fn fit(mut n: Num) -> Result<Num, Value> {
     Ok(n.checked())
 }
 
+/// `n`'s value expressed in `to` (same dimensions) and whether it is exact.
+/// The conversion factor is estimated before it is built: a factor or a
+/// result beyond 10^±10000 is a `limit` error (§8.1).
+pub fn value_in(n: &Num, to: &Unit, reg: &Registry) -> Result<(R, bool), Value> {
+    if n.unit == *to {
+        return Ok((n.v.clone(), n.exact));
+    }
+    let (f, f_exact) = reg.ratio(&n.unit, to).map_err(range_of)?;
+    let exact = n.exact && f_exact;
+    Ok((num::mul(&n.v, &f, exact).map_err(range_of)?, exact))
+}
+
 /// `x to unit` (§7.2, §8.5).
 pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num, Value> {
     let mut src = n.clone();
@@ -232,12 +243,12 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
             format!("cannot convert {} to {what}", describe_unit(n, reg)),
         ));
     }
-    let v = num::mul_reduced(&src.v, &(reg.factor(&src.unit) / reg.factor(target)));
+    let (v, exact) = value_in(&src, target, reg)?;
     fit(Num {
         v,
         unit: target.clone(),
         pct,
-        exact: src.exact,
+        exact,
     })
 }
 
@@ -296,7 +307,10 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
                 format!("cannot add {} to a date", reg.display(&n.unit)),
             );
         }
-        &n.v * reg.factor(&n.unit) / int(86400)
+        match value_in(n, &Unit::single("day"), reg) {
+            Ok((v, _)) => v,
+            Err(e) => return e,
+        }
     };
     if !num::is_integer(&days) {
         return Value::err("type", "dates can only move by whole days");
@@ -447,7 +461,7 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
                     ),
                 ));
             }
-            let yv = num::mul_reduced(&y.v, &(reg.factor(&y.unit) / reg.factor(&x.unit)));
+            let (yv, _) = value_in(y, &x.unit, reg)?;
             Ok(x.v.cmp(&yv))
         }
         (Value::Text(x), Value::Text(y)) => Ok(if excel {
@@ -688,5 +702,36 @@ mod tests {
         let (code, _) = err_of(convert(&one, &Unit::single("AZN"), false, &reg));
         assert_eq!(code, "limit");
         assert!(t.elapsed().as_millis() < 500);
+    }
+
+    /// 40 large and 40 small units, each to the 100th power (review B1).
+    fn many_units() -> (Registry, Num, Num) {
+        let mut reg = Registry::new();
+        let m = Unit::single("m");
+        for i in 0..40 {
+            let size = |s: &str| Some((num::parse_decimal(s).unwrap(), m.clone()));
+            reg.define(&format!("u{i}"), size("3e99")).unwrap();
+            reg.define(&format!("v{i}"), size("7e-100")).unwrap();
+        }
+        let power = |p: &str| {
+            Num::with_unit(
+                int(1),
+                Unit((0..40).map(|i| (format!("{p}{i}"), 100)).collect()),
+            )
+        };
+        (reg, power("u"), power("v"))
+    }
+
+    #[test]
+    fn conversion_factors_beyond_the_range_are_refused_before_they_are_built() {
+        let (reg, a, b) = many_units();
+        let t = std::time::Instant::now();
+        assert_eq!(err_of(add(&a, &b, &reg, false)).0, "limit");
+        assert!(
+            matches!(compare(&Value::Num(a.clone()), &Value::Num(b.clone()), &reg, false), Err(Value::Error(e)) if e.code == "limit")
+        );
+        assert_eq!(err_of(convert(&a, &b.unit, false, &reg)).0, "limit");
+        assert_eq!(err_of(mul(&a, &b, &reg, true)).0, "limit");
+        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
     }
 }
