@@ -346,6 +346,7 @@ name = "vinex"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
  "num-bigint",
  "num-integer",
  "num-rational",

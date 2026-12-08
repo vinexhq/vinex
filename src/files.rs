@@ -354,6 +354,54 @@ fn replace(
     Err(std::io::Error::other("the file could not be replaced").into())
 }
 
+/// Opens `path` without following a symlink in its last component and, on
+/// Unix, without blocking on a FIFO or device.
+fn open_no_follow(path: &Path, write: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    if write {
+        opts.write(true);
+    } else {
+        opts.read(true);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut opts,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    opts.open(path)
+}
+
+/// Whether opening failed because the path is a symlink (`O_NOFOLLOW`).
+fn is_symlink_error(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // Linux and macOS say ELOOP; FreeBSD says EMLINK.
+        matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// Whether an opened handle's metadata is the file `checked` described.
+/// On Windows the handle was opened without following reparse points, so a
+/// regular file there is the file at that name.
+fn same_file(checked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (checked.dev(), checked.ino()) == (opened.dev(), opened.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        checked.is_file() && opened.is_file()
+    }
+}
+
 /// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.
 pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
     if path.as_os_str() == "-" {
@@ -373,9 +421,20 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
         path.to_path_buf()
     };
     let markdown = markdown_name(&resolved).ok_or_else(|| refuse(path))?;
-    let f = std::fs::File::open(&resolved).map_err(FileError::Io)?;
+    // The file may be swapped (for a symlink, a FIFO, another file) between
+    // these checks and the open: the open doesn't follow a symlink or block,
+    // and what was opened must be the regular file that was checked.
+    let checked = std::fs::symlink_metadata(&resolved).map_err(FileError::Io)?;
+    if !checked.is_file() {
+        return Err(refuse(path));
+    }
+    let f = match open_no_follow(&resolved, false) {
+        Ok(f) => f,
+        Err(e) if is_symlink_error(&e) => return Err(refuse(path)),
+        Err(e) => return Err(FileError::Io(e)),
+    };
     let meta = f.metadata().map_err(FileError::Io)?;
-    if !meta.is_file() {
+    if !meta.is_file() || !same_file(&checked, &meta) {
         return Err(refuse(path));
     }
     if meta.len() > MAX_INPUT {
