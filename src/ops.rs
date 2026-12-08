@@ -51,45 +51,45 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
             None => Value::err("unit-mismatch", msg),
         });
     }
-    let bv = if a.unit == b.unit {
-        b.v.clone()
-    } else {
-        &b.v * reg.factor(&b.unit) / reg.factor(&a.unit)
-    };
-    let v = if sub { &a.v - bv } else { &a.v + bv };
+    let (bv, b_exact) = value_in(b, &a.unit, reg)?;
+    let exact = a.exact && b_exact;
+    let bv = if sub { -bv } else { bv };
+    let v = num::add(&a.v, &bv, exact).map_err(range_of)?;
     // A dimensionless left side adopts the right side's compound unit.
     let unit = if a.unit.is_none() && !b.unit.is_none() && da.is_empty() {
         Unit::none()
     } else {
         a.unit.clone()
     };
-    Ok(Num {
+    fit(Num {
         v,
         unit,
         pct: a.pct && b.pct,
-        exact: a.exact && b.exact,
-    }
-    .checked())
+        exact,
+    })
 }
 
 pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
     if div && b.v.is_zero() {
         return Err(Value::err("div-zero", "division by zero"));
     }
-    let (scale, unit) = reg.mul(&a.unit, &b.unit, if div { -1 } else { 1 });
-    let v = if div {
-        &a.v / &b.v * scale
-    } else {
-        &a.v * &b.v * scale
-    };
-    let (v, unit) = reg.normalize(v, unit);
-    Ok(Num {
+    let (scale, scale_exact, unit) = reg
+        .mul(&a.unit, &b.unit, if div { -1 } else { 1 })
+        .map_err(range_of)?;
+    if !unit.in_bounds() {
+        return Err(unit_exp_error());
+    }
+    let exact = a.exact && b.exact && scale_exact;
+    let bv = if div { num::recip(&b.v) } else { b.v.clone() };
+    let bv = num::mul(&bv, &scale, exact).map_err(range_of)?;
+    let v = num::mul(&a.v, &bv, exact).map_err(range_of)?;
+    let (v, unit, folded_exact) = reg.normalize(v, unit).map_err(range_of)?;
+    fit(Num {
         v,
         unit,
         pct: false,
-        exact: a.exact && b.exact,
-    }
-    .checked())
+        exact: exact && folded_exact,
+    })
 }
 
 pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
@@ -99,22 +99,27 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
             "an exponent must be a plain number",
         ));
     }
-    let e = &b.v * reg.factor(&b.unit);
-    if let Some(n) = num::to_i64(&e).and_then(|n| i32::try_from(n).ok()) {
-        if a.v.is_zero() && n < 0 {
-            return Err(Value::err("div-zero", "zero raised to a negative power"));
-        }
-        if n.unsigned_abs() > 100_000 {
-            return Err(Value::err("limit", "exponent too large"));
-        }
-        let (v, unit) = reg.normalize(a.v.pow(n), a.unit.pow(n));
-        return Ok(Num {
+    let (e, _) = value_in(b, &Unit::none(), reg)?;
+    if num::is_integer(&e) {
+        let n = e.numer();
+        let unit = if a.unit.is_none() {
+            Unit::none()
+        } else {
+            n.to_i64()
+                .and_then(|k| a.unit.pow(k))
+                .ok_or_else(unit_exp_error)?
+        };
+        let (v, exact) = num::pow_int(&a.v, n).map_err(|e| match e {
+            num::PowError::DivZero => Value::err("div-zero", "zero raised to a negative power"),
+            num::PowError::OutOfRange { above } => range_error(above),
+        })?;
+        let (v, unit, folded_exact) = reg.normalize(v, unit).map_err(range_of)?;
+        return fit(Num {
             v,
             unit,
             pct: false,
-            exact: a.exact && b.exact,
-        }
-        .checked());
+            exact: exact && folded_exact && a.exact && b.exact,
+        });
     }
     if !a.unit.is_none() {
         return Err(Value::err(
@@ -128,16 +133,67 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
             "a negative number cannot be raised to a fractional power",
         ));
     }
-    let f = num::to_f64(&a.v).powf(num::to_f64(&e));
-    match num::from_f64(f) {
-        Some(v) => Ok(Num {
-            v,
-            unit: Unit::none(),
-            pct: false,
-            exact: false,
-        }),
-        None => Err(Value::err("domain", "result is not a finite number")),
+    if a.v.is_zero() {
+        return if e.is_positive() {
+            Ok(Num::plain(R::zero()))
+        } else {
+            Err(Value::err("div-zero", "zero raised to a negative power"))
+        };
     }
+    Ok(Num {
+        v: num::pow_frac(&a.v, &e).map_err(range_of)?,
+        unit: Unit::none(),
+        pct: false,
+        exact: false,
+    })
+}
+
+fn unit_exp_error() -> Value {
+    Value::err("limit", crate::units::UNIT_EXP_ERROR)
+}
+
+/// The `limit` error for a result beyond 10^±10000 (§8.1).
+pub fn range_error(above: bool) -> Value {
+    Value::err(
+        "limit",
+        if above {
+            "result is out of range (beyond 10^10000)"
+        } else {
+            "result is out of range (below 10^-10000)"
+        },
+    )
+}
+
+/// The `limit` error for a number beyond the range or the digit limit.
+pub fn range_of(e: num::NumError) -> Value {
+    match e {
+        num::NumError::OutOfRange { above } => range_error(above),
+        other => Value::err("limit", other.message()),
+    }
+}
+
+/// Checks that a result is within 10^-10000 … 10^10000 and rounds it to
+/// 34 significant digits when it is inexact or too large to keep exact (§8.1).
+pub fn fit(mut n: Num) -> Result<Num, Value> {
+    if let Err(num::NumError::OutOfRange { above }) = num::check_range(&n.v) {
+        return Err(range_error(above));
+    }
+    if !n.exact && !n.v.is_zero() {
+        n.v = num::round_sig(&n.v, num::SIG_DIGITS);
+    }
+    Ok(n.checked())
+}
+
+/// `n`'s value expressed in `to` (same dimensions) and whether it is exact.
+/// The conversion factor is estimated before it is built: a factor or a
+/// result beyond 10^±10000 is a `limit` error (§8.1).
+pub fn value_in(n: &Num, to: &Unit, reg: &Registry) -> Result<(R, bool), Value> {
+    if n.unit == *to {
+        return Ok((n.v.clone(), n.exact));
+    }
+    let (f, f_exact) = reg.ratio(&n.unit, to).map_err(range_of)?;
+    let exact = n.exact && f_exact;
+    Ok((num::mul(&n.v, &f, exact).map_err(range_of)?, exact))
 }
 
 /// `x to unit` (§7.2, §8.5).
@@ -150,7 +206,7 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
         let (from, e) = sc[0].clone();
         let to = tc[0].0.clone();
         match reg.find_rate(&from, &to) {
-            Err(m) => return Err(Value::err("rate-conflict", m)),
+            Err((code, m)) => return Err(Value::err(code, m)),
             Ok(None) => {
                 return Err(Value::err_hint(
                     "unit-mismatch",
@@ -158,8 +214,16 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
                     format!("declare one, e.g. `rate {from} = 1.08 {to}`"),
                 ))
             }
-            Ok(Some(rate)) => {
-                src.v *= rate.pow(e);
+            Ok(Some((rate, rate_exact))) => {
+                // The power of §8.1: a huge rate to a high power is refused
+                // before it is built.
+                let (f, exact) = num::pow_int(&rate, &e.into()).map_err(|e| match e {
+                    num::PowError::OutOfRange { above } => range_error(above),
+                    num::PowError::DivZero => Value::err("div-zero", "division by zero"),
+                })?;
+                let exact = exact && rate_exact && src.exact;
+                src.v = num::mul(&src.v, &f, exact).map_err(range_of)?;
+                src.exact = exact;
                 for entry in src.unit.0.iter_mut() {
                     if entry.0 == from {
                         entry.0 = to.clone();
@@ -183,14 +247,13 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
             format!("cannot convert {} to {what}", describe_unit(n, reg)),
         ));
     }
-    let v = &src.v * reg.factor(&src.unit) / reg.factor(target);
-    Ok(Num {
+    let (v, exact) = value_in(&src, target, reg)?;
+    fit(Num {
         v,
         unit: target.clone(),
         pct,
-        exact: n.exact,
-    }
-    .checked())
+        exact,
+    })
 }
 
 fn blank_error() -> Value {
@@ -207,7 +270,7 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
         Value::Blank => Value::num(int(0)),
         Value::Bool(b) => Value::num(int(*b as i64)),
         Value::Text(s) => match crate::doc::parse_data_literal(s, reg) {
-            Some(Value::Num(n)) => Value::Num(n),
+            Some(v @ (Value::Num(_) | Value::Error(_))) => v,
             _ => Value::err(
                 "type",
                 format!("cannot use text {} as a number", crate::value::quote(s)),
@@ -248,11 +311,26 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
                 format!("cannot add {} to a date", reg.display(&n.unit)),
             );
         }
-        &n.v * reg.factor(&n.unit) / int(86400)
+        match value_in(n, &Unit::single("day"), reg) {
+            Ok((v, _)) => v,
+            Err(e) => return e,
+        }
     };
-    match num::to_i64(&days) {
-        Some(k) => Value::Date(if sub { d - k } else { d + k }),
-        None => Value::err("type", "dates can only move by whole days"),
+    if !num::is_integer(&days) {
+        return Value::err("type", "dates can only move by whole days");
+    }
+    let moved = num::to_i64(&days)
+        .and_then(|k| {
+            if sub {
+                d.checked_sub(k)
+            } else {
+                d.checked_add(k)
+            }
+        })
+        .and_then(|t| crate::dates::in_range(t.into()));
+    match moved {
+        Some(t) => Value::Date(t),
+        None => Value::err("domain", crate::dates::RANGE_ERROR),
     }
 }
 
@@ -387,7 +465,7 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
                     ),
                 ));
             }
-            let yv = &y.v * reg.factor(&y.unit) / reg.factor(&x.unit);
+            let (yv, _) = value_in(y, &x.unit, reg)?;
             Ok(x.v.cmp(&yv))
         }
         (Value::Text(x), Value::Text(y)) => Ok(if excel {
@@ -426,6 +504,73 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
             format!("cannot compare {} with {}", a.type_name(), b.type_name()),
         )),
     }
+}
+
+/// A value's place in a sort: keys of one column are built against the same
+/// unit, so they compare exactly and in a total order.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SortKey {
+    Num(R),
+    Text(String),
+    Date(i64),
+    Bool(bool),
+    /// Excel mode: numbers and dates, then text, then the rest (§10.2).
+    Excel(u8, R, String),
+    /// A value that sorts with no order (a list alone in its column).
+    Other,
+}
+
+/// Sort keys for `values` (`None` for blanks), or the error comparing two of
+/// them gives. Every value is checked and converted up front, so a sort never
+/// meets a comparison that fails or isn't consistent.
+pub fn sort_keys(
+    values: &[&Value],
+    reg: &Registry,
+    excel: bool,
+) -> Result<Vec<Option<SortKey>>, Value> {
+    let pivot = values.iter().copied().find(|v| !matches!(v, Value::Blank));
+    let pivot_num = values.iter().find_map(|v| match v {
+        Value::Num(n) => Some(n),
+        _ => None,
+    });
+    let several = values.iter().filter(|v| !matches!(v, Value::Blank)).count() > 1;
+    let mut keys = Vec::with_capacity(values.len());
+    for &v in values {
+        if matches!(v, Value::Blank) {
+            keys.push(None);
+            continue;
+        }
+        let num_key = |n: &Num| -> Result<R, Value> {
+            let p = pivot_num.expect("a number was seen");
+            compare(&Value::Num(p.clone()), &Value::Num(n.clone()), reg, excel)?;
+            Ok(value_in(n, &p.unit, reg)?.0)
+        };
+        let key = if excel {
+            match v {
+                Value::Num(n) => SortKey::Excel(0, num_key(n)?, String::new()),
+                Value::Date(d) => SortKey::Excel(0, R::from_integer((*d).into()), String::new()),
+                Value::Text(t) => SortKey::Excel(1, R::zero(), t.to_lowercase()),
+                other => match excel_num(other, reg) {
+                    Value::Num(n) => SortKey::Excel(2, n.v, String::new()),
+                    _ => SortKey::Excel(2, R::zero(), String::new()),
+                },
+            }
+        } else {
+            // A lone value of a kind with no order (a list) still sorts.
+            if several {
+                compare(pivot.expect("a value was seen"), v, reg, false)?;
+            }
+            match v {
+                Value::Num(n) => SortKey::Num(num_key(n)?),
+                Value::Text(t) => SortKey::Text(t.clone()),
+                Value::Date(d) => SortKey::Date(*d),
+                Value::Bool(b) => SortKey::Bool(*b),
+                _ => SortKey::Other,
+            }
+        };
+        keys.push(Some(key));
+    }
+    Ok(keys)
 }
 
 pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
@@ -491,5 +636,198 @@ pub fn to_usize(r: &R) -> Option<usize> {
         r.numer().to_usize()
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn days(n: &str) -> Num {
+        Num::with_unit(num::parse_decimal(n).unwrap(), Unit::single("day"))
+    }
+
+    fn code(v: &Value) -> Option<&'static str> {
+        match v {
+            Value::Error(e) => Some(e.code),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn moving_a_date_out_of_range_is_a_domain_error() {
+        let reg = Registry::new();
+        let d = crate::dates::date(2026, 1, 1).unwrap();
+        for (n, sub) in [
+            ("9223372036854775000", false),
+            ("9223372036854775000", true),
+            ("100000000000", false),
+            ("1e400", false),
+            ("3000000", false),
+        ] {
+            let v = date_shift(d, &days(n), &reg, false, sub);
+            assert_eq!(code(&v), Some("domain"), "{n} {sub}: {v:?}");
+        }
+        let v = date_shift(d, &days("7"), &reg, false, true);
+        assert_eq!(v, Value::Date(d - 7));
+    }
+
+    fn plain(n: &str) -> Num {
+        Num::plain(num::parse_decimal(n).unwrap())
+    }
+
+    fn err_of(r: Result<Num, Value>) -> (&'static str, String) {
+        match r {
+            Err(Value::Error(e)) => (e.code, e.msg.clone()),
+            Ok(_) => panic!("expected an error, got a number"),
+            Err(_) => panic!("expected an error value"),
+        }
+    }
+
+    #[test]
+    fn powers_of_any_integer_size_are_range_checked() {
+        let reg = Registry::new();
+        let (code, msg) = err_of(pow(&plain("10"), &plain("4294967296"), &reg));
+        assert_eq!(code, "limit");
+        assert_eq!(msg, "result is out of range (beyond 10^10000)");
+        let (code, msg) = err_of(pow(&plain("0.5"), &plain("1e33"), &reg));
+        assert_eq!(code, "limit");
+        assert_eq!(msg, "result is out of range (below 10^-10000)");
+        let v = pow(
+            &plain("1.000000000000000000000000000000001"),
+            &plain("1e33"),
+            &reg,
+        )
+        .unwrap();
+        assert!(!v.exact);
+        assert!(num::to_decimal_string(&v.v).starts_with("2.71828182845904523536028747"));
+    }
+
+    #[test]
+    fn products_sums_and_conversions_are_range_checked() {
+        let reg = Registry::new();
+        let big = plain("9e9999");
+        let tiny = plain("1e-9999");
+        assert_eq!(err_of(mul(&big, &big, &reg, false)).0, "limit");
+        assert_eq!(err_of(mul(&tiny, &big, &reg, true)).0, "limit");
+        assert_eq!(err_of(add(&big, &big, &reg, false)).0, "limit");
+        let km = Num::with_unit(num::parse_decimal("9e9999").unwrap(), Unit::single("km"));
+        assert_eq!(
+            err_of(convert(&km, &Unit::single("mm"), false, &reg)).0,
+            "limit"
+        );
+        assert!(mul(&big, &tiny, &reg, false).is_ok());
+    }
+
+    #[test]
+    fn inexact_results_have_34_significant_digits() {
+        let reg = Registry::new();
+        let mut q = plain("1e400");
+        q.exact = false;
+        let v = add(&q, &plain("1"), &reg, true).unwrap();
+        assert_eq!(v.v, num::pow10r(400));
+        assert!(!v.exact);
+    }
+
+    #[test]
+    fn unit_exponents_in_results_are_within_100() {
+        let reg = Registry::new();
+        let m = |e: i32| Num::with_unit(int(1), Unit(vec![("m".into(), e)]));
+        let limit = (
+            "limit",
+            "unit exponent is out of range (beyond ±100)".to_string(),
+        );
+        assert_eq!(err_of(pow(&m(1), &plain("100000"), &reg)), limit);
+        assert_eq!(err_of(pow(&m(1), &plain("1e30"), &reg)), limit);
+        assert_eq!(err_of(pow(&m(50), &plain("3"), &reg)), limit);
+        assert_eq!(err_of(mul(&m(100), &m(1), &reg, false)), limit);
+        assert_eq!(err_of(mul(&m(-100), &m(1), &reg, true)), limit);
+        assert!(pow(&m(-50), &plain("2"), &reg).is_ok());
+        assert!(mul(&m(100), &m(1), &reg, true).is_ok());
+    }
+
+    #[test]
+    fn a_huge_rate_raised_to_a_power_is_refused_before_it_is_built() {
+        let mut reg = Registry::new();
+        reg.add_rate("EUR", num::parse_decimal("1e9000").unwrap(), "USD")
+            .unwrap();
+        let eur = Num::with_unit(int(1), Unit(vec![("EUR".into(), 100)]));
+        let usd = Unit(vec![("USD".into(), 100)]);
+        let t = std::time::Instant::now();
+        assert_eq!(err_of(convert(&eur, &usd, false, &reg)).0, "limit");
+        assert!(t.elapsed().as_millis() < 500);
+    }
+
+    #[test]
+    fn a_chain_of_huge_rates_is_a_limit_error() {
+        let codes = [
+            "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+        ];
+        let mut reg = Registry::new();
+        for w in codes.windows(2) {
+            reg.add_rate(w[0], num::parse_decimal("1e9999").unwrap(), w[1])
+                .unwrap();
+        }
+        let one = Num::with_unit(int(1), Unit::single("AED"));
+        let t = std::time::Instant::now();
+        let (code, _) = err_of(convert(&one, &Unit::single("AZN"), false, &reg));
+        assert_eq!(code, "limit");
+        assert!(t.elapsed().as_millis() < 500);
+    }
+
+    /// 40 large and 40 small units, each to the 100th power (review B1).
+    fn many_units() -> (Registry, Num, Num) {
+        let mut reg = Registry::new();
+        let m = Unit::single("m");
+        for i in 0..40 {
+            let size = |s: &str| Some((num::parse_decimal(s).unwrap(), m.clone()));
+            reg.define(&format!("u{i}"), size("3e99")).unwrap();
+            reg.define(&format!("v{i}"), size("7e-100")).unwrap();
+        }
+        let power = |p: &str| {
+            Num::with_unit(
+                int(1),
+                Unit((0..40).map(|i| (format!("{p}{i}"), 100)).collect()),
+            )
+        };
+        (reg, power("u"), power("v"))
+    }
+
+    #[test]
+    fn conversion_factors_beyond_the_range_are_refused_before_they_are_built() {
+        let (reg, a, b) = many_units();
+        let t = std::time::Instant::now();
+        assert_eq!(err_of(add(&a, &b, &reg, false)).0, "limit");
+        assert!(
+            matches!(compare(&Value::Num(a.clone()), &Value::Num(b.clone()), &reg, false), Err(Value::Error(e)) if e.code == "limit")
+        );
+        assert_eq!(err_of(convert(&a, &b.unit, false, &reg)).0, "limit");
+        assert_eq!(err_of(mul(&a, &b, &reg, true)).0, "limit");
+        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_rounded_rate_chain_makes_the_conversion_inexact() {
+        let mut reg = Registry::new();
+        let long = |head: &str, tail: &str| {
+            num::parse_decimal(&format!("{head}.{}{tail}", "3".repeat(996))).unwrap()
+        };
+        reg.add_rate("EUR", long("1", "37"), "USD").unwrap();
+        reg.add_rate("USD", long("2", "91"), "GBP").unwrap();
+        let eur = Num::with_unit(int(1), Unit::single("EUR"));
+        // Each rate has 999 digits; their product has ~2,000: rounded.
+        let v = convert(&eur, &Unit::single("GBP"), false, &reg).unwrap();
+        assert!(!v.exact);
+        // A short chain stays exact.
+        let mut reg = Registry::new();
+        reg.add_rate("EUR", num::parse_decimal("1.1").unwrap(), "USD")
+            .unwrap();
+        reg.add_rate("GBP", num::parse_decimal("1.3").unwrap(), "USD")
+            .unwrap();
+        assert!(
+            convert(&eur, &Unit::single("GBP"), false, &reg)
+                .unwrap()
+                .exact
+        );
     }
 }

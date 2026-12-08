@@ -7,7 +7,8 @@ use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
 use crate::value::{to_text, Num, RowVal, Value};
-use num_traits::{One, Signed, Zero};
+use num_bigint::BigInt;
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -85,6 +86,14 @@ pub const BUILTINS: &[&str] = &[
     "ROW",
 ];
 
+/// The `div-zero` error of a finance function whose rate is -100%.
+fn minus_100(name: &str) -> Value {
+    Value::err(
+        "div-zero",
+        format!("{name} with a rate of -100% divides by zero"),
+    )
+}
+
 fn arg_err(msg: impl Into<String>) -> Value {
     Value::err("arg", msg)
 }
@@ -116,7 +125,7 @@ fn plain_arg(v: &Value, what: &str, ev: &Evaluator) -> Result<R, Value> {
             ),
         ));
     }
-    Ok(&n.v * ev.reg.factor(&n.unit))
+    Ok(ops::value_in(&n, &Unit::none(), &ev.reg)?.0)
 }
 
 fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
@@ -124,6 +133,10 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
         Value::Error(_) => Err(v.clone()),
         other => Ok(to_text(other, &ev.reg)),
     }
+}
+
+fn date_range_error() -> Value {
+    Value::err("domain", dates::RANGE_ERROR)
 }
 
 fn date_arg(v: &Value, what: &str) -> Result<i64, Value> {
@@ -153,6 +166,22 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
         }
     }
     out
+}
+
+/// A whole-number argument of any size: beyond `i64` it saturates, so a
+/// huge digit count or month count gives the same result as any count that
+/// large (unchanged value, or a date out of range) instead of an `arg` error.
+fn whole(v: &Value, what: &str) -> Result<i64, Value> {
+    match v {
+        Value::Num(n) if n.unit.is_none() && num::is_integer(&n.v) => {
+            Ok(n.v.numer().to_i64().unwrap_or(if n.v.is_negative() {
+                i64::MIN
+            } else {
+                i64::MAX
+            }))
+        }
+        _ => as_int(v, what),
+    }
 }
 
 fn round_mode(name: &str) -> RoundMode {
@@ -408,21 +437,17 @@ impl<'d> Evaluator<'d> {
             }
             "MEDIAN" => {
                 ar(1, usize::MAX)?;
-                let mut nums = self.numbers(args, ctx, name)?;
+                let nums = self.numbers(args, ctx, name)?;
                 if nums.is_empty() {
                     return Err(Value::err("arg", "MEDIAN of no values"));
                 }
-                let mut err = None;
-                nums.sort_by(|a, b| {
-                    ops::compare(&Value::Num(a.clone()), &Value::Num(b.clone()), reg, false)
-                        .unwrap_or_else(|e| {
-                            err = Some(e);
-                            Ordering::Equal
-                        })
-                });
-                if let Some(e) = err {
-                    return Err(e);
-                }
+                // Keys are checked up front: mixed units are an error, never
+                // an inconsistent sort.
+                let values: Vec<Value> = nums.iter().cloned().map(Value::Num).collect();
+                let keys = ops::sort_keys(&values.iter().collect::<Vec<_>>(), reg, false)?;
+                let mut order: Vec<usize> = (0..nums.len()).collect();
+                order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+                let nums: Vec<Num> = order.into_iter().map(|i| nums[i].clone()).collect();
                 let m = nums.len() / 2;
                 if nums.len() % 2 == 1 {
                     Value::Num(nums[m].clone())
@@ -482,11 +507,14 @@ impl<'d> Evaluator<'d> {
                 ar(1, 2)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 let dp = if args.len() == 2 {
-                    as_int(&ev(1), "the number of digits")?
+                    whole(&ev(1), "the number of digits")?
                 } else {
                     0
                 };
-                n.v = num::round_dp_mode(&n.v, dp, round_mode(name));
+                let (v, exact) = num::round_digits(&n.v, dp, round_mode(name))
+                    .map_err(|_| ops::range_error(true))?;
+                n.v = v;
+                n.exact &= exact;
                 Value::Num(n)
             }
             "ABS" => {
@@ -518,7 +546,7 @@ impl<'d> Evaluator<'d> {
                 let b = num_arg(&ev(1), "the divisor")?;
                 let q = ops::mul(&a, &b, reg, true)?;
                 let fl = Num {
-                    v: (&q.v * reg.factor(&q.unit)).floor(),
+                    v: ops::value_in(&q, &Unit::none(), reg)?.0.floor(),
                     unit: Unit::none(),
                     pct: false,
                     exact: q.exact,
@@ -555,7 +583,14 @@ impl<'d> Evaluator<'d> {
                         exact: n.exact,
                     }),
                     None => {
-                        let v = num::from_f64(num::to_f64(&n.v).sqrt()).unwrap();
+                        // f64 while it holds the value (16 digits), integers
+                        // beyond its range (never an f64 overflow or zero).
+                        let f = num::to_f64(&n.v);
+                        let v = if f.is_normal() {
+                            num::from_f64(f.sqrt()).unwrap_or_else(|| num::sqrt_inexact(&n.v))
+                        } else {
+                            num::sqrt_inexact(&n.v)
+                        };
                         Value::Num(Num {
                             v,
                             unit,
@@ -567,25 +602,42 @@ impl<'d> Evaluator<'d> {
             }
             "EXP" | "LN" | "LOG10" | "LOG" => {
                 ar(1, if name == "LOG" { 2 } else { 1 })?;
-                let x = num::to_f64(&plain_arg(&ev(0), "the value", self)?);
-                if name != "EXP" && x <= 0.0 {
+                let x = plain_arg(&ev(0), "the value", self)?;
+                if name != "EXP" && !x.is_positive() {
                     return Err(Value::err(
                         "domain",
                         format!("{name} needs a positive number"),
                     ));
                 }
-                float_result(match name {
-                    "EXP" => x.exp(),
-                    "LN" => x.ln(),
-                    "LOG10" => x.log10(),
+                // Across the whole number range, 16 digits (§8.1).
+                let v = match name {
+                    "EXP" => num::exp(&x).map_err(ops::range_of)?,
+                    "LN" => num::ln(&x),
+                    "LOG10" => num::log10(&x),
                     _ => {
                         let base = if args.len() == 2 {
-                            num::to_f64(&plain_arg(&ev(1), "the base", self)?)
+                            plain_arg(&ev(1), "the base", self)?
                         } else {
-                            10.0
+                            int(10)
                         };
-                        x.ln() / base.ln()
+                        if !base.is_positive() || base.is_one() {
+                            return Err(Value::err(
+                                "domain",
+                                "LOG needs a positive base other than 1",
+                            ));
+                        }
+                        if base == int(10) {
+                            num::log10(&x)
+                        } else {
+                            num::round_sig(&(num::ln(&x) / num::ln(&base)), 16)
+                        }
                     }
+                };
+                Value::Num(Num {
+                    v,
+                    unit: Unit::none(),
+                    pct: false,
+                    exact: false,
                 })
             }
             "PI" => {
@@ -683,7 +735,7 @@ impl<'d> Evaluator<'d> {
                 ar(1, 1)?;
                 let t = text_arg(&ev(0), self)?;
                 match crate::doc::parse_data_literal(&t, reg) {
-                    Some(v @ (Value::Num(_) | Value::Date(_))) => v,
+                    Some(v @ (Value::Num(_) | Value::Date(_) | Value::Error(_))) => v,
                     _ => Value::err(
                         "type",
                         format!("{} is not a number", crate::value::quote(&t)),
@@ -702,11 +754,10 @@ impl<'d> Evaluator<'d> {
             // ---- dates -------------------------------------------------
             "DATE" => {
                 ar(3, 3)?;
-                let y = as_int(&ev(0), "the year")?;
-                let m = as_int(&ev(1), "the month")?;
-                let d = as_int(&ev(2), "the day")?;
-                let first = dates::days_from_civil(y, 1, 1);
-                Value::Date(dates::add_months(first, m - 1) + d - 1)
+                let y = whole(&ev(0), "the year")?;
+                let m = whole(&ev(1), "the month")?;
+                let d = whole(&ev(2), "the day")?;
+                Value::Date(dates::date(y, m, d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" | "WEEKDAY" => {
                 ar(1, 1)?;
@@ -722,12 +773,13 @@ impl<'d> Evaluator<'d> {
             "EDATE" | "EOMONTH" => {
                 ar(2, 2)?;
                 let d = date_arg(&ev(0), "the start date")?;
-                let n = as_int(&ev(1), "the number of months")?;
-                Value::Date(if name == "EDATE" {
+                let n = whole(&ev(1), "the number of months")?;
+                let moved = if name == "EDATE" {
                     dates::add_months(d, n)
                 } else {
                     dates::end_of_month(d, n)
-                })
+                };
+                Value::Date(moved.ok_or_else(date_range_error)?)
             }
             "DAYS" => {
                 ar(2, 2)?;
@@ -747,14 +799,25 @@ impl<'d> Evaluator<'d> {
             "NPV" => {
                 ar(2, usize::MAX)?;
                 let (r, _) = self.rate_arg(&ev(0))?;
-                let vals = self.numbers(&args[1..], ctx, name)?;
-                let mut terms = Vec::new();
-                let mut q = R::one();
-                for v in vals {
-                    q *= R::one() + &r;
-                    terms.push(Num { v: &v.v / &q, ..v });
+                let base = R::one() + &r;
+                if base.is_zero() {
+                    return Err(minus_100(name));
                 }
-                Value::Num(self.sum(&terms)?.checked())
+                // Each value is discounted by (1 + r)^k with the power of
+                // §8.1, so long series never build huge exact values.
+                let one = Num::plain(R::one());
+                let mut terms = Vec::new();
+                for (k, v) in self.numbers(&args[1..], ctx, name)?.into_iter().enumerate() {
+                    let (q, exact) = num::pow_int(&base, &BigInt::from(k + 1))
+                        .map_err(|_| ops::range_error(base > R::one()))?;
+                    let q = Num {
+                        v: q,
+                        exact,
+                        ..one.clone()
+                    };
+                    terms.push(ops::mul(&v, &q, reg, true)?);
+                }
+                Value::Num(self.sum(&terms)?)
             }
             // ---- tables, lists, units ------------------------------------
             "ROWS" => {
@@ -897,7 +960,7 @@ impl<'d> Evaluator<'d> {
             )));
         }
         match period {
-            Some(p) => Ok(&n.v * self.reg.factor(&n.unit) / self.reg.factor(p)),
+            Some(p) => Ok(ops::value_in(&n, p, &self.reg)?.0),
             None => Err(Value::err_hint(
                 "arg",
                 "a time period count needs a rate with a period",
@@ -922,53 +985,78 @@ impl<'d> Evaluator<'d> {
         } else {
             R::zero()
         };
-        // (1 + r)^n, exact when n is a whole number.
-        let (q, exact) = match num::to_i64(&n).and_then(|k| i32::try_from(k).ok()) {
-            Some(k) => ((R::one() + &r).pow(k), true),
-            None => (
+        // (1 + r)^n: the power of §8.1 for whole n, f64 otherwise.
+        let (q, exact) = if num::is_integer(&n) {
+            num::pow_int(&(R::one() + &r), n.numer()).map_err(|e| match e {
+                num::PowError::DivZero => minus_100(name),
+                num::PowError::OutOfRange { above } => ops::range_error(above),
+            })?
+        } else {
+            (
                 num::from_f64(num::to_f64(&(R::one() + &r)).powf(num::to_f64(&n)))
                     .ok_or_else(|| Value::err("domain", "result is not finite"))?,
                 false,
-            ),
+            )
         };
-        let per = |u: &Unit, sign: i32| -> Unit {
+        // Arithmetic that rounds instead of building huge exact values.
+        let mul = |x: &R, y: &R| num::mul(x, y, exact).map_err(ops::range_of);
+        let add = |x: &R, y: &R| num::add(x, y, exact).map_err(ops::range_of);
+        // Divisors are checked to be non-zero before they are used.
+        let div = |x: &R, y: &R| mul(x, &num::recip(y));
+        let per = |u: &Unit, sign: i32| -> Result<Unit, Value> {
             match &period {
-                Some(p) => reg.mul(u, p, sign).1,
-                None => u.clone(),
+                Some(p) => Ok(reg.mul(u, p, sign).map_err(ops::range_of)?.2),
+                None => Ok(u.clone()),
             }
         };
-        let finish = |v: R, unit: Unit| -> Value {
-            Value::Num(
-                Num {
-                    v,
-                    unit,
-                    pct: false,
-                    exact,
-                }
-                .checked(),
-            )
+        let finish = |v: R, unit: Unit| -> Result<Value, Value> {
+            Ok(Value::Num(ops::fit(Num {
+                v,
+                unit,
+                pct: false,
+                exact,
+            })?))
         };
         // Bring an amount to a reference unit.
         let to_unit =
             |m: &Num, u: &Unit| -> Result<R, Value> { Ok(ops::convert(m, u, false, reg)?.v) };
+        let one = R::one();
+        let timing = add(&one, &mul(&r, &typ)?)?;
         match name {
             "PMT" => {
+                if n.is_zero() {
+                    return Err(Value::err(
+                        "domain",
+                        "PMT needs a non-zero number of periods",
+                    ));
+                }
+                if timing.is_zero() {
+                    return Err(Value::err(
+                        "div-zero",
+                        "PMT divides by zero (1 + rate × type = 0)",
+                    ));
+                }
                 let pv = money_arg(2)?.unwrap();
                 let fv = match money_arg(3)? {
                     Some(f) => to_unit(&f, &pv.unit)?,
                     None => R::zero(),
                 };
                 let v = if r.is_zero() {
-                    -(&pv.v + &fv) / &n
+                    -div(&add(&pv.v, &fv)?, &n)?
+                } else if q.is_one() {
+                    return Err(Value::err(
+                        "div-zero",
+                        "PMT divides by zero ((1 + rate)^periods = 1)",
+                    ));
                 } else {
-                    -(&r * (&pv.v * &q + &fv)) / ((R::one() + &r * &typ) * (&q - R::one()))
+                    let owed = mul(&r, &add(&mul(&pv.v, &q)?, &fv)?)?;
+                    -div(&owed, &mul(&timing, &add(&q, &-one.clone())?)?)?
                 };
-                Ok(finish(v, per(&pv.unit, -1)))
+                finish(v, per(&pv.unit, -1)?)
             }
             "FV" | "PV" => {
                 let pmt = money_arg(2)?.unwrap();
-                let money = per(&pmt.unit, 1);
-                let pmt_v = &pmt.v;
+                let money = per(&pmt.unit, 1)?;
                 let other = match money_arg(3)? {
                     Some(x) => to_unit(&x, &money)?,
                     None => R::zero(),
@@ -976,15 +1064,17 @@ impl<'d> Evaluator<'d> {
                 let growth = if r.is_zero() {
                     n.clone()
                 } else {
-                    (&q - R::one()) / &r
+                    div(&add(&q, &-one.clone())?, &r)?
                 };
-                let annuity = pmt_v * (R::one() + &r * &typ) * growth;
+                let annuity = mul(&mul(&pmt.v, &timing)?, &growth)?;
                 let v = if name == "FV" {
-                    -(&other * &q + annuity)
+                    -add(&mul(&other, &q)?, &annuity)?
+                } else if q.is_zero() {
+                    return Err(minus_100(name));
                 } else {
-                    -(&other + annuity) / &q
+                    -div(&add(&other, &annuity)?, &q)?
                 };
-                Ok(finish(v, money))
+                finish(v, money)
             }
             _ => unreachable!(),
         }

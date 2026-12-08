@@ -11,8 +11,25 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+mimalloc = { version = "0.1.52", optional = true }
 num-bigint = "0.4"
 num-integer = "0.1"
 num-rational = "0.4"
 num-traits = "0.2"
+# Markdown files: `vinex` blocks are found per CommonMark (SPEC §14.5); fences
+# are too subtle to match by hand. No HTML rendering, so no default features.
+pulldown-cmark = { version = "0.13", default-features = false }
 serde_json = "1"
+
+# Unix: open without following symlinks or blocking (O_NOFOLLOW, O_NONBLOCK)
+# and keep extended attributes and ACLs when replacing a file.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Windows: replace a file atomically (ReplaceFileW) and count its hard links.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[features]
+# Allocator POC (M1a phase 1): CI builds musl with and without it to compare.
+mimalloc = ["dep:mimalloc"]

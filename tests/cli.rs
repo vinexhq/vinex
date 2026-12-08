@@ -198,3 +198,1086 @@ fn markdown_blocks() {
     assert!(after.contains("broken = = ="));
     assert!(Path::new(&p).exists());
 }
+
+#[test]
+fn number_literals_have_a_range_and_a_digit_limit() {
+    // In range: these still evaluate.
+    assert!(eval("1e9999").starts_with("1,000,000"));
+    assert!(eval("1e-9999").starts_with("0.000"));
+    assert!(eval(&"1".repeat(1000)).starts_with("1,111"));
+    // Out of range or too long: a `limit` error at the literal.
+    for expr in ["1e10001", "1e-10001", &"1".repeat(1001)] {
+        let (code, _, err) = vinex(&["eval", expr]);
+        assert_eq!(code, 1, "{expr}");
+        assert!(err.starts_with("error[limit]: "), "{expr}: {err}");
+    }
+}
+
+#[test]
+fn data_cells_beyond_the_number_limits_are_limit_errors() {
+    let p = temp_copy(
+        "huge-cell.vx",
+        "# vinex 0.1\ntable t\n| item | price: USD | n |\n| ---- | ---------- | - |\n\
+         | x    | 1e999999   | 1e-999999 |\n",
+    );
+    let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "t[1].price", "t[1].n", "--json"]);
+    assert_eq!(code, 1);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].price"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["t[1].n"]["code"], "limit", "{out}");
+}
+
+#[test]
+fn value_of_a_huge_number_is_a_limit_error() {
+    let (code, _, err) = vinex(&["eval", "VALUE(\"1e999999\")"]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with("error[limit]: "), "{err}");
+}
+
+#[test]
+fn set_with_a_huge_number_is_refused() {
+    let src =
+        "# vinex 0.1\nx = 1\ntable t\n| item | price: USD |\n| ---- | ---------- |\n| a | 5 |\n";
+    let p = temp_copy("huge-set.vx", src);
+    let file = p.to_str().unwrap();
+    for assignment in ["x=1e999999", "t[1].price=1e999999"] {
+        for write in [false, true] {
+            let mut args = vec!["set", file, assignment];
+            if write {
+                args.push("--write");
+            }
+            let (code, out, err) = vinex(&args);
+            assert_eq!(code, 2, "{assignment} write={write}: {out}{err}");
+            assert!(err.starts_with("error[limit]: "), "{assignment}: {err}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), src, "{assignment}");
+        }
+    }
+}
+
+#[test]
+fn excel_text_with_a_huge_number_is_a_limit_error() {
+    let p = temp_copy(
+        "huge-excel.vx",
+        "# vinex 0.1\ngrid g\n  A1: = \"1e999999\" + 1\n\nx = g.A1\n",
+    );
+    let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "x", "--json"]);
+    assert_eq!(code, 1);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["x"]["code"], "limit", "{out}");
+}
+
+#[test]
+fn a_huge_rate_is_a_limit_error() {
+    let p = temp_copy(
+        "huge-rate.vx",
+        "# vinex 0.1\nrate EUR = 1.1 USD\nx = 10 EUR to USD\n",
+    );
+    let (code, _, err) = vinex(&["set", p.to_str().unwrap(), "--rate", "EUR=1e999999 USD"]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("error[limit]: "), "{err}");
+}
+
+/// Runs vinex, killing it after `limit`; `None` means it timed out.
+fn vinex_within(args: &[&str], limit: std::time::Duration) -> Option<i32> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("run vinex");
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("wait for vinex") {
+            return Some(status.code().unwrap_or(-1));
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn max_range_literals_build_fast() {
+    // Building 10^10000 or 10^-10000 must not cost a gcd over the whole value.
+    let mut src = String::from("# vinex 0.1\n");
+    for i in 0..1000 {
+        src += &format!("a{i} = 1e10000\nb{i} = 1e-10000\nc{i} = 25e-10000\n");
+    }
+    let p = temp_copy("max-range.vx", &src);
+    let code = vinex_within(
+        &["check", p.to_str().unwrap()],
+        std::time::Duration::from_secs(10),
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "3,000 max-range literals took over 10 s (or failed)"
+    );
+}
+
+#[test]
+fn set_refuses_a_formula_cell_that_does_not_parse() {
+    let src = "# vinex 0.1\ntable t\n| a | d = a * 2 |\n| - | --------- |\n| 5 |  |\n";
+    let p = temp_copy("bad-formula-set.vx", src);
+    let file = p.to_str().unwrap();
+    for (assignment, code) in [
+        ("t[1].d=1e999999", "error[limit]: "),
+        ("t[1].d=1 +", "error: "),
+    ] {
+        let (exit, out, err) = vinex(&["set", file, assignment, "--force", "--write"]);
+        assert_eq!(exit, 2, "{assignment}: {out}{err}");
+        assert!(err.starts_with(code), "{assignment}: {err}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), src, "{assignment}");
+    }
+}
+
+#[test]
+fn literals_are_exact_as_written_and_limit_errors_from_values_are_catchable() {
+    let exact = |expr: &str| {
+        let (_, out, _) = vinex(&["eval", expr, "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        v["value"]["exact"].clone()
+    };
+    assert_eq!(exact("1e5000"), true);
+    assert_eq!(exact("1e5000 + 0"), false);
+    assert_eq!(eval("IFERROR(VALUE(\"1e999999\"), 0)"), "0");
+}
+
+#[test]
+fn scaled_max_range_literals_build_fast() {
+    // `%`, `‰`, dimensionless units and `%` columns scale a literal; that must not
+    // cost a gcd over the whole value either.
+    let mut src = String::from("# vinex 0.1\n");
+    for i in 0..500 {
+        src += &format!("p{i} = 1e9999%\nq{i} = 1e-9997‰\nr{i} = 7e-9990 bp\n");
+    }
+    src += "\ntable t\n| rate: % |\n| ------- |\n";
+    for _ in 0..500 {
+        src += "| 1e9999 |\n";
+    }
+    let p = temp_copy("scaled-max-range.vx", &src);
+    let code = vinex_within(
+        &["check", p.to_str().unwrap()],
+        std::time::Duration::from_secs(10),
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "2,000 scaled max-range literals took over 10 s (or failed)"
+    );
+}
+
+#[test]
+fn a_percent_column_can_scale_a_cell_out_of_range() {
+    let p = temp_copy(
+        "pct-col-range.vx",
+        "# vinex 0.1\ntable t\n| r: % |\n| ---- |\n| 1e-9999 |\n| 1e-9998 |\n",
+    );
+    let (_, out, _) = vinex(&["get", p.to_str().unwrap(), "t[1].r", "t[2].r", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].r"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["t[2].r"]["type"], "number", "{out}");
+}
+
+/// `vinex eval expr` fails with this error line.
+fn eval_error(expr: &str) -> String {
+    let (code, _, err) = vinex(&["eval", expr]);
+    assert_eq!(code, 1, "{expr}: {err}");
+    err.lines().next().unwrap_or_default().to_string()
+}
+
+#[test]
+fn finance_functions_refuse_zero_periods_and_zero_divisors() {
+    for (expr, error) in [
+        (
+            "PMT(0, 0, 100)",
+            "error[domain]: PMT needs a non-zero number of periods",
+        ),
+        (
+            "PMT(5%, 0, 100)",
+            "error[domain]: PMT needs a non-zero number of periods",
+        ),
+        (
+            "PMT(-1, 2, 100, 0, 1)",
+            "error[div-zero]: PMT divides by zero (1 + rate × type = 0)",
+        ),
+        (
+            "PMT(-2, 2, 100)",
+            "error[div-zero]: PMT divides by zero ((1 + rate)^periods = 1)",
+        ),
+        (
+            "PV(-1, 2, 100)",
+            "error[div-zero]: PV with a rate of -100% divides by zero",
+        ),
+        (
+            "FV(-1, -2, 100)",
+            "error[div-zero]: FV with a rate of -100% divides by zero",
+        ),
+        (
+            "NPV(-1, 100)",
+            "error[div-zero]: NPV with a rate of -100% divides by zero",
+        ),
+    ] {
+        assert_eq!(eval_error(expr), error, "{expr}");
+    }
+    assert_eq!(eval("FV(5%, 0, -100, -1000)"), "1,000");
+    assert_eq!(eval("PV(5%, 0, -100, -1000)"), "1,000");
+    assert_eq!(eval("NPV(10%, 110, 121)"), "200");
+}
+
+/// `vinex eval expr --json`'s value string.
+fn eval_value(expr: &str) -> String {
+    let (code, out, err) = vinex(&["eval", expr, "--json"]);
+    assert_eq!(code, 0, "{expr}: {err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    v["value"]["value"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn exp_ln_log_and_fractional_powers_work_across_the_range() {
+    let starts = |expr: &str, prefix: &str| {
+        let v = eval_value(expr);
+        assert!(v.starts_with(prefix), "{expr}: {v}");
+    };
+    starts("EXP(-1000) * 1e435", "5.075958897549");
+    starts("LN(1e-400)", "-921.0340371976");
+    starts("LN(1e400)", "921.0340371976");
+    starts("LOG10(1e-400)", "-400");
+    starts("LOG(1e400, 10)", "400");
+    starts("1e-400^0.5 * 1e200", "1");
+    starts("1e9999^0.5 / 1e4999", "3.162277660168");
+    starts("EXP(1)", "2.718281828459045");
+    assert_eq!(
+        eval_error("EXP(30000)").split(':').next().unwrap(),
+        "error[limit]"
+    );
+    assert_eq!(
+        eval_error("LN(0)"),
+        "error[domain]: LN needs a positive number"
+    );
+}
+
+#[test]
+fn date_functions_with_huge_whole_numbers_are_out_of_range() {
+    for expr in [
+        "EDATE(2026-01-01, 1e30)",
+        "EOMONTH(2026-01-01, -1e30)",
+        "DATE(2026, 1e30, 1)",
+        "DATE(2026, 1, 1e30)",
+        "DATE(-1e30, 1, 1)",
+    ] {
+        assert_eq!(
+            eval_error(expr),
+            "error[domain]: date is out of range (0001-01-01 to 9999-12-31)",
+            "{expr}"
+        );
+    }
+    assert_eq!(
+        eval_error("DATE(2026, 1.5, 1)"),
+        "error[arg]: the month must be a whole number"
+    );
+}
+
+#[test]
+fn an_upper_case_md_extension_is_markdown() {
+    let p = temp_copy("NOTES.MD", "Some prose.\n\n```vinex\nx = 1\n```\n");
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.ends_with("NOTES.MD: ok\n"), "{err}");
+}
+
+#[test]
+fn only_regular_files_are_read() {
+    let dir = temp_copy("placeholder.vx", "")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let d = dir.join("folder.vx");
+    std::fs::create_dir_all(&d).unwrap();
+    let (code, _, err) = vinex(&["check", d.to_str().unwrap()]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.starts_with("error[path]: vinex reads .vx and Markdown files; refusing `"),
+        "{err}"
+    );
+    #[cfg(unix)]
+    {
+        // A FIFO is refused before it is opened, so this doesn't block.
+        let fifo = dir.join("pipe.vx");
+        let _ = std::fs::remove_file(&fifo);
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        let code = vinex_within(
+            &["check", fifo.to_str().unwrap()],
+            std::time::Duration::from_secs(10),
+        );
+        assert_eq!(code, Some(2));
+    }
+}
+
+fn vinex_stdin(args: &[&str], stdin: &str) -> (i32, String, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run vinex");
+    let mut pipe = child.stdin.take().unwrap();
+    let input = stdin.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = pipe.write_all(&input);
+    });
+    let out = child.wait_with_output().expect("wait for vinex");
+    writer.join().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn stdin_is_markdown_with_the_markdown_flag() {
+    let md = "Some prose.\n\n```vinex\nx = 2 * 3\n```\n";
+    let (code, out, err) = vinex_stdin(&["get", "-", "x", "--markdown"], md);
+    assert_eq!((code, out.as_str()), (0, "6\n"), "{err}");
+    // As Markdown: the prose is not read as declarations.
+    let (code, _, err) = vinex_stdin(&["check", "-", "--markdown"], md);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn the_markdown_flag_needs_stdin() {
+    let p = temp_copy("flag.vx", "x = 1\n");
+    let file = p.to_str().unwrap();
+    for args in [
+        vec!["check", file, "--markdown"],
+        vec!["check", "-", file, "--markdown"],
+        vec!["get", file, "x", "--markdown"],
+        vec!["eval", "1", "--markdown"],
+    ] {
+        let (code, _, err) = vinex_stdin(&args, "x = 1\n");
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("--markdown applies to stdin (`-`) only"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_is_read_as_its_target() {
+    let real = temp_copy("target.md", "Prose.\n\n```vinex\nx = 2 * 3\n```\n");
+    let link = real.with_file_name("alias.vx");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // As Markdown: the prose is not read as declarations.
+    let (code, _, err) = vinex(&["check", link.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn calc_on_stdin_with_json_puts_the_document_in_content() {
+    let (code, out, err) = vinex_stdin(&["calc", "-", "--json"], "x = 1 + 1\n");
+    assert_eq!(code, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("stdout is JSON");
+    assert_eq!(
+        report["files"][0]["content"],
+        "# vinex 0.1\nx = 1 + 1  # => 2\n"
+    );
+    // Nothing was written to disk; the document went to stdout.
+    assert_eq!(report["files"][0]["written"], false);
+    assert_eq!(report["files"][0]["stdout"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn set_write_refuses_a_symlink() {
+    let real = temp_copy("set-real.vx", "# vinex 0.1\nx = 1\n");
+    let link = real.with_file_name("set-link.vx");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (code, _, err) = vinex(&["set", link.to_str().unwrap(), "x=2", "--write"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("error[path]: refusing to write through the symlink"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "# vinex 0.1\nx = 1\n"
+    );
+    // Up to date: still refused.
+    let (code, _, err) = vinex(&["calc", link.to_str().unwrap()]);
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn set_write_on_stdin_prints_the_document() {
+    let src = "# vinex 0.1\nx = 1\ny = x * 2  # => 2\n";
+    let (code, out, err) = vinex_stdin(&["set", "-", "x=5", "--write"], src);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "# vinex 0.1\nx = 5\ny = x * 2  # => 2\n");
+    assert!(err.contains("x = 5    (was 1)"), "{err}");
+    let (code, out, err) = vinex_stdin(&["set", "-", "x=5", "--write", "--json"], src);
+    assert_eq!(code, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("stdout is JSON");
+    assert_eq!(report["content"], "# vinex 0.1\nx = 5\ny = x * 2  # => 2\n");
+    assert_eq!(
+        (&report["written"], &report["stdout"]),
+        (&false.into(), &true.into())
+    );
+}
+
+#[test]
+fn calc_says_when_it_added_the_version_line() {
+    let p = temp_copy("pragma.vx", "x = 1\n");
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.ends_with("pragma.vx: ok, added the version line\n"),
+        "{err}"
+    );
+    assert!(!err.contains("warning[pragma]"), "{err}");
+    std::fs::write(&p, "x = 1\ny = x + 1\n").unwrap();
+    let (_, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert!(
+        err.ends_with("pragma.vx: ok, updated 1 result(s), added the version line\n"),
+        "{err}"
+    );
+}
+
+/// Names in `dir` other than `keep`: leftovers such as temporary files.
+#[cfg(unix)]
+fn others_in(dir: &Path, keep: &[&str]) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !keep.contains(&n.as_str()))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn calc_replaces_the_file_atomically() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::temp_dir().join(format!("vinex-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("m.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let before = std::fs::metadata(&p).unwrap().ino();
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
+    // A new file was renamed over the old one, and nothing was left behind.
+    assert_ne!(std::fs::metadata(&p).unwrap().ino(), before);
+    let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "permissions are kept");
+    assert_eq!(others_in(&dir, &["m.vx"]), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn calc_writes_in_place_when_it_cannot_create_a_file_beside() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // Root can create files in a read-only directory; nothing to test then.
+    // SAFETY: geteuid has no preconditions and can't fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("vinex-ro-dir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("m.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    let before = std::fs::metadata(&p).unwrap().ino();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
+    assert_eq!(std::fs::metadata(&p).unwrap().ino(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn calc_keeps_the_file_group() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::temp_dir().join(format!("vinex-group-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("m.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    let gid = std::fs::metadata(&p).unwrap().gid();
+    // Another group this user is in, if there is one.
+    let ids = Command::new("id").arg("-G").output().unwrap().stdout;
+    let Some(other) = String::from_utf8_lossy(&ids)
+        .split_whitespace()
+        .filter_map(|g| g.parse::<u32>().ok())
+        .find(|&g| g != gid)
+    else {
+        return;
+    };
+    std::os::unix::fs::chown(&p, None, Some(other)).unwrap();
+    let before = std::fs::metadata(&p).unwrap().ino();
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::metadata(&p).unwrap();
+    assert_ne!(after.ino(), before, "replaced");
+    assert_eq!(after.gid(), other, "group kept");
+}
+
+#[test]
+fn text_with_control_characters_displays_escaped_and_reads_back() {
+    assert_eq!(eval(r#""a\u{1b}b""#), r#""a\u{1b}b""#);
+    assert_eq!(eval(r#"LEN("a\u{1b}b")"#), "3");
+    // An error quoting a raw control character shows it escaped.
+    let (code, _, err) = vinex(&["eval", "\"\u{1b}[2J\" + nope\u{9b}"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("\\u{1b}[2J"), "{err}");
+    assert!(
+        !err.contains('\u{1b}') && !err.contains('\u{9b}'),
+        "{err:?}"
+    );
+}
+
+/// No raw C0 (but tab), DEL or C1 control character anywhere in `s`.
+fn no_raw_controls(s: &str) -> bool {
+    !s.chars()
+        .any(|c| (c.is_control() && c != '\t' && c != '\n') || ('\u{80}'..='\u{9f}').contains(&c))
+}
+
+#[test]
+fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
+    // Windows doesn't allow control characters in file names.
+    #[cfg(unix)]
+    {
+        let bad = temp_copy("se\u{1b}[2Jcret.env", "SECRET=1\n");
+        let (code, out, err) = vinex(&["check", bad.to_str().unwrap()]);
+        assert_eq!(code, 2);
+        assert!(err.contains("se\\u{1b}[2Jcret.env"), "{err}");
+        assert!(no_raw_controls(&out) && no_raw_controls(&err), "{err:?}");
+    }
+
+    // A C1 character in the name is exercised where the OS allows it.
+    let name = if cfg!(unix) { "e\u{9b}sc.vx" } else { "esc.vx" };
+    let p = temp_copy(
+        name,
+        "# vinex 0.1\n## Sec\u{1b}tion\n# The \u{7f}price\nprice = 1\nt = \"\u{9b}\"\n\ntable tb\n| name |\n| a\u{1b}b |\n",
+    );
+    for args in [
+        vec!["get", p.to_str().unwrap(), "tb"],
+        vec!["get", p.to_str().unwrap(), "tb", "t"],
+        vec!["inputs", p.to_str().unwrap()],
+        vec!["inputs", p.to_str().unwrap(), "--json"],
+        vec!["check", p.to_str().unwrap()],
+        vec!["get", p.to_str().unwrap(), "t", "--json"],
+        vec!["calc", "--check", p.to_str().unwrap()],
+    ] {
+        let (_, out, err) = vinex(&args);
+        assert!(no_raw_controls(&out), "{args:?}: {out:?}");
+        assert!(no_raw_controls(&err), "{args:?}: {err:?}");
+    }
+    let (_, out, _) = vinex(&["get", p.to_str().unwrap(), "t", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t"]["value"], "\u{9b}", "JSON keeps the text");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn calc_keeps_acls_and_extended_attributes() {
+    let p = temp_copy("acl.vx", "x = 1\n");
+    let run = |cmd: &str, args: &[&str]| {
+        let out = Command::new(cmd).args(args).arg(&p).output().unwrap();
+        assert!(out.status.success(), "{cmd} {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run("chmod", &["+a", "user:nobody allow write"]);
+    run("xattr", &["-w", "com.example.tag", "hello"]);
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
+    let acl = Command::new("ls")
+        .arg("-le")
+        .arg(&p)
+        .output()
+        .unwrap()
+        .stdout;
+    assert!(
+        String::from_utf8_lossy(&acl).contains("user:nobody allow write"),
+        "{}",
+        String::from_utf8_lossy(&acl)
+    );
+    assert_eq!(run("xattr", &["-p", "com.example.tag"]).trim(), "hello");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn calc_keeps_extended_attributes() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let p = temp_copy("xattr.vx", "x = 1\n");
+    let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+    let (name, value) = (c"user.vinex_test", b"hello");
+    // SAFETY: valid NUL-terminated path and name; `value` outlives the call.
+    let set = unsafe {
+        libc::setxattr(
+            c.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if set != 0 {
+        return; // this filesystem has no user extended attributes
+    }
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let mut buf = [0u8; 16];
+    // SAFETY: valid NUL-terminated path and name; `buf` is writable for its length.
+    let n = unsafe {
+        libc::getxattr(
+            c.as_ptr(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    assert_eq!(usize::try_from(n).ok().map(|n| &buf[..n]), Some(&value[..]));
+}
+
+#[test]
+fn refusals_and_read_errors_are_json_under_json() {
+    let bad = temp_copy("refused.env", "SECRET=hunter2\n");
+    let bad = bad.to_str().unwrap();
+    let missing = bad.replace("refused.env", "missing.vx");
+    let json = |args: &[&str]| -> serde_json::Value {
+        let (code, out, err) = vinex(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out:?}"))
+    };
+    for args in [
+        vec!["get", bad, "x", "--json"],
+        vec!["eval", "1", "-f", bad, "--json"],
+        vec!["set", bad, "x=2", "--json"],
+        vec!["inputs", bad, "--json"],
+        vec!["get", &missing, "x", "--json"],
+    ] {
+        let v = json(&args);
+        assert_eq!(v["ok"], false, "{args:?}: {v}");
+        assert_eq!(v["errors"][0]["code"], "path", "{args:?}: {v}");
+        assert!(v["errors"][0]["file"].is_string(), "{args:?}: {v}");
+    }
+    for cmd in ["check", "calc"] {
+        let v = json(&[cmd, bad, "--json"]);
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(v["files"][0]["file"], bad, "{v}");
+        assert_eq!(v["files"][0]["errors"][0]["code"], "path", "{v}");
+        assert!(!v.to_string().contains("hunter2"), "{v}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn calc_updates_a_file_whose_acl_denies_delete() {
+    let p = temp_copy("nodelete.vx", "x = 1 + 1\n");
+    let dir = p.parent().unwrap().to_path_buf();
+    let acl = |args: &[&str]| {
+        let out = Command::new("chmod").args(args).arg(&p).output().unwrap();
+        assert!(out.status.success(), "chmod {args:?}: {out:?}");
+    };
+    acl(&["+a", "group:staff deny delete"]);
+    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
+    let leftovers = others_in(&dir, &["nodelete.vx"]);
+    let listing = Command::new("ls")
+        .arg("-le")
+        .arg(&p)
+        .output()
+        .unwrap()
+        .stdout;
+    acl(&["-N"]); // so the test directory can be cleaned up
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "# vinex 0.1\nx = 1 + 1  # => 2\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&listing).contains("deny delete"),
+        "the ACL is kept: {}",
+        String::from_utf8_lossy(&listing)
+    );
+    assert_eq!(leftovers, Vec::<String>::new());
+}
+
+#[test]
+fn set_write_refuses_two_assignments_to_one_target() {
+    let src = "# vinex 0.1\nchurn = 4%/month\n";
+    let p = temp_copy("twice.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "churn=5%/month", "churn=3%/month", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: `churn` is assigned more than once\n")
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+    let src = "# vinex 0.1\ntable c\n| plan | seats |\n| ---- | ----- |\n| pro  | 3     |\n";
+    let p = temp_copy("twice-cell.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&[
+        "set",
+        path,
+        "c[1].seats=5",
+        "c[plan == \"pro\"].seats=6",
+        "--write",
+    ]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        err,
+        "error: `c[plan == \"pro\"].seats` and `c[1].seats` are the same cell\n"
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+}
+
+#[test]
+fn calc_writes_control_characters_in_computed_text_as_escapes() {
+    let src = "# vinex 0.1\ntable t\n| a | b = \"x\\u{1b}[2Jy\" | c = \"p\\nq\" |\n\
+               | - | - | - |\n| 1 | | |\n";
+    let row = r#"| 1 | "x\u{1b}[2Jy" | "p\nq" |"#;
+    let after = src.replace("| 1 | | |", row);
+    let (code, out, err) = vinex_stdin(&["calc", "-"], src);
+    assert_eq!((code, out.as_str()), (0, after.as_str()), "{err}");
+    let p = temp_copy("controls.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), after);
+    let (code, out, err) = vinex(&["check", path]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (_, out, _) = vinex(&["get", path, "t[1].b", "t[1].c", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].b"]["value"], "x\u{1b}[2Jy");
+    assert_eq!(v["values"]["t[1].c"]["value"], "p\nq");
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), after);
+}
+
+#[test]
+fn set_write_writes_what_was_typed_as_a_data_cell() {
+    let src = "# vinex 0.1\nprice = 10\ntable t\n| v | n |\n| - | - |\n| x | 1 |\n";
+    let p = temp_copy("typed.vx", src);
+    let path = p.to_str().unwrap();
+    let row = |args: &[&str]| {
+        let mut all = vec!["set", path];
+        all.extend(args);
+        all.push("--write");
+        let (code, _, err) = vinex(&all);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        let after = std::fs::read_to_string(&p).unwrap();
+        let line = after.lines().nth(5).unwrap().to_string();
+        let cells: Vec<&str> = line.split(" |").map(str::trim).collect();
+        format!("{} |", cells[..cells.len() - 1].join(" | "))
+    };
+    assert_eq!(
+        row(&["t[1].v=price * 2", "t[1].n=1,000"]),
+        "| = price * 2 | 1,000 |"
+    );
+    assert_eq!(
+        row(&["t[1].v=New York", "t[1].n=12%"]),
+        "| New York | 12% |"
+    );
+    assert_eq!(row(&["t[1].v=\"price\"", "t[1].n="]), "| price |  |");
+    assert_eq!(
+        row(&["t[1].v=\"12\"", "t[1].n=nope * 2"]),
+        r#"| "12" | nope * 2 |"#
+    );
+    let (_, out, _) = vinex(&["get", path, "t[1].v", "t[1].n", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].v"]["value"], "12");
+    assert_eq!(v["values"]["t[1].n"]["value"], "nope * 2");
+    let (code, _, err) = vinex(&["set", path, "t[1].v=\"a\nb\"", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: the value must be a single line\n")
+    );
+    let (code, _, err) = vinex(&["set", path, "price=\"a\u{1b}\"", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: the value must not contain control characters\n")
+    );
+}
+
+#[test]
+fn set_rate_write_edits_the_declared_rate_only() {
+    let src = "# vinex 0.1\nrate USD = 0.92 EUR\nx = 10 EUR to USD\n";
+    let p = temp_copy("reverse.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.10 USD", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: only the reverse rate is declared (line 2); edit it by hand\n"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+    let src = "# vinex 0.1\nrate EUR = 1.08 USD\nrate EUR = 1.09 USD\n";
+    let p = temp_copy("twice-rate.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.10 USD", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: `rate EUR` is declared more than once (lines 2, 3)\n"
+        )
+    );
+    let src = "# vinex 0.1\nrate EUR = 1.08 USD  # ECB\n";
+    let p = temp_copy("rate.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&[
+        "set",
+        path,
+        "--rate",
+        "EUR=1.10 USD",
+        "--rate",
+        "EUR=1.2 USD",
+        "--write",
+    ]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: --rate `EUR` is given more than once\n")
+    );
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.10 USD", "--write"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "# vinex 0.1\nrate EUR = 1.10 USD  # ECB\n"
+    );
+}
+
+#[test]
+fn sorting_values_that_cannot_be_compared_is_an_error_not_a_crash() {
+    let mut src = String::from("# vinex 0.1\ntable t\n| k |\n| - |\n");
+    for i in 0..40 {
+        if i % 3 == 0 {
+            src.push_str("| x |\n");
+        } else {
+            src.push_str(&format!("| {} |\n", (i * 37) % 101));
+        }
+    }
+    src.push_str("s = t sort by k\n");
+    let p = temp_copy("sort-mixed.vx", &src);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error[type]: cannot compare"), "{err}");
+    let values: Vec<String> = (0..40)
+        .map(|i| {
+            format!(
+                "{} {}",
+                (i * 37) % 101 + 1,
+                if i % 2 == 0 { "km" } else { "USD" }
+            )
+        })
+        .collect();
+    let (code, _, err) = vinex(&["eval", &format!("MEDIAN({})", values.join(", "))]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error[unit-mismatch]"), "{err}");
+}
+
+#[test]
+fn set_rate_targets_the_declared_pair() {
+    let src = "# vinex 0.1\nrate EUR = 1.10 USD\ny = 10 EUR to USD  # => 11 USD\n";
+    let p = temp_copy("pair.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=0.9 GBP", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: `rate EUR` converts to USD (line 2); edit it by hand\n"
+        )
+    );
+    for write in [true, false] {
+        let mut args = vec!["set", path, "--rate", "EUR=1.2 EUR"];
+        if write {
+            args.push("--write");
+        }
+        let (code, _, err) = vinex(&args);
+        assert_eq!(
+            (code, err.as_str()),
+            (2, "error: a rate converts one currency to another\n")
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+}
+
+#[test]
+fn set_reports_a_typed_column_error_with_and_without_write() {
+    let src = "# vinex 0.1\ntable t\n| d: date | price: USD |\n| - | - |\n| 2026-01-01 | 5 |\n";
+    let p = temp_copy("typed-col.vx", src);
+    let path = p.to_str().unwrap();
+    for write in [false, true] {
+        std::fs::write(&p, src).unwrap();
+        let mut args = vec!["set", path, "t[1].d=2026-02-30", "t[1].price=abc"];
+        if write {
+            args.push("--write");
+        }
+        let (code, out, err) = vinex(&args);
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(out.contains("t[1].d = !type"), "{out}");
+        assert!(
+            err.contains("2026-02-30 is not a valid date (February 2026 has 28 days)"),
+            "{err}"
+        );
+        assert!(out.contains("t[1].price = !type"), "{out}");
+        assert!(!err.contains("would not read back"), "{err}");
+    }
+    let (code, out, _) = vinex(&["check", path]);
+    assert_eq!(code, 1, "{out}");
+}
+
+#[test]
+fn set_recognises_built_in_functions_in_any_case() {
+    let src = "# vinex 0.1\nx = 10\ntable t\n| n |\n| - |\n| 1 |\n";
+    let p = temp_copy("lower-fn.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "t[1].n=round(x / 3, 2)", "--write"]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::read_to_string(&p).unwrap();
+    assert!(after.contains("| = round(x / 3, 2) |"), "{after}");
+}
+
+#[test]
+fn set_writes_a_formula_with_an_escaped_pipe_as_typed() {
+    let src = "# vinex 0.1\ntable t\n| name |\n| ---- |\n| x |\n";
+    let p = temp_copy("formula-pipe.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, r#"t[1].name= ="a\|b" & "c|d""#, "--write"]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::read_to_string(&p).unwrap();
+    assert!(after.contains(r#"| = "a\|b" & "c\|d" |"#), "{after}");
+    let (_, out, _) = vinex(&["get", path, "t[1].name", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].name"]["value"], "a|bc|d");
+}
+
+#[test]
+fn set_refuses_duplicate_targets_even_without_write() {
+    let src = "# vinex 0.1\nchurn = 4%/month\nrate EUR = 1.1 USD\ntable t\n| n |\n| - |\n| 1 |\n";
+    let p = temp_copy("dup-whatif.vx", src);
+    let path = p.to_str().unwrap();
+    for (args, msg) in [
+        (
+            vec!["churn=5%/month", "churn=3%/month"],
+            "`churn` is assigned more than once",
+        ),
+        (
+            vec!["t[1].n=5", "t[1].n=6"],
+            "`t[1].n` and `t[1].n` are the same cell",
+        ),
+        (
+            vec!["--rate", "EUR=1 USD", "--rate", "EUR=2 USD"],
+            "--rate `EUR` is given more than once",
+        ),
+    ] {
+        let mut all = vec!["set", path];
+        all.extend(args);
+        let (code, _, err) = vinex(&all);
+        assert_eq!(
+            (code, err.as_str()),
+            (2, format!("error: {msg}\n").as_str())
+        );
+    }
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.1\u{1b} USD", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: the value must not contain control characters\n")
+    );
+}
+
+#[test]
+fn calc_does_not_write_into_a_block_it_cannot_map_back() {
+    // Under a fence indented by 2, CommonMark reads the tab as 2 spaces.
+    let md = "  ```vinex\n  x = 1 +\n\t1  # => 5\n  ```\n\n```vinex\ny = 2 * 3\n```\n";
+    let p = temp_copy("unmapped.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("1:3: warning[fence-indent]"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        md.replace("y = 2 * 3", "y = 2 * 3  # => 6")
+    );
+}
+
+#[test]
+fn set_does_not_write_into_a_block_it_cannot_map_back() {
+    let md = "  ```vinex\n  x = 1\n  y = x +\n\t1\n  ```\n";
+    let p = temp_copy("unmapped-set.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "x=4", "--write"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("error: line 2 is in a block vinex can't write into (see `vinex check`)"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), md);
+}
+
+#[test]
+fn set_writes_a_cell_of_an_indented_fence_in_place() {
+    let md = "  ```vinex\n  table t\n  | n | a |\n  | - | - |\n  | é | 1 |\n  ```\n";
+    let p = temp_copy("indented-set.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "t[1].n=ü", "--write"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        md.replace("| é | 1 |", "| ü | 1 |")
+    );
+}
+
+#[test]
+fn columns_in_an_indented_fence_are_the_file_columns() {
+    let md = "Prose.\n\n  ```vinex\n  x = 1 / 0\n  ```\n";
+    let p = temp_copy("indented-col.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["check", path]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("indented-col.md:4:7: error[div-zero]"),
+        "{err}"
+    );
+    let (_, out, _) = vinex(&["check", path, "--json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["files"][0]["errors"][0]["col"], 7, "{out}");
+    let (_, _, err) = vinex(&["eval", "x", "-f", path]);
+    assert!(err.contains("--> line 4:7"), "{err}");
+}
+
+#[test]
+fn a_markdown_file_with_a_byte_order_mark_is_read_as_commonmark_reads_it() {
+    let md =
+        "\u{feff}```vinex\nx = 1 + 1  # => 7\n```\n\nProse.\n\n```vinex\ny = 2 + 2  # => 5\n```\n";
+    let p = temp_copy("bom.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["calc", "--check", path]);
+    assert_eq!(code, 3, "{err}");
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        md.replace("# => 7", "# => 2").replace("# => 5", "# => 4")
+    );
+}

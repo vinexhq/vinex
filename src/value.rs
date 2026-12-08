@@ -188,6 +188,36 @@ pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
     s
 }
 
+/// Whether `c` is a control character a terminal could act on: C0 except
+/// tab, DEL, C1 (U+0080–U+009F), the bidirectional embeddings, overrides
+/// and isolates (U+202A–U+202E, U+2066–U+2069) that reorder what is shown,
+/// and the line and paragraph separators (U+2028, U+2029).
+pub fn is_control(c: char) -> bool {
+    (c.is_control() && c != '\t')
+        || ('\u{80}'..='\u{9f}').contains(&c)
+        || ('\u{202a}'..='\u{202e}').contains(&c)
+        || ('\u{2066}'..='\u{2069}').contains(&c)
+        || c == '\u{2028}'
+        || c == '\u{2029}'
+}
+
+/// `s` with control characters shown as `\u{1b}`-style escapes, so output
+/// never carries them raw (SPEC §14.6).
+pub fn escape_controls(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.chars().any(is_control) {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if is_control(c) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
+}
+
 pub fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -196,6 +226,7 @@ pub fn quote(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
+            c if is_control(c) => out.push_str(&escape_controls(c.encode_utf8(&mut [0; 4]))),
             _ => out.push(c),
         }
     }
@@ -239,13 +270,37 @@ pub fn display(v: &Value, reg: &Registry) -> String {
     }
 }
 
-/// Display text inside a table cell: like `display`, but text is unquoted
-/// unless it would read back as something else.
+/// Display text inside a table cell: like `display` with `|` written `\|`,
+/// but text is bare when it reads back as the same text (§9.3).
 pub fn display_cell(v: &Value, reg: &Registry) -> String {
     match v {
-        Value::Text(s) => s.replace('|', "\\|"),
+        Value::Text(s) => text_cell(s, reg),
         Value::Blank => String::new(),
-        _ => display(v, reg),
+        _ => display(v, reg).replace('|', "\\|"),
+    }
+}
+
+/// Text as a table cell: bare when a data cell holding it reads back as the
+/// same text, otherwise quoted with escapes; `|` is always `\|`. Quoted when
+/// it is empty, holds a control character, starts with `=` or `"` or reads
+/// as a row comment (`#` then a space, a tab or nothing), has leading or
+/// trailing spaces, or would read as another literal (`12`, `true`).
+pub fn text_cell(s: &str, reg: &Registry) -> String {
+    let bare = s.replace('|', "\\|");
+    let comment = s
+        .strip_prefix('#')
+        .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']));
+    let quoted = s.is_empty()
+        || s.chars().any(is_control)
+        || s.starts_with(['=', '"'])
+        || comment
+        || s.trim() != s
+        || bare.replace("\\|", "|") != s
+        || crate::doc::parse_data_literal(&bare, reg).is_some();
+    if quoted {
+        quote(s).replace('|', "\\|")
+    } else {
+        bare
     }
 }
 
@@ -369,6 +424,27 @@ mod tests {
     }
 
     #[test]
+    fn text_shows_control_characters_as_escapes() {
+        assert_eq!(
+            quote("a\u{1b}[31m\u{7f}\u{9b}\n\tb"),
+            "\"a\\u{1b}[31m\\u{7f}\\u{9b}\\n\\tb\""
+        );
+    }
+
+    #[test]
+    fn bidirectional_controls_are_escaped() {
+        assert_eq!(
+            escape_controls("a\u{202e}b\u{2066}c\u{2069}"),
+            "a\\u{202e}b\\u{2066}c\\u{2069}"
+        );
+        // The line and paragraph separators too: editors show a line break.
+        assert_eq!(
+            escape_controls("\u{2028}\u{2029}\u{202f}\u{2065}"),
+            "\\u{2028}\\u{2029}\u{202f}\u{2065}"
+        );
+    }
+
+    #[test]
     fn plain_numbers() {
         let reg = Registry::new();
         assert_eq!(fmt_num(&n("6.206896551724"), &reg), "6.2069");
@@ -396,5 +472,55 @@ mod tests {
         assert_eq!(fmt_num(&p, &reg), "4%/month");
         let months = Num::with_unit(parse_decimal("6.2068").unwrap(), Unit::single("month"));
         assert_eq!(fmt_num(&months, &reg), "6.2068 months");
+    }
+
+    #[test]
+    fn text_in_a_cell_is_bare_only_when_it_reads_back_as_the_same_text() {
+        let reg = Registry::new();
+        let cell = |s: &str| display_cell(&Value::Text(s.into()), &reg);
+        for (text, written) in [
+            ("startup", "startup"),
+            ("São Paulo", "São Paulo"),
+            ("#ff0000", "#ff0000"),
+            ("Item #3", "Item #3"),
+            ("a|b", r"a\|b"),
+            (r"a\b", r"a\b"),
+            ("12", r#""12""#),
+            ("1,000", r#""1,000""#),
+            ("true", r#""true""#),
+            ("blank", r#""blank""#),
+            ("2026-01-01", r#""2026-01-01""#),
+            ("5 USD", r#""5 USD""#),
+            ("=1", r#""=1""#),
+            ("\"x", r#""\"x""#),
+            ("# 3", r##""# 3""##),
+            ("#\tx", r##""#\tx""##),
+            ("#", r##""#""##),
+            (" a", r#"" a""#),
+            ("a ", r#""a ""#),
+            ("", r#""""#),
+            ("1\n|x", r#""1\n\|x""#),
+            ("x\u{1b}[2Jy", r#""x\u{1b}[2Jy""#),
+            ("a\u{2028}b\u{2029}", r#""a\u{2028}b\u{2029}""#),
+        ] {
+            assert_eq!(cell(text), written, "{text:?}");
+            // A data cell holding it reads back as the same text.
+            let lines: Vec<crate::doc::SrcLine> = ["table t", "| a |", "| - |"]
+                .into_iter()
+                .map(String::from)
+                .chain([format!("| {written} |")])
+                .enumerate()
+                .map(|(no, text)| crate::doc::SrcLine::new(no, text))
+                .collect();
+            let doc = crate::doc::parse_doc(&lines);
+            let ev = crate::eval::Evaluator::new(&doc);
+            match ev.cell(0, 0, 0) {
+                Value::Text(t) => assert_eq!(t, text),
+                v => panic!("{text:?} read back as {v:?}"),
+            }
+        }
+        // Other values: `|` is escaped too.
+        let list = Value::List(Rc::new(vec![Value::Text("a|b".into())]));
+        assert_eq!(display_cell(&list, &reg), r#"["a\|b"]"#);
     }
 }

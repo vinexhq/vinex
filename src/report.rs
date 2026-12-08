@@ -1,10 +1,10 @@
 //! Whole-file analysis for `check` and `calc`: errors, warnings, stale
 //! annotations and the edits `calc` would make.
 
-use crate::doc::{Annot, CellContent, Diag, Doc, Sev};
+use crate::doc::{Annot, CellContent, Diag, Doc, Sev, TableDecl};
 use crate::eval::Evaluator;
 use crate::files::Edit;
-use crate::value::{display, display_cell, Value};
+use crate::value::{display, display_cell, escape_controls, Value};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -29,7 +29,7 @@ struct ErrorSink<'a> {
     ev: &'a Evaluator<'a>,
     seen: HashMap<(usize, usize, &'static str), usize>,
     diags: Vec<Diag>,
-    static_lines: Vec<(usize, usize)>,
+    static_lines: std::collections::HashSet<(usize, usize)>,
 }
 
 impl<'a> ErrorSink<'a> {
@@ -89,7 +89,7 @@ fn annotate(a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
             line: a.line,
             start: a.code_end,
             end: line_text.len(),
-            text: format!("{}  # => {new}", &line_text[a.code_end..].trim_end()),
+            text: format!("{}  # => {new}", line_text[a.code_end..].trim_end()),
             insert: false,
         }),
     }
@@ -111,9 +111,59 @@ pub fn cell_text(old: &str, new: &str, right: bool) -> String {
     }
 }
 
+/// The edit writing `new` in cell `c` of row `r`, padded to the cell's
+/// width when it fits. The last cell of a row with no closing pipe gets no
+/// trailing space: completing the row adds ` |` after it.
+pub fn cell_edit(table: &TableDecl, r: usize, c: usize, line_text: &str, new: &str) -> Edit {
+    let cell = &table.rows[r][c];
+    let raw = &line_text[cell.start..cell.end];
+    let mut text = cell_text(raw, new, table.cols[c].right);
+    let shape = &table.shapes[r];
+    if !shape.closed && c + 1 == shape.present {
+        text.truncate(text.trim_end().len());
+    }
+    Edit {
+        line: cell.line,
+        start: cell.start,
+        end: cell.end,
+        text,
+        insert: false,
+    }
+}
+
+/// The edit that completes row `r` of `table` (§9.1): the cells missing from
+/// its text, each ` {text} |` with `text(c)` for column `c`, and a closing
+/// pipe if the row has none. `None` when the row is already complete.
+pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String) -> Option<Edit> {
+    let shape = &table.shapes[r];
+    let n = table.cols.len();
+    if shape.present >= n && shape.closed {
+        return None;
+    }
+    let mut out = String::new();
+    if !shape.closed {
+        out.push_str(" |");
+    }
+    for c in shape.present..n {
+        out.push_str(&format!(" {} |", text(c)));
+    }
+    Some(Edit {
+        line: table.rows[r][0].line,
+        start: shape.at,
+        end: shape.end,
+        text: out,
+        insert: false,
+    })
+}
+
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     let mut out = Analysis::default();
-    let static_lines: Vec<(usize, usize)> = doc.diags.iter().map(|d| (d.line, d.col)).collect();
+    let static_lines: std::collections::HashSet<(usize, usize)> = doc
+        .diags
+        .iter()
+        .filter(|d| d.sev == Sev::Error)
+        .map(|d| (d.line, d.col))
+        .collect();
     let mut sink = ErrorSink {
         ev,
         seen: HashMap::new(),
@@ -136,14 +186,23 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     }
     for (t, table) in doc.tables.iter().enumerate() {
         for (r, row) in table.rows.iter().enumerate() {
+            let present = table.shapes[r].present;
+            let mut written = false;
+            let mut missing = vec![String::new(); row.len()];
             for (c, cell) in row.iter().enumerate() {
                 let v = ev.cell(t, r, c);
                 let name = format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
                 sink.report(&v, &name, cell.line);
                 if let CellContent::Output(old) = &cell.content {
                     let new = display_cell(&v, &ev.reg);
-                    if old != &new {
-                        let raw = &text(cell.line)[cell.start..cell.end];
+                    if c >= present {
+                        if !new.is_empty() {
+                            out.changes.push((cell.line, None, new.clone()));
+                            missing[c] = new;
+                            written = true;
+                        }
+                    } else if old != &new {
+                        written = true;
                         out.changes.push((
                             cell.line,
                             if old.is_empty() {
@@ -153,15 +212,14 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                             },
                             new.clone(),
                         ));
-                        out.edits.push(Edit {
-                            line: cell.line,
-                            start: cell.start,
-                            end: cell.end,
-                            text: cell_text(raw, &new, table.cols[c].right),
-                            insert: false,
-                        });
+                        out.edits
+                            .push(cell_edit(table, r, c, text(cell.line), &new));
                     }
                 }
+            }
+            if written {
+                out.edits
+                    .extend(complete_row(table, r, |c| missing[c].clone()));
             }
         }
     }
@@ -200,64 +258,286 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     out
 }
 
+/// The most characters of a source line shown in a message.
+const SHOWN: usize = 200;
+
+/// A source line as shown (control characters escaped) and the caret line
+/// under bytes `start..end` of it. The carets line up with the escaped text,
+/// and tabs before them are kept so they line up whatever the tab width. A
+/// line longer than 200 characters is cut to a window around the caret, with
+/// `…` where text was left out; only that window is escaped, so a huge line
+/// costs one pass.
+pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
+    let start = start.min(text.len());
+    let end = end.min(text.len()).max(start);
+    // Each character as shown: itself, or its escape.
+    let unit = |c: char| -> std::borrow::Cow<'static, str> {
+        let mut b = [0; 4];
+        match escape_controls(c.encode_utf8(&mut b)) {
+            std::borrow::Cow::Borrowed(_) => String::from(c).into(),
+            std::borrow::Cow::Owned(e) => e.into(),
+        }
+    };
+    let width = |c: char| -> usize {
+        let mut b = [0; 4];
+        escape_controls(c.encode_utf8(&mut b)).chars().count()
+    };
+    // Only the start of a long line is measured, and only a window around
+    // the caret is looked at, so a huge line costs nothing extra.
+    let mut total = 0;
+    if text.chars().all(|c| {
+        total += width(c);
+        total <= SHOWN
+    }) {
+        return underline_short(text, start, end);
+    }
+    let (mut start, mut end) = (start, end);
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let end = end.max(start);
+    let mut chars: Vec<char> = text[..start].chars().rev().take(SHOWN).collect();
+    chars.reverse();
+    let base = start - chars.iter().map(|c| c.len_utf8()).sum::<usize>();
+    let at = chars.len();
+    chars.extend(text[start..].chars().take(SHOWN + 1));
+    let span = text[start..end].chars().take(SHOWN + 1).count();
+    // Up to a quarter of the window before the caret, then as much as fits,
+    // never cutting an escape.
+    let mut from = at;
+    let mut before = 0;
+    while from > 0 && before + width(chars[from - 1]) <= SHOWN / 4 {
+        from -= 1;
+        before += width(chars[from]);
+    }
+    let mut to = from;
+    let mut used = 0;
+    while to < chars.len() && used + width(chars[to]) <= SHOWN {
+        used += width(chars[to]);
+        to += 1;
+    }
+    let first = base + chars[..from].iter().map(|c| c.len_utf8()).sum::<usize>();
+    let last = base + chars[..to].iter().map(|c| c.len_utf8()).sum::<usize>();
+    let mut shown = String::new();
+    let mut caret = String::new();
+    if first > 0 {
+        shown.push('…');
+        caret.push(' ');
+    }
+    for &c in &chars[from..to] {
+        shown.push_str(&unit(c));
+    }
+    if last < text.len() {
+        shown.push('…');
+    }
+    for &c in &chars[from..at.min(to)] {
+        if c == '\t' {
+            caret.push('\t');
+        } else {
+            caret.push_str(&" ".repeat(width(c)));
+        }
+    }
+    let marked: usize = chars[at.min(to)..(at + span).min(to)]
+        .iter()
+        .map(|&c| width(c))
+        .sum();
+    caret.push_str(&"^".repeat(marked.max(1)));
+    (shown, caret)
+}
+
+fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
+    let mut caret: String = text
+        .get(..start)
+        .map(|p| {
+            escape_controls(p)
+                .chars()
+                .map(|c| if c == '\t' { '\t' } else { ' ' })
+                .collect()
+        })
+        .unwrap_or_default();
+    let width = text
+        .get(start..end)
+        .map(|t| escape_controls(t).chars().count())
+        .unwrap_or(1)
+        .max(1);
+    caret.push_str(&"^".repeat(width));
+    (escape_controls(text).into_owned(), caret)
+}
+
+/// A source line for a message, escaped and cut to 200 characters.
+pub fn shown_line(text: &str) -> String {
+    underline(text, 0, 0).0
+}
+
+/// The 1-based column, in characters, of byte `col` of `text`.
+pub fn char_col(text: &str, col: usize) -> usize {
+    text.get(..col.min(text.len()))
+        .map_or(0, |s| s.chars().count())
+        + 1
+}
+
 /// Compiler-style text (§12.3).
 pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
-    let line_text = doc.line_text.get(&d.line).cloned().unwrap_or_default();
-    let col_chars = line_text
-        .get(..d.col.min(line_text.len()))
-        .map(|s| s.chars().count())
-        .unwrap_or(0);
+    let text = doc.line_text.get(&d.line).map_or("", String::as_str);
+    render_on(d, file, text, doc.file_col(d.line, d.col))
+}
+
+/// Like [`render`], for a diagnostic on the source line `line_text`, at the
+/// 1-based file column `col`.
+pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
     let kind = if d.sev == Sev::Error {
         "error"
     } else {
         "warning"
     };
     let mut s = format!(
-        "{file}:{}:{}: {kind}[{}]: {}\n",
+        "{}:{}:{}: {kind}[{}]: {}\n",
+        escape_controls(file),
         d.line + 1,
-        col_chars + 1,
+        col,
         d.code,
-        d.msg
+        escape_controls(&d.msg)
     );
     if !line_text.trim().is_empty() {
         let n = format!("{}", d.line + 1);
         let pad = " ".repeat(n.len());
-        let width = line_text
-            .get(d.col.min(line_text.len())..(d.col + d.len).min(line_text.len()))
-            .map(|s| s.chars().count())
-            .unwrap_or(1)
-            .max(1);
-        s.push_str(&format!(" {n} | {line_text}\n"));
-        s.push_str(&format!(
-            " {pad} | {}{}\n",
-            " ".repeat(col_chars),
-            "^".repeat(width)
-        ));
+        let (shown, caret) = underline(line_text, d.col, d.col + d.len);
+        s.push_str(&format!(" {n} | {shown}\n"));
+        s.push_str(&format!(" {pad} | {caret}\n"));
     }
     if let Some(h) = &d.hint {
-        s.push_str(&format!("  hint: {h}\n"));
+        s.push_str(&format!("  hint: {}\n", escape_controls(h)));
     }
     if let Some(n) = &d.name {
         if n.contains(", ") {
-            s.push_str(&format!("  affects: {n}\n"));
+            s.push_str(&format!("  affects: {}\n", escape_controls(n)));
         }
     }
     s
 }
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
-    let line_text = doc.line_text.get(&d.line).cloned().unwrap_or_default();
-    let col_chars = line_text
-        .get(..d.col.min(line_text.len()))
-        .map(|s| s.chars().count())
-        .unwrap_or(0);
+    diag_json_on(d, file, doc.file_col(d.line, d.col))
+}
+
+/// Like [`diag_json`], at the 1-based file column `col`.
+pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
     json!({
         "code": d.code,
         "message": d.msg,
         "hint": d.hint,
         "file": file,
         "line": d.line + 1,
-        "col": col_chars + 1,
+        "col": col,
         "name": d.name,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{parse_doc, SrcLine};
+
+    fn rendered(line: &str) -> String {
+        let doc = parse_doc(&[SrcLine::new(0, line)]);
+        let ev = Evaluator::new(&doc);
+        let a = analyze(&doc, &ev, true);
+        let d = a
+            .diags
+            .iter()
+            .find(|d| d.sev == Sev::Error)
+            .expect("an error");
+        render(d, "f.vx", &doc)
+    }
+
+    #[test]
+    fn the_caret_lines_up_with_escaped_control_characters() {
+        let out = rendered("x = \"\u{1b}\u{9b}\" & nope");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[1], " 1 | x = \"\\u{1b}\\u{9b}\" & nope", "{out}");
+        // `x = "` + two 6-character escapes + `" & `: 21 columns.
+        assert_eq!(lines[2], format!("   | {}^^^^", " ".repeat(21)), "{out}");
+    }
+
+    #[test]
+    fn the_caret_keeps_tabs_from_the_line() {
+        let out = rendered("x = 1 +\tnope");
+        assert_eq!(out.lines().nth(2), Some("   |        \t^^^^"), "{out}");
+    }
+
+    #[test]
+    fn long_source_lines_are_shown_as_a_window_around_the_caret() {
+        let line = format!(
+            "x = 1 + {}nope + {}",
+            "1 + ".repeat(300),
+            "2 + ".repeat(300)
+        );
+        let (shown, caret) = underline(
+            &line,
+            line.find("nope").unwrap(),
+            line.find("nope").unwrap() + 4,
+        );
+        assert!(shown.chars().count() <= 202, "{}", shown.len());
+        assert!(shown.starts_with('…') && shown.ends_with('…'), "{shown}");
+        let col = caret.find('^').unwrap();
+        assert_eq!(&shown.chars().skip(col).take(4).collect::<String>(), "nope");
+        assert_eq!(caret.trim_start(), "^^^^");
+        // Short lines are unchanged.
+        assert_eq!(
+            underline("x = nope", 4, 8),
+            ("x = nope".into(), "    ^^^^".into())
+        );
+    }
+
+    #[test]
+    fn the_window_keeps_the_caret_and_whole_escapes() {
+        let line = format!("y = \"{}{}\" + nope", "a".repeat(300), "\u{1b}".repeat(60));
+        let at = line.find("nope").unwrap();
+        let (shown, caret) = underline(&line, at, at + 4);
+        assert!(shown.chars().count() <= 202, "{}", shown.chars().count());
+        let col = caret.find('^').expect("a caret");
+        assert_eq!(caret[col..].trim_end(), "^^^^");
+        assert_eq!(shown.chars().skip(col).take(4).collect::<String>(), "nope");
+        // No escape is cut: every `\u{` is a whole `\u{1b}`.
+        let body = shown.trim_start_matches('…').trim_end_matches('…');
+        assert_eq!(
+            body.matches("\\u{").count(),
+            body.matches("\\u{1b}").count(),
+            "{shown}"
+        );
+        assert!(
+            !body.starts_with("u{") && !body.starts_with('{') && !body.starts_with("1b}"),
+            "{shown}"
+        );
+    }
+
+    fn calc(src: &str) -> String {
+        let file = crate::files::from_text(std::path::Path::new("t.vx"), src, false);
+        let doc = parse_doc(&file.units[0].lines);
+        let ev = Evaluator::new(&doc);
+        crate::files::apply(&file, &analyze(&doc, &ev, false).edits).unwrap()
+    }
+
+    #[test]
+    fn a_row_without_its_closing_pipe_is_completed_around_a_changed_cell() {
+        let head = "# vinex 0.1\ntable t\n| a | b = a * 2 | c = a * 3 |\n| - | - | - |\n";
+        assert_eq!(
+            calc(&format!("{head}| 3 | 7  \n")),
+            format!("{head}| 3 | 6 | 9 |\n")
+        );
+    }
+
+    #[test]
+    fn a_short_row_warning_does_not_hide_a_cell_error() {
+        let src = "table t\n| d: date | n |\n| - | - |\n|im\n";
+        let file = crate::files::from_text(std::path::Path::new("t.vx"), src, false);
+        let doc = parse_doc(&file.units[0].lines);
+        let ev = Evaluator::new(&doc);
+        let a = analyze(&doc, &ev, false);
+        let codes: Vec<(&str, usize)> = a.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
+        assert!(codes.contains(&("type", 3)), "{codes:?}");
+    }
 }

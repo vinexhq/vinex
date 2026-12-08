@@ -2,7 +2,7 @@
 
 use crate::ast::Expr;
 use crate::lexer::{lex, Tok};
-use crate::num::int;
+use crate::num::{check_range, mul_reduced, R};
 use crate::parser::{parse_expression, parse_tokens, parse_unit_text, ParseError};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, is_ident, split_comment};
@@ -13,7 +13,25 @@ use std::collections::{BTreeMap, HashMap};
 pub struct SrcLine {
     /// 0-based line number in the file.
     pub no: usize,
+    /// Byte column in the file line where `text` starts (a Markdown block's
+    /// content may be indented, SPEC §14.5).
+    pub col: usize,
+    /// The Markdown block the line is in; a declaration never continues
+    /// into another block.
+    pub block: usize,
     pub text: String,
+}
+
+impl SrcLine {
+    /// A whole line of a `.vx` file.
+    pub fn new(no: usize, text: impl Into<String>) -> SrcLine {
+        SrcLine {
+            no,
+            col: 0,
+            block: 0,
+            text: text.into(),
+        }
+    }
 }
 
 /// Text of one expression with a map back to file positions.
@@ -141,12 +159,28 @@ pub struct Cell {
     pub end: usize,
 }
 
+/// How a data row is written: how many of its cells are in the text, and
+/// where cells missing from it would go (§9.1).
+#[derive(Clone, Debug)]
+pub struct RowShape {
+    /// Cells written in the row; the rest of `rows[r]` are blank padding.
+    pub present: usize,
+    /// Whether the last present cell has its closing pipe.
+    pub closed: bool,
+    /// Bytes `at..end` of the line are replaced to complete the row: after
+    /// the last pipe (`at == end`), or for a row with no closing pipe, the
+    /// spaces after its last cell.
+    pub at: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct TableDecl {
     pub name: String,
     pub excel: bool,
     pub cols: Vec<Column>,
     pub rows: Vec<Vec<Cell>>,
+    pub shapes: Vec<RowShape>,
     pub line: usize,
     pub desc: Vec<String>,
     pub section: Option<String>,
@@ -171,6 +205,15 @@ pub struct GridDecl {
     pub line: usize,
 }
 
+/// A `rate FROM = n TO` declaration: its line and the end of its code.
+#[derive(Clone, Debug)]
+pub struct RateDecl {
+    pub from: String,
+    pub to: String,
+    pub line: usize,
+    pub end: usize,
+}
+
 #[derive(Debug)]
 pub struct Doc {
     pub reg: Registry,
@@ -185,6 +228,21 @@ pub struct Doc {
     pub diags: Vec<Diag>,
     pub pragma: bool,
     pub line_text: HashMap<usize, String>,
+    /// Byte column in the file where a line's text starts, when not 0 (an
+    /// indented Markdown fence): messages give file columns.
+    pub line_col: HashMap<usize, usize>,
+    /// Every rate declaration whose currencies are valid, even if its
+    /// amount is not (so `set --rate` can fix it).
+    pub rates: Vec<RateDecl>,
+}
+
+impl Doc {
+    /// The 1-based file column, in characters, of byte `col` of line
+    /// `line`'s text. The indentation before the text is spaces.
+    pub fn file_col(&self, line: usize, col: usize) -> usize {
+        let text = self.line_text.get(&line).map_or("", String::as_str);
+        self.line_col.get(&line).copied().unwrap_or(0) + crate::report::char_col(text, col)
+    }
 }
 
 pub fn is_pragma(s: &str) -> bool {
@@ -194,6 +252,33 @@ pub fn is_pragma(s: &str) -> bool {
             .trim()
             .chars()
             .all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// Why a `unit` or `rate` declaration failed; `retry` when it may succeed
+/// once other declarations are known.
+struct DeclError {
+    code: &'static str,
+    msg: String,
+    hint: Option<String>,
+    retry: bool,
+}
+
+impl DeclError {
+    fn new(code: &'static str, msg: String) -> DeclError {
+        DeclError {
+            code,
+            msg,
+            hint: None,
+            retry: false,
+        }
+    }
+
+    fn parse(msg: String, hint: Option<String>) -> DeclError {
+        DeclError {
+            hint,
+            ..DeclError::new("parse", msg)
+        }
+    }
 }
 
 fn diag_from(e: &ParseError, src: &Source, name: Option<&str>) -> Diag {
@@ -270,14 +355,22 @@ pub fn strip_grouping(s: &str) -> String {
 }
 
 /// Parses a data cell or CLI value: number, quantity, percent, date, bool,
-/// quoted text. `None` means the text is bare text.
+/// quoted text. `None` means the text is bare text. A number beyond the
+/// literal limits (§4.4) is a `limit` error.
 pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
     let s = strip_grouping(s.trim());
-    let e = parse_expression(&s, reg).ok()?;
-    if !e.is_literal() {
-        return None;
+    match parse_expression(&s, reg) {
+        Ok(e) if e.is_literal() => Some(literal_value(&e)),
+        Ok(_) => None,
+        Err(e) if e.code == "limit" => {
+            // Only a literal but for the number's size is an error; other
+            // text that happens to contain a huge number stays text.
+            let probe = format!("{}1{}", &s[..e.span.0], &s[e.span.1..]);
+            let literal = parse_expression(&probe, reg).is_ok_and(|p| p.is_literal());
+            literal.then(|| Value::err("limit", e.msg))
+        }
+        Err(_) => None,
     }
-    Some(literal_value(&e))
 }
 
 pub fn literal_value(e: &Expr) -> Value {
@@ -302,12 +395,53 @@ pub fn literal_value(e: &Expr) -> Value {
     }
 }
 
+/// A data cell that isn't a formula, as the file reader reads its trimmed
+/// text `t` in column `col` (§9.3).
+pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
+    if t.is_empty() {
+        return CellContent::Blank;
+    }
+    let v = match parse_data_literal(t, reg) {
+        Some(v) => v,
+        None => {
+            let text = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                t[1..t.len() - 1].to_string()
+            } else {
+                t.replace("\\|", "|")
+            };
+            Value::Text(text)
+        }
+    };
+    CellContent::Lit(apply_spec(v, &col.spec, reg, &col.name))
+}
+
 /// Positions of unescaped `|` in a table row.
 fn pipes(text: &str) -> Vec<usize> {
     let b = text.as_bytes();
     (0..b.len())
         .filter(|&i| b[i] == b'|' && (i == 0 || b[i - 1] != b'\\'))
         .collect()
+}
+
+/// A data row's unescaped pipes before its row comment, and where the
+/// comment starts (§9.1): an unquoted `#` that is the first non-space
+/// character after a pipe starts it when a space, a tab or the end of the
+/// line follows, or when no `|` follows it on the line.
+fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
+    let all = pipes(text);
+    let b = text.as_bytes();
+    for (k, &p) in all.iter().enumerate() {
+        let lead = text[p + 1..].len() - text[p + 1..].trim_start_matches([' ', '\t']).len();
+        let h = p + 1 + lead;
+        if b.get(h) != Some(&b'#') {
+            continue;
+        }
+        let spaced = matches!(b.get(h + 1), None | Some(b' ' | b'\t'));
+        if spaced || k + 1 == all.len() {
+            return (all[..=k].to_vec(), Some(h));
+        }
+    }
+    (all, None)
 }
 
 fn is_sep_cell(s: &str) -> bool {
@@ -321,14 +455,22 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
     let Some(spec) = spec else { return v };
     match (spec, v) {
         (_, Value::Blank) => Value::Blank,
+        (_, e @ Value::Error(_)) => e,
         (ColSpec::Unit(u, pct), Value::Num(mut n)) => {
             if n.unit.is_none() && !n.pct {
                 if *pct {
-                    n.v /= int(100);
+                    n.v = mul_reduced(&n.v, &R::new(1.into(), 100.into()));
                     n.pct = true;
                 }
                 n.unit = u.clone();
-                let (v, unit) = reg.normalize(n.v.clone(), n.unit.clone());
+                // The column's `%` or unit scales the number: check it again (§4.4).
+                let (v, unit) = match reg
+                    .normalize(n.v.clone(), n.unit.clone())
+                    .and_then(|(v, unit, _)| check_range(&v).map(|()| (v, unit)))
+                {
+                    Ok(x) => x,
+                    Err(e) => return Value::err("limit", e.message()),
+                };
                 n.v = v;
                 n.unit = unit;
                 Value::Num(n)
@@ -366,6 +508,8 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
             } else if t == "text" {
                 // Anything typed into a text column is text.
                 v
+            } else if let Some(why) = bad_date(t, &v) {
+                Value::err("type", why)
             } else {
                 Value::err(
                     "type",
@@ -373,6 +517,20 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                 )
             }
         }
+    }
+}
+
+/// Why a `date` column's text cell, written as a date token, isn't a date
+/// (the lexer's message, §4.4).
+fn bad_date(column_type: &str, v: &Value) -> Option<String> {
+    let Value::Text(s) = v else { return None };
+    if column_type != "date" {
+        return None;
+    }
+    let s = s.trim();
+    match lex(s) {
+        Err(e) if e.pos == 0 && e.end == s.len() && e.hint.is_some() => Some(e.msg),
+        _ => None,
     }
 }
 
@@ -395,6 +553,12 @@ pub fn parse_doc(lines: &[SrcLine]) -> Doc {
         diags: Vec::new(),
         pragma: false,
         line_text: lines.iter().map(|l| (l.no, l.text.clone())).collect(),
+        line_col: lines
+            .iter()
+            .filter(|l| l.col > 0)
+            .map(|l| (l.no, l.col))
+            .collect(),
+        rates: Vec::new(),
     };
     let mut b = Builder { lines, doc };
     b.units_and_rates();
@@ -459,61 +623,69 @@ impl<'a> Builder<'a> {
         // Bare units first, then derived units and rates, retrying until
         // nothing changes so declarations may reference each other.
         let mut progress = true;
-        let mut errors: HashMap<usize, (String, Option<String>)> = HashMap::new();
+        let mut errors: HashMap<usize, DeclError> = HashMap::new();
         while progress && !pending.is_empty() {
             progress = false;
             let mut rest = Vec::new();
             for (no, text) in pending {
-                match self.unit_or_rate(&text) {
+                match self.unit_or_rate(no, &text) {
                     Ok(()) => progress = true,
-                    Err((msg, hint, retry)) => {
-                        if retry {
-                            errors.insert(no, (msg, hint));
-                            rest.push((no, text));
-                        } else {
-                            self.error(no, 0, text.len(), "parse", msg, hint);
-                        }
+                    Err(e) if e.retry => {
+                        errors.insert(no, e);
+                        rest.push((no, text));
                     }
+                    Err(e) => self.error(no, 0, text.len(), e.code, e.msg, e.hint),
                 }
             }
             pending = rest;
         }
         for (no, text) in pending {
-            let (msg, hint) = errors
+            let e = errors
                 .remove(&no)
-                .unwrap_or(("invalid declaration".into(), None));
-            let code = if msg.starts_with("unknown unit") {
-                "unknown-unit"
-            } else {
-                "parse"
-            };
-            self.error(no, 0, text.len(), code, msg, hint);
+                .unwrap_or_else(|| DeclError::parse("invalid declaration".into(), None));
+            self.error(no, 0, text.len(), e.code, e.msg, e.hint);
         }
     }
 
-    fn unit_or_rate(&mut self, text: &str) -> Result<(), (String, Option<String>, bool)> {
-        let toks = lex(text).map_err(|e| (e.msg, None, false))?;
+    fn unit_or_rate(&mut self, no: usize, text: &str) -> Result<(), DeclError> {
+        let toks = lex(text).map_err(|e| DeclError::parse(e.msg, e.hint))?;
         let kw = match &toks[0].tok {
             Tok::Ident(s) => s.clone(),
             _ => unreachable!(),
         };
         let name = match &toks[1].tok {
             Tok::Ident(s) => s.clone(),
-            _ => return Err((format!("expected a name after `{kw}`"), None, false)),
+            _ => {
+                return Err(DeclError::parse(
+                    format!("expected a name after `{kw}`"),
+                    None,
+                ))
+            }
         };
         let value = if toks.len() > 2 {
             if toks[2].tok != Tok::Sym("=") {
-                return Err((format!("expected `=` after `{kw} {name}`"), None, false));
+                return Err(DeclError::parse(
+                    format!("expected `=` after `{kw} {name}`"),
+                    None,
+                ));
             }
-            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len())
-                .map_err(|e| (e.msg, e.hint, true))?;
+            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len()).map_err(|e| DeclError {
+                code: e.code,
+                msg: e.msg,
+                hint: e.hint,
+                retry: true,
+            })?;
             match e {
                 Expr::Num { v, unit, .. } => Some((v, unit)),
+                // `-2 m`: parsed so that the sign can be refused (§6.3).
+                Expr::Neg(inner, _) if matches!(*inner, Expr::Num { .. }) => match *inner {
+                    Expr::Num { v, unit, .. } => Some((-v, unit)),
+                    _ => unreachable!(),
+                },
                 _ => {
-                    return Err((
+                    return Err(DeclError::parse(
                         "expected a number with an optional unit".into(),
                         None,
-                        false,
                     ))
                 }
             }
@@ -524,32 +696,38 @@ impl<'a> Builder<'a> {
             self.doc
                 .reg
                 .define(&name, value)
-                .map_err(|m| (m, None, false))
+                .map_err(|(code, msg)| DeclError::new(code, msg))
         } else {
             if !self.doc.reg.is_currency(&name) {
-                return Err((
+                return Err(DeclError::parse(
                     format!("`{name}` is not an ISO 4217 currency code"),
                     None,
-                    false,
                 ));
             }
             let Some((v, unit)) = value else {
-                return Err(("expected `rate XXX = n YYY`".into(), None, false));
+                return Err(DeclError::parse("expected `rate XXX = n YYY`".into(), None));
             };
             let target = match unit.0.as_slice() {
                 [(c, 1)] if self.doc.reg.is_currency(c) => c.clone(),
                 _ => {
-                    return Err((
+                    return Err(DeclError::parse(
                         "a rate must be an amount in another currency, e.g. `1.08 USD`".into(),
                         None,
-                        false,
                     ))
                 }
             };
+            if !self.doc.rates.iter().any(|r| r.line == no) {
+                self.doc.rates.push(RateDecl {
+                    from: name.clone(),
+                    to: target.clone(),
+                    line: no,
+                    end: text.len(),
+                });
+            }
             self.doc
                 .reg
                 .add_rate(&name, v, &target)
-                .map_err(|m| (m, None, false))
+                .map_err(|(code, msg)| DeclError::new(code, msg))
         }
     }
 
@@ -676,7 +854,8 @@ impl<'a> Builder<'a> {
         let mut idx = vec![i];
         let mut depth = bracket_depth(split_comment(&self.lines[i].text).0);
         let mut j = i + 1;
-        while j < self.lines.len() {
+        // A Markdown block is a syntactic unit: nothing continues past it.
+        while j < self.lines.len() && self.lines[j].block == self.lines[i].block {
             let t = &self.lines[j].text;
             if t.trim().is_empty() {
                 if depth > 0 {
@@ -719,13 +898,9 @@ impl<'a> Builder<'a> {
         let toks = match lex(&src.text) {
             Ok(t) => t,
             Err(e) => {
-                let pe = ParseError {
-                    code: "parse",
-                    msg: e.msg,
-                    hint: None,
-                    span: (e.pos, e.pos + 1),
-                };
-                self.doc.diags.push(diag_from(&pe, &src, None));
+                self.doc
+                    .diags
+                    .push(diag_from(&ParseError::from(e), &src, None));
                 return next;
             }
         };
@@ -799,7 +974,9 @@ impl<'a> Builder<'a> {
         let toks = match lex(&src.text) {
             Ok(t) => t,
             Err(e) => {
-                self.error(no, e.pos, 1, "parse", e.msg, None);
+                self.doc
+                    .diags
+                    .push(diag_from(&ParseError::from(e), &src, None));
                 return next;
             }
         };
@@ -891,7 +1068,10 @@ impl<'a> Builder<'a> {
         };
         let mut j = i + 1;
         let mut rows: Vec<usize> = Vec::new();
-        while j < self.lines.len() && self.lines[j].text.trim_start().starts_with('|') {
+        while j < self.lines.len()
+            && self.lines[j].block == self.lines[i].block
+            && self.lines[j].text.trim_start().starts_with('|')
+        {
             rows.push(j);
             j += 1;
         }
@@ -950,31 +1130,48 @@ impl<'a> Builder<'a> {
             }
         }
         let mut table_rows = Vec::new();
+        let mut shapes = Vec::new();
         for &r in body {
             let l = &self.lines[r];
-            let p = pipes(&l.text);
+            let (p, comment) = row_pipes(&l.text);
+            let code_end = comment.unwrap_or(l.text.len());
             let mut cells = Vec::new();
             let used = p.len().min(n + 1);
             for w in p[..used].windows(2) {
                 cells.push((w[0] + 1, w[1]));
             }
             let after = p.get(used - 1).map(|x| x + 1).unwrap_or(l.text.len());
-            let rest = l.text[after..].trim();
-            if !rest.is_empty() && !rest.starts_with('#') {
-                if cells.len() < n {
+            let rest = l.text[after..code_end].trim();
+            let mut shape = RowShape {
+                present: 0,
+                closed: true,
+                at: after,
+                end: after,
+            };
+            if !rest.is_empty() {
+                if cells.len() < n && comment.is_none() {
                     // GitHub tables may omit the trailing pipe.
-                    cells.push((after, l.text.len()));
+                    let te = l.text.trim_end().len();
+                    cells.push((after, te));
+                    shape = RowShape {
+                        present: 0,
+                        closed: false,
+                        at: te,
+                        end: l.text.len(),
+                    };
                 } else {
+                    let lead = l.text[after..].len() - l.text[after..].trim_start().len();
                     self.error(
                         l.no,
-                        after,
+                        after + lead,
                         rest.len(),
                         "parse",
                         "row has more cells than the header",
-                        Some("start a row comment with `#`".into()),
+                        Some("start a row comment with `# ` (a `#` and a space)".into()),
                     );
                 }
             }
+            shape.present = cells.len().min(n);
             if cells.len() < n {
                 self.warn(
                     l.no,
@@ -987,10 +1184,7 @@ impl<'a> Builder<'a> {
             }
             let mut row = Vec::new();
             for (k, col) in cols.iter().enumerate() {
-                let (s, e) = cells
-                    .get(k)
-                    .copied()
-                    .unwrap_or((l.text.len(), l.text.len()));
+                let (s, e) = cells.get(k).copied().unwrap_or((shape.at, shape.at));
                 let raw = &l.text[s..e];
                 let content = self.data_cell(raw, col, l.no, s);
                 row.push(Cell {
@@ -1001,6 +1195,7 @@ impl<'a> Builder<'a> {
                 });
             }
             table_rows.push(row);
+            shapes.push(shape);
         }
         self.doc
             .table_idx
@@ -1010,6 +1205,7 @@ impl<'a> Builder<'a> {
             excel,
             cols,
             rows: table_rows,
+            shapes,
             line: no,
             desc,
             section,
@@ -1085,21 +1281,7 @@ impl<'a> Builder<'a> {
         if col.formula.is_some() {
             return CellContent::Output(t.to_string());
         }
-        if t.is_empty() {
-            return CellContent::Blank;
-        }
-        let v = match parse_data_literal(t, &self.doc.reg) {
-            Some(v) => v,
-            None => {
-                let text = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-                    t[1..t.len() - 1].to_string()
-                } else {
-                    t.replace("\\|", "|")
-                };
-                Value::Text(text)
-            }
-        };
-        CellContent::Lit(apply_spec(v, &col.spec, &self.doc.reg, &col.name))
+        literal_cell(t, col, &self.doc.reg)
     }
 
     fn grid(&mut self, i: usize) -> usize {
@@ -1112,20 +1294,23 @@ impl<'a> Builder<'a> {
         }
         let mut j = i + 1;
         let mut cells = BTreeMap::new();
-        while j < self.lines.len() {
+        let block = self.lines[i].block;
+        while j < self.lines.len() && self.lines[j].block == block {
             let l = &self.lines[j];
             if l.text.trim().is_empty() {
+                // Blank lines belong to the grid when an indented line
+                // follows them; skip them all at once (linear time).
                 let more = self.lines[j + 1..]
                     .iter()
-                    .find(|x| !x.text.trim().is_empty());
-                if more
-                    .map(|x| x.text.starts_with(char::is_whitespace))
-                    .unwrap_or(false)
-                {
-                    j += 1;
-                    continue;
+                    .take_while(|x| x.block == block)
+                    .position(|x| !x.text.trim().is_empty());
+                match more {
+                    Some(k) if self.lines[j + 1 + k].text.starts_with(char::is_whitespace) => {
+                        j += 1 + k;
+                        continue;
+                    }
+                    _ => break,
                 }
-                break;
             }
             if !l.text.starts_with(char::is_whitespace) {
                 break;
@@ -1227,5 +1412,262 @@ mod tests {
         assert_eq!(strip_grouping("-1,204,000.5"), "-1204000.5");
         assert_eq!(strip_grouping("12,34"), "12,34");
         assert_eq!(strip_grouping("pro"), "pro");
+    }
+
+    fn error_code(v: Option<Value>) -> Option<&'static str> {
+        match v {
+            Some(Value::Error(e)) => Some(e.code),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_data_literal_beyond_the_number_limits_is_a_limit_error() {
+        let reg = Registry::new();
+        assert_eq!(
+            error_code(parse_data_literal("1e999999", &reg)),
+            Some("limit")
+        );
+    }
+
+    #[test]
+    fn text_containing_a_huge_number_stays_text() {
+        let reg = Registry::new();
+        assert!(parse_data_literal("pay 1e999999 now", &reg).is_none());
+        assert!(parse_data_literal("x + 1e999999", &reg).is_none());
+        assert_eq!(
+            error_code(parse_data_literal("-1e999999 USD", &reg)),
+            Some("limit")
+        );
+    }
+
+    fn doc_of(src: &str) -> Doc {
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine::new(no, text))
+            .collect();
+        parse_doc(&lines)
+    }
+
+    #[test]
+    fn a_bad_date_in_a_declaration_keeps_its_span_and_hint() {
+        for src in [
+            "x = 2026-02-29",
+            "fn f(a) = 2026-02-29",
+            "unit z = 2026-02-29",
+        ] {
+            let doc = doc_of(src);
+            let d = doc
+                .diags
+                .first()
+                .unwrap_or_else(|| panic!("{src}: no error"));
+            assert_eq!(d.code, "parse", "{src}");
+            if !src.starts_with("unit") {
+                assert_eq!((d.col, d.len), (src.len() - 10, 10), "{src}");
+            }
+            assert_eq!(
+                d.hint.as_deref(),
+                Some("for subtraction, put spaces around `-`: 2026 - 02 - 29"),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_unit_size_or_rate_must_be_positive() {
+        let doc = doc_of(
+            "unit z = 0 m\nunit y = -2 m\nrate EUR = 0 USD\nrate GBP = -2 USD\nrate JPY = 0.0067 USD",
+        );
+        let errs: Vec<(usize, &str, &str)> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.code.as_str(), d.msg.as_str()))
+            .collect();
+        assert_eq!(
+            errs,
+            vec![
+                (0, "domain", "a unit's size must be positive"),
+                (1, "domain", "a unit's size must be positive"),
+                (2, "domain", "a rate must be positive"),
+                (3, "domain", "a rate must be positive"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_declaration_keeps_its_parse_error_code() {
+        let doc = doc_of("unit w = 1 m^101\nrate EUR = 1e999999 USD\nunit v = 2 qq");
+        let codes: Vec<&str> = doc.diags.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, vec!["limit", "limit", "unknown-unit"]);
+    }
+
+    #[test]
+    fn a_derived_unit_keeps_its_dimension_exponents_within_100() {
+        let doc = doc_of(
+            "unit a = 1 m^100\nunit b = 1 a^100\nunit c = 1 b^100\nunit d = 1 c^100\nunit e = 1 d^100\nunit f = 1 e^100",
+        );
+        let first = &doc.diags[0];
+        assert_eq!((first.line, first.code.as_str()), (1, "limit"));
+        assert_eq!(first.msg, "unit exponent is out of range (beyond ±100)");
+    }
+
+    #[test]
+    fn a_unit_size_only_has_to_be_in_the_number_range() {
+        let doc = doc_of(
+            "unit planck = 1.616255e-35 m\nunit planck_volume = 1 planck^3\nunit a = 1e9000 m\nunit b = 1 a^2",
+        );
+        let errs: Vec<(usize, &str, &str)> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.code.as_str(), d.msg.as_str()))
+            .collect();
+        assert_eq!(
+            errs,
+            vec![(
+                3,
+                "limit",
+                "a unit's size is out of range (beyond 10^10000)"
+            )]
+        );
+        let mut ev = crate::eval::Evaluator::new(&doc);
+        let src = ev.add_source(Source {
+            text: String::new(),
+            map: vec![(0, usize::MAX, 0)],
+        });
+        let t = std::time::Instant::now();
+        for (expr, ok) in [
+            ("1 planck_volume to m^3", true),
+            ("1 a^100 to m^100", false),
+        ] {
+            let e = crate::parser::parse_expression(expr, &ev.reg).unwrap();
+            let v = ev.eval(&e, crate::eval::Ctx::top(src));
+            assert_eq!(!v.is_error(), ok, "{expr}");
+        }
+        assert!(t.elapsed().as_millis() < 300);
+    }
+
+    #[test]
+    fn a_bad_date_in_a_date_column_says_why() {
+        let doc =
+            doc_of("table t\n| d: date |\n| ------- |\n| 2026-02-29 |\n| 2026-1-5 |\n| soon |");
+        let ev = crate::eval::Evaluator::new(&doc);
+        let msg = |r| match ev.cell(0, r, 0) {
+            Value::Error(e) => (e.code, e.msg.clone()),
+            v => panic!("row {r}: {v:?}"),
+        };
+        assert_eq!(
+            msg(0),
+            (
+                "type",
+                "2026-02-29 is not a valid date (February 2026 has 28 days)".into()
+            )
+        );
+        assert_eq!(
+            msg(1),
+            ("type", "dates are written YYYY-MM-DD: 2026-01-05".into())
+        );
+        assert_eq!(
+            msg(2),
+            ("type", "column `d` holds date values, found text".into())
+        );
+    }
+
+    fn texts(doc: &Doc, t: usize) -> Vec<Vec<String>> {
+        let ev = crate::eval::Evaluator::new(doc);
+        (0..doc.tables[t].rows.len())
+            .map(|r| {
+                (0..doc.tables[t].cols.len())
+                    .map(|c| crate::value::display(&ev.cell(t, r, c), &doc.reg))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hash_after_a_pipe_starts_a_row_comment_when_spaced_or_last() {
+        let doc = doc_of(
+            "table t\n| a | b | c |\n| - | - | - |\n| 2 |  # note | see appendix\n\
+             | #ff0000 | red | x |\n| 3 |  #todo\n| 4 | #\n| 5 |\t#\tx | y",
+        );
+        assert!(
+            doc.diags.iter().all(|d| d.code == "short-row"),
+            "{:?}",
+            doc.diags
+        );
+        assert_eq!(
+            texts(&doc, 0),
+            [
+                ["2", "blank", "blank"],
+                ["\"#ff0000\"", "\"red\"", "\"x\""],
+                ["3", "blank", "blank"],
+                ["4", "blank", "blank"],
+                ["5", "blank", "blank"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_formula_cell_giving_a_plain_number_takes_its_unit_columns_unit() {
+        let doc = doc_of(
+            "table t\n| price: USD | rate: % |\n| - | - |\n| = 1/3 | = 0.04 |\n| = 2 km | = 4% |",
+        );
+        assert_eq!(
+            texts(&doc, 0),
+            [["0.33 USD", "4%"], ["!unit-mismatch", "4%"]]
+        );
+    }
+
+    #[test]
+    fn rate_declarations_are_recorded_with_their_line_and_code_range() {
+        let doc = doc_of("x = 1\nrate EUR = 1.08 USD  # c\nrate GBP = 0 USD\nrate XX = 1 USD");
+        let rates: Vec<(&str, &str, usize, usize)> = doc
+            .rates
+            .iter()
+            .map(|r| (r.from.as_str(), r.to.as_str(), r.line, r.end))
+            .collect();
+        assert_eq!(rates, [("EUR", "USD", 1, 19), ("GBP", "USD", 2, 16)]);
+    }
+
+    /// Lines in Markdown blocks: each `(block, text)` on its own file line.
+    fn blocks_of(lines: &[(usize, &str)]) -> Doc {
+        let lines: Vec<SrcLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(no, &(block, text))| SrcLine {
+                block,
+                ..SrcLine::new(no, text)
+            })
+            .collect();
+        parse_doc(&lines)
+    }
+
+    #[test]
+    fn tables_and_grids_end_with_their_block() {
+        let doc = blocks_of(&[
+            (0, "table t"),
+            (0, "| a |"),
+            (0, "| - |"),
+            (0, "| 1 |"),
+            (1, "| 2 |"),
+            (2, "grid g"),
+            (2, "  A1: 1"),
+            (3, "  A2: 2"),
+        ]);
+        assert_eq!(doc.tables[0].rows.len(), 1);
+        assert_eq!(doc.grids[0].cells.len(), 1);
+        let errors: Vec<usize> = doc.diags.iter().map(|d| d.line).collect();
+        assert_eq!(errors, [4, 7], "{:?}", doc.diags);
+    }
+
+    #[test]
+    fn blank_lines_inside_a_grid_are_read_once() {
+        // Each blank line used to look ahead over all the blank lines after
+        // it: 100,000 of them took minutes.
+        let src = format!("grid g\n  A1: 1\n{}  A2: 2\n", "\n".repeat(50_000));
+        let start = std::time::Instant::now();
+        let doc = doc_of(&src);
+        assert_eq!(doc.grids[0].cells.len(), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 }

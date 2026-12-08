@@ -1,7 +1,7 @@
 //! Units, dimensions, unit algebra and currency rates (§8.3, §8.5).
 
-use crate::num::{int, parse_decimal, R};
-use num_traits::{One, Signed, Zero};
+use crate::num::{int, parse_decimal, pow_product, NumError, R};
+use num_traits::{One, Signed};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Base dimensions with exponents, e.g. {length: 1, time: -1}.
@@ -19,6 +19,14 @@ pub struct UnitDef {
     pub minor: u32,
 }
 
+/// Largest unit exponent in any literal or result (§8.1).
+pub const MAX_UNIT_EXP: i32 = 100;
+/// The `limit` message for a unit exponent beyond ±100.
+pub const UNIT_EXP_ERROR: &str = "unit exponent is out of range (beyond ±100)";
+
+/// The `domain` message for a rate that isn't positive (§6.3).
+pub const RATE_ERROR: &str = "a rate must be positive";
+
 /// A unit expression as canonical unit names with non-zero exponents,
 /// in the order they were introduced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,14 +42,24 @@ impl Unit {
     pub fn is_none(&self) -> bool {
         self.0.is_empty()
     }
-    pub fn pow(&self, n: i32) -> Unit {
-        Unit(
-            self.0
-                .iter()
-                .map(|(u, e)| (u.clone(), e * n))
-                .filter(|(_, e)| *e != 0)
-                .collect(),
-        )
+    /// The unit raised to `n`; `None` when an exponent would pass ±100.
+    pub fn pow(&self, n: i64) -> Option<Unit> {
+        let mut out = Vec::new();
+        for (u, e) in &self.0 {
+            let e = i64::from(*e).checked_mul(n)?;
+            if e.abs() > i64::from(MAX_UNIT_EXP) {
+                return None;
+            }
+            if e != 0 {
+                out.push((u.clone(), e as i32));
+            }
+        }
+        Some(Unit(out))
+    }
+
+    /// Every exponent is within ±100 (§8.1).
+    pub fn in_bounds(&self) -> bool {
+        self.0.iter().all(|(_, e)| e.abs() <= MAX_UNIT_EXP)
     }
 }
 
@@ -348,9 +366,25 @@ impl Registry {
     }
 
     /// `unit seat`, `unit dozen = 12`, `unit sprint = 2 weeks`.
-    pub fn define(&mut self, name: &str, value: Option<(R, Unit)>) -> Result<(), String> {
+    /// Errors are `(code, message)`.
+    pub fn define(
+        &mut self,
+        name: &str,
+        value: Option<(R, Unit)>,
+    ) -> Result<(), (&'static str, String)> {
         if KEYWORDS.contains(&name) {
-            return Err(format!("`{name}` is a keyword and cannot be a unit name"));
+            return Err((
+                "parse",
+                format!("`{name}` is a keyword and cannot be a unit name"),
+            ));
+        }
+        if value.as_ref().is_some_and(|(v, _)| !v.is_positive()) {
+            return Err(("domain", "a unit's size must be positive".into()));
+        }
+        if let Some((_, u)) = &value {
+            if self.dims(u).values().any(|e| e.abs() > MAX_UNIT_EXP) {
+                return Err(("limit", UNIT_EXP_ERROR.into()));
+            }
         }
         let def = match value {
             None => UnitDef {
@@ -360,19 +394,34 @@ impl Registry {
                 currency: false,
                 minor: 0,
             },
-            Some((v, u)) => UnitDef {
-                dims: self.dims(&u),
-                factor: v * self.factor(&u),
-                word: true,
-                currency: false,
-                minor: 0,
-            },
+            Some((v, u)) => {
+                // A unit's size is a number: within 10^±10000 (§6.3).
+                let size_error = |e: NumError| {
+                    let side = match e {
+                        NumError::OutOfRange { above: false } => "below 10^-10000",
+                        _ => "beyond 10^10000",
+                    };
+                    ("limit", format!("a unit's size is out of range ({side})"))
+                };
+                let (size, _) = self.ratio(&u, &Unit::none()).map_err(size_error)?;
+                let factor = crate::num::mul(&v, &size, true).map_err(size_error)?;
+                UnitDef {
+                    dims: self.dims(&u),
+                    factor,
+                    word: true,
+                    currency: false,
+                    minor: 0,
+                }
+            }
         };
         if let Some(existing) = self.defs.get(name) {
             if existing.dims == def.dims && existing.factor == def.factor {
                 return Ok(());
             }
-            return Err(format!("unit `{name}` is already defined differently"));
+            return Err((
+                "parse",
+                format!("unit `{name}` is already defined differently"),
+            ));
         }
         self.defs.insert(name.into(), def);
         self.aliases.insert(name.into(), name.into());
@@ -382,13 +431,20 @@ impl Registry {
         Ok(())
     }
 
-    pub fn add_rate(&mut self, from: &str, n: R, to: &str) -> Result<(), String> {
+    /// Errors are `(code, message)`.
+    pub fn add_rate(&mut self, from: &str, n: R, to: &str) -> Result<(), (&'static str, String)> {
+        if !n.is_positive() {
+            return Err(("domain", RATE_ERROR.into()));
+        }
         for (f, v, t) in &self.rates {
             if f == from && t == to {
                 if *v == n {
                     return Ok(());
                 }
-                return Err(format!("rate {from} is already declared as {v} {to}"));
+                return Err((
+                    "parse",
+                    format!("rate {from} is already declared as {v} {to}"),
+                ));
             }
         }
         self.rates.push((from.into(), n, to.into()));
@@ -405,24 +461,37 @@ impl Registry {
         let mut out = Dims::new();
         for (name, e) in &u.0 {
             for (d, de) in &self.def(name).dims {
-                *out.entry(d.clone()).or_insert(0) += de * e;
+                // Saturating: declared units keep these within ±100 (§8.3),
+                // so only absurd unit expressions could get near i32::MAX.
+                let x = out.entry(d.clone()).or_insert(0);
+                *x = x.saturating_add(de.saturating_mul(*e));
             }
         }
         out.retain(|_, v| *v != 0);
         out
     }
 
-    pub fn factor(&self, u: &Unit) -> R {
-        let mut f = R::one();
-        for (name, e) in &u.0 {
-            f *= self.def(name).factor.pow(*e);
-        }
-        f
+    /// The factor converting a value in `from` to `to` (same dimensions):
+    /// size(from) / size(to). Estimated before it is built, so a factor
+    /// beyond 10^±10000 is an error, never a huge integer (§8.1). Returns
+    /// the factor and whether it is exact.
+    pub fn ratio(&self, from: &Unit, to: &Unit) -> Result<(R, bool), NumError> {
+        let terms: Vec<(&R, i64)> = from
+            .0
+            .iter()
+            .map(|(n, e)| (&self.def(n).factor, i64::from(*e)))
+            .chain(
+                to.0.iter()
+                    .map(|(n, e)| (&self.def(n).factor, -i64::from(*e))),
+            )
+            .collect();
+        pow_product(&terms)
     }
 
     /// Merges repeated names, folds dimensionless scale units (bp, dozen)
     /// into the value, and drops the unit when all dimensions cancel.
-    pub fn normalize(&self, mut v: R, u: Unit) -> (R, Unit) {
+    /// Returns the value, the unit and whether the folding was exact.
+    pub fn normalize(&self, v: R, u: Unit) -> Result<(R, Unit, bool), NumError> {
         let mut merged: Vec<(String, i32)> = Vec::new();
         for (name, e) in u.0 {
             if let Some(x) = merged.iter_mut().find(|(n, _)| *n == name) {
@@ -431,39 +500,42 @@ impl Registry {
                 merged.push((name, e));
             }
         }
+        let mut folded = Vec::new();
         let mut out = Vec::new();
         for (name, e) in merged {
             if e == 0 {
                 continue;
             }
-            let d = self.def(&name);
-            if d.dims.is_empty() {
-                v *= d.factor.pow(e);
+            if self.def(&name).dims.is_empty() {
+                folded.push((name, e));
             } else {
                 out.push((name, e));
             }
         }
-        let unit = Unit(out);
+        let mut unit = Unit(out);
         if !unit.is_none() && self.dims(&unit).is_empty() {
-            v *= self.factor(&unit);
-            return (v, Unit::none());
+            folded.append(&mut unit.0);
         }
-        (v, unit)
+        if folded.is_empty() {
+            return Ok((v, unit, true));
+        }
+        let (f, exact) = self.ratio(&Unit(folded), &Unit::none())?;
+        Ok((crate::num::mul(&v, &f, exact)?, unit, exact))
     }
 
     /// Multiplies (sign = 1) or divides (sign = -1) units. For each dimension
     /// the first unit that introduced it wins (§8.3); returns the scale to
-    /// apply to the right operand's value.
-    pub fn mul(&self, a: &Unit, b: &Unit, sign: i32) -> (R, Unit) {
+    /// apply to the right operand's value, whether it is exact, and the unit.
+    pub fn mul(&self, a: &Unit, b: &Unit, sign: i32) -> Result<(R, bool, Unit), NumError> {
         let mut out = a.0.clone();
-        let mut scale = R::one();
+        let (mut from, mut to) = (Vec::new(), Vec::new());
         for (name, e) in &b.0 {
             let e = e * sign;
             let sig = &self.def(name).dims;
             if let Some(slot) = out.iter_mut().find(|(n, _)| &self.def(n).dims == sig) {
                 if slot.0 != *name {
-                    let ratio = &self.def(name).factor / &self.def(&slot.0).factor;
-                    scale *= ratio.pow(e);
+                    from.push((name.clone(), e));
+                    to.push((slot.0.clone(), e));
                 }
                 slot.1 += e;
             } else {
@@ -471,7 +543,8 @@ impl Registry {
             }
         }
         out.retain(|(_, e)| *e != 0);
-        (scale, Unit(out))
+        let (scale, exact) = self.ratio(&Unit(from), &Unit(to))?;
+        Ok((scale, exact, Unit(out)))
     }
 
     pub fn currencies(&self, u: &Unit) -> Vec<(String, i32)> {
@@ -483,35 +556,58 @@ impl Registry {
 
     /// Conversion factor from one currency to another through declared rates.
     /// A direct rate wins; otherwise the shortest path is used, and paths of
-    /// equal length must agree (`rate-conflict`).
-    pub fn find_rate(&self, from: &str, to: &str) -> Result<Option<R>, String> {
+    /// equal length must agree (`rate-conflict`). Path products are rounded
+    /// like any inexact result, and one beyond 10^±10000 is a `limit` error.
+    /// Returns the factor and whether it is exact. Errors are `(code, message)`.
+    pub fn find_rate(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Option<(R, bool)>, (&'static str, String)> {
         let mut edges: HashMap<&str, Vec<(&str, R)>> = HashMap::new();
         for (f, n, t) in &self.rates {
             edges.entry(f).or_default().push((t, n.clone()));
-            edges.entry(t).or_default().push((f, R::one() / n));
+            edges.entry(t).or_default().push((f, crate::num::recip(n)));
         }
         if let Some(list) = edges.get(from) {
             if let Some((_, n)) = list.iter().find(|(t, _)| *t == to) {
-                return Ok(Some(n.clone()));
+                return Ok(Some((n.clone(), true)));
             }
         }
-        let mut seen: HashMap<&str, (usize, R)> = HashMap::new();
-        seen.insert(from, (0, R::one()));
+        type Factor = Result<(R, bool), crate::num::NumError>;
+        let mut seen: HashMap<&str, (usize, Factor)> = HashMap::new();
+        seen.insert(from, (0, Ok((R::one(), true))));
         let mut q = VecDeque::from([from]);
         while let Some(cur) = q.pop_front() {
             let (depth, f) = seen[cur].clone();
             for (next, n) in edges.get(cur).cloned().unwrap_or_default() {
-                let nf = &f * &n;
+                // Exact while the product stays within the 1,000-digit
+                // bound; rounded (and inexact) past it.
+                let nf = f.clone().and_then(|(f, exact)| {
+                    let v = crate::num::mul(&f, &n, exact)?;
+                    Ok(if exact && crate::num::too_big(&v) {
+                        (crate::num::round_sig(&v, crate::num::SIG_DIGITS), false)
+                    } else {
+                        (v, exact)
+                    })
+                });
                 match seen.get(next) {
                     None => {
                         seen.insert(next, (depth + 1, nf));
                         q.push_back(next);
                     }
-                    Some((d, existing)) if *d == depth + 1 && next == to => {
-                        let diff = (existing - &nf) / existing;
-                        if diff.abs() > crate::num::pow10r(-9) {
-                            return Err(format!(
-                                "conversion paths from {from} to {to} disagree; declare a direct rate"
+                    Some((d, Ok((existing, _)))) if *d == depth + 1 && next == to => {
+                        let Ok((nf, _)) = nf else { continue };
+                        // |existing - nf| > 1e-9 · existing, without gcds.
+                        let diff = crate::num::add(existing, &-nf, false).unwrap_or_default();
+                        let tolerance = crate::num::mul(existing, &crate::num::pow10r(-9), false)
+                            .unwrap_or_default();
+                        if diff.abs() > tolerance {
+                            return Err((
+                                "rate-conflict",
+                                format!(
+                                    "conversion paths from {from} to {to} disagree; declare a direct rate"
+                                ),
                             ));
                         }
                     }
@@ -519,7 +615,14 @@ impl Registry {
                 }
             }
         }
-        Ok(seen.get(to).map(|(_, f)| f.clone()))
+        match seen.remove(to) {
+            None => Ok(None),
+            Some((_, Ok(f))) => Ok(Some(f)),
+            Some((_, Err(crate::num::NumError::OutOfRange { above: false }))) => {
+                Err(("limit", "result is out of range (below 10^-10000)".into()))
+            }
+            Some((_, Err(_))) => Err(("limit", "result is out of range (beyond 10^10000)".into())),
+        }
     }
 
     pub fn display(&self, u: &Unit) -> String {
@@ -554,10 +657,6 @@ impl Registry {
             return format!("{}s", u.0[0].0);
         }
         self.display(u)
-    }
-
-    pub fn is_zero_factor(&self, u: &Unit) -> bool {
-        self.factor(u).is_zero()
     }
 
     /// Unit names similar to `name`, for `unknown-unit` hints.

@@ -1,9 +1,9 @@
 //! Expression parser (§7.1 precedence, Appendix A).
 
 use crate::ast::{BinOp, Expr, Span};
-use crate::lexer::{lex, Tok, Token};
-use crate::num::{int, parse_decimal};
-use crate::units::{Registry, Unit, KEYWORDS};
+use crate::lexer::{lex, LexError, Tok, Token};
+use crate::num::{int, parse_decimal_parts, NumError};
+use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
 use crate::util::is_cell_ref;
 
 #[derive(Clone, Debug)]
@@ -21,7 +21,12 @@ pub struct Parser<'a> {
     pos: usize,
     reg: &'a Registry,
     end: usize,
+    /// Brackets, calls and unary operators currently open (§4.5).
+    depth: usize,
 }
+
+/// Deepest nesting of brackets, calls and unary chains (§4.5).
+pub const MAX_NESTING: usize = 256;
 
 fn perr(msg: impl Into<String>, span: Span) -> ParseError {
     ParseError {
@@ -32,9 +37,32 @@ fn perr(msg: impl Into<String>, span: Span) -> ParseError {
     }
 }
 
+fn number_error(e: NumError, text: &str, span: Span) -> ParseError {
+    if e == NumError::Invalid {
+        return perr(format!("invalid number `{text}`"), span);
+    }
+    ParseError {
+        code: "limit",
+        msg: e.message().into(),
+        hint: None,
+        span,
+    }
+}
+
+impl From<LexError> for ParseError {
+    fn from(e: LexError) -> ParseError {
+        ParseError {
+            code: "parse",
+            msg: e.msg,
+            hint: e.hint,
+            span: (e.pos, e.end),
+        }
+    }
+}
+
 /// Lexes and parses a complete expression.
 pub fn parse_expression(src: &str, reg: &Registry) -> PResult<Expr> {
-    let toks = lex(src).map_err(|e| perr(e.msg, (e.pos, e.pos + 1)))?;
+    let toks = lex(src)?;
     parse_tokens(&toks, reg, src.len())
 }
 
@@ -44,6 +72,7 @@ pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr>
         pos: 0,
         reg,
         end,
+        depth: 0,
     };
     if toks.is_empty() {
         return Err(perr("expected an expression", (end, end)));
@@ -61,12 +90,13 @@ pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr>
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
 pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
-    let toks = lex(src).map_err(|e| perr(e.msg, (e.pos, e.pos + 1)))?;
+    let toks = lex(src)?;
     let mut p = Parser {
         toks: &toks,
         pos: 0,
         reg,
         end: src.len(),
+        depth: 0,
     };
     let r = p.parse_unit_target()?;
     if let Some(t) = p.peek() {
@@ -145,6 +175,22 @@ impl<'a> Parser<'a> {
             }
             _ => Err(perr(format!("expected {what}"), self.here())),
         }
+    }
+
+    /// Runs `f` one nesting level deeper; `at` is the token that opens it.
+    fn nested<T>(&mut self, at: Span, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        if self.depth >= MAX_NESTING {
+            return Err(ParseError {
+                code: "limit",
+                msg: format!("expression is nested more than {MAX_NESTING} deep"),
+                hint: None,
+                span: at,
+            });
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     pub fn parse_expr(&mut self) -> PResult<Expr> {
@@ -238,8 +284,9 @@ impl<'a> Parser<'a> {
 
     fn parse_not(&mut self) -> PResult<Expr> {
         if self.is_kw("not") {
+            let at = self.here();
             let start = self.bump().start;
-            let e = self.parse_not()?;
+            let e = self.nested(at, |p| p.parse_not())?;
             let span = (start, e.span().1);
             return Ok(Expr::Not(Box::new(e), span));
         }
@@ -340,6 +387,7 @@ impl<'a> Parser<'a> {
         first_may_space: bool,
     ) -> PResult<()> {
         let mut first = true;
+        let start_pos = self.pos;
         loop {
             let t = match self.peek() {
                 Some(t) => t,
@@ -372,9 +420,17 @@ impl<'a> Parser<'a> {
                         sp: false,
                         ..
                     }) if n.chars().all(|c| c.is_ascii_digit()) => {
-                        exp = n
-                            .parse::<i32>()
-                            .map_err(|_| perr("exponent too large", self.here()))?;
+                        exp = match n.parse::<i32>() {
+                            Ok(e) if e <= MAX_UNIT_EXP => e,
+                            _ => {
+                                return Err(ParseError {
+                                    code: "limit",
+                                    msg: UNIT_EXP_ERROR.into(),
+                                    hint: None,
+                                    span: self.here(),
+                                })
+                            }
+                        };
                         if neg {
                             exp = -exp;
                         }
@@ -396,6 +452,26 @@ impl<'a> Parser<'a> {
                 sign = -1;
                 self.bump();
             } else {
+                // `m^60*m^60` is m^120: the merged exponents count.
+                let start = self.toks[start_pos].start;
+                let mut merged: Vec<(&str, i64)> = Vec::new();
+                for (name, e) in out.iter() {
+                    match merged.iter_mut().find(|(n, _)| n == name) {
+                        Some(x) => x.1 += i64::from(*e),
+                        None => merged.push((name, i64::from(*e))),
+                    }
+                }
+                if merged
+                    .iter()
+                    .any(|(_, e)| e.abs() > i64::from(MAX_UNIT_EXP))
+                {
+                    return Err(ParseError {
+                        code: "limit",
+                        msg: UNIT_EXP_ERROR.into(),
+                        hint: None,
+                        span: (start, self.prev_end()),
+                    });
+                }
                 return Ok(());
             }
         }
@@ -439,14 +515,16 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self) -> PResult<Expr> {
         if self.is_sym("-") {
+            let at = self.here();
             let start = self.bump().start;
-            let e = self.parse_unary()?;
+            let e = self.nested(at, |p| p.parse_unary())?;
             let span = (start, e.span().1);
             return Ok(Expr::Neg(Box::new(e), span));
         }
         if self.is_sym("+") {
+            let at = self.here();
             self.bump();
-            return self.parse_unary();
+            return self.nested(at, |p| p.parse_unary());
         }
         self.parse_power()
     }
@@ -454,8 +532,9 @@ impl<'a> Parser<'a> {
     fn parse_power(&mut self) -> PResult<Expr> {
         let base = self.parse_coalesce()?;
         if self.is_sym("^") {
+            let at = self.here();
             self.bump();
-            let exp = self.parse_unary()?;
+            let exp = self.nested(at, |p| p.parse_unary())?;
             let span = (base.span().0, exp.span().1);
             return Ok(Expr::Bin(BinOp::Pow, Box::new(base), Box::new(exp), span));
         }
@@ -504,9 +583,13 @@ impl<'a> Parser<'a> {
                     e = Expr::Member(Box::new(e), name, span);
                 }
             } else if self.is_sym("[") {
+                let at = self.here();
                 self.bump();
-                let idx = self.parse_expr()?;
-                self.expect_sym("]")?;
+                let idx = self.nested(at, |p| {
+                    let idx = p.parse_expr()?;
+                    p.expect_sym("]")?;
+                    Ok(idx)
+                })?;
                 let span = (e.span().0, self.prev_end());
                 e = Expr::Index(Box::new(e), Box::new(idx), span);
             } else {
@@ -568,8 +651,9 @@ impl<'a> Parser<'a> {
                     _ => {}
                 }
                 if self.is_sym("(") {
+                    let at = self.here();
                     self.bump();
-                    let args = self.parse_args(")")?;
+                    let args = self.nested(at, |p| p.parse_args(")"))?;
                     return Ok(Expr::Call(name, args, (span.0, self.prev_end())));
                 }
                 let is_range = self.is_sym(":")
@@ -584,13 +668,15 @@ impl<'a> Parser<'a> {
             }
             Tok::Sym("(") => {
                 self.bump();
-                let e = self.parse_expr()?;
-                self.expect_sym(")")?;
-                Ok(e)
+                self.nested(span, |p| {
+                    let e = p.parse_expr()?;
+                    p.expect_sym(")")?;
+                    Ok(e)
+                })
             }
             Tok::Sym("[") => {
                 self.bump();
-                let items = self.parse_args("]")?;
+                let items = self.nested(span, |p| p.parse_args("]"))?;
                 Ok(Expr::List(items, (span.0, self.prev_end())))
             }
             other => Err(perr(
@@ -601,14 +687,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<Expr> {
-        let mut v =
-            parse_decimal(text).ok_or_else(|| perr(format!("invalid number `{text}`"), span))?;
+        let digits = parse_decimal_parts(text).map_err(|e| number_error(e, text, span))?;
         let mut unit = Vec::new();
         let mut pct = false;
+        let mut shift = 0;
         if self.is_sym_tight("%") || self.is_sym_tight("‰") {
             let per_mille = self.is_sym("‰");
             self.bump();
-            v /= int(if per_mille { 1000 } else { 100 });
+            shift = if per_mille { -3 } else { -2 };
             pct = true;
             let next_ident = matches!(
                 self.peek_at(1),
@@ -637,13 +723,17 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let (v, unit) = self.reg.normalize(v, Unit(unit));
-        Ok(Expr::Num {
-            v,
-            unit,
-            pct,
-            span: (span.0, self.prev_end()),
-        })
+        // `%`, `‰` and dimensionless units scale the written number; only the
+        // scaled value has to be in range (§4.4).
+        let span = (span.0, self.prev_end());
+        let (factor, unit, _) = self
+            .reg
+            .normalize(int(1), Unit(unit))
+            .map_err(|e| number_error(e, text, span))?;
+        let v = digits
+            .build(shift, &factor)
+            .map_err(|e| number_error(e, text, span))?;
+        Ok(Expr::Num { v, unit, pct, span })
     }
 }
 
@@ -722,5 +812,127 @@ mod tests {
                 .code,
             "unknown-unit"
         );
+    }
+
+    fn perr_of(s: &str) -> ParseError {
+        parse_expression(s, &Registry::new()).expect_err(s)
+    }
+
+    #[test]
+    fn number_literals_beyond_the_limits_are_limit_errors() {
+        let e = perr_of("2 * 1e999999");
+        assert_eq!(e.code, "limit");
+        assert_eq!(e.msg, "number is out of range (beyond 10^10000)");
+        assert_eq!(e.span, (4, 12));
+        let e = perr_of("1.5e-9223372036854775808");
+        assert_eq!(e.code, "limit");
+        assert_eq!(e.msg, "number is out of range (below 10^-10000)");
+        let e = perr_of(&"1".repeat(1001));
+        assert_eq!(e.code, "limit");
+        assert_eq!(e.msg, "number has more than 1,000 digits");
+        assert_eq!(e.span, (0, 1001));
+    }
+
+    #[test]
+    fn scaling_a_literal_past_the_range_is_a_limit_error() {
+        for (src, msg) in [
+            ("1e-10000%", "below 10^-10000"),
+            ("1e-9999‰", "below 10^-10000"),
+            ("1e-10000 bp", "below 10^-10000"),
+            ("1e10000 km/m", "beyond 10^10000"),
+        ] {
+            let e = perr_of(src);
+            assert_eq!(e.code, "limit", "{src}");
+            assert_eq!(e.msg, format!("number is out of range ({msg})"), "{src}");
+        }
+        assert!(parse_expression("1e-9998%", &Registry::new()).is_ok());
+        assert!(parse_expression("1e10000 km", &Registry::new()).is_ok());
+    }
+
+    #[test]
+    fn only_the_scaled_value_has_to_be_in_range() {
+        // The written number is beyond 10^10000; the value isn't.
+        for src in ["1e10002%", "1e10003‰", "1e10001 bp"] {
+            assert!(parse_expression(src, &Registry::new()).is_ok(), "{src}");
+        }
+        assert_eq!(perr_of("1.1e10002%").code, "limit");
+        assert_eq!(perr_of("1e999999%").code, "limit");
+    }
+
+    #[test]
+    fn a_bad_date_token_is_a_parse_error_with_a_hint() {
+        let e = perr_of("2026-1-5 + 1");
+        assert_eq!(e.code, "parse");
+        assert_eq!(e.msg, "dates are written YYYY-MM-DD: 2026-01-05");
+        assert_eq!(e.span, (0, 8));
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("for subtraction, put spaces around `-`: 2026 - 1 - 5")
+        );
+    }
+
+    /// Runs `f` on a thread with a CLI-sized stack: deep expressions need it.
+    fn big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn brackets_nest_at_most_256_deep() {
+        big_stack(|| {
+            let ok = format!("{}1{}", "(".repeat(256), ")".repeat(256));
+            assert!(parse_expression(&ok, &Registry::new()).is_ok());
+            let deep = format!("{}1{}", "(".repeat(257), ")".repeat(257));
+            let e = perr_of(&deep);
+            assert_eq!(e.code, "limit");
+            assert_eq!(e.msg, "expression is nested more than 256 deep");
+            assert_eq!(e.span, (256, 257));
+        });
+    }
+
+    #[test]
+    fn unary_chains_calls_and_powers_count_towards_the_nesting_limit() {
+        big_stack(|| {
+            for deep in [
+                format!("{}1", "-".repeat(300)),
+                format!("{}1", "+".repeat(300)),
+                format!("{}true", "not ".repeat(300)),
+                format!("{}1", "2^".repeat(300)),
+                format!("{}1{}", "ABS(".repeat(300), ")".repeat(300)),
+                format!("{}1{}", "[".repeat(300), "]".repeat(300)),
+                format!("x{}", "[1".repeat(300) + &"]".repeat(300)),
+            ] {
+                assert_eq!(perr_of(&deep).code, "limit", "{}", &deep[..20]);
+            }
+            assert!(parse_expression(&format!("{}1", "-".repeat(256)), &Registry::new()).is_ok());
+        });
+    }
+
+    #[test]
+    fn unit_exponents_are_within_100() {
+        let t = std::time::Instant::now();
+        for src in [
+            "1 m^101",
+            "1 bp^20000",
+            "1 m^2147483647",
+            "1 m^99999999999999999999",
+            "1 USD/m^-101",
+            "2 to m^101",
+            "1 m^100*m^100",
+            "2 to m^60*m^60",
+        ] {
+            let e = perr_of(src);
+            assert_eq!(e.code, "limit", "{src}");
+            assert_eq!(
+                e.msg, "unit exponent is out of range (beyond ±100)",
+                "{src}"
+            );
+        }
+        assert!(t.elapsed().as_millis() < 200);
+        assert!(parse_expression("1 m^100 + 1 m^-100 * 0", &Registry::new()).is_ok());
     }
 }

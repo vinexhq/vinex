@@ -61,6 +61,8 @@ Re-signed off 2026-12-08 and applied to `plans/roadmap-0.1.md`.
 
 ### M1a — Safe files and no crashes *(new split of M1)*
 
+*Updated by the M1a design (2026-12-08): A11, C29 and the date-range part of B-S19 move here from M3a/M3b (the `DATE` year rule stays in M3b), and the parser nesting limit moves here from M1b.*
+
 No process abort or hang on any input; every write correct and idempotent.
 
 - Crashes and hangs: A1, A2, B1, B2 (crash; exact value in M8), B3 (crash part), B4, B5,
@@ -79,6 +81,12 @@ Static name resolution and dependency graph, iterative evaluation, limits.
 - Scope: B10 (predicates see function parameters and the current row; spec change for
   referring to the outer row)
 - Limits: B-S15 (step budget per value, not per command)
+- Memory: max-range literals amplify memory about 720× (found in the M1a phase 1 review,
+  S4). A 329 KB file of 20,000 `vN = 1e10000` lines peaks at 237 MB RSS for `check` and
+  `get` (release, macOS arm64, after the phase 1 fix that made building them fast: 1.0 s).
+  At the 50 MB file limit that is tens of GB, so the process is killed instead of reporting
+  `limit`. Owner: M1b's memory limit (SPEC §14.6's 256 MB); `scripts/perf.py` measures the
+  time of this case
 - Plus the roadmap's M1 items: iterative evaluation, nesting limit, work accounting,
   row-invariant caching, structural and resource limits, performance cases
 

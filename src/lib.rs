@@ -7,6 +7,7 @@ pub mod eval;
 pub mod files;
 pub mod functions;
 pub mod lexer;
+pub mod markdown;
 pub mod num;
 pub mod ops;
 pub mod parser;

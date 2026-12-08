@@ -1,6 +1,6 @@
 //! Loading `.vx` and Markdown files (§14.5) and writing line edits back.
 
-use crate::doc::SrcLine;
+use crate::doc::{Diag, Sev, SrcLine};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,117 +22,803 @@ pub struct File {
     pub path: PathBuf,
     pub display: String,
     pub lines: Vec<String>,
-    pub crlf: bool,
-    pub trailing_newline: bool,
+    /// Each line's ending as read (`"\n"`, `"\r\n"`; the last line's may be
+    /// `""` or a lone `"\r"`), so untouched lines are written back as they were.
+    pub endings: Vec<&'static str>,
     pub markdown: bool,
     pub units: Vec<Unit>,
+    /// For each line, whether and where vinex may write into it. Edits are
+    /// made in unit text and land here.
+    pub places: Vec<Place>,
+    /// Errors and warnings about the file's structure, before evaluation:
+    /// how its Markdown blocks were read.
+    pub diags: Vec<Diag>,
 }
 
-pub fn load(path: &Path) -> std::io::Result<File> {
-    let text = if path.as_os_str() == "-" {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
-        s
-    } else {
-        std::fs::read_to_string(path)?
-    };
-    Ok(from_text(path, &text))
+/// Whether vinex may write into a line of a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// Not evaluated: prose, another code block, a `skip` or nested block.
+    Outside,
+    /// Evaluated, but its text isn't the file's bytes (a partial tab under
+    /// an indented fence): never written.
+    Unmapped,
+    /// Evaluated; its unit text starts at this byte column: every line of a
+    /// `.vx` file, and the content lines of Markdown blocks that map back.
+    At(usize),
 }
 
-pub fn from_text(path: &Path, text: &str) -> File {
-    let crlf = text.contains("\r\n");
-    let trailing_newline = text.ends_with('\n');
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    let lines: Vec<String> = if text.is_empty() {
-        Vec::new()
-    } else {
-        body.split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
-            .collect()
+/// Why a file argument couldn't be read or written.
+#[derive(Debug)]
+pub enum FileError {
+    /// Not a file vinex reads (SPEC §14.6): `error[path]`, exit 2.
+    Path(String),
+    /// Larger than [`MAX_INPUT`]: `error[limit]` at line 1, exit 1.
+    TooLarge,
+    /// Missing or unreadable: exit 2.
+    Io(std::io::Error),
+    /// Can't be written: exit 2.
+    Write(std::io::Error),
+    /// A bug in vinex was caught before writing (e.g. overlapping edits):
+    /// exit 2, nothing written.
+    Internal(String),
+}
+
+/// The most vinex reads from a file or stdin (SPEC §14.6).
+pub const MAX_INPUT: u64 = 50 * 1024 * 1024;
+pub const TOO_LARGE: &str = "the input is larger than 50 MB, the most vinex reads";
+
+/// Reads at most [`MAX_INPUT`] bytes (one more to tell that there is more).
+fn read_bounded(r: impl std::io::Read) -> Result<String, FileError> {
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut r.take(MAX_INPUT + 1), &mut buf).map_err(FileError::Io)?;
+    if buf.len() as u64 > MAX_INPUT {
+        return Err(FileError::TooLarge);
+    }
+    String::from_utf8(buf)
+        .map_err(|e| FileError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+}
+
+/// For a name ending in `.vx`, `.md` or `.markdown` (in any case), whether
+/// it is Markdown; `None` for any other name.
+pub fn markdown_name(path: &Path) -> Option<bool> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "vx" => Some(false),
+        "md" | "markdown" => Some(true),
+        _ => None,
+    }
+}
+
+fn refuse(path: &Path) -> FileError {
+    FileError::Path(format!(
+        "vinex reads .vx and Markdown files; refusing `{}`",
+        path.display()
+    ))
+}
+
+fn symlink_refused(path: &Path) -> FileError {
+    FileError::Path(format!(
+        "refusing to write through the symlink `{}`; run vinex on its target",
+        path.display()
+    ))
+}
+
+/// Whether `calc` or `set --write` may write `path` (not stdin): never
+/// through a symlink, and only when the current user may write it, even if
+/// nothing would change.
+pub fn check_writable(path: &Path) -> Result<(), FileError> {
+    let meta = std::fs::symlink_metadata(path).map_err(FileError::Write)?;
+    if meta.file_type().is_symlink() {
+        return Err(symlink_refused(path));
+    }
+    // Opening for writing (without truncating) changes nothing; it asks the
+    // OS whether this user may write the file, ACLs included.
+    match open_no_follow(path, true) {
+        Ok(_) => Ok(()),
+        Err(e) if is_symlink_error(&e) => Err(symlink_refused(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(FileError::Path(
+            format!("`{}` is read-only", path.display()),
+        )),
+        Err(e) => Err(FileError::Write(e)),
+    }
+}
+
+/// Writes `text` to `path` (not stdin) so a crash or a full disk never leaves
+/// a half-written file: the text goes to a new file in the same directory,
+/// which then replaces the original (SPEC §14.6). When replacing would change
+/// the file's identity (several hard links, another owner, a group that can't
+/// be kept) or the new file can't be created, the file is overwritten in
+/// place instead, with its new content prepared in full first.
+pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
+    let meta = std::fs::symlink_metadata(path).map_err(FileError::Write)?;
+    if meta.file_type().is_symlink() {
+        // Checked before evaluating; the link may have appeared since.
+        return Err(symlink_refused(path));
+    }
+    if !several_links(path, &meta) {
+        if let Some((tmp, f)) = create_temp(path) {
+            return match replace(path, &tmp, f, text, &meta) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    write_in_place(path, text, &meta)
+                }
+                Err(Failed { err, kept: false }) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(FileError::Write(err))
+                }
+                // The new file is the only copy of the content: keep it.
+                Err(Failed { err, kept: true }) => Err(FileError::Write(std::io::Error::new(
+                    err.kind(),
+                    format!("{err}; the new content is in `{}`", tmp.display()),
+                ))),
+            };
+        }
+    }
+    write_in_place(path, text, &meta)
+}
+
+/// A failed replace; `kept` when the temporary file holds the only copy of
+/// the content and must not be removed.
+struct Failed {
+    err: std::io::Error,
+    kept: bool,
+}
+
+impl From<std::io::Error> for Failed {
+    fn from(err: std::io::Error) -> Failed {
+        Failed { err, kept: false }
+    }
+}
+
+/// What a `ReplaceFileW` error code means for the two files.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))] // only Windows replaces this way
+enum ReplaceFailure {
+    /// The original is no longer under its name; the temporary file must be
+    /// moved into place, never removed.
+    OriginalGone,
+    /// Another program has the file open (sharing violation, lock, access
+    /// denied, the original couldn't be removed): the original is untouched;
+    /// worth retrying.
+    Busy,
+    /// Anything else: the original is untouched.
+    OriginalKept,
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))] // only Windows replaces this way
+fn replace_failure(code: i32) -> ReplaceFailure {
+    match code {
+        // ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
+        1176 | 1177 => ReplaceFailure::OriginalGone,
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION,
+        // ERROR_UNABLE_TO_REMOVE_REPLACED
+        5 | 32 | 33 | 1175 => ReplaceFailure::Busy,
+        _ => ReplaceFailure::OriginalKept,
+    }
+}
+
+/// Overwrites the file `checked` describes. A symlink or another file put at
+/// `path` since then is refused and nothing is written.
+fn write_in_place(path: &Path, text: &str, checked: &std::fs::Metadata) -> Result<(), FileError> {
+    use std::io::Write;
+    let mut f = match open_no_follow(path, true) {
+        Ok(f) => f,
+        Err(e) if is_symlink_error(&e) => return Err(symlink_refused(path)),
+        Err(e) => return Err(FileError::Write(e)),
     };
-    let markdown = matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("md" | "markdown")
+    let opened = f.metadata().map_err(FileError::Write)?;
+    if !opened.is_file() || !same_file(checked, &opened) {
+        return Err(FileError::Path(format!(
+            "`{}` changed while vinex was writing it; nothing was written",
+            path.display()
+        )));
+    }
+    f.write_all(text.as_bytes())
+        .and_then(|()| f.set_len(text.len() as u64))
+        .and_then(|()| f.sync_all())
+        .map_err(FileError::Write)
+}
+
+/// The directory `path` is in (`.` for a bare name).
+fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    }
+}
+
+/// An unpredictable 64-bit number: `RandomState` is seeded by the OS.
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h.write_u128(now);
+    h.write_u32(std::process::id());
+    h.finish()
+}
+
+/// Creates `.<name>.vinex-<random>` next to `path`, exclusively, readable
+/// only by its owner until it takes the original's permissions.
+fn create_temp(path: &Path) -> Option<(PathBuf, std::fs::File)> {
+    let name = path.file_name()?.to_string_lossy();
+    for _ in 0..8 {
+        let tmp = dir_of(path).join(format!(".{name}.vinex-{:016x}", random()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        match opts.open(&tmp) {
+            Ok(f) => return Some((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn several_links(_path: &Path, meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) > 1
+}
+
+/// Moves `text` into place through `tmp`; `Ok(false)` when replacing would
+/// change the file's owner or group, or lose its extended attributes or ACL.
+#[cfg(unix)]
+fn replace(
+    path: &Path,
+    tmp: &Path,
+    mut f: std::fs::File,
+    text: &str,
+    meta: &std::fs::Metadata,
+) -> Result<bool, Failed> {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let new = f.metadata()?;
+    if new.uid() != meta.uid() {
+        return Ok(false);
+    }
+    // The group first: changing it can clear the setgid bit.
+    if new.gid() != meta.gid() && std::os::unix::fs::fchown(&f, None, Some(meta.gid())).is_err() {
+        return Ok(false);
+    }
+    let Ok(original) = open_no_follow(path, false) else {
+        return Ok(false);
+    };
+    if !same_file(meta, &original.metadata()?) || !copy_extended(&original, &f) {
+        return Ok(false);
+    }
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+    match std::fs::rename(tmp, path) {
+        Ok(()) => {}
+        // E.g. an ACL denies deleting the original: write it in place.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    // The ACL comes last, through the open file, so the temporary file never
+    // carries one that could stop its own removal.
+    if !copy_acl(&original, &f) {
+        return Err(std::io::Error::other(format!(
+            "the file was updated but its ACL could not be kept; `ls -le {}` shows it",
+            path.display()
+        ))
+        .into());
+    }
+    drop(f);
+    // Make the rename itself durable; not every system can sync a directory.
+    if let Ok(d) = std::fs::File::open(dir_of(path)) {
+        let _ = d.sync_all();
+    }
+    Ok(true)
+}
+
+/// Gives `to` the extended attributes of `from`; `false` when that can't be
+/// done (the file is then written in place). The ACL is copied separately,
+/// after the rename ([`copy_acl`]).
+#[cfg(target_os = "macos")]
+fn copy_extended(from: &std::fs::File, to: &std::fs::File) -> bool {
+    fcopyfile(from, to, libc::COPYFILE_XATTR)
+}
+
+/// Gives `to` the ACL of `from` (macOS keeps ACLs apart from extended
+/// attributes).
+#[cfg(target_os = "macos")]
+fn copy_acl(from: &std::fs::File, to: &std::fs::File) -> bool {
+    fcopyfile(from, to, libc::COPYFILE_ACL)
+}
+
+#[cfg(target_os = "macos")]
+fn fcopyfile(from: &std::fs::File, to: &std::fs::File, what: libc::copyfile_flags_t) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: both descriptors stay open for the call; a null state is
+    // allowed and the flags only name what to copy.
+    let r =
+        unsafe { libc::fcopyfile(from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut(), what) };
+    r == 0
+}
+
+/// Elsewhere ACLs are extended attributes, copied with them.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn copy_acl(_from: &std::fs::File, _to: &std::fs::File) -> bool {
+    true
+}
+
+/// Gives `to` the extended attributes of `from` (POSIX ACLs and security
+/// labels are extended attributes); `false` when that can't be done exactly,
+/// e.g. the new file inherited attributes the original lacks.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn copy_extended(from: &std::fs::File, to: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let names = |f: &std::fs::File| -> Option<Vec<Vec<u8>>> {
+        let fd = f.as_raw_fd();
+        // SAFETY: a null buffer of size 0 asks for the size of the list.
+        let n = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            return (e.raw_os_error() == Some(libc::ENOTSUP)).then(Vec::new);
+        }
+        let mut buf = vec![0u8; n as usize];
+        // SAFETY: `buf` is writable for its whole length.
+        let n = unsafe { libc::flistxattr(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        let n = usize::try_from(n).ok()?;
+        Some(
+            buf[..n]
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect(),
+        )
+    };
+    let (Some(src), Some(dst)) = (names(from), names(to)) else {
+        return false;
+    };
+    if dst.iter().any(|n| !src.contains(n)) {
+        return false;
+    }
+    for name in src {
+        let Ok(name) = std::ffi::CString::new(name) else {
+            return false;
+        };
+        // SAFETY: `name` is NUL-terminated; a null buffer asks for the size.
+        let n =
+            unsafe { libc::fgetxattr(from.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        let Ok(n) = usize::try_from(n) else {
+            return false;
+        };
+        let mut value = vec![0u8; n];
+        // SAFETY: `value` is writable for its whole length.
+        let got = unsafe {
+            libc::fgetxattr(
+                from.as_raw_fd(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if usize::try_from(got).ok() != Some(n) {
+            return false;
+        }
+        // SAFETY: `name` is NUL-terminated and `value` readable for its length.
+        let set = unsafe {
+            libc::fsetxattr(
+                to.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        if set != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Elsewhere, extended attributes can't be checked: write in place.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "linux", target_os = "android"))
+))]
+fn copy_extended(_from: &std::fs::File, _to: &std::fs::File) -> bool {
+    false
+}
+
+/// Whether the file has other names; when it can't be told, assume so
+/// (writing in place keeps every name right).
+#[cfg(windows)]
+fn several_links(path: &Path, _meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let Ok(f) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `f` keeps the handle open for the whole call, and `info` is a
+    // valid, writable BY_HANDLE_FILE_INFORMATION.
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
+    ok == 0 || info.nNumberOfLinks > 1
+}
+
+/// Moves `text` into place through `tmp` with `ReplaceFileW`, which keeps the
+/// original's attributes and security. A file another program has open is
+/// retried briefly, then fails with the original kept. If the original was
+/// removed but the new file couldn't take its name, the new file is moved into
+/// place, or kept and named in the error: its content is never lost.
+#[cfg(windows)]
+fn replace(
+    path: &Path,
+    tmp: &Path,
+    mut f: std::fs::File,
+    text: &str,
+    _meta: &std::fs::Metadata,
+) -> Result<bool, Failed> {
+    use std::io::Write;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, ReplaceFileW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        REPLACEFILE_IGNORE_MERGE_ERRORS,
+    };
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (target, replacement) = (wide(path), wide(tmp));
+    let pause = |attempt: u32| std::thread::sleep(std::time::Duration::from_millis(50 << attempt));
+    const ATTEMPTS: u32 = 5;
+    for attempt in 0..ATTEMPTS {
+        // SAFETY: both names are NUL-terminated UTF-16 strings that outlive
+        // the call; the optional backup name and reserved pointers are null.
+        let ok = unsafe {
+            ReplaceFileW(
+                target.as_ptr(),
+                replacement.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if ok != 0 {
+            return Ok(true);
+        }
+        let err = std::io::Error::last_os_error();
+        match replace_failure(err.raw_os_error().unwrap_or(0)) {
+            ReplaceFailure::Busy if attempt + 1 < ATTEMPTS => pause(attempt),
+            ReplaceFailure::Busy | ReplaceFailure::OriginalKept => return Err(err.into()),
+            ReplaceFailure::OriginalGone => {
+                for attempt in 0..ATTEMPTS {
+                    // SAFETY: as above; both strings outlive the call.
+                    let moved = unsafe {
+                        MoveFileExW(
+                            replacement.as_ptr(),
+                            target.as_ptr(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                        )
+                    };
+                    if moved != 0 {
+                        return Ok(true);
+                    }
+                    if attempt + 1 < ATTEMPTS {
+                        pause(attempt);
+                    }
+                }
+                return Err(Failed {
+                    err: std::io::Error::last_os_error(),
+                    kept: true,
+                });
+            }
+        }
+    }
+    // Every last attempt returns above; this keeps the function total.
+    Err(std::io::Error::other("the file could not be replaced").into())
+}
+
+/// Opens `path` without following a symlink in its last component and, on
+/// Unix, without blocking on a FIFO or device.
+fn open_no_follow(path: &Path, write: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    if write {
+        opts.write(true);
+    } else {
+        opts.read(true);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut opts,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
     );
-    let units = if markdown {
-        markdown_units(&lines)
+    opts.open(path)
+}
+
+/// Whether opening failed because the path is a symlink (`O_NOFOLLOW`).
+fn is_symlink_error(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // Linux and macOS say ELOOP; FreeBSD says EMLINK.
+        matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// Whether an opened handle's metadata is the file `checked` described.
+/// On Windows the handle was opened without following reparse points, so a
+/// regular file there is the file at that name.
+fn same_file(checked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (checked.dev(), checked.ino()) == (opened.dev(), opened.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        checked.is_file() && opened.is_file()
+    }
+}
+
+fn changed(path: &Path) -> FileError {
+    FileError::Path(format!(
+        "`{}` changed while vinex was reading it",
+        path.display()
+    ))
+}
+
+/// A failed check or open while loading. A file renamed over at that moment
+/// can make the system say "invalid argument" (seen on macOS): that is the
+/// file changing, not an unreadable file.
+fn read_error(path: &Path, e: std::io::Error) -> FileError {
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::EINVAL) {
+        return changed(path);
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    FileError::Io(e)
+}
+
+/// Loads a file argument; `-` reads stdin, as Markdown when `stdin_markdown`.
+pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
+    if path.as_os_str() == "-" {
+        let s = read_bounded(std::io::stdin().lock())?;
+        return Ok(from_text(path, &s, stdin_markdown));
+    }
+    markdown_name(path).ok_or_else(|| refuse(path))?;
+    // The type is checked before opening, so a FIFO or device never blocks,
+    // and symlinks are resolved: the target decides what is read.
+    if !std::fs::metadata(path)
+        .map_err(|e| read_error(path, e))?
+        .is_file()
+    {
+        return Err(refuse(path));
+    }
+    let link = std::fs::symlink_metadata(path).map_err(|e| read_error(path, e))?;
+    let resolved = if link.file_type().is_symlink() {
+        std::fs::canonicalize(path).map_err(|e| read_error(path, e))?
     } else {
-        vec![Unit {
+        path.to_path_buf()
+    };
+    let markdown = markdown_name(&resolved).ok_or_else(|| refuse(path))?;
+    // The file may be swapped (for a symlink, a FIFO, another file) between
+    // these checks and the open: the open doesn't follow a symlink or block,
+    // and what was opened must be the regular file that was checked.
+    let checked = std::fs::symlink_metadata(&resolved).map_err(|e| read_error(path, e))?;
+    if !checked.is_file() {
+        return Err(refuse(path));
+    }
+    let f = match open_no_follow(&resolved, false) {
+        Ok(f) => f,
+        Err(e) if is_symlink_error(&e) => return Err(refuse(path)),
+        Err(e) => return Err(read_error(path, e)),
+    };
+    let meta = f.metadata().map_err(|e| read_error(path, e))?;
+    if !meta.is_file() {
+        return Err(refuse(path));
+    }
+    if !same_file(&checked, &meta) {
+        return Err(changed(path));
+    }
+    if meta.len() > MAX_INPUT {
+        return Err(FileError::TooLarge);
+    }
+    let text = read_bounded(f)?;
+    Ok(from_text(path, &text, markdown))
+}
+
+pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
+    let mut lines = Vec::new();
+    let mut endings = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (piece, ending, next) = match rest.find('\n') {
+            Some(k) => match rest[..k].strip_suffix('\r') {
+                Some(p) => (p, "\r\n", &rest[k + 1..]),
+                None => (&rest[..k], "\n", &rest[k + 1..]),
+            },
+            None => match rest.strip_suffix('\r') {
+                Some(p) => (p, "\r", ""),
+                None => (rest, "", ""),
+            },
+        };
+        lines.push(piece.to_string());
+        endings.push(ending);
+        rest = next;
+    }
+    let (units, places, diags) = if markdown {
+        markdown_units(text, &lines, &endings)
+    } else {
+        let units = vec![Unit {
             mode: Mode::Shared,
             fence: None,
             lines: lines
                 .iter()
                 .enumerate()
-                .map(|(no, t)| SrcLine {
-                    no,
-                    text: t.clone(),
-                })
+                .map(|(no, t)| SrcLine::new(no, t.clone()))
                 .collect(),
-        }]
+        }];
+        (units, vec![Place::At(0); lines.len()], Vec::new())
     };
     File {
         path: path.to_path_buf(),
         display: path.display().to_string(),
         lines,
-        crlf,
-        trailing_newline,
+        endings,
         markdown,
         units,
+        places,
+        diags,
     }
 }
 
-fn markdown_units(lines: &[String]) -> Vec<Unit> {
+/// A warning at line `line` (0-based), under the fence that starts there.
+fn fence_warning(lines: &[String], line: usize, code: &str, msg: &str) -> Diag {
+    let text = lines.get(line).map(String::as_str).unwrap_or("");
+    let col = text.find(['`', '~']).unwrap_or(0);
+    Diag {
+        sev: Sev::Warning,
+        code: code.into(),
+        msg: msg.into(),
+        hint: None,
+        line,
+        col,
+        len: text.trim_end().len().saturating_sub(col).max(1),
+        name: None,
+    }
+}
+
+/// The units of a Markdown document (SPEC §14.5), the place of each file
+/// line, and the diagnostics about its blocks.
+fn markdown_units(
+    text: &str,
+    lines: &[String],
+    endings: &[&str],
+) -> (Vec<Unit>, Vec<Place>, Vec<Diag>) {
+    let mut places = vec![Place::Outside; lines.len()];
+    let mut diags = Vec::new();
     let mut shared = Unit {
         mode: Mode::Shared,
         fence: None,
         lines: Vec::new(),
     };
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let t = lines[i].trim_start();
-        if let Some(info) = t.strip_prefix("```") {
-            let info = info.trim();
-            let mut j = i + 1;
-            while j < lines.len() && !lines[j].trim_start().starts_with("```") {
-                j += 1;
+    for b in crate::markdown::blocks(text, lines, endings) {
+        if !b.closed && !b.nested {
+            diags.push(fence_warning(
+                lines,
+                b.fence,
+                "unclosed-fence",
+                "this vinex block has no closing fence, so it runs to the end of the document",
+            ));
+        }
+        let mode = match b.attr.as_str() {
+            "" => Mode::Shared,
+            "isolated" => Mode::Isolated,
+            "skip" => continue,
+            attr if attr.contains('\r') => {
+                diags.push(Diag {
+                    sev: Sev::Error,
+                    code: "fence-attribute".into(),
+                    msg: "a lone carriage return on a vinex fence line: Markdown doesn't \
+                          end the line there, so the block is not evaluated"
+                        .into(),
+                    hint: Some("use \\n or \\r\\n line endings".into()),
+                    line: b.fence,
+                    col: 0,
+                    len: 1,
+                    name: None,
+                });
+                continue;
             }
-            if let Some(attr) = info.strip_prefix("vinex") {
-                if attr.is_empty() || attr.starts_with(' ') {
-                    let body: Vec<SrcLine> = (i + 1..j)
-                        .map(|no| SrcLine {
-                            no,
-                            text: lines[no].clone(),
-                        })
-                        .collect();
-                    match attr.trim() {
-                        "" => {
-                            if !shared.lines.is_empty() {
-                                shared.lines.push(SrcLine {
-                                    no: i,
-                                    text: String::new(),
-                                });
-                            }
-                            shared.lines.extend(body);
-                        }
-                        "isolated" => out.push(Unit {
-                            mode: Mode::Isolated,
-                            fence: Some(i),
-                            lines: body,
-                        }),
-                        _ => {} // `skip` and unknown attributes are not evaluated.
-                    }
-                }
+            attr => {
+                // A typo must not silently turn a block off.
+                let text = &lines[b.fence];
+                let col = text.rfind(attr).unwrap_or(0);
+                diags.push(Diag {
+                    sev: Sev::Error,
+                    code: "fence-attribute".into(),
+                    msg: format!("unknown vinex fence attribute `{attr}`"),
+                    hint: Some(
+                        "write ```vinex, ```vinex isolated or ```vinex skip; \
+                         the block is not evaluated"
+                            .into(),
+                    ),
+                    line: b.fence,
+                    col,
+                    len: if col == 0 { 1 } else { attr.len() },
+                    name: None,
+                });
+                continue;
             }
-            i = j + 1;
+        };
+        if b.nested {
+            diags.push(fence_warning(
+                lines,
+                b.fence,
+                "fence-container",
+                "a vinex block inside a list item or a blockquote is not evaluated; \
+                 move it to the top level",
+            ));
             continue;
         }
-        i += 1;
+        for l in &b.lines {
+            places[l.no] = if b.exact {
+                Place::At(l.col)
+            } else {
+                Place::Unmapped
+            };
+        }
+        if !b.exact {
+            diags.push(fence_warning(
+                lines,
+                b.fence,
+                "fence-indent",
+                "CommonMark reads a tab in this block's indentation as spaces, so vinex \
+                 can't map its content back to the file: it is evaluated but not written",
+            ));
+        }
+        let block = b.fence;
+        let body = b.lines.into_iter().map(|l| SrcLine {
+            no: l.no,
+            col: l.col,
+            block,
+            text: l.text,
+        });
+        match mode {
+            Mode::Shared => {
+                if !shared.lines.is_empty() {
+                    shared.lines.push(SrcLine {
+                        no: b.fence,
+                        col: 0,
+                        block,
+                        text: String::new(),
+                    });
+                }
+                shared.lines.extend(body);
+            }
+            Mode::Isolated => out.push(Unit {
+                mode,
+                fence: Some(b.fence),
+                lines: body.collect(),
+            }),
+        }
     }
     if !shared.lines.is_empty() {
         out.insert(0, shared);
     }
-    out
+    (out, places, diags)
 }
 
 /// A replacement of bytes `start..end` on one line, or a whole new line
@@ -146,25 +832,228 @@ pub struct Edit {
     pub insert: bool,
 }
 
-pub fn apply(file: &File, edits: &[Edit]) -> String {
-    let mut lines = file.lines.clone();
-    let mut by_line: Vec<&Edit> = edits.iter().filter(|e| !e.insert).collect();
-    by_line.sort_by(|a, b| (b.line, b.start).cmp(&(a.line, a.start)));
-    for e in by_line {
-        let l = &mut lines[e.line];
-        let end = e.end.min(l.len());
-        let start = e.start.min(end);
-        l.replace_range(start..end, &e.text);
+/// Applies `edits` to the file's lines. Edits that overlap, or that fall
+/// outside their line, are a bug in vinex: they are refused (`Err` with a
+/// message) rather than applied in some order and corrupting the file.
+pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
+    let mut lines: Vec<(String, &str)> = file
+        .lines
+        .iter()
+        .cloned()
+        .zip(file.endings.iter().copied())
+        .collect();
+    if file.markdown {
+        if let Some(e) = edits.iter().find(|e| e.insert) {
+            return Err(format!(
+                "a new line in a Markdown file at line {}",
+                e.line + 1
+            ));
+        }
     }
+    // Edits are made in unit text: they move to the file's columns, and only
+    // into lines vinex may write.
+    let mut by_line = Vec::new();
+    for e in edits.iter().filter(|e| !e.insert) {
+        let Some(&Place::At(at)) = file.places.get(e.line) else {
+            return Err(format!(
+                "an edit outside a vinex block at line {}",
+                e.line + 1
+            ));
+        };
+        by_line.push(Edit {
+            start: e.start + at,
+            end: e.end + at,
+            ..e.clone()
+        });
+    }
+    by_line.sort_by_key(|e| (e.line, e.start, e.end));
+    for (i, e) in by_line.iter().enumerate() {
+        let valid = lines.get(e.line).is_some_and(|(l, _)| {
+            e.start <= e.end
+                && e.end <= l.len()
+                && l.is_char_boundary(e.start)
+                && l.is_char_boundary(e.end)
+        });
+        if !valid {
+            return Err(format!("an edit outside line {}", e.line + 1));
+        }
+        if let Some(next) = by_line.get(i + 1) {
+            if next.line == e.line && (next.start < e.end || next.start == e.start) {
+                return Err(format!("overlapping edits on line {}", e.line + 1));
+            }
+        }
+    }
+    for e in by_line.iter().rev() {
+        lines[e.line].0.replace_range(e.start..e.end, &e.text);
+    }
+    // A new line takes the first line's ending, or `\n`.
+    let nl = match file.endings.first() {
+        Some(&"\r\n") => "\r\n",
+        _ => "\n",
+    };
     let mut inserts: Vec<&Edit> = edits.iter().filter(|e| e.insert).collect();
-    inserts.sort_by(|a, b| b.line.cmp(&a.line));
+    inserts.sort_by_key(|e| std::cmp::Reverse(e.line));
     for e in inserts {
-        lines.insert(e.line, e.text.clone());
+        if e.line > lines.len() {
+            return Err(format!("a new line after the end at line {}", e.line + 1));
+        }
+        lines.insert(e.line, (e.text.clone(), nl));
     }
-    let nl = if file.crlf { "\r\n" } else { "\n" };
-    let mut s = lines.join(nl);
-    if file.trailing_newline {
-        s.push_str(nl);
+    Ok(lines.iter().flat_map(|(l, e)| [l.as_str(), e]).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_renamed_over_while_checked_says_it_changed() {
+        let e = std::io::Error::from_raw_os_error(libc::EINVAL);
+        match read_error(Path::new("x.vx"), e) {
+            FileError::Path(m) => assert_eq!(m, "`x.vx` changed while vinex was reading it"),
+            other => panic!("{other:?}"),
+        }
+        let e = std::io::Error::from_raw_os_error(libc::ENOENT);
+        assert!(matches!(read_error(Path::new("x.vx"), e), FileError::Io(_)));
     }
-    s
+
+    fn edit(line: usize, start: usize, end: usize, text: &str) -> Edit {
+        Edit {
+            line,
+            start,
+            end,
+            text: text.into(),
+            insert: false,
+        }
+    }
+
+    #[test]
+    fn overlapping_edits_are_rejected() {
+        let f = from_text(Path::new("x.vx"), "abcdef\n", false);
+        let e = apply(&f, &[edit(0, 0, 3, "X"), edit(0, 2, 4, "Y")]).unwrap_err();
+        assert_eq!(e, "overlapping edits on line 1");
+        // Touching edits are fine.
+        let ok = apply(&f, &[edit(0, 0, 3, "X"), edit(0, 3, 4, "Y")]).unwrap();
+        assert_eq!(ok, "XYef\n");
+    }
+
+    #[test]
+    fn each_line_keeps_its_own_ending() {
+        let f = from_text(Path::new("x.vx"), "a = 9\nb\r\nc", false);
+        assert_eq!(apply(&f, &[edit(0, 4, 5, "1")]).unwrap(), "a = 1\nb\r\nc");
+        // A new line takes the first line's ending.
+        let mut pragma = edit(0, 0, 0, "# vinex 0.1");
+        pragma.insert = true;
+        let f = from_text(Path::new("x.vx"), "a\r\nb\n", false);
+        assert_eq!(
+            apply(&f, &[pragma.clone()]).unwrap(),
+            "# vinex 0.1\r\na\r\nb\n"
+        );
+        // An empty file, or one line with no ending: `\n`.
+        let f = from_text(Path::new("x.vx"), "", false);
+        assert_eq!(apply(&f, &[pragma.clone()]).unwrap(), "# vinex 0.1\n");
+        let f = from_text(Path::new("x.vx"), "x = 1", false);
+        assert_eq!(apply(&f, &[pragma]).unwrap(), "# vinex 0.1\nx = 1");
+    }
+
+    #[test]
+    fn replace_failures_say_whether_the_temporary_file_is_the_only_copy() {
+        // The original was removed or renamed: the new content must survive.
+        assert_eq!(replace_failure(1176), ReplaceFailure::OriginalGone);
+        assert_eq!(replace_failure(1177), ReplaceFailure::OriginalGone);
+        // The original is untouched: try again, then give up and clean up.
+        for code in [5, 32, 33, 1175] {
+            assert_eq!(replace_failure(code), ReplaceFailure::Busy, "{code}");
+        }
+        assert_eq!(replace_failure(3), ReplaceFailure::OriginalKept);
+    }
+
+    fn calc(src: &str, markdown: bool) -> Result<String, String> {
+        let f = from_text(Path::new("d.md"), src, markdown);
+        let mut edits = Vec::new();
+        for u in &f.units {
+            let doc = crate::doc::parse_doc(&u.lines);
+            let ev = crate::eval::Evaluator::new(&doc);
+            edits.extend(crate::report::analyze(&doc, &ev, markdown).edits);
+        }
+        apply(&f, &edits)
+    }
+
+    #[test]
+    fn writes_into_an_indented_fence_land_in_its_lines() {
+        let src = "Prose.\n\n  ```vinex\n  x = 1 + 1  # => 5\n y = x * 3\nz = y\n  ```\n";
+        assert_eq!(
+            calc(src, true).unwrap(),
+            "Prose.\n\n  ```vinex\n  x = 1 + 1  # => 2\n y = x * 3  # => 6\nz = y  # => 6\n  ```\n"
+        );
+    }
+
+    #[test]
+    fn edits_outside_evaluated_blocks_are_refused() {
+        let f = from_text(Path::new("d.md"), "x = 1\n```vinex\ny = 2\n```\n", true);
+        assert_eq!(
+            apply(&f, &[edit(0, 0, 1, "z")]).unwrap_err(),
+            "an edit outside a vinex block at line 1"
+        );
+        assert_eq!(
+            apply(&f, &[edit(2, 0, 1, "z")]).unwrap(),
+            "x = 1\n```vinex\nz = 2\n```\n"
+        );
+        let mut pragma = edit(0, 0, 0, "# vinex 0.1");
+        pragma.insert = true;
+        assert_eq!(
+            apply(&f, &[pragma]).unwrap_err(),
+            "a new line in a Markdown file at line 1"
+        );
+    }
+
+    #[test]
+    fn only_nested_blocks_that_would_be_evaluated_get_a_warning() {
+        let src =
+            "- a\n\n  ```vinex skip\n  x\n  ```\n- b\n\n  ```vinex isolated\n  y = 1\n  ```\n";
+        let f = from_text(Path::new("d.md"), src, true);
+        let warned: Vec<(&str, usize, usize)> = f
+            .diags
+            .iter()
+            .map(|d| (d.code.as_str(), d.line, d.col))
+            .collect();
+        assert_eq!(warned, vec![("fence-container", 7, 2)]);
+        assert!(f.units.is_empty());
+    }
+
+    #[test]
+    fn an_unclosed_vinex_fence_gets_a_warning_and_runs_to_the_end() {
+        for (src, evaluated) in [
+            ("Prose.\n\n```vinex\nx = 1\n\nMore prose?\n", 3),
+            ("```vinex skip\nx = 1\n", 0),
+        ] {
+            let f = from_text(Path::new("d.md"), src, true);
+            let warned: Vec<(&str, usize)> =
+                f.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
+            let fence = src.lines().position(|l| l.starts_with("```")).unwrap();
+            assert_eq!(warned, vec![("unclosed-fence", fence)], "{src:?}");
+            let n = f.units.first().map_or(0, |u| u.lines.len());
+            assert_eq!(n, evaluated, "{src:?}");
+        }
+        let f = from_text(Path::new("d.md"), "```vinex\nx = 1\n```\n", true);
+        assert!(f.diags.is_empty());
+    }
+
+    #[test]
+    fn a_lone_carriage_return_on_a_vinex_fence_line_is_an_error() {
+        // Markdown doesn't end the fence line at a lone CR: the next line
+        // would become part of the info string and the block disappear.
+        for src in [
+            "```vinex\rx = 1 + 1\ny = 3 + 3\n```\n",
+            "~~~vinex isolated\rx = 1\n~~~\n",
+        ] {
+            let f = from_text(Path::new("d.md"), src, true);
+            let found: Vec<(&str, usize)> =
+                f.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
+            assert_eq!(found, vec![("fence-attribute", 0)], "{src:?}");
+            assert!(f.diags[0].msg.contains("carriage return"), "{:?}", f.diags);
+            assert!(f.units.is_empty());
+        }
+    }
 }

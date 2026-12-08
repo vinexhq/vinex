@@ -124,6 +124,48 @@ impl Expr {
         }
     }
 
+    /// The names and the functions the expression refers to (not member or
+    /// column names after `.`, `sort` or `select`). Iterative, so a long
+    /// operator chain doesn't recurse.
+    pub fn names(&self) -> (Vec<&str>, Vec<&str>) {
+        let mut out = Vec::new();
+        let mut fns = Vec::new();
+        let mut stack = vec![self];
+        while let Some(e) = stack.pop() {
+            match e {
+                Expr::Num { .. }
+                | Expr::Str(..)
+                | Expr::Bool(..)
+                | Expr::Date(..)
+                | Expr::Blank(_) => {}
+                Expr::Name(n, _) | Expr::Top(n, _) => out.push(n.as_str()),
+                Expr::List(items, _) => stack.extend(items),
+                Expr::Call(f, args, _) => {
+                    fns.push(f.as_str());
+                    stack.extend(args);
+                }
+                Expr::Neg(a, _)
+                | Expr::Not(a, _)
+                | Expr::To { e: a, .. }
+                | Expr::Member(a, _, _)
+                | Expr::Sort(a, _, _)
+                | Expr::Select(a, _, _) => stack.push(a),
+                Expr::Range(a, _, _, _) => stack.extend(a.as_deref()),
+                Expr::Bin(_, a, b, _)
+                | Expr::And(a, b, _)
+                | Expr::Or(a, b, _)
+                | Expr::Coalesce(a, b, _)
+                | Expr::Index(a, b, _)
+                | Expr::Where(a, b, _)
+                | Expr::Limit(a, b, _) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+            }
+        }
+        (out, fns)
+    }
+
     /// Predicate-shaped index expressions select rows (`t[plan == "pro"]`).
     pub fn is_predicate(&self) -> bool {
         match self {
@@ -131,5 +173,22 @@ impl Expr {
             Expr::And(..) | Expr::Or(..) | Expr::Not(..) | Expr::Bool(..) => true,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parser::parse_expression;
+    use crate::units::Registry;
+
+    #[test]
+    fn names_lists_every_name_and_function_an_expression_refers_to() {
+        let reg = Registry::new();
+        let e = parse_expression("SUM(t.a) + price * $k - f(x, [y]) to USD", &reg).unwrap();
+        let (mut names, mut fns) = e.names();
+        names.sort_unstable();
+        fns.sort_unstable();
+        assert_eq!(names, ["k", "price", "t", "x", "y"]);
+        assert_eq!(fns, ["SUM", "f"]);
     }
 }
