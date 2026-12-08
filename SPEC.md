@@ -202,6 +202,12 @@ gross_margin =
     / revenue
 ```
 
+Expressions nest at most **256** deep: each open bracket, function call, index
+and each operator of a unary chain (`-`, `+`, `not`, the right side of `^`)
+counts one level. Deeper nesting is a static `limit` error
+("expression is nested more than 256 deep") at the token that opens the 257th
+level.
+
 ---
 
 ## 5. Values and types
@@ -787,7 +793,7 @@ exact value.
 | `ref`            | runtime | Invalid row index, column or cell. |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | runtime | Maths domain error (`SQRT(-1)`, `LN(0)`), or a solver didn't converge. |
-| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)). A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
+| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
 
 ### 12.2 Semantics
 
@@ -1258,6 +1264,9 @@ percent_unit = ( "%" | "‰" ) [ "/" unit_expr ] ;
 unit_expr   = unit_factor { ( "*" | "/" ) unit_factor } ;
 unit_factor = UNIT_NAME [ "^" [ "-" ] INTEGER ] ;
 ```
+
+Nesting of `( [`, calls, indexes, unary operators and `^` exponents is at
+most 256 deep ([§4.5](#45-lines-and-continuation)).
 
 Outside grids, cell-shaped names lex as `IDENT`. A member access is a grid
 cell (`forecast.B2`) or range (`forecast.B1:B12`) when the left side is a grid

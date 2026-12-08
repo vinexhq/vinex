@@ -21,7 +21,12 @@ pub struct Parser<'a> {
     pos: usize,
     reg: &'a Registry,
     end: usize,
+    /// Brackets, calls and unary operators currently open (§4.5).
+    depth: usize,
 }
+
+/// Deepest nesting of brackets, calls and unary chains (§4.5).
+pub const MAX_NESTING: usize = 256;
 
 fn perr(msg: impl Into<String>, span: Span) -> ParseError {
     ParseError {
@@ -67,6 +72,7 @@ pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr>
         pos: 0,
         reg,
         end,
+        depth: 0,
     };
     if toks.is_empty() {
         return Err(perr("expected an expression", (end, end)));
@@ -90,6 +96,7 @@ pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
         pos: 0,
         reg,
         end: src.len(),
+        depth: 0,
     };
     let r = p.parse_unit_target()?;
     if let Some(t) = p.peek() {
@@ -168,6 +175,22 @@ impl<'a> Parser<'a> {
             }
             _ => Err(perr(format!("expected {what}"), self.here())),
         }
+    }
+
+    /// Runs `f` one nesting level deeper; `at` is the token that opens it.
+    fn nested<T>(&mut self, at: Span, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        if self.depth >= MAX_NESTING {
+            return Err(ParseError {
+                code: "limit",
+                msg: format!("expression is nested more than {MAX_NESTING} deep"),
+                hint: None,
+                span: at,
+            });
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     pub fn parse_expr(&mut self) -> PResult<Expr> {
@@ -261,8 +284,9 @@ impl<'a> Parser<'a> {
 
     fn parse_not(&mut self) -> PResult<Expr> {
         if self.is_kw("not") {
+            let at = self.here();
             let start = self.bump().start;
-            let e = self.parse_not()?;
+            let e = self.nested(at, |p| p.parse_not())?;
             let span = (start, e.span().1);
             return Ok(Expr::Not(Box::new(e), span));
         }
@@ -462,14 +486,16 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self) -> PResult<Expr> {
         if self.is_sym("-") {
+            let at = self.here();
             let start = self.bump().start;
-            let e = self.parse_unary()?;
+            let e = self.nested(at, |p| p.parse_unary())?;
             let span = (start, e.span().1);
             return Ok(Expr::Neg(Box::new(e), span));
         }
         if self.is_sym("+") {
+            let at = self.here();
             self.bump();
-            return self.parse_unary();
+            return self.nested(at, |p| p.parse_unary());
         }
         self.parse_power()
     }
@@ -477,8 +503,9 @@ impl<'a> Parser<'a> {
     fn parse_power(&mut self) -> PResult<Expr> {
         let base = self.parse_coalesce()?;
         if self.is_sym("^") {
+            let at = self.here();
             self.bump();
-            let exp = self.parse_unary()?;
+            let exp = self.nested(at, |p| p.parse_unary())?;
             let span = (base.span().0, exp.span().1);
             return Ok(Expr::Bin(BinOp::Pow, Box::new(base), Box::new(exp), span));
         }
@@ -527,9 +554,13 @@ impl<'a> Parser<'a> {
                     e = Expr::Member(Box::new(e), name, span);
                 }
             } else if self.is_sym("[") {
+                let at = self.here();
                 self.bump();
-                let idx = self.parse_expr()?;
-                self.expect_sym("]")?;
+                let idx = self.nested(at, |p| {
+                    let idx = p.parse_expr()?;
+                    p.expect_sym("]")?;
+                    Ok(idx)
+                })?;
                 let span = (e.span().0, self.prev_end());
                 e = Expr::Index(Box::new(e), Box::new(idx), span);
             } else {
@@ -591,8 +622,9 @@ impl<'a> Parser<'a> {
                     _ => {}
                 }
                 if self.is_sym("(") {
+                    let at = self.here();
                     self.bump();
-                    let args = self.parse_args(")")?;
+                    let args = self.nested(at, |p| p.parse_args(")"))?;
                     return Ok(Expr::Call(name, args, (span.0, self.prev_end())));
                 }
                 let is_range = self.is_sym(":")
@@ -607,13 +639,15 @@ impl<'a> Parser<'a> {
             }
             Tok::Sym("(") => {
                 self.bump();
-                let e = self.parse_expr()?;
-                self.expect_sym(")")?;
-                Ok(e)
+                self.nested(span, |p| {
+                    let e = p.parse_expr()?;
+                    p.expect_sym(")")?;
+                    Ok(e)
+                })
             }
             Tok::Sym("[") => {
                 self.bump();
-                let items = self.parse_args("]")?;
+                let items = self.nested(span, |p| p.parse_args("]"))?;
                 Ok(Expr::List(items, (span.0, self.prev_end())))
             }
             other => Err(perr(
@@ -803,5 +837,46 @@ mod tests {
             e.hint.as_deref(),
             Some("for subtraction, put spaces around `-`: 2026 - 1 - 5")
         );
+    }
+
+    /// Runs `f` on a thread with a CLI-sized stack: deep expressions need it.
+    fn big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn brackets_nest_at_most_256_deep() {
+        big_stack(|| {
+            let ok = format!("{}1{}", "(".repeat(256), ")".repeat(256));
+            assert!(parse_expression(&ok, &Registry::new()).is_ok());
+            let deep = format!("{}1{}", "(".repeat(257), ")".repeat(257));
+            let e = perr_of(&deep);
+            assert_eq!(e.code, "limit");
+            assert_eq!(e.msg, "expression is nested more than 256 deep");
+            assert_eq!(e.span, (256, 257));
+        });
+    }
+
+    #[test]
+    fn unary_chains_calls_and_powers_count_towards_the_nesting_limit() {
+        big_stack(|| {
+            for deep in [
+                format!("{}1", "-".repeat(300)),
+                format!("{}1", "+".repeat(300)),
+                format!("{}true", "not ".repeat(300)),
+                format!("{}1", "2^".repeat(300)),
+                format!("{}1{}", "ABS(".repeat(300), ")".repeat(300)),
+                format!("{}1{}", "[".repeat(300), "]".repeat(300)),
+                format!("x{}", "[1".repeat(300) + &"]".repeat(300)),
+            ] {
+                assert_eq!(perr_of(&deep).code, "limit", "{}", &deep[..20]);
+            }
+            assert!(parse_expression(&format!("{}1", "-".repeat(256)), &Registry::new()).is_ok());
+        });
     }
 }
