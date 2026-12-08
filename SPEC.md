@@ -441,6 +441,12 @@ $ vinex eval "10^4294967296"
 error[limit]: result is out of range (beyond 10^10000)
 ```
 
+`EXP`, `LN`, `LOG`, `LOG10`, `SQRT` and `^` with a non-integer exponent work
+across the whole range (`EXP(-1000)` is 5.0759588975e-435, `LN(1e400)` is
+921.0340371976) with at least 16 correct digits; their result is a `limit`
+error only when it is itself beyond 10^±10000. (Correct rounding to 34 digits
+comes later.)
+
 Inexactness propagates and is reported in JSON output (`"exact": false`).
 
 `ROUND` uses round-half-away-from-zero (Excel behaviour). `ROUNDBANK` provides
@@ -532,8 +538,7 @@ Display uses the plural of a full word when the value isn't 1
    `unit-mismatch`. `x / 1 km` or `NUMBER(x, "km")` gives a plain number.
 5. Functions declare how units flow: `SUM`, `MIN`, `MAX` need compatible
    units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
-   `unit-mismatch` if any exponent is odd (an inexact `SQRT` has at least 16
-   correct digits, and works across the whole number range); `LN`, `EXP`, `LOG` and trigonometry
+   `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
    need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
 
 ### 8.4 Dates

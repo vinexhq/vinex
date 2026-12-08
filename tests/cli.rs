@@ -427,3 +427,35 @@ fn finance_functions_refuse_zero_periods_and_zero_divisors() {
     assert_eq!(eval("PV(5%, 0, -100, -1000)"), "1,000");
     assert_eq!(eval("NPV(10%, 110, 121)"), "200");
 }
+
+/// `vinex eval expr --json`'s value string.
+fn eval_value(expr: &str) -> String {
+    let (code, out, err) = vinex(&["eval", expr, "--json"]);
+    assert_eq!(code, 0, "{expr}: {err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    v["value"]["value"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn exp_ln_log_and_fractional_powers_work_across_the_range() {
+    let starts = |expr: &str, prefix: &str| {
+        let v = eval_value(expr);
+        assert!(v.starts_with(prefix), "{expr}: {v}");
+    };
+    starts("EXP(-1000) * 1e435", "5.075958897549");
+    starts("LN(1e-400)", "-921.0340371976");
+    starts("LN(1e400)", "921.0340371976");
+    starts("LOG10(1e-400)", "-400");
+    starts("LOG(1e400, 10)", "400");
+    starts("1e-400^0.5 * 1e200", "1");
+    starts("1e9999^0.5 / 1e4999", "3.162277660168");
+    starts("EXP(1)", "2.718281828459045");
+    assert_eq!(
+        eval_error("EXP(30000)").split(':').next().unwrap(),
+        "error[limit]"
+    );
+    assert_eq!(
+        eval_error("LN(0)"),
+        "error[domain]: LN needs a positive number"
+    );
+}

@@ -846,6 +846,139 @@ pub fn sqrt_inexact(r: &R) -> R {
     round_sig(&scale10(scaled.sqrt(), -j), SIG_DIGITS)
 }
 
+/// ln 10, ln 2 and e to 50 digits, for functions computed around f64 (§8.1).
+const LN_10: &str = "2.3025850929940456840179914546843642076011014886288";
+const LN_2: &str = "0.69314718055994530941723212145817656807550013436026";
+const E: &str = "2.7182818284590452353602874713526624977572470937000";
+
+/// The digits a result computed through f64 is rounded to.
+const F64_DIGITS: i64 = 16;
+
+fn constant(digits: &str) -> R {
+    parse_decimal(digits).unwrap_or_default()
+}
+
+/// A finite f64 as an exact rational (0 for non-finite input).
+fn exact_f64(f: f64) -> R {
+    R::from_float(f).unwrap_or_default()
+}
+
+/// ln x for x > 0, to 16 significant digits, across the whole range: f64
+/// directly where it holds x, otherwise ln m + e·ln 10 for x = m·10^e.
+pub fn ln(x: &R) -> R {
+    let v = match in_f64(x) {
+        Some(f) => exact_f64(f.ln()),
+        None => {
+            let (m, e) = split10(x);
+            exact_f64(m.ln()) + int(e) * constant(LN_10)
+        }
+    };
+    round_sig(&v, F64_DIGITS)
+}
+
+/// e^f for |f| ≤ 1/2 to ~45 digits, by its Taylor series.
+fn exp_small(f: &R) -> R {
+    const P: i64 = 45;
+    let f = round_sig(f, P);
+    let (mut term, mut sum) = (R::one(), R::one());
+    for k in 1.. {
+        term = round_sig(&(&term * &f / int(k)), P);
+        if term.is_zero() || floor_log10(&term) < -P - 2 {
+            break;
+        }
+        sum += &term;
+    }
+    sum
+}
+
+/// ln x to ~45 digits, for `x^y` (which multiplies it by y first): with
+/// x = m·2^j·10^e and m' within [0.7, 1.42], ln m' = 2·atanh((m'-1)/(m'+1))
+/// by its series, whose ratio is below 0.03.
+fn ln_precise(x: &R) -> R {
+    const P: i64 = 45;
+    let (q, k) = sig_digits(x, P as u32);
+    let e = k + P - 1;
+    let m = R::new(q, pow10((P - 1) as u32));
+    let j = to_f64(&m).log2().round() as i32;
+    let m = m / R::from_integer(BigInt::from(2u32).pow(j as u32));
+    let z = (&m - R::one()) / (&m + R::one());
+    let z2 = round_sig(&(&z * &z), P);
+    let (mut term, mut sum) = (z.clone(), z);
+    for k in 1.. {
+        term = round_sig(&(&term * &z2), P);
+        if term.is_zero() || floor_log10(&term) < -P - 2 {
+            break;
+        }
+        sum = round_sig(&(sum + &term / int(2 * k + 1)), P);
+    }
+    sum * int(2) + int(j as i64) * constant(LN_2) + int(e) * constant(LN_10)
+}
+
+/// log10 x for x > 0, to 16 significant digits, across the whole range.
+pub fn log10(x: &R) -> R {
+    let v = match in_f64(x) {
+        Some(f) => exact_f64(f.log10()),
+        None => {
+            let (m, e) = split10(x);
+            exact_f64(m.log10()) + int(e)
+        }
+    };
+    round_sig(&v, F64_DIGITS)
+}
+
+/// x as an f64 when f64 holds it with full precision.
+fn in_f64(x: &R) -> Option<f64> {
+    let f = to_f64(x);
+    (f.is_normal() && (1e-300..1e300).contains(&f.abs())).then_some(f)
+}
+
+/// x > 0 as m·10^e with 1 ≤ m < 10 (m to 17 digits).
+fn split10(x: &R) -> (f64, i64) {
+    let (m, k) = sig_digits(x, 17);
+    (m.to_u64().unwrap_or(0) as f64 / 1e16, k + 16)
+}
+
+/// x^y for x > 0 and a non-integer y, to 16 significant digits: f64 where
+/// it holds the operands and the result, otherwise e^(y·ln x); y = 1/2
+/// beyond f64 is a square root. Beyond 10^±10000 an error.
+pub fn pow_frac(x: &R, y: &R) -> Result<R, NumError> {
+    if let (Some(a), Some(b)) = (in_f64(x), in_f64(y)) {
+        let f = a.powf(b);
+        if f.is_normal() {
+            return Ok(round_sig(&exact_f64(f), F64_DIGITS));
+        }
+    }
+    if *y == R::new(1.into(), 2.into()) {
+        return Ok(round_sig(&sqrt_inexact(x), F64_DIGITS));
+    }
+    exp(&round_sig(&(y * ln_precise(x)), 45))
+}
+
+/// e^y to 16 significant digits, across the whole range: f64 directly
+/// while it holds the result, otherwise e^n · e^f with n = round(y) taken
+/// from a 50-digit e by the power of §8.1. Beyond 10^±10000 an error.
+pub fn exp(y: &R) -> Result<R, NumError> {
+    let f = to_f64(y);
+    if f.abs() <= 700.0 {
+        return Ok(round_sig(&exact_f64(f.exp()), F64_DIGITS));
+    }
+    let t = f * std::f64::consts::LOG10_E;
+    if !t.is_finite() || t.abs() > MAX_EXP10 as f64 + 2.0 {
+        return Err(NumError::OutOfRange {
+            above: y.is_positive(),
+        });
+    }
+    let n = y.round();
+    let frac = exp_small(&(y - &n));
+    let (en, _) = pow_int(&constant(E), n.numer()).map_err(|e| match e {
+        PowError::OutOfRange { above } => NumError::OutOfRange { above },
+        PowError::DivZero => NumError::Invalid,
+    })?;
+    let v = round_sig(&mul(&en, &frac, false)?, F64_DIGITS);
+    check_range(&v)?;
+    Ok(v)
+}
+
 /// Exact square root when numerator and denominator are perfect squares.
 pub fn exact_sqrt(r: &R) -> Option<R> {
     if r.is_negative() {
@@ -1175,5 +1308,53 @@ mod tests {
             pow_product(&[(&km, 3), (&int(10), -9)]),
             Ok((R::one(), true))
         );
+    }
+
+    /// The first `n` significant digits of `v` and its decimal exponent.
+    fn digits(v: &R, n: u32) -> (String, i64) {
+        let (m, k) = sig_digits(v, n);
+        (m.to_string(), k + n as i64 - 1)
+    }
+
+    #[test]
+    fn exp_and_ln_work_across_the_whole_range() {
+        let d = |s: &str| parse_decimal(s).unwrap();
+        assert_eq!(
+            digits(&exp(&-int(1000)).unwrap(), 16),
+            ("5075958897549457".into(), -435)
+        );
+        assert_eq!(
+            digits(&exp(&int(5000)).unwrap(), 16),
+            ("2967628384023667".into(), 2171)
+        );
+        assert_eq!(exp(&int(30000)), Err(NumError::OutOfRange { above: true }));
+        assert_eq!(
+            exp(&-int(30000)),
+            Err(NumError::OutOfRange { above: false })
+        );
+        assert_eq!(
+            digits(&-ln(&d("1e-400")), 16),
+            ("9210340371976183".into(), 2)
+        );
+        assert_eq!(digits(&ln(&d("1e400")), 16), ("9210340371976183".into(), 2));
+        assert_eq!(
+            digits(&ln(&d("2e9999")), 16),
+            ("2302424149202802".into(), 4)
+        );
+        assert_eq!(digits(&ln(&d("2")), 16), ("6931471805599453".into(), -1));
+    }
+
+    #[test]
+    fn fractional_powers_beyond_f64_keep_16_digits() {
+        let d = |s: &str| parse_decimal(s).unwrap();
+        assert_eq!(
+            digits(&pow_frac(&int(10), &d("4000.5")).unwrap(), 16),
+            ("3162277660168379".into(), 4000)
+        );
+        assert_eq!(
+            digits(&pow_frac(&d("7.5"), &d("5000.25")).unwrap(), 16),
+            ("3350289022569948".into(), 4375)
+        );
+        assert_eq!(pow_frac(&d("1e-400"), &d("0.5")), Ok(pow10r(-200)));
     }
 }

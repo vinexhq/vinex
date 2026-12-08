@@ -604,25 +604,42 @@ impl<'d> Evaluator<'d> {
             }
             "EXP" | "LN" | "LOG10" | "LOG" => {
                 ar(1, if name == "LOG" { 2 } else { 1 })?;
-                let x = num::to_f64(&plain_arg(&ev(0), "the value", self)?);
-                if name != "EXP" && x <= 0.0 {
+                let x = plain_arg(&ev(0), "the value", self)?;
+                if name != "EXP" && !x.is_positive() {
                     return Err(Value::err(
                         "domain",
                         format!("{name} needs a positive number"),
                     ));
                 }
-                float_result(match name {
-                    "EXP" => x.exp(),
-                    "LN" => x.ln(),
-                    "LOG10" => x.log10(),
+                // Across the whole number range, 16 digits (§8.1).
+                let v = match name {
+                    "EXP" => num::exp(&x).map_err(ops::range_of)?,
+                    "LN" => num::ln(&x),
+                    "LOG10" => num::log10(&x),
                     _ => {
                         let base = if args.len() == 2 {
-                            num::to_f64(&plain_arg(&ev(1), "the base", self)?)
+                            plain_arg(&ev(1), "the base", self)?
                         } else {
-                            10.0
+                            int(10)
                         };
-                        x.ln() / base.ln()
+                        if !base.is_positive() || base.is_one() {
+                            return Err(Value::err(
+                                "domain",
+                                "LOG needs a positive base other than 1",
+                            ));
+                        }
+                        if base == int(10) {
+                            num::log10(&x)
+                        } else {
+                            num::round_sig(&(num::ln(&x) / num::ln(&base)), 16)
+                        }
                     }
+                };
+                Value::Num(Num {
+                    v,
+                    unit: Unit::none(),
+                    pct: false,
+                    exact: false,
                 })
             }
             "PI" => {

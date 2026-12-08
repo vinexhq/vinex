@@ -133,16 +133,19 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
             "a negative number cannot be raised to a fractional power",
         ));
     }
-    let f = num::to_f64(&a.v).powf(num::to_f64(&e));
-    match num::from_f64(f) {
-        Some(v) => Ok(Num {
-            v,
-            unit: Unit::none(),
-            pct: false,
-            exact: false,
-        }),
-        None => Err(Value::err("domain", "result is not a finite number")),
+    if a.v.is_zero() {
+        return if e.is_positive() {
+            Ok(Num::plain(R::zero()))
+        } else {
+            Err(Value::err("div-zero", "zero raised to a negative power"))
+        };
     }
+    Ok(Num {
+        v: num::pow_frac(&a.v, &e).map_err(range_of)?,
+        unit: Unit::none(),
+        pct: false,
+        exact: false,
+    })
 }
 
 fn unit_exp_error() -> Value {
