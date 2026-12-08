@@ -969,6 +969,18 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let mut text_out = String::new();
         let mut n_errors = 0;
         let mut n_warnings = 0;
+        for d in &file.diags {
+            let line = file.lines.get(d.line).map_or("", String::as_str);
+            let j = report::diag_json_on(d, &file.display, line);
+            if d.sev == Sev::Error {
+                n_errors += 1;
+                errors.push(j);
+            } else {
+                n_warnings += 1;
+                warnings.push(j);
+            }
+            text_out.push_str(&report::render_on(d, &file.display, line));
+        }
         for unit in &file.units {
             let doc = parse_doc(&unit.lines);
             let ev = Evaluator::new(&doc);

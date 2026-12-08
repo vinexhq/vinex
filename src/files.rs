@@ -1,6 +1,6 @@
 //! Loading `.vx` and Markdown files (§14.5) and writing line edits back.
 
-use crate::doc::SrcLine;
+use crate::doc::{Diag, Sev, SrcLine};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +32,9 @@ pub struct File {
     /// lines of a Markdown file's evaluated blocks that map back exactly.
     /// Edits are made in unit text and land here.
     pub writable: Vec<Option<usize>>,
+    /// Errors and warnings about the file's structure, before evaluation:
+    /// how its Markdown blocks were read.
+    pub diags: Vec<Diag>,
 }
 
 /// Why a file argument couldn't be read or written.
@@ -643,7 +646,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
         endings.push(ending);
         rest = next;
     }
-    let (units, writable) = if markdown {
+    let (units, writable, diags) = if markdown {
         markdown_units(text, &lines, &endings)
     } else {
         let units = vec![Unit {
@@ -658,7 +661,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
                 })
                 .collect(),
         }];
-        (units, vec![Some(0); lines.len()])
+        (units, vec![Some(0); lines.len()], Vec::new())
     };
     File {
         path: path.to_path_buf(),
@@ -668,17 +671,36 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
         markdown,
         units,
         writable,
+        diags,
     }
 }
 
-/// The units of a Markdown document (SPEC §14.5), and for each file line the
-/// byte column its unit text starts at when vinex may write into it.
+/// A warning at line `line` (0-based), under the fence that starts there.
+fn fence_warning(lines: &[String], line: usize, code: &str, msg: &str) -> Diag {
+    let text = lines.get(line).map(String::as_str).unwrap_or("");
+    let col = text.find(['`', '~']).unwrap_or(0);
+    Diag {
+        sev: Sev::Warning,
+        code: code.into(),
+        msg: msg.into(),
+        hint: None,
+        line,
+        col,
+        len: text.trim_end().len().saturating_sub(col).max(1),
+        name: None,
+    }
+}
+
+/// The units of a Markdown document (SPEC §14.5); for each file line the
+/// byte column its unit text starts at when vinex may write into it; and
+/// the diagnostics about its blocks.
 fn markdown_units(
     text: &str,
     lines: &[String],
     endings: &[&str],
-) -> (Vec<Unit>, Vec<Option<usize>>) {
+) -> (Vec<Unit>, Vec<Option<usize>>, Vec<Diag>) {
     let mut writable = vec![None; lines.len()];
+    let mut diags = Vec::new();
     let mut shared = Unit {
         mode: Mode::Shared,
         fence: None,
@@ -686,14 +708,21 @@ fn markdown_units(
     };
     let mut out = Vec::new();
     for b in crate::markdown::blocks(text, lines, endings) {
-        if b.nested {
-            continue;
-        }
         let mode = match b.attr.as_str() {
             "" => Mode::Shared,
             "isolated" => Mode::Isolated,
             _ => continue, // `skip` and unknown attributes are not evaluated.
         };
+        if b.nested {
+            diags.push(fence_warning(
+                lines,
+                b.fence,
+                "fence-container",
+                "a vinex block inside a list item or a blockquote is not evaluated; \
+                 move it to the top level",
+            ));
+            continue;
+        }
         if b.exact {
             for l in &b.lines {
                 writable[l.no] = Some(l.col);
@@ -723,7 +752,7 @@ fn markdown_units(
     if !shared.lines.is_empty() {
         out.insert(0, shared);
     }
-    (out, writable)
+    (out, writable, diags)
 }
 
 /// A replacement of bytes `start..end` on one line, or a whole new line
@@ -911,5 +940,19 @@ mod tests {
             apply(&f, &[pragma]).unwrap_err(),
             "a new line in a Markdown file at line 1"
         );
+    }
+
+    #[test]
+    fn only_nested_blocks_that_would_be_evaluated_get_a_warning() {
+        let src =
+            "- a\n\n  ```vinex skip\n  x\n  ```\n- b\n\n  ```vinex isolated\n  y = 1\n  ```\n";
+        let f = from_text(Path::new("d.md"), src, true);
+        let warned: Vec<(&str, usize, usize)> = f
+            .diags
+            .iter()
+            .map(|d| (d.code.as_str(), d.line, d.col))
+            .collect();
+        assert_eq!(warned, vec![("fence-container", 7, 2)]);
+        assert!(f.units.is_empty());
     }
 }

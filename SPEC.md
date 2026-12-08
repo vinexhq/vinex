@@ -958,6 +958,15 @@ file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 | `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable. Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
 
+Warnings don't change the exit code. Besides stale annotations
+([§11.1](#111-annotations)):
+
+| Code   | When |
+|--------|------|
+| `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
+| `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
+| `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
+
 ### 12.2 Semantics
 
 - Static errors affect only the declarations involved and their dependents.
@@ -1215,7 +1224,8 @@ inside other fences (a four-backtick block showing a ```` ```vinex ```` example)
 HTML blocks, indented code and inline code is never a vinex block.
 
 - **Top level only.** A vinex fence inside a list item or a blockquote is not
-  evaluated or written.
+  evaluated or written, and gets a `fence-container` warning (none for
+  `skip`).
 - **Indentation** follows CommonMark: a fence indented by *n* spaces (at most 3)
   removes up to *n* spaces from each content line, and `calc` writes back into
   the original bytes. When CommonMark expands a tab in that indentation into

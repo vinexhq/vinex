@@ -374,7 +374,15 @@ pub fn shown_line(text: &str) -> String {
 
 /// Compiler-style text (§12.3).
 pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
-    let line_text = doc.line_text.get(&d.line).cloned().unwrap_or_default();
+    render_on(
+        d,
+        file,
+        doc.line_text.get(&d.line).map_or("", String::as_str),
+    )
+}
+
+/// Like [`render`], for a diagnostic on the source line `line_text`.
+pub fn render_on(d: &Diag, file: &str, line_text: &str) -> String {
     let col_chars = line_text
         .get(..d.col.min(line_text.len()))
         .map(|s| s.chars().count())
@@ -395,7 +403,7 @@ pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
     if !line_text.trim().is_empty() {
         let n = format!("{}", d.line + 1);
         let pad = " ".repeat(n.len());
-        let (shown, caret) = underline(&line_text, d.col, d.col + d.len);
+        let (shown, caret) = underline(line_text, d.col, d.col + d.len);
         s.push_str(&format!(" {n} | {shown}\n"));
         s.push_str(&format!(" {pad} | {caret}\n"));
     }
@@ -411,7 +419,15 @@ pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
 }
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
-    let line_text = doc.line_text.get(&d.line).cloned().unwrap_or_default();
+    diag_json_on(
+        d,
+        file,
+        doc.line_text.get(&d.line).map_or("", String::as_str),
+    )
+}
+
+/// Like [`diag_json`], for a diagnostic on the source line `line_text`.
+pub fn diag_json_on(d: &Diag, file: &str, line_text: &str) -> serde_json::Value {
     let col_chars = line_text
         .get(..d.col.min(line_text.len()))
         .map(|s| s.chars().count())
