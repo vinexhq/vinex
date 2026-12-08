@@ -8,7 +8,7 @@ use libfuzzer_sys::fuzz_target;
 use std::path::Path;
 use vinex::doc::{parse_doc, Doc, Sev};
 use vinex::eval::Evaluator;
-use vinex::files::{apply, from_text, Edit};
+use vinex::files::{apply, from_text, Edit, Place};
 use vinex::report::analyze;
 use vinex::value::to_json;
 
@@ -53,7 +53,13 @@ fn observe(src: &str, markdown: bool) -> (Vec<String>, Errors, Vec<Edit>) {
                 .filter(|d| d.sev == Sev::Error)
                 .map(|d| (d.code.clone(), d.line, d.msg.clone())),
         );
-        edits.extend(a.edits);
+        // As `vinex calc`: nothing is written into a block that can't be
+        // mapped back.
+        edits.extend(
+            a.edits
+                .into_iter()
+                .filter(|e| file.places.get(e.line) != Some(&Place::Unmapped)),
+        );
     }
     (values, errors, edits)
 }

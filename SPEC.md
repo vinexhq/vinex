@@ -660,8 +660,9 @@ table t
 ```
 
 - `table name excel` declares a table in **Excel mode**
-  ([§10.2](#102-excel-mode)). The importer produces these for Excel Tables.
-  Hand-written tables should stay strict.
+  ([§10.2](#102-excel-mode)), unstable in 0.1 ([§10](#10-grids)). The
+  importer produces these for Excel Tables. Hand-written tables should stay
+  strict.
 
 ```vinex isolated
 # vinex 0.1
@@ -814,6 +815,11 @@ a missing input should not quietly become zero. Aggregates (`SUM`, `AVERAGE`,
 A grid is a sparse block of cells with A1 references, mainly produced by
 `vinex import` for sheets without a clear table structure. Hand-written files
 should prefer named values and tables.
+
+> **Unstable in 0.1.** Grids and Excel mode (grids and `table … excel`,
+> [§10.2](#102-excel-mode)) are not part of the 0.1 compatibility promise: their
+> syntax and results may change in any 0.1.x release, until 0.2's importer
+> checks them against the values Excel computed.
 
 ### 10.1 Syntax
 
