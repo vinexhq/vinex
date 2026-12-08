@@ -249,3 +249,116 @@ f5cb0ed with the pinned 1.100.1 toolchain: `cargo test` (19 lib, 19 cli, 1 safet
 | N7 | Fixed in f5cb0ed: design §1.7 snippet writes `s = k & "\n\|x"`. |
 | N8 | Fixed in 9a692b5: a pending case that fails only by timing out at 2 s is re-run with the 10 s limit and reported as "now passes (within the 10 s no-hang limit, not within 2 s)" if it passes. While case 7 hangs, the safety test takes about 12 s. |
 
+
+## Re-review (2026-12-08)
+
+- **Reviewer:** the same adversarial reviewer agent as the first review (not the author)
+- **Commits:** 35793d5..fadab5e (diff `a185745..fadab5e`)
+
+### What was run
+
+All on a clean `git archive fadab5e`, toolchain 1.100.1 (pinned):
+
+- **Gates:** `cargo test` (lib 19, cli 19, safety 1 in 12.0 s), `clippy --all-targets -D
+  warnings` and `fmt --check` are all clean.
+- **B1:** my 20,000-line release files again, plus scaled variants (`%`, `‰`, `bp`, a `%`
+  column).
+- **B2:** `set`, with and without `--write`: an input value, a data cell, a formula cell
+  (`--force`), an expression containing a huge literal, `--json` and `--rate`.
+- **S1:** injected `panic!` into `--rate` handling for `EUR=1.10`. The test reports "case 32b
+  fails: vinex [...] crashed: exit Some(2)".
+- **S3:** literal boundaries after `%`, `‰`, `bp` and `km/m`.
+- **`scale10` correctness:** 250 randomised literals checked against Python `Fraction`, for
+  exact value and for a reduced fraction (gcd(numer, denom) = 1). They cover mantissas
+  with 0–6 integer and 0–6 fractional digits (fraction digits drawn from 0/2/5 to hit the
+  2/5 cancellation), exponents 0, ±1, ±3, ±25, ±40, ±9990 and random ±60, and suffixes
+  none, `%`, `‰` and `bp`. Result: 0 mismatches.
+- Read through the reduction argument:
+  - For `k < 0`, the factors of 2 and 5 are stripped until `n` is no longer divisible or
+    `k` is used up. A denominator that still has a factor 2 therefore means `n` is odd,
+    and the same holds for 5, so the fraction is reduced.
+  - `k` is bounded by about 11,000, because `lead` lies in [-10000, 10000]. The strip loop
+    is bounded by n's at most 1,000 digits.
+  - `check_range`'s fast path is sound: |r| < 2^(log2+1) and > 2^(log2−1), and
+    log2(10^10000) ≈ 33219.28. Values near a bound get an exact comparison.
+- **N8:** case 7 (`PMT(5%, 1000000, 100)`) is now re-run for 10 s. Its RSS stays at about
+  11 MB, so the re-run is safe.
+
+### Status
+
+| Finding | Status | Evidence |
+|---------|--------|----------|
+| B1 | **Partially resolved — still a blocker** | Bare literals are fixed: 20,000 × `1e10000` takes 1.26 s on release (was 26.9 s) and `1e-10000` 0.90 s (was 40 s). The same gcd-over-the-value cost remains whenever `%`, `‰` or a dimensionless unit scales a literal, because `parse_number`'s `v /= int(100)` and `reg.normalize`'s `v *= factor` are full `Ratio` operations. Release, 20,000 lines each (about 300 KB): `1e9999%` 24.3 s, `1e-9998%` 24.6 s, `3e9999‰` 24.3 s, `1e10000 bp` 24.6 s, `7e-9990 bp` 24.2 s. A table with a `r: %` column and 20,000 cells `1e9999` takes 24.2 s; 20,000 cells `1e9999%` 24.2 s. On debug, 3,000 lines of `1e9999%` (45 KB) take **113 s**, against the 10 s budget the author's own `max_range_literals_build_fast` sets for 3,000 lines. `sample` again shows `Integer::gcd` → `biguint_shr2`. |
+| B2 | Resolved | `x=1e999999`, `t[1].price=1e999999`, `x=2 * 1e999999`, `t[1].n=1e-10000%`, a computed cell `t[1].b=1e999999 --force`, and `t[1].a= =1e999999` all give `error[limit]`, exit 2, file byte-identical, with and without `--write`. `--json` prints `{"errors":[{"code":"limit",…}],"ok":false}` with exit 2. A formula cell that doesn't parse (`1 +`) gives exit 2 with nothing written. SPEC §14.1 and §12.1 match. |
+| B3 | Resolved | `rust-toolchain.toml` pins 1.100.1; gates pass from a clean archive. CI installs the pinned toolchain (`rustup toolchain install` with no argument reads the file), the perf job adds the target to it, and fuzz uses `cargo +nightly` throughout. |
+| S1 | Resolved | Every command's crash (stderr markers, or an exit code outside 0–3 that wasn't a timeout) fails its case, including commands whose exit code a case doesn't check (e.g. case 38's `calc`). The exit-2 cases also need `error` on stderr. Verified by the injected panic above. See new nit R2. |
+| S2 | Resolved | The prose paragraph's second line starts with `rate EUR = 1.05 USD`. The case fails today on that line, as the author reports. |
+| S3 | Resolved | `1e-10000%`, `-1e-10000%`, `1e-10000 bp`, `1e-9998‰`, `2e-10000%`, `100e-10002%`, `1e10000 km/m` → `limit`; `1e-9998%`, `1e-9997‰` evaluate. See new nit R1. |
+| S4 | Resolved (recorded) | Owner M1b, in `plans/prototype-audit.md`, with the numbers; `scripts/perf.py` measures the case. |
+| N1 | Rejected, with a reason — accepted | Deviation 9 explains it from §9.3's order and §4.4. Quoting stores text. |
+| N2 | Resolved | SPEC §8.1: literals are exact as written. A CLI test pins `1e5000` exact and `1e5000 + 0` inexact. |
+| N3 | Resolved | §12.1 distinguishes static, runtime and usage errors; §4.4 says leading zeros count and bounds are included. `IFERROR(VALUE("1e999999"), 0)` → `0` is tested. |
+| N4 | Resolved | `timeout-minutes` 30/30/45; `cancel-in-progress` only on `pull_request`. |
+| N5 | Resolved | The loop collects failures and exits 1 after running every target; `cargo fuzz list` failing exits 1. |
+| N6 | Resolved | `fuzz/KNOWN.md` has the "Why it needs that milestone" column. |
+| N7 | Resolved | Design §1.7 snippet uses `\|`. |
+| N8 | Resolved | A pending case that timed out at 2 s is re-run with 10 s; a pass is reported as "now passes (within the 10 s no-hang limit, not within 2 s)". This costs about 10 s of test time while case 7 hangs. |
+
+### New findings
+
+#### B1-r — blocker: the B1 cost remains on literals scaled by `%`, `‰` or a dimensionless unit
+- **Where:** `src/parser.rs` `parse_number` (`v /= int(if per_mille { 1000 } else { 100 })`);
+  `src/units.rs:441` and `:448` (`normalize`: `v *= d.factor.pow(e)`, `v *= self.factor(..)`);
+  `src/doc.rs` `apply_spec` (`n.v /= int(100)` for `%` columns, then `reg.normalize`)
+- **Scenario:** see the B1 row above. A 45 KB file of 3,000 `vN = 1e9999%` lines takes
+  113 s for `check` on debug. 20,000 such lines (300 KB) take 24 s on release, the same
+  order as the original B1.
+- **Fix:**
+  - Fold `%` and `‰` into the decimal exponent before building: `scale10(n, k - 2)` or
+    `k - 3`. This needs `parse_decimal` to take the extra scale, or a variant that does.
+  - For dimensionless unit factors (`bp` is 10^-4) and `%` columns, use the same gcd-free
+    path when the factor is a power of ten. Otherwise reduce against the small factor with
+    one Euclid step (`huge % small`) before any binary gcd, or multiply with
+    `Ratio::new_raw` after cancelling against the small factor only.
+  - Add `1e9999%`, `1e-9998‰` and `7e-9990 bp` lines and a `%`-column table to
+    `max_range_literals_build_fast`.
+
+#### R1 — nit: a written number out of range is refused even when scaling brings it back in range
+- **Where:** `src/num.rs` `parse_decimal` (range check before scaling) together with the new
+  SPEC §4.4 wording
+- **Scenario:** `vinex eval "1e10002%"` → `error[limit]: … (beyond 10^10000)`, but its value
+  is exactly 10^10000. SPEC §4.4 now says the magnitude must be within range "after `%`,
+  `‰` or a dimensionless unit has scaled it", and the bounds are included. Likewise
+  `1e10003‰`, and `1e10001 bp` (= 10^9997).
+- **Fix:** say in §4.4 that both the written number and the scaled value must be in range
+  (the simplest reading of today's code), or check only after scaling.
+
+#### R2 — nit: the crash detector also matches a bare "stack overflow" in stderr
+- **Where:** `tests/safety.rs` `Out::crashed`
+- **Scenario:** a case whose file has an error on a line containing that text, e.g.
+  `x = "stack overflow" * 2`. vinex echoes the source line in its error snippet, so
+  stderr contains `stack overflow` and the case is reported as "crashed", though vinex
+  behaved correctly. No current case does this.
+- **Why the marker isn't needed:** Rust's runtime message is
+  `thread '…' has overflowed its stack`, already matched. On Windows, a stack overflow
+  prints nothing and exits `0xC00000FD`, which the exit-code rule already catches.
+- **Fix:** drop the bare `"stack overflow"` marker. Optionally match `panicked at` only at
+  the start of a `thread '` line.
+
+### Verdict
+
+**CHANGES REQUESTED.** One blocker remains: B1-r, the B1 cost on `%`, `‰` and
+dimensionless-unit literals. Everything else is resolved or accepted. R1 and R2 are nits.
+After B1-r is fixed, re-review only that change: re-run the timings above, the randomised
+reduction check, and the scaled-literal boundaries.
+
+### Resolution (re-review)
+
+Fixes in 1710450..b6c10e6. Gates re-run from a clean `git archive` of b6c10e6 with the pinned
+1.100.1 toolchain (see the author's report for the output).
+
+| Finding | Resolution |
+|---------|------------|
+| B1-r | Fixed in 1710450. The parser reads the digits without building them (`parse_decimal_parts`), folds `%`/`‰` into the decimal exponent and passes the dimensionless-unit factor (from `normalize(1, unit)`) to `Decimal::build`, which bounds the final magnitude before building and multiplies by the factor with `mul_reduced` (cross-cancellation starting with one Euclid step, `new_raw`). `Registry::normalize` and `%` columns (`apply_spec`) use `mul_reduced` too. New test `scaled_max_range_literals_build_fast` (500 each of `1e9999%`, `1e-9997‰`, `7e-9990 bp`, plus 500 `%`-column cells `1e9999`, within 10 s on debug) timed out at 10 s before and passes in about 1.5 s; `mul_reduced_matches_ratio_multiplication` checks value and reduced parts against `Ratio`'s `*` (seen failing with a broken cancellation). Release, 20,000 lines: `1e9999%` 1.23 s (was 24.3), `1e10000 bp` 1.05 s (24.6), `1e-9998%` 0.90 s (24.6), `3e9999‰` 0.87 s (24.3), `7e-9990 bp` 0.99 s (24.2), `%` column of `1e9999` 1.00 s (24.2); plain `1e10000` 0.87 s, `1e-10000` 0.90 s. A `%` column now also re-checks the scaled cell's range (`1e-9999` in a `%` column → `!limit`; test `a_percent_column_can_scale_a_cell_out_of_range`, seen failing without the check). Boundaries re-checked: `1e-10000%`, `-1e-10000%`, `1e-10000 bp`, `1e-9998‰`, `2e-10000%`, `100e-10002%`, `1e10000 km/m`, `1.1e10002%`, `1e999999%` → `limit`; `1e-9998%`, `1e-9997‰`, `1e10000 bp`, `7e-9990 bp` evaluate. |
+| R1 | Final value only (1710450): `1e10002%`, `1e10003‰` and `1e10001 bp` evaluate (test `only_the_scaled_value_has_to_be_in_range`, seen failing first). SPEC §4.4 says only the scaled value counts, with `1e10002%` as the example (aaf137e). |
+| R2 | Fixed in b6c10e6: the bare "stack overflow" marker is gone, and only the runtime's own `thread '…'` lines reporting a panic or stack overflow count (with or without the thread id that recent Rust prints), besides exit codes outside 0–3. Test `an_error_quoting_crash_words_is_not_a_crash`. The injected panic in `set --rate` is still reported as "case 32b fails: … crashed". |

@@ -178,7 +178,8 @@ Recorded during implementation (none changes user-visible behaviour the design s
    `doc.rs` + `functions.rs`; `main.rs` + `ops.rs`), Task 4 two (fuzz crate, perf script).
    The fuzz crate also commits `fuzz/Cargo.lock` and `fuzz/.gitignore`.
 6. **Literal limits, choices made:** the range is inclusive (`1e10000` and `1e-10000` are
-   valid; `1.0000000001e10000` isn't). Leading zeros count towards the 1,000 digits;
+   valid; `1.0000000001e10000` isn't), and only the value after `%`, `‰`, a dimensionless
+   unit or a `%` column counts (`1e10002%` is valid, `1e-10000%` isn't; re-review R1). Leading zeros count towards the 1,000 digits;
    `_` and `,` don't. A data cell is a `limit` error only when it would be a literal but for
    the number's size (`pay 1e999999 now` stays text). Column specs now pass error values
    through instead of turning them into `type` errors. Excel-mode text coercion passes the
