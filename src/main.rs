@@ -100,6 +100,12 @@ fn combine(a: u8, b: u8) -> u8 {
     }
 }
 
+// musl's allocator is slow under heavy allocation; the `mimalloc` feature
+// lets CI measure the alternative (M1a allocator POC).
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     // Long dependency chains (e.g. a grid column where each cell reads the
     // one above) recurse deeply; give evaluation a large stack.

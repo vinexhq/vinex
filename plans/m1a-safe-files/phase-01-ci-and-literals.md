@@ -66,7 +66,8 @@ Commit as the repository's configured git identity, message format
 At the end of this phase only case 1 is delivered; everything else is in `PENDING`.
 
 **Acceptance criteria:**
-- [ ] `cargo test --test safety` passes with `PENDING` = every case except 1
+- [x] `cargo test --test safety` passes with `PENDING` = every case except 1 (and the nine
+      cases that already pass; see Deviations 1)
 - [x] temporarily removing a delivered case's fix makes the test fail (checked once, by hand)
 - [x] no `#[ignore]`
 
@@ -143,5 +144,47 @@ At the end of this phase only case 1 is delivered; everything else is in `PENDIN
   `mimalloc` a default dependency in this phase.
 
 **Acceptance criteria:**
-- [ ] §5 of the design records both POCs with what was tried and what was learned
-- [ ] any new dependency is optional and justified in the commit message
+- [x] §5 of the design records both POCs with what was tried and what was learned
+- [x] any new dependency is optional and justified in the commit message
+
+## Deviations
+
+Recorded during implementation (none changes user-visible behaviour the design specifies).
+
+1. **Cases that already pass are delivered, not pending.** The PENDING rule requires every
+   pending case to still fail, but cases 4, 5, 11b, 19, 23, 24, 25, 28d and 32b already pass
+   with the prototype. They are guarded as delivered from Task 2 on, so at the end of this
+   phase `PENDING` holds every case except 1 and those nine (Task 2's first criterion is met
+   in that adjusted form).
+2. **Case fixtures sharpened where the §6 wording passes by accident today:** case 35 uses
+   audit A8's scenario 1 (a bare ```` ``` ```` line before ```` ```vinex ```` inside the
+   four-backtick block) and case 36 starts a prose line with ```` ```vinex``` ```` (A8
+   scenario 2). Case 27's header writes the string's pipe as `\|` (`s = k & "\n\|x"`): the
+   §1.7 snippet's raw `|` would split the header cell; the value is the same either way.
+3. **Loose spots left for the owning phase to pin:** case 39 accepts the parse error on the
+   first block's last content line (2) or its closing fence (3) — §1.9 says "the block's
+   last line"; case 32 checks that the vinex block's line starts with `rate EUR = 1.1 USD`
+   (the exact rewritten form isn't specified).
+4. **Case closures return `Result<Done, String>`** (`Done::Passed`, and on Windows
+   `Done::NotApplicable` for Unix-only cases) instead of `Result<(), String>`, so a case that
+   doesn't apply on a platform is neither "passing" nor "still failing" there.
+   `VINEX_SAFETY_VERBOSE=1` prints why each pending case fails.
+5. **Task splits for the 5-file budget:** Task 3 is three commits (num/parser/SPEC/tests;
+   `doc.rs` + `functions.rs`; `main.rs` + `ops.rs`), Task 4 two (fuzz crate, perf script).
+   The fuzz crate also commits `fuzz/Cargo.lock` and `fuzz/.gitignore`.
+6. **Literal limits, choices made:** the range is inclusive (`1e10000` and `1e-10000` are
+   valid; `1.0000000001e10000` isn't). Leading zeros count towards the 1,000 digits;
+   `_` and `,` don't. A data cell is a `limit` error only when it would be a literal but for
+   the number's size (`pay 1e999999 now` stays text). Column specs now pass error values
+   through instead of turning them into `type` errors. `set name=1e999999` evaluates to a
+   `!limit` value (exit 1, as a table cell does) instead of "cannot parse" (exit 2);
+   `set --rate "EUR=1e999999 USD"` exits 2 with `error[limit]`. Excel-mode text coercion
+   passes the `limit` error through.
+7. **CI:** toolchains are installed with `rustup` in `run` steps rather than a third-party
+   toolchain action (fewer actions to pin). The perf job installs `musl-tools` for the musl
+   builds and has a second musl entry built with `--features mimalloc` (Task 5).
+8. **Task 5 touches more files than listed:** the `mimalloc` feature needs `Cargo.toml`,
+   `Cargo.lock` and `src/main.rs` (`#[global_allocator]` behind the feature).
+9. **Perf expectations:** locally (macOS arm64 release) the 1,000,000-row `prev()` chain
+   finished (5.8 s) instead of aborting; the design expected an abort until M1b. The CI
+   numbers per OS are what count.

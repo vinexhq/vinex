@@ -407,7 +407,53 @@ only, possibly `mimalloc` for musl (phase 1 POC decides).
 
 ## 5. POC results
 
-Pending — recorded here during phases 1 and 5.
+Phase 1's POCs are recorded below. The phase 5 POC (`pulldown-cmark` offsets) is recorded
+during phase 5.
+
+### Fuzzing in GitHub Actions (phase 1)
+
+- **Question:** does the fuzz job design work: nightly, `cargo-fuzz`, a target that runs
+  each input on a 1 GB-stack thread, cached corpora, and crashing inputs uploaded?
+- **Tried (locally, macOS arm64):** nightly 2026-12-05 and `cargo-fuzz` 0.13.2; built
+  `fuzz/` (a standalone crate with its own `[workspace]`) and ran
+  `cargo +nightly fuzz run lexer -- -max_total_time=30 -timeout=10 -rss_limit_mb=2048
+  -max_len=4096`. Then planted a panic in the worker thread to check that crashes are seen.
+- **Learned:** 783,658 runs in 31 s (about 25,000 inputs/s, including a thread spawn per
+  input), no findings, corpus of 917 inputs in `fuzz/corpus/lexer`. The planted panic was
+  reported as `deadly signal` and the input written to `fuzz/artifacts/lexer/crash-…`, the
+  path the CI job uploads: libfuzzer-sys's panic hook aborts the process from the worker
+  thread, and `resume_unwind` in the harness is the fallback. The main crate's gates are
+  unaffected by `fuzz/`. A first build takes about 20 s locally.
+- **Not yet verified:** the job itself on GitHub (nightly install, `cargo install
+  cargo-fuzz --locked`, corpus cache keyed per run with a prefix restore, artifact upload).
+  It runs for the first time when the branch is pushed for the PR; check its log then.
+
+### Allocator for musl builds (phase 1)
+
+- **Question:** is musl's default allocator slow enough on the perf cases to justify
+  `mimalloc` for the musl release builds?
+- **Tried:** no `cross` or `musl-gcc` on the host, so release builds were made in Docker
+  (`rust:alpine`, rustc 1.100.1) for **`aarch64`-unknown-linux-musl** (the Docker VM's
+  architecture, 6 CPUs, 3.8 GB) with the default allocator and with `--features mimalloc`,
+  then `scripts/perf.py` ran each binary once. One run each, in a VM: indicative only.
+
+  | Case | musl default | musl + mimalloc |
+  |------|--------------|-----------------|
+  | 100,000-row table, `prev()` balance + share of total | timeout (120 s) | timeout (120 s) |
+  | 1,000,000-row `prev()` running balance | 10.17 s | 7.79 s |
+  | 100,000-cell grid chain | 0.68 s | 0.61 s |
+  | 10 MB file of 100,000 value declarations | 2.11 s | 1.58 s |
+
+  For reference, the macOS arm64 release build (system allocator) took 5.76 s, 0.44 s and
+  1.36 s on the last three cases, and also timed out on the first.
+- **Learned:** `mimalloc` is about 25% faster on the allocation-heavy cases (the 1M-row
+  chain and the 10 MB parse) and about 10% on the grid chain; it can't help the
+  share-of-total case, whose cost is the evaluator's (M1b). The 1M-row chain didn't abort
+  on musl or macOS. **Recommendation:** use `mimalloc` for the musl release artifacts,
+  confirmed on x86_64 by CI: the `perf` job has a second `x86_64-unknown-linux-musl` entry
+  built with `--features mimalloc`, so the first push produces both numbers on the
+  shipped target. `mimalloc` is an optional dependency behind the `mimalloc` feature; it
+  stays off by default until the release packaging milestone decides.
 
 ## 6. E2E acceptance test
 
