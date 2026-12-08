@@ -1,0 +1,337 @@
+//! Runtime values, display rules (§11.2) and JSON encoding (§14.3).
+
+use crate::dates;
+use crate::num::{self, R};
+use crate::units::{Registry, Unit};
+use num_traits::{Signed, Zero};
+use serde_json::{json, Value as Json};
+use std::rc::Rc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Num {
+    pub v: R,
+    pub unit: Unit,
+    /// Percent display hint (§8.2).
+    pub pct: bool,
+    pub exact: bool,
+}
+
+impl Num {
+    pub fn plain(v: R) -> Num {
+        Num { v, unit: Unit::none(), pct: false, exact: true }
+    }
+    pub fn with_unit(v: R, unit: Unit) -> Num {
+        Num { v, unit, pct: false, exact: true }
+    }
+    /// Rounds oversized exact values to 34 significant digits (§8.1).
+    pub fn checked(mut self) -> Num {
+        if num::too_big(&self.v) {
+            self.v = num::round_sig(&self.v, num::SIG_DIGITS);
+            self.exact = false;
+        }
+        self
+    }
+}
+
+/// Where an error started: (source index, byte span).
+pub type Origin = Option<(usize, (usize, usize))>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VxError {
+    pub code: &'static str,
+    pub msg: String,
+    pub hint: Option<String>,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableVal {
+    pub cols: Rc<Vec<String>>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowVal {
+    pub cols: Rc<Vec<String>>,
+    pub vals: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Num(Num),
+    Text(String),
+    Bool(bool),
+    Date(i64),
+    Blank,
+    Error(Rc<VxError>),
+    List(Rc<Vec<Value>>),
+    Row(Rc<RowVal>),
+    Table(Rc<TableVal>),
+    Grid(usize),
+}
+
+impl Value {
+    pub fn num(v: R) -> Value {
+        Value::Num(Num::plain(v))
+    }
+    pub fn err(code: &'static str, msg: impl Into<String>) -> Value {
+        Value::Error(Rc::new(VxError { code, msg: msg.into(), hint: None, origin: None }))
+    }
+    pub fn err_hint(code: &'static str, msg: impl Into<String>, hint: impl Into<String>) -> Value {
+        Value::Error(Rc::new(VxError { code, msg: msg.into(), hint: Some(hint.into()), origin: None }))
+    }
+    pub fn is_error(&self) -> bool {
+        matches!(self, Value::Error(_))
+    }
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::Num(_) => "number",
+            Value::Text(_) => "text",
+            Value::Bool(_) => "bool",
+            Value::Date(_) => "date",
+            Value::Blank => "blank",
+            Value::Error(_) => "error",
+            Value::List(_) => "list",
+            Value::Row(_) => "row",
+            Value::Table(_) => "table",
+            Value::Grid(_) => "grid",
+        }
+    }
+}
+
+/// Formats a number with the display rules in §11.2.
+pub fn fmt_num(n: &Num, reg: &Registry) -> String {
+    if n.pct {
+        let v = &n.v * num::int(100);
+        let s = fmt_decimal(&v, 2, true);
+        let per = if n.unit.is_none() {
+            String::new()
+        } else if n.unit.0.iter().all(|(_, e)| *e < 0) {
+            reg.display(&n.unit)
+        } else {
+            format!(" {}", reg.display(&n.unit))
+        };
+        return format!("{s}%{per}");
+    }
+    let currency = n
+        .unit
+        .0
+        .iter()
+        .find(|(u, e)| *e > 0 && reg.is_currency(u))
+        .map(|(u, _)| reg.def(u).minor);
+    let s = match currency {
+        Some(minor) => {
+            let whole = num::round_dp(&n.v, minor as i64);
+            if num::is_integer(&whole) {
+                fmt_decimal(&n.v, 0, true)
+            } else {
+                fmt_decimal(&n.v, minor, false)
+            }
+        }
+        None => {
+            let dp = if n.v.is_zero() || n.v.abs() >= num::int(1) {
+                4
+            } else {
+                (5 - num::floor_log10(&n.v)).max(4) as u32
+            };
+            fmt_decimal(&n.v, dp, true)
+        }
+    };
+    if n.unit.is_none() {
+        return s;
+    }
+    if n.unit.0.iter().all(|(_, e)| *e < 0) {
+        return format!("{s}{}", reg.display(&n.unit));
+    }
+    let is_one = s == "1" || s == "-1";
+    format!("{s} {}", reg.display_plural(&n.unit, is_one))
+}
+
+/// `dp` decimals with `,` grouping; trailing zeros trimmed when `trim`.
+pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
+    let (neg, ip, fp) = num::fixed_parts(v, dp);
+    let fp = if trim { fp.trim_end_matches('0').to_string() } else { fp };
+    let is_zero = ip.chars().all(|c| c == '0') && fp.chars().all(|c| c == '0');
+    let mut s = String::new();
+    if neg && !is_zero {
+        s.push('-');
+    }
+    s.push_str(&num::group_thousands(&ip));
+    if !fp.is_empty() {
+        s.push('.');
+        s.push_str(&fp);
+    }
+    s
+}
+
+pub fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Display text for annotations and CLI output.
+pub fn display(v: &Value, reg: &Registry) -> String {
+    match v {
+        Value::Num(n) => fmt_num(n, reg),
+        Value::Text(s) => quote(s),
+        Value::Bool(b) => b.to_string(),
+        Value::Date(d) => dates::fmt_iso(*d),
+        Value::Blank => "blank".into(),
+        Value::Error(e) => format!("!{}", e.code),
+        Value::List(items) => {
+            let mut parts: Vec<String> = items.iter().take(10).map(|x| display(x, reg)).collect();
+            if items.len() > 10 {
+                parts.push(format!("… ({} items)", items.len()));
+            }
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Row(r) => {
+            let parts: Vec<String> =
+                r.cols.iter().zip(&r.vals).map(|(c, v)| format!("{c}: {}", display(v, reg))).collect();
+            format!("row ({})", parts.join(", "))
+        }
+        Value::Table(t) => {
+            format!("table ({} {})", t.rows.len(), if t.rows.len() == 1 { "row" } else { "rows" })
+        }
+        Value::Grid(_) => "grid".into(),
+    }
+}
+
+/// Display text inside a table cell: like `display`, but text is unquoted
+/// unless it would read back as something else.
+pub fn display_cell(v: &Value, reg: &Registry) -> String {
+    match v {
+        Value::Text(s) => s.replace('|', "\\|"),
+        Value::Blank => String::new(),
+        _ => display(v, reg),
+    }
+}
+
+/// Text for `&` concatenation: numbers use display rules, text is raw.
+pub fn to_text(v: &Value, reg: &Registry) -> String {
+    match v {
+        Value::Text(s) => s.clone(),
+        Value::Blank => String::new(),
+        _ => display(v, reg),
+    }
+}
+
+pub fn to_json(v: &Value, reg: &Registry) -> Json {
+    match v {
+        Value::Num(n) => json!({
+            "type": "number",
+            "value": num::to_decimal_string(&n.v),
+            "fraction": if n.exact { Json::String(format!("{}/{}", n.v.numer(), n.v.denom())) } else { Json::Null },
+            "unit": if n.unit.is_none() { Json::Null } else { Json::String(reg.display(&n.unit)) },
+            "display_hint": if n.pct { Json::String("percent".into()) } else { Json::Null },
+            "display": fmt_num(n, reg),
+            "exact": n.exact,
+        }),
+        Value::Text(s) => json!({"type": "text", "value": s, "display": quote(s)}),
+        Value::Bool(b) => json!({"type": "bool", "value": b, "display": b.to_string()}),
+        Value::Date(d) => json!({"type": "date", "value": dates::fmt_iso(*d), "display": dates::fmt_iso(*d)}),
+        Value::Blank => json!({"type": "blank", "value": null, "display": "blank"}),
+        Value::Error(e) => json!({
+            "type": "error", "code": e.code, "message": e.msg, "hint": e.hint, "display": format!("!{}", e.code)
+        }),
+        Value::List(items) => json!({
+            "type": "list", "items": items.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>(), "display": display(v, reg)
+        }),
+        Value::Row(r) => json!({
+            "type": "row",
+            "columns": *r.cols,
+            "values": r.vals.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>(),
+            "display": display(v, reg),
+        }),
+        Value::Table(t) => json!({
+            "type": "table",
+            "columns": *t.cols,
+            "rows": t.rows.iter().map(|row| row.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            "display": display(v, reg),
+        }),
+        Value::Grid(_) => json!({"type": "grid", "display": "grid"}),
+    }
+}
+
+/// Renders a table value as a Markdown table (for `vinex query`/`get`).
+pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
+    let cells: Vec<Vec<String>> =
+        t.rows.iter().map(|r| r.iter().map(|v| display_cell(v, reg)).collect()).collect();
+    let numeric: Vec<bool> = (0..t.cols.len())
+        .map(|i| t.rows.iter().all(|r| matches!(r[i], Value::Num(_) | Value::Blank)) && !t.rows.is_empty())
+        .collect();
+    let widths: Vec<usize> = (0..t.cols.len())
+        .map(|i| {
+            cells.iter().map(|r| r[i].chars().count()).chain([t.cols[i].chars().count(), 3]).max().unwrap()
+        })
+        .collect();
+    let pad = |s: &str, w: usize, right: bool| {
+        let n = w.saturating_sub(s.chars().count());
+        if right {
+            format!("{}{s}", " ".repeat(n))
+        } else {
+            format!("{s}{}", " ".repeat(n))
+        }
+    };
+    let mut out = String::new();
+    let row = |vals: Vec<String>| format!("| {} |\n", vals.join(" | "));
+    out.push_str(&row(t.cols.iter().enumerate().map(|(i, c)| pad(c, widths[i], numeric[i])).collect()));
+    out.push_str(&row(
+        widths
+            .iter()
+            .enumerate()
+            .map(|(i, w)| if numeric[i] { format!("{}:", "-".repeat(w - 1)) } else { "-".repeat(*w) })
+            .collect(),
+    ));
+    for r in &cells {
+        out.push_str(&row(r.iter().enumerate().map(|(i, c)| pad(c, widths[i], numeric[i])).collect()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::num::parse_decimal;
+
+    fn n(s: &str) -> Num {
+        Num::plain(parse_decimal(s).unwrap())
+    }
+
+    #[test]
+    fn plain_numbers() {
+        let reg = Registry::new();
+        assert_eq!(fmt_num(&n("6.206896551724"), &reg), "6.2069");
+        assert_eq!(fmt_num(&n("0.000123456789"), &reg), "0.000123457");
+        assert_eq!(fmt_num(&n("2815.239486"), &reg), "2,815.2395");
+        assert_eq!(fmt_num(&n("1204000"), &reg), "1,204,000");
+        assert_eq!(fmt_num(&n("0.5"), &reg), "0.5");
+        assert_eq!(fmt_num(&Num::plain(-parse_decimal("1798.6515").unwrap()), &reg), "-1,798.6515");
+    }
+
+    #[test]
+    fn currency_and_percent() {
+        let reg = Registry::new();
+        let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
+        assert_eq!(fmt_num(&usd("725"), &reg), "725 USD");
+        assert_eq!(fmt_num(&usd("295.8"), &reg), "295.80 USD");
+        assert_eq!(fmt_num(&usd("12.5"), &reg), "12.50 USD");
+        let mut p = n("0.04");
+        p.pct = true;
+        assert_eq!(fmt_num(&p, &reg), "4%");
+        p.unit = Unit(vec![("month".into(), -1)]);
+        assert_eq!(fmt_num(&p, &reg), "4%/month");
+        let months = Num::with_unit(parse_decimal("6.2068").unwrap(), Unit::single("month"));
+        assert_eq!(fmt_num(&months, &reg), "6.2068 months");
+    }
+}

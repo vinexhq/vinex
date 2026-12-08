@@ -1,0 +1,18 @@
+[package]
+name = "vinex"
+version = "0.1.0"
+edition = "2021"
+description = "Plain-text reactive calculations that humans and LLMs can read, write and trust"
+publish = false
+
+[[bin]]
+name = "vinex"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+num-bigint = "0.4"
+num-integer = "0.1"
+num-rational = "0.4"
+num-traits = "0.2"
+serde_json = "1"

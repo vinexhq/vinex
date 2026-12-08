@@ -1,0 +1,28 @@
+# vinex 0.1
+# Pricing model for the Pro plan
+
+## Assumptions
+
+price   = 29 USD/month
+# Share of customers lost each month
+churn   = 4%/month
+cac     = 180 USD
+
+## Unit economics
+
+# Lifetime value of one customer
+ltv     = price / churn  # => 725 USD
+payback = cac / price  # => 6.2069 months
+ltv_cac = ltv / cac  # => 4.0278
+
+## Customers
+
+table customers
+| plan | seats | seat_price: USD/month | mrr = seats * seat_price |
+| ---- | ----: | --------------------: | -----------------------: |
+| pro  |    12 |                    29 |            348 USD/month |
+| team |    40 |                  23.2 |            928 USD/month |
+| ent  |   200 |                    18 |         = 3000 USD/month |  # negotiated flat fee
+
+total_mrr = SUM(customers.mrr)  # => 4,276 USD/month
+big       = customers where seats > 20  # => table (2 rows)

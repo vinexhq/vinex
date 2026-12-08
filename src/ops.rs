@@ -1,0 +1,382 @@
+//! Arithmetic, comparison and conversion on values (§5, §8, §10.2).
+
+use crate::ast::BinOp;
+use crate::num::{self, int, R};
+use crate::units::{Registry, Unit};
+use crate::value::{fmt_num, Num, Value};
+use num_traits::{Signed, ToPrimitive, Zero};
+use std::cmp::Ordering;
+
+pub fn describe_unit(n: &Num, reg: &Registry) -> String {
+    if n.unit.is_none() {
+        if n.pct {
+            "a dimensionless percent".into()
+        } else {
+            "a plain number".into()
+        }
+    } else {
+        reg.display(&n.unit)
+    }
+}
+
+pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
+    let (da, db) = (reg.dims(&a.unit), reg.dims(&b.unit));
+    if da != db {
+        let verb = if sub { "subtract" } else { "add" };
+        let msg = if sub {
+            format!("cannot {verb} {} from {}", describe_unit(b, reg), describe_unit(a, reg))
+        } else {
+            format!("cannot {verb} {} and {}", describe_unit(a, reg), describe_unit(b, reg))
+        };
+        let ca = reg.currencies(&a.unit);
+        let cb = reg.currencies(&b.unit);
+        let hint = if !ca.is_empty() && !cb.is_empty() && ca != cb {
+            Some(format!("convert one side with `to {}`", reg.display(&a.unit)))
+        } else {
+            None
+        };
+        return Err(match hint {
+            Some(h) => Value::err_hint("unit-mismatch", msg, h),
+            None => Value::err("unit-mismatch", msg),
+        });
+    }
+    let bv = if a.unit == b.unit { b.v.clone() } else { &b.v * reg.factor(&b.unit) / reg.factor(&a.unit) };
+    let v = if sub { &a.v - bv } else { &a.v + bv };
+    // A dimensionless left side adopts the right side's compound unit.
+    let unit = if a.unit.is_none() && !b.unit.is_none() && da.is_empty() { Unit::none() } else { a.unit.clone() };
+    Ok(Num { v, unit, pct: a.pct && b.pct, exact: a.exact && b.exact }.checked())
+}
+
+pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
+    if div && b.v.is_zero() {
+        return Err(Value::err("div-zero", "division by zero"));
+    }
+    let (scale, unit) = reg.mul(&a.unit, &b.unit, if div { -1 } else { 1 });
+    let v = if div { &a.v / &b.v * scale } else { &a.v * &b.v * scale };
+    let (v, unit) = reg.normalize(v, unit);
+    Ok(Num { v, unit, pct: false, exact: a.exact && b.exact }.checked())
+}
+
+pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
+    if !reg.dims(&b.unit).is_empty() {
+        return Err(Value::err("unit-mismatch", "an exponent must be a plain number"));
+    }
+    let e = &b.v * reg.factor(&b.unit);
+    if let Some(n) = num::to_i64(&e).and_then(|n| i32::try_from(n).ok()) {
+        if a.v.is_zero() && n < 0 {
+            return Err(Value::err("div-zero", "zero raised to a negative power"));
+        }
+        if n.unsigned_abs() > 100_000 {
+            return Err(Value::err("limit", "exponent too large"));
+        }
+        let (v, unit) = reg.normalize(a.v.pow(n), a.unit.pow(n));
+        return Ok(Num { v, unit, pct: false, exact: a.exact && b.exact }.checked());
+    }
+    if !a.unit.is_none() {
+        return Err(Value::err("unit-mismatch", "a quantity with a unit can only be raised to an integer power"));
+    }
+    if a.v.is_negative() {
+        return Err(Value::err("domain", "a negative number cannot be raised to a fractional power"));
+    }
+    let f = num::to_f64(&a.v).powf(num::to_f64(&e));
+    match num::from_f64(f) {
+        Some(v) => Ok(Num { v, unit: Unit::none(), pct: false, exact: false }),
+        None => Err(Value::err("domain", "result is not a finite number")),
+    }
+}
+
+/// `x to unit` (§7.2, §8.5).
+pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num, Value> {
+    let mut src = n.clone();
+    // Explicit currency conversion through declared rates.
+    let sc = reg.currencies(&src.unit);
+    let tc = reg.currencies(target);
+    if sc.len() == 1 && tc.len() == 1 && sc[0].0 != tc[0].0 && sc[0].1 == tc[0].1 {
+        let (from, e) = sc[0].clone();
+        let to = tc[0].0.clone();
+        match reg.find_rate(&from, &to) {
+            Err(m) => return Err(Value::err("rate-conflict", m)),
+            Ok(None) => {
+                return Err(Value::err_hint(
+                    "unit-mismatch",
+                    format!("no rate converts {from} to {to}"),
+                    format!("declare one, e.g. `rate {from} = 1.08 {to}`"),
+                ))
+            }
+            Ok(Some(rate)) => {
+                src.v *= rate.pow(e);
+                for entry in src.unit.0.iter_mut() {
+                    if entry.0 == from {
+                        entry.0 = to.clone();
+                    }
+                }
+            }
+        }
+    }
+    if reg.dims(&src.unit) != reg.dims(target) {
+        let what = if target.is_none() {
+            if pct {
+                "%".to_string()
+            } else {
+                "a plain number".to_string()
+            }
+        } else {
+            reg.display(target)
+        };
+        return Err(Value::err("unit-mismatch", format!("cannot convert {} to {what}", describe_unit(n, reg))));
+    }
+    let v = &src.v * reg.factor(&src.unit) / reg.factor(target);
+    Ok(Num { v, unit: target.clone(), pct, exact: n.exact }.checked())
+}
+
+fn blank_error() -> Value {
+    Value::err_hint("blank", "arithmetic on a blank value", "give it a default with `?? 0`, or fill in the missing input")
+}
+
+/// Excel mode coercion to a number (§10.2).
+pub fn excel_num(v: &Value, reg: &Registry) -> Value {
+    match v {
+        Value::Blank => Value::num(int(0)),
+        Value::Bool(b) => Value::num(int(*b as i64)),
+        Value::Text(s) => match crate::doc::parse_data_literal(s, reg) {
+            Some(Value::Num(n)) => Value::Num(n),
+            _ => Value::err("type", format!("cannot use text {} as a number", crate::value::quote(s))),
+        },
+        other => other.clone(),
+    }
+}
+
+fn type_err(op: &str, a: &Value, b: &Value) -> Value {
+    Value::err("type", format!("cannot {op} {} and {}", a.type_name(), b.type_name()))
+}
+
+fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value {
+    let days = if n.unit.is_none() {
+        if !excel {
+            return Value::err_hint(
+                "type",
+                "cannot add a plain number to a date",
+                "give it a unit: `date + n * 1 day`",
+            );
+        }
+        n.v.clone()
+    } else {
+        if n.unit.0.iter().any(|(u, _)| u == "month" || u == "year") {
+            return Value::err_hint(
+                "type",
+                "calendar months and years have different lengths",
+                "use `EDATE(date, n)` to move by months",
+            );
+        }
+        if reg.dims(&n.unit) != reg.dims(&Unit::single("day")) {
+            return Value::err("unit-mismatch", format!("cannot add {} to a date", reg.display(&n.unit)));
+        }
+        &n.v * reg.factor(&n.unit) / int(86400)
+    };
+    match num::to_i64(&days) {
+        Some(k) => Value::Date(if sub { d - k } else { d + k }),
+        None => Value::err("type", "dates can only move by whole days"),
+    }
+}
+
+pub fn binary(op: BinOp, a: Value, b: Value, reg: &Registry, excel: bool) -> Value {
+    if let Value::Error(_) = a {
+        return a;
+    }
+    if let Value::Error(_) = b {
+        return b;
+    }
+    match op {
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow => {
+            let (a, b) = if excel {
+                let fix = |v: &Value| if matches!(v, Value::Date(_)) { v.clone() } else { excel_num(v, reg) };
+                (fix(&a), fix(&b))
+            } else {
+                (a, b)
+            };
+            if let Value::Error(_) = a {
+                return a;
+            }
+            if let Value::Error(_) = b {
+                return b;
+            }
+            if matches!(a, Value::Blank) || matches!(b, Value::Blank) {
+                return blank_error();
+            }
+            let sub = op == BinOp::Sub;
+            let res = match (op, &a, &b) {
+                (BinOp::Add | BinOp::Sub, Value::Num(x), Value::Num(y)) => add(x, y, reg, sub),
+                (BinOp::Mul, Value::Num(x), Value::Num(y)) => mul(x, y, reg, false),
+                (BinOp::Div, Value::Num(x), Value::Num(y)) => mul(x, y, reg, true),
+                (BinOp::Pow, Value::Num(x), Value::Num(y)) => pow(x, y, reg),
+                (BinOp::Add | BinOp::Sub, Value::Date(d), Value::Num(n)) => return date_shift(*d, n, reg, excel, sub),
+                (BinOp::Add, Value::Num(n), Value::Date(d)) => return date_shift(*d, n, reg, excel, false),
+                (BinOp::Sub, Value::Date(x), Value::Date(y)) => {
+                    let days = int(x - y);
+                    return if excel {
+                        Value::num(days)
+                    } else {
+                        Value::Num(Num::with_unit(days, Unit::single("day")))
+                    };
+                }
+                _ => {
+                    let name = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "subtract",
+                        BinOp::Mul => "multiply",
+                        BinOp::Div => "divide",
+                        _ => "raise",
+                    };
+                    return type_err(name, &a, &b);
+                }
+            };
+            match res {
+                Ok(n) => Value::Num(n),
+                Err(e) => e,
+            }
+        }
+        BinOp::Eq | BinOp::Ne => match equal(&a, &b, reg, excel) {
+            Ok(eq) => Value::Bool(if op == BinOp::Eq { eq } else { !eq }),
+            Err(e) => e,
+        },
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => match compare(&a, &b, reg, excel) {
+            Ok(o) => Value::Bool(match op {
+                BinOp::Lt => o == Ordering::Less,
+                BinOp::Le => o != Ordering::Greater,
+                BinOp::Gt => o == Ordering::Greater,
+                _ => o != Ordering::Less,
+            }),
+            Err(e) => e,
+        },
+        BinOp::Cat => unreachable!("handled by the evaluator"),
+    }
+}
+
+pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, Value> {
+    match (a, b) {
+        (Value::Text(x), Value::Text(y)) => Ok(if excel { x.to_lowercase() == y.to_lowercase() } else { x == y }),
+        (Value::Bool(x), Value::Bool(y)) => Ok(x == y),
+        (Value::Date(x), Value::Date(y)) => Ok(x == y),
+        (Value::Num(_), Value::Num(_)) => Ok(compare(a, b, reg, excel)? == Ordering::Equal),
+        (Value::Blank, Value::Blank) => Ok(true),
+        _ if excel => {
+            if matches!(a, Value::Blank) || matches!(b, Value::Blank) {
+                let other = if matches!(a, Value::Blank) { b } else { a };
+                return Ok(match other {
+                    Value::Num(n) => n.v.is_zero(),
+                    Value::Text(s) => s.is_empty(),
+                    Value::Bool(b) => !b,
+                    _ => false,
+                });
+            }
+            Ok(false)
+        }
+        (Value::Blank, _) | (_, Value::Blank) => Err(Value::err_hint(
+            "blank",
+            "comparison with a blank value",
+            "check with `ISBLANK(x)` first, or give a default with `x ?? …`",
+        )),
+        _ => Err(Value::err("type", format!("cannot compare {} with {}", a.type_name(), b.type_name()))),
+    }
+}
+
+pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Ordering, Value> {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => {
+            if reg.dims(&x.unit) != reg.dims(&y.unit) {
+                return Err(Value::err(
+                    "unit-mismatch",
+                    format!("cannot compare {} with {}", describe_unit(x, reg), describe_unit(y, reg)),
+                ));
+            }
+            let yv = &y.v * reg.factor(&y.unit) / reg.factor(&x.unit);
+            Ok(x.v.cmp(&yv))
+        }
+        (Value::Text(x), Value::Text(y)) => {
+            Ok(if excel { x.to_lowercase().cmp(&y.to_lowercase()) } else { x.cmp(y) })
+        }
+        (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
+        (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        _ if excel => {
+            let rank = |v: &Value| match v {
+                Value::Num(_) | Value::Blank | Value::Date(_) => 0,
+                Value::Text(_) => 1,
+                _ => 2,
+            };
+            let (ra, rb) = (rank(a), rank(b));
+            if ra != rb {
+                return Ok(ra.cmp(&rb));
+            }
+            let na = excel_num(a, reg);
+            let nb = excel_num(b, reg);
+            match (&na, &nb) {
+                (Value::Num(_), Value::Num(_)) => compare(&na, &nb, reg, excel),
+                (Value::Date(x), Value::Num(n)) => Ok(R::from_integer((*x).into()).cmp(&n.v)),
+                (Value::Num(n), Value::Date(y)) => Ok(n.v.cmp(&R::from_integer((*y).into()))),
+                _ => Ok(Ordering::Equal),
+            }
+        }
+        (Value::Blank, _) | (_, Value::Blank) => Err(Value::err_hint(
+            "blank",
+            "comparison with a blank value",
+            "check with `ISBLANK(x)` first, or give a default with `x ?? …`",
+        )),
+        _ => Err(Value::err("type", format!("cannot compare {} with {}", a.type_name(), b.type_name()))),
+    }
+}
+
+pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
+    let v = if excel && !matches!(v, Value::Date(_)) { excel_num(&v, reg) } else { v };
+    match v {
+        Value::Num(mut n) => {
+            n.v = -n.v;
+            Value::Num(n)
+        }
+        Value::Error(_) => v,
+        Value::Blank => blank_error(),
+        other => Value::err("type", format!("cannot negate {}", other.type_name())),
+    }
+}
+
+/// Truthiness for conditions: strict needs bool; Excel mode accepts numbers.
+pub fn as_bool(v: &Value, excel: bool, what: &str) -> Result<bool, Value> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        Value::Error(_) => Err(v.clone()),
+        Value::Num(n) if excel => Ok(!n.v.is_zero()),
+        Value::Blank if excel => Ok(false),
+        Value::Blank => Err(Value::err_hint(
+            "blank",
+            format!("{what} is blank"),
+            "check with `ISBLANK(x)` first, or give a default with `x ?? false`",
+        )),
+        Value::Num(_) => Err(Value::err_hint(
+            "type",
+            format!("{what} must be true or false, found a number"),
+            "compare it, e.g. `x > 0`",
+        )),
+        other => Err(Value::err("type", format!("{what} must be true or false, found {}", other.type_name()))),
+    }
+}
+
+/// Integer argument helper.
+pub fn as_int(v: &Value, what: &str) -> Result<i64, Value> {
+    match v {
+        Value::Num(n) if n.unit.is_none() => num::to_i64(&n.v)
+            .ok_or_else(|| Value::err("arg", format!("{what} must be a whole number"))),
+        Value::Error(_) => Err(v.clone()),
+        other => Err(Value::err("arg", format!("{what} must be a whole number, found {}", other.type_name()))),
+    }
+}
+
+pub fn fmt_for_hint(v: &Num, reg: &Registry) -> String {
+    fmt_num(v, reg)
+}
+
+pub fn to_usize(r: &R) -> Option<usize> {
+    if num::is_integer(r) {
+        r.numer().to_usize()
+    } else {
+        None
+    }
+}

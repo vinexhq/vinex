@@ -1,0 +1,634 @@
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use vinex::ast::Expr;
+use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
+use vinex::eval::{Ctx, Evaluator};
+use vinex::files::{self, Edit, File, Mode};
+use vinex::parser::{parse_expression, ParseError};
+use vinex::report::{self, analyze};
+use vinex::value::{display, table_markdown, to_json, Value};
+
+#[derive(Parser)]
+#[command(name = "vinex", version, about = "Plain-text reactive calculations for humans and LLMs")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Evaluate an expression, optionally in the context of a file
+    Eval {
+        #[arg(allow_hyphen_values = true)]
+        expr: String,
+        #[arg(short, long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print values or expressions from a file
+    Get {
+        file: PathBuf,
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What-if: change inputs or table cells in memory (or with --write)
+    Set {
+        file: PathBuf,
+        /// `name=value` or `table[row].column=value`
+        assignments: Vec<String>,
+        /// Values to print after the change
+        #[arg(long, num_args = 1..)]
+        get: Vec<String>,
+        /// Change a rate, e.g. --rate "EUR=1.10 USD"
+        #[arg(long = "rate")]
+        rates: Vec<String>,
+        /// Save the change to the file
+        #[arg(long)]
+        write: bool,
+        /// Allow overriding formulas and computed cells
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report errors and warnings without writing anything
+    Check {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Recompute and write `# =>` annotations and computed cells
+    Calc {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Don't write; exit 3 if anything would change
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List inputs with their values and descriptions
+    Inputs {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Exit codes (§14.4). Precedence: 2, then 1, then 3.
+fn combine(a: u8, b: u8) -> u8 {
+    let rank = |c: u8| match c {
+        2 => 3,
+        1 => 2,
+        3 => 1,
+        _ => 0,
+    };
+    if rank(b) > rank(a) {
+        b
+    } else {
+        a
+    }
+}
+
+fn main() -> ExitCode {
+    // Long dependency chains (e.g. a grid column where each cell reads the
+    // one above) recurse deeply; give evaluation a large stack.
+    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("start worker thread");
+    ExitCode::from(worker.join().unwrap_or(2))
+}
+
+fn run() -> u8 {
+    let cli = Cli::parse();
+    let code = match cli.cmd {
+        Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),
+        Cmd::Get { file, names, json } => cmd_get(&file, &names, json),
+        Cmd::Set { file, assignments, get, rates, write, force, json } => {
+            cmd_set(&file, &assignments, &get, &rates, write, force, json)
+        }
+        Cmd::Check { files, json } => cmd_check(&files, json, None),
+        Cmd::Calc { files, check, json } => cmd_check(&files, json, Some(check)),
+        Cmd::Inputs { file, json } => cmd_inputs(&file, json),
+    };
+    code
+}
+
+fn load(path: &Path) -> Result<File, u8> {
+    files::load(path).map_err(|e| {
+        eprintln!("error: cannot read {}: {e}", path.display());
+        2
+    })
+}
+
+/// The namespace commands like `get` operate on.
+fn main_doc(file: &File) -> Result<Doc, u8> {
+    match file.units.iter().find(|u| u.mode == Mode::Shared) {
+        Some(u) => Ok(parse_doc(&u.lines)),
+        None if file.markdown => {
+            eprintln!("error: {} has no shared ```vinex blocks", file.display);
+            Err(2)
+        }
+        None => Ok(parse_doc(&[])),
+    }
+}
+
+fn print_static_errors(doc: &Doc, file: &str) {
+    for d in doc.diags.iter().filter(|d| d.sev == Sev::Error) {
+        eprint!("{}", report::render(d, file, doc));
+    }
+}
+
+/// Renders an error from a command-line expression.
+fn render_expr_error(v: &Value, ev: &Evaluator, expr_src: Option<usize>) -> String {
+    let Value::Error(e) = v else { return String::new() };
+    let mut s = format!("error[{}]: {}\n", e.code, e.msg);
+    if let Some((src, span)) = e.origin {
+        if Some(src) == expr_src {
+            let text = &ev.source(src).text;
+            let col = text[..span.0.min(text.len())].chars().count();
+            let w = text.get(span.0..span.1.min(text.len())).map(|x| x.chars().count()).unwrap_or(1).max(1);
+            s.push_str(&format!("  | {text}\n  | {}{}\n", " ".repeat(col), "^".repeat(w)));
+        } else {
+            let (line, col) = ev.source(src).loc(span.0);
+            if let Some(t) = ev.doc.line_text.get(&line) {
+                s.push_str(&format!("  --> line {}:{}\n  | {t}\n", line + 1, col + 1));
+            }
+        }
+    }
+    if let Some(h) = &e.hint {
+        s.push_str(&format!("  hint: {h}\n"));
+    }
+    s
+}
+
+fn parse_error_value(e: &ParseError, src: usize) -> Value {
+    vinex::eval::parse_error_value(e, src)
+}
+
+fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize) {
+    let src = ev.add_source(Source { text: text.to_string(), map: vec![(0, usize::MAX, 0)] });
+    let v = match parse_expression(text, &ev.reg) {
+        Ok(e) => ev.eval(&e, Ctx::top(src)),
+        Err(e) => parse_error_value(&e, src),
+    };
+    (v, src)
+}
+
+fn print_value(v: &Value, ev: &Evaluator, label: Option<&str>) {
+    match (v, label) {
+        (Value::Table(t), Some(l)) => println!("{l} =\n{}", table_markdown(t, &ev.reg).trim_end()),
+        (Value::Table(t), None) => print!("{}", table_markdown(t, &ev.reg)),
+        (_, Some(l)) => println!("{l} = {}", display(v, &ev.reg)),
+        (_, None) => println!("{}", display(v, &ev.reg)),
+    }
+}
+
+fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
+    let a = analyze(doc, ev, file.markdown);
+    let lines: Vec<String> = a.changes.iter().filter(|c| c.1.is_some()).map(|c| (c.0 + 1).to_string()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} stale annotation(s) in {} (line {}); run `vinex calc`",
+        lines.len(),
+        file.display,
+        lines.join(", ")
+    ))
+}
+
+fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
+    let loaded = match file.map(load).transpose() {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let doc = match &loaded {
+        Some(f) => match main_doc(f) {
+            Ok(d) => d,
+            Err(c) => return c,
+        },
+        None => parse_doc(&[]),
+    };
+    let mut ev = Evaluator::new(&doc);
+    let (v, src) = eval_text(&mut ev, expr);
+    if json {
+        println!("{}", json!({"ok": !v.is_error(), "value": to_json(&v, &ev.reg)}));
+    } else if v.is_error() {
+        eprint!("{}", render_expr_error(&v, &ev, Some(src)));
+    } else {
+        print_value(&v, &ev, None);
+    }
+    if v.is_error() {
+        1
+    } else {
+        0
+    }
+}
+
+fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
+    let file = match load(path) {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let doc = match main_doc(&file) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let mut ev = Evaluator::new(&doc);
+    let mut code = 0;
+    let mut values = serde_json::Map::new();
+    let mut errors = Vec::new();
+    for name in names {
+        let (v, src) = match ev.value_by_name(name) {
+            Some(v) => (v, None),
+            None => {
+                let (v, s) = eval_text(&mut ev, name);
+                (v, Some(s))
+            }
+        };
+        if v.is_error() {
+            code = 1;
+            if !json {
+                eprint!("{name}: {}", render_expr_error(&v, &ev, src));
+            }
+        }
+        if json {
+            if let Value::Error(e) = &v {
+                errors.push(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}));
+            }
+            values.insert(name.clone(), to_json(&v, &ev.reg));
+        } else if !v.is_error() {
+            print_value(&v, &ev, if names.len() > 1 { Some(name) } else { None });
+        }
+    }
+    let warning = stale_warning(&doc, &ev, &file);
+    if json {
+        println!(
+            "{}",
+            json!({"ok": code == 0, "values": values, "errors": errors, "warnings": warning.iter().collect::<Vec<_>>()})
+        );
+    } else if let Some(w) = warning {
+        eprintln!("warning: {w}");
+    }
+    code
+}
+
+fn split_assignment(s: &str) -> Option<(&str, &str)> {
+    let b = s.as_bytes();
+    let k = (0..b.len()).find(|&k| {
+        b[k] == b'=' && (k == 0 || !b"=!<>".contains(&b[k - 1])) && b.get(k + 1) != Some(&b'=')
+    })?;
+    Some((s[..k].trim(), s[k + 1..].trim()))
+}
+
+enum Target {
+    Value(usize),
+    Cell(usize, usize, usize),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_set(
+    path: &Path,
+    assignments: &[String],
+    get: &[String],
+    rates: &[String],
+    write: bool,
+    force: bool,
+    json: bool,
+) -> u8 {
+    let file = match load(path) {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let doc = match main_doc(&file) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let fail = |msg: String| {
+        if json {
+            println!("{}", json!({"ok": false, "errors": [{"code": "arg", "message": msg}]}));
+        } else {
+            eprintln!("error: {msg}");
+        }
+        2u8
+    };
+    if assignments.is_empty() && rates.is_empty() {
+        return fail("nothing to set: give `name=value` or --rate".into());
+    }
+    let base = Evaluator::new(&doc);
+    let mut ev = Evaluator::new(&doc);
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut targets: Vec<(String, Target)> = Vec::new();
+    for a in assignments {
+        let Some((target, value)) = split_assignment(a) else {
+            return fail(format!("`{a}` is not an assignment; write `name=value`"));
+        };
+        let value = doc::strip_grouping(value);
+        if vinex::util::is_ident(target) {
+            let Some(&i) = doc.value_idx.get(target) else {
+                return fail(format!("`{target}` is not a value in {}", file.display));
+            };
+            let decl = &doc.values[i];
+            if !decl.is_input() && !force {
+                return fail(format!("`{target}` is a formula, not an input; use --force to override it"));
+            }
+            let src = ev.add_source(Source { text: value.clone(), map: vec![(0, usize::MAX, 0)] });
+            let e = parse_expression(&value, &ev.reg);
+            if let Err(pe) = &e {
+                return fail(format!("cannot parse `{value}`: {}", pe.msg));
+            }
+            ev.value_overrides.insert(i, (e, src));
+            if write {
+                match decl.rhs {
+                    Some((line, start, end)) => {
+                        edits.push(Edit { line, start, end, text: format!(" {value}"), insert: false })
+                    }
+                    None => return fail(format!("`{target}` spans several lines; edit it by hand")),
+                }
+            }
+            targets.push((target.to_string(), Target::Value(i)));
+            continue;
+        }
+        // table[row].column
+        let e = match parse_expression(target, &ev.reg) {
+            Ok(e) => e,
+            Err(pe) => return fail(format!("cannot parse target `{target}`: {}", pe.msg)),
+        };
+        let Expr::Member(inner, col, _) = &e else {
+            return fail(format!("`{target}` is not a name or a table cell like `t[2].col`"));
+        };
+        let Expr::Index(tname, sel, _) = &**inner else {
+            return fail(format!("`{target}` is not a table cell like `t[2].col`"));
+        };
+        let Expr::Name(tname, _) = &**tname else {
+            return fail(format!("`{target}` is not a table cell"));
+        };
+        let Some(&t) = doc.table_idx.get(tname) else {
+            return fail(format!("no table `{tname}`"));
+        };
+        let table = &doc.tables[t];
+        let Some(c) = table.col(col) else {
+            return fail(format!("no column `{col}` in `{tname}`"));
+        };
+        let sel_src = ev.add_source(Source { text: target.to_string(), map: vec![(0, usize::MAX, 0)] });
+        let r = match ev.select_row(t, sel, sel_src) {
+            Ok(r) => r,
+            Err(v) => return fail(format!("{target}: {}", display_err(&v))),
+        };
+        let computed = table.cols[c].formula.is_some();
+        if computed && !force {
+            return fail(format!("`{tname}.{col}` is a computed column; use --force to write a per-row override"));
+        }
+        let content = if computed || value.starts_with('=') {
+            let f = value.trim_start_matches('=').trim().to_string();
+            let src = ev.add_source(Source { text: f.clone(), map: vec![(0, usize::MAX, 0)] });
+            CellContent::Formula(parse_expression(&f, &ev.reg), src)
+        } else {
+            match doc::parse_data_literal(&value, &ev.reg) {
+                Some(v) => CellContent::Lit(doc::apply_spec(v, &table.cols[c].spec, &ev.reg, col)),
+                None => CellContent::Lit(Value::Text(value.clone())),
+            }
+        };
+        ev.cell_overrides.insert((t, r, c), content);
+        if write {
+            let cell = &table.rows[r][c];
+            let shown = if computed || value.starts_with('=') {
+                format!("= {}", value.trim_start_matches('=').trim())
+            } else {
+                value.clone()
+            };
+            let raw = &file.lines[cell.line][cell.start..cell.end];
+            let text = report::cell_text(raw, &shown, table.cols[c].right);
+            edits.push(Edit { line: cell.line, start: cell.start, end: cell.end, text, insert: false });
+        }
+        targets.push((target.to_string(), Target::Cell(t, r, c)));
+    }
+    for r in rates {
+        let Some((code, value)) = split_assignment(r) else {
+            return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`"));
+        };
+        match parse_expression(value, &ev.reg) {
+            Ok(Expr::Num { v, unit, .. }) if unit.0.len() == 1 && ev.reg.is_currency(&unit.0[0].0) && ev.reg.is_currency(code) => {
+                let to = unit.0[0].0.clone();
+                ev.reg.set_rate(code, v, &to);
+                if write {
+                    let line = file.lines.iter().position(|l| {
+                        l.trim_start().starts_with("rate ") && l.split_whitespace().nth(1) == Some(code)
+                    });
+                    match line {
+                        Some(l) => {
+                            let code_end = vinex::util::split_comment(&file.lines[l]).0.trim_end().len();
+                            edits.push(Edit { line: l, start: 0, end: code_end, text: format!("rate {code} = {value}"), insert: false });
+                        }
+                        None => return fail(format!("no `rate {code}` line to update")),
+                    }
+                }
+            }
+            _ => return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`")),
+        }
+    }
+    ev.reset();
+    let shown: Vec<String> = if get.is_empty() { targets.iter().map(|(n, _)| n.clone()).collect() } else { get.to_vec() };
+    let mut code = 0;
+    let mut out = serde_json::Map::new();
+    for name in &shown {
+        let lookup = |e: &Evaluator| -> Value {
+            if let Some((_, t)) = targets.iter().find(|(n, _)| n == name) {
+                return match t {
+                    Target::Value(i) => e.value(*i),
+                    Target::Cell(t, r, c) => e.cell(*t, *r, *c),
+                };
+            }
+            e.value_by_name(name).unwrap_or_else(|| Value::err("unknown-name", format!("unknown name `{name}`")))
+        };
+        let (old, new) = (lookup(&base), lookup(&ev));
+        if new.is_error() {
+            code = 1;
+        }
+        if json {
+            out.insert(name.clone(), json!({"value": to_json(&new, &ev.reg), "was": to_json(&old, &ev.reg)}));
+        } else {
+            let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
+            if o == n {
+                println!("{name} = {n}");
+            } else {
+                println!("{name} = {n}    (was {o})");
+            }
+            if new.is_error() {
+                eprint!("{}", render_expr_error(&new, &ev, None));
+            }
+        }
+    }
+    if write && !edits.is_empty() {
+        let text = files::apply(&file, &edits);
+        if let Err(e) = std::fs::write(&file.path, text) {
+            eprintln!("error: cannot write {}: {e}", file.display);
+            return 2;
+        }
+        if !json {
+            eprintln!("saved {}; run `vinex calc {}` to update annotations", file.display, file.display);
+        }
+    }
+    if json {
+        println!("{}", json!({"ok": code == 0, "values": out, "written": write}));
+    }
+    code
+}
+
+fn display_err(v: &Value) -> String {
+    match v {
+        Value::Error(e) => e.msg.clone(),
+        _ => String::new(),
+    }
+}
+
+fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
+    let mut code = 0u8;
+    let mut reports = Vec::new();
+    for path in paths {
+        let file = match load(path) {
+            Ok(f) => f,
+            Err(c) => {
+                code = combine(code, c);
+                continue;
+            }
+        };
+        let mut edits = Vec::new();
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        let mut changes = Vec::new();
+        let mut text_out = String::new();
+        let mut n_errors = 0;
+        let mut n_warnings = 0;
+        for unit in &file.units {
+            let doc = parse_doc(&unit.lines);
+            let ev = Evaluator::new(&doc);
+            let a = analyze(&doc, &ev, file.markdown);
+            for d in &a.diags {
+                let j = report::diag_json(d, &file.display, &doc);
+                if d.sev == Sev::Error {
+                    n_errors += 1;
+                    errors.push(j);
+                } else {
+                    n_warnings += 1;
+                    warnings.push(j);
+                }
+                text_out.push_str(&report::render(d, &file.display, &doc));
+            }
+            for (line, old, new) in &a.changes {
+                changes.push(json!({"line": line + 1, "old": old, "new": new}));
+                if calc == Some(true) || (calc.is_none() && old.is_some()) {
+                    let what = match old {
+                        Some(o) => format!("`{o}` → `{new}`"),
+                        None => format!("missing → `{new}`"),
+                    };
+                    let label = if calc.is_none() { "warning[stale-annotation]" } else { "would change" };
+                    text_out.push_str(&format!("{}:{}: {label}: {what}\n", file.display, line + 1));
+                    if calc.is_none() {
+                        n_warnings += 1;
+                    }
+                }
+            }
+            edits.extend(a.edits);
+        }
+        let stale = changes.iter().filter(|c| !c["old"].is_null()).count();
+        let mut file_code = if n_errors > 0 { 1 } else { 0 };
+        let mut wrote = false;
+        match calc {
+            Some(true) if !changes.is_empty() || edits.iter().any(|e| e.insert) => file_code = combine(file_code, 3),
+            Some(false) if !edits.is_empty() => {
+                let text = files::apply(&file, &edits);
+                if let Err(e) = std::fs::write(&file.path, text) {
+                    eprintln!("error: cannot write {}: {e}", file.display);
+                    file_code = 2;
+                } else {
+                    wrote = true;
+                }
+            }
+            _ => {}
+        }
+        code = combine(code, file_code);
+        if json {
+            reports.push(json!({
+                "file": file.display,
+                "errors": errors,
+                "warnings": warnings,
+                "changes": changes,
+                "written": wrote,
+            }));
+        } else {
+            eprint!("{text_out}");
+            let mut summary = vec![];
+            if n_errors > 0 {
+                summary.push(format!("{n_errors} error(s)"));
+            }
+            if n_warnings > 0 {
+                summary.push(format!("{n_warnings} warning(s)"));
+            }
+            match calc {
+                Some(false) if wrote => summary.push(format!("updated {} result(s)", changes.len())),
+                Some(true) if !changes.is_empty() => summary.push(format!("{} result(s) out of date", changes.len())),
+                None if stale > 0 => {}
+                _ => {}
+            }
+            let mark = if file_code == 0 { "ok" } else { "failed" };
+            if summary.is_empty() {
+                eprintln!("{}: {mark}", file.display);
+            } else {
+                eprintln!("{}: {mark}, {}", file.display, summary.join(", "));
+            }
+        }
+    }
+    if json {
+        println!("{}", json!({"ok": code == 0, "files": reports}));
+    }
+    code
+}
+
+fn cmd_inputs(path: &Path, json: bool) -> u8 {
+    let file = match load(path) {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let doc = match main_doc(&file) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    print_static_errors(&doc, &file.display);
+    let ev = Evaluator::new(&doc);
+    let mut items = Vec::new();
+    let mut section: Option<&String> = None;
+    for (i, d) in doc.values.iter().enumerate() {
+        if !d.is_input() {
+            continue;
+        }
+        let v = ev.value(i);
+        if json {
+            items.push(json!({
+                "name": d.name,
+                "value": to_json(&v, &ev.reg),
+                "section": d.section,
+                "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(d.desc.join(" ")) },
+                "line": d.line + 1,
+            }));
+            continue;
+        }
+        if d.section.as_ref() != section {
+            if let Some(s) = &d.section {
+                println!("## {s}");
+            }
+            section = d.section.as_ref();
+        }
+        let desc = if d.desc.is_empty() { String::new() } else { format!("  # {}", d.desc.join(" ")) };
+        println!("{} = {}{desc}", d.name, display(&v, &ev.reg));
+    }
+    if json {
+        println!("{}", json!({"ok": true, "inputs": items}));
+    }
+    0
+}

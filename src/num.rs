@@ -1,0 +1,224 @@
+//! Exact rational helpers: parsing, rounding and decimal formatting.
+
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{One, Signed, ToPrimitive, Zero};
+
+pub type R = BigRational;
+
+/// Values whose numerator or denominator grow past this many bits
+/// (~1,000 decimal digits) are rounded to 34 significant digits (§8.1).
+const MAX_BITS: u64 = 3322;
+pub const SIG_DIGITS: i64 = 34;
+
+pub fn int(n: i64) -> R {
+    R::from_integer(BigInt::from(n))
+}
+
+pub fn pow10(n: u32) -> BigInt {
+    num_traits::pow(BigInt::from(10u32), n as usize)
+}
+
+pub fn pow10r(e: i64) -> R {
+    if e >= 0 {
+        R::from_integer(pow10(e as u32))
+    } else {
+        R::new(BigInt::one(), pow10((-e) as u32))
+    }
+}
+
+/// Parses `1_000.5`, `1.5e6`, `.5`, `1,204` (commas are stripped by callers
+/// that allow them).
+pub fn parse_decimal(s: &str) -> Option<R> {
+    let s: String = s.chars().filter(|c| *c != '_' && *c != ',').collect();
+    let (mant, exp) = match s.find(['e', 'E']) {
+        Some(i) => (&s[..i], s[i + 1..].parse::<i64>().ok()?),
+        None => (&s[..], 0),
+    };
+    let (ip, fp) = match mant.find('.') {
+        Some(i) => (&mant[..i], &mant[i + 1..]),
+        None => (mant, ""),
+    };
+    if ip.is_empty() && fp.is_empty() {
+        return None;
+    }
+    if !ip.chars().chain(fp.chars()).all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let digits = format!("{ip}{fp}");
+    let n: BigInt = digits.parse().ok()?;
+    Some(R::from_integer(n) * pow10r(exp - fp.len() as i64))
+}
+
+/// floor(x + 1/2) applied to |x|, sign restored: round half away from zero.
+pub fn round_half_away_int(r: &R) -> BigInt {
+    let two = BigInt::from(2);
+    let num = r.numer();
+    let den = r.denom();
+    let q = (num.abs() * &two + den) / (den * &two);
+    if num.is_negative() {
+        -q
+    } else {
+        q
+    }
+}
+
+/// Rounds to `dp` decimal places (negative `dp` rounds to tens, hundreds…).
+pub fn round_dp(r: &R, dp: i64) -> R {
+    let scale = pow10r(dp);
+    R::from_integer(round_half_away_int(&(r * &scale))) / scale
+}
+
+pub fn round_dp_mode(r: &R, dp: i64, mode: RoundMode) -> R {
+    let scale = pow10r(dp);
+    let x = r * &scale;
+    let n = match mode {
+        RoundMode::HalfAway => round_half_away_int(&x),
+        RoundMode::Up => {
+            let t = x.trunc();
+            if t == x {
+                t.to_integer()
+            } else if x.is_negative() {
+                t.to_integer() - 1
+            } else {
+                t.to_integer() + 1
+            }
+        }
+        RoundMode::Down => x.trunc().to_integer(),
+        RoundMode::HalfEven => {
+            let fl = x.floor();
+            let diff = &x - &fl;
+            let half = R::new(BigInt::one(), BigInt::from(2));
+            let f = fl.to_integer();
+            if diff > half || (diff == half && (&f % 2) != BigInt::zero()) {
+                f + 1
+            } else {
+                f
+            }
+        }
+    };
+    R::from_integer(n) / scale
+}
+
+#[derive(Clone, Copy)]
+pub enum RoundMode {
+    HalfAway,
+    Up,
+    Down,
+    HalfEven,
+}
+
+/// floor(log10(|r|)) for r != 0.
+pub fn floor_log10(r: &R) -> i64 {
+    let a = r.abs();
+    let nd = a.numer().to_string().len() as i64;
+    let dd = a.denom().to_string().len() as i64;
+    let mut e = nd - dd;
+    loop {
+        if a >= pow10r(e) {
+            if a < pow10r(e + 1) {
+                return e;
+            }
+            e += 1;
+        } else {
+            e -= 1;
+        }
+    }
+}
+
+pub fn round_sig(r: &R, sig: i64) -> R {
+    if r.is_zero() {
+        return r.clone();
+    }
+    let e = floor_log10(r);
+    round_dp(r, sig - 1 - e)
+}
+
+/// True when the value is too large to keep exact (§8.1).
+pub fn too_big(r: &R) -> bool {
+    r.numer().bits() > MAX_BITS || r.denom().bits() > MAX_BITS
+}
+
+pub fn from_f64(f: f64) -> Option<R> {
+    if !f.is_finite() {
+        return None;
+    }
+    R::from_float(f).map(|r| round_sig(&r, 16))
+}
+
+pub fn to_f64(r: &R) -> f64 {
+    r.to_f64().unwrap_or(f64::NAN)
+}
+
+/// Fixed-point digits: (negative, integer part, fractional part).
+pub fn fixed_parts(r: &R, dp: u32) -> (bool, String, String) {
+    let n = round_half_away_int(&(r * R::from_integer(pow10(dp))));
+    let neg = n.is_negative();
+    let mut s = n.abs().to_string();
+    if s.len() <= dp as usize {
+        s = format!("{}{}", "0".repeat(dp as usize + 1 - s.len()), s);
+    }
+    let (ip, fp) = s.split_at(s.len() - dp as usize);
+    (neg, ip.to_string(), fp.to_string())
+}
+
+pub fn group_thousands(ip: &str) -> String {
+    let bytes: Vec<char> = ip.chars().collect();
+    let mut out = String::new();
+    for (i, c) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(*c);
+    }
+    out
+}
+
+/// Plain decimal string with at most 34 significant digits, no grouping.
+/// Used for JSON `value`.
+pub fn to_decimal_string(r: &R) -> String {
+    if r.is_zero() {
+        return "0".into();
+    }
+    let e = floor_log10(r);
+    let dp = (SIG_DIGITS - 1 - e).max(0);
+    let rr = round_sig(r, SIG_DIGITS);
+    let (neg, ip, fp) = fixed_parts(&rr, dp as u32);
+    let fp = fp.trim_end_matches('0');
+    let mut s = String::new();
+    if neg {
+        s.push('-');
+    }
+    s.push_str(&ip);
+    if !fp.is_empty() {
+        s.push('.');
+        s.push_str(fp);
+    }
+    s
+}
+
+pub fn is_integer(r: &R) -> bool {
+    r.denom().is_one()
+}
+
+pub fn to_i64(r: &R) -> Option<i64> {
+    if is_integer(r) {
+        r.numer().to_i64()
+    } else {
+        None
+    }
+}
+
+/// Exact square root when numerator and denominator are perfect squares.
+pub fn exact_sqrt(r: &R) -> Option<R> {
+    if r.is_negative() {
+        return None;
+    }
+    let n = r.numer().sqrt();
+    let d = r.denom().sqrt();
+    if &(&n * &n) == r.numer() && &(&d * &d) == r.denom() {
+        Some(R::new(n, d))
+    } else {
+        None
+    }
+}
