@@ -508,7 +508,7 @@ fn cmd_set(
                     }
                 }
             }
-            if write && targets.iter().any(|(_, t)| *t == Target::Value(i)) {
+            if targets.iter().any(|(_, t)| *t == Target::Value(i)) {
                 return fail(format!("`{target}` is assigned more than once"));
             }
             targets.push((target.to_string(), Target::Value(i)));
@@ -545,10 +545,8 @@ fn cmd_set(
             Ok(r) => r,
             Err(v) => return fail(format!("{target}: {}", display_err(&v))),
         };
-        if write {
-            if let Some((other, _)) = targets.iter().find(|(_, x)| *x == Target::Cell(t, r, c)) {
-                return fail(format!("`{target}` and `{other}` are the same cell"));
-            }
+        if let Some((other, _)) = targets.iter().find(|(_, x)| *x == Target::Cell(t, r, c)) {
+            return fail(format!("`{target}` and `{other}` are the same cell"));
         }
         let computed = table.cols[c].formula.is_some();
         if computed && !force {
@@ -634,12 +632,15 @@ fn cmd_set(
         let Some((code, value)) = split_assignment(r) else {
             return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`"));
         };
-        if write && rated.contains(&code) {
+        if rated.contains(&code) {
             return fail(format!("--rate `{code}` is given more than once"));
         }
         rated.push(code);
-        if write && value.chars().any(vinex::value::is_control) {
+        if write && value.chars().any(|c| c == '\n' || c == '\r') {
             return fail("the value must be a single line".into());
+        }
+        if write && value.chars().any(vinex::value::is_control) {
+            return fail("the value must not contain control characters".into());
         }
         let parsed = parse_expression(value, &ev.reg);
         // `-2 USD` reads as a negation; its sign is refused like a zero.

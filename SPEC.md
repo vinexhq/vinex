@@ -1105,11 +1105,12 @@ So `plan=startup` writes the text `startup` when no name `startup` exists;
 to store text that is also a declared name, quote it (`plan="price"`).
 Writing a cell in a short row completes the row ([§9.1](#91-syntax)).
 
-With `--write`, the value must be one line (otherwise "the value must be a
-single line"), and a value assignment or formula may not contain control
-characters; two assignments that resolve to the same value or the same cell
+Two assignments that resolve to the same value or the same cell
 (`customers[1].seats` and `customers[plan == "pro"].seats`) are refused
-("`churn` is assigned more than once"), as is the same `--rate` given twice.
+("`churn` is assigned more than once"), as is the same `--rate` given twice,
+with or without `--write`. With `--write`, the value must be one line
+(otherwise "the value must be a single line"), and a value assignment,
+formula or rate may not contain control characters.
 
 `--rate "EUR=1.10 USD" --write` edits the `rate EUR = … USD` declaration of
 the evaluated namespace (the file, or a Markdown file's shared `vinex`

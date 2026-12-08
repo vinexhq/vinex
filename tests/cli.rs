@@ -1171,3 +1171,37 @@ fn set_writes_a_formula_with_an_escaped_pipe_as_typed() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["values"]["t[1].name"]["value"], "a|bc|d");
 }
+
+#[test]
+fn set_refuses_duplicate_targets_even_without_write() {
+    let src = "# vinex 0.1\nchurn = 4%/month\nrate EUR = 1.1 USD\ntable t\n| n |\n| - |\n| 1 |\n";
+    let p = temp_copy("dup-whatif.vx", src);
+    let path = p.to_str().unwrap();
+    for (args, msg) in [
+        (
+            vec!["churn=5%/month", "churn=3%/month"],
+            "`churn` is assigned more than once",
+        ),
+        (
+            vec!["t[1].n=5", "t[1].n=6"],
+            "`t[1].n` and `t[1].n` are the same cell",
+        ),
+        (
+            vec!["--rate", "EUR=1 USD", "--rate", "EUR=2 USD"],
+            "--rate `EUR` is given more than once",
+        ),
+    ] {
+        let mut all = vec!["set", path];
+        all.extend(args);
+        let (code, _, err) = vinex(&all);
+        assert_eq!(
+            (code, err.as_str()),
+            (2, format!("error: {msg}\n").as_str())
+        );
+    }
+    let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.1\u{1b} USD", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "error: the value must not contain control characters\n")
+    );
+}
