@@ -253,3 +253,22 @@ x86_64-pc-windows-msvc, fmt: all clean.
 **Verdict:** CHANGES REQUESTED, for R1 only (a regression introduced by the S3 fix). Every
 other blocker and should-fix item is resolved. R2 and the two nits above can be fixed with R1
 or left as nits.
+
+### Fix re-review resolution
+
+- **R1** fixed (e204a98): macOS copies extended attributes before the rename and the ACL only
+  after it, through the open file; a rename refused for permission falls back to in place.
+  Test `calc_updates_a_file_whose_acl_denies_delete` (`group:staff deny delete`): file
+  updated, ACL kept, no temporary file left (failed before the fix).
+- **R2** fixed (7de7b2a): the window is chosen on shown characters, never cuts an escape and
+  keeps the caret (unit test with the review's 300×`a` + 60×ESC line); a 48 MB line still
+  checks in 0.16 s.
+- **S2 nit** (EINVAL) fixed (1b6c5e2): `stat`/`realpath` answering EINVAL while the file is
+  renamed over, and an identity mismatch on read, say ``error[path]: `x.vx` changed while
+  vinex was reading it``. Under `wracer.py` (2000 runs): 22 such messages, no "Invalid
+  argument".
+- **N1 nit** fixed (8c7ee72): no pause after the last failed `MoveFileExW`.
+
+Race scripts at 8c7ee72: `racer.py` 3000 runs, 0 leaks; `wracer.py` 4000 runs, 0 victims.
+Gates: `cargo test` (64 unit, 41 CLI, 2 safety), clippy `-D warnings` for macOS, Windows and
+Linux targets, fmt, `calc --check SPEC.md`.
