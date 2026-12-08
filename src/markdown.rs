@@ -103,9 +103,13 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
                     let last = line_of(range.end.saturating_sub(1).max(range.start));
                     block.closed =
                         last != block.fence && block.lines.last().map(|l| l.no) != Some(last);
+                    // Blank lines are never written, so they needn't match.
                     block.exact = block.lines.iter().enumerate().all(|(i, l)| {
+                        let file = lines[l.no].get(l.col..);
                         l.no == block.fence + 1 + i
-                            && lines[l.no].get(l.col..) == Some(l.text.as_str())
+                            && (file == Some(l.text.as_str())
+                                || (l.text.trim().is_empty()
+                                    && file.is_some_and(|f| f.trim().is_empty())))
                     });
                     out.push(block);
                 }
@@ -227,5 +231,12 @@ mod tests {
         }
         let b = of("~~~vinex\tisolated\nx\n~~~\n");
         assert_eq!(b[0].attr, "isolated");
+    }
+
+    #[test]
+    fn a_tab_on_a_blank_line_leaves_the_block_writable() {
+        // vinex never writes into a blank line, so it needn't map back.
+        let b = of("  ```vinex\n  x = 1 + 1\n\t\n  ```\n");
+        assert!(b[0].exact, "{b:?}");
     }
 }
