@@ -17,3 +17,13 @@ Everything else found by fuzzing is fixed in M1a.
   which refuses to save unless every value of the edited file equals what `set` computed.
   A `set` round-trip target (assign a fuzzed value to a cell from the input, `--write`,
   compare every value) is left for a later milestone.
+
+## Corpora and dictionaries
+
+- **Corpora are not in git** (`fuzz/corpus/` is ignored). CI caches them between runs
+  (`actions/cache`, restored by prefix), so a cold cache starts from empty inputs. A local
+  run seeds its own; to seed the `markdown` target, copy Markdown files (e.g. the blocks of
+  `SPEC.md`) into `fuzz/corpus/markdown/`.
+- **Dictionaries** live next to the targets as `fuzz/<target>.dict` and CI passes them with
+  `-dict=`. `markdown.dict` holds fence, container and vinex tokens so a cold corpus reaches
+  vinex blocks quickly.

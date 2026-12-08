@@ -1,14 +1,15 @@
 //! Fuzz target: `vinex calc` on an arbitrary Markdown document. Reading the
 //! blocks must not panic, and calc's edits must land only inside evaluated
 //! vinex blocks: every other byte of the file is unchanged, no line is added
-//! or removed, and the document's blocks are read the same way afterwards.
+//! or removed, the document's blocks are read the same way afterwards, and
+//! a second calc changes nothing.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use std::path::Path;
 use vinex::doc::parse_doc;
 use vinex::eval::Evaluator;
-use vinex::files::{apply, from_text, File, Place};
+use vinex::files::{apply, from_text, Edit, File, Place};
 use vinex::markdown::blocks;
 use vinex::report::analyze;
 
@@ -38,6 +39,23 @@ fn shape(src: &str, file: &File) -> Shape {
         .collect()
 }
 
+/// calc's edits, as `vinex calc` makes them: none into a block that can't
+/// be mapped back.
+fn calc_edits(file: &File) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    for unit in &file.units {
+        let doc = parse_doc(&unit.lines);
+        let ev = Evaluator::new(&doc);
+        edits.extend(
+            analyze(&doc, &ev, true)
+                .edits
+                .into_iter()
+                .filter(|e| file.places.get(e.line) != Some(&Place::Unmapped)),
+        );
+    }
+    edits
+}
+
 fuzz_target!(|data: &[u8]| {
     let Ok(src) = std::str::from_utf8(data) else {
         return;
@@ -45,19 +63,7 @@ fuzz_target!(|data: &[u8]| {
     let src = src.to_string();
     on_cli_stack(move || {
         let file = from_text(Path::new("f.md"), &src, true);
-        // calc's edits, as `vinex calc` makes them: none into a block that
-        // can't be mapped back.
-        let mut edits = Vec::new();
-        for unit in &file.units {
-            let doc = parse_doc(&unit.lines);
-            let ev = Evaluator::new(&doc);
-            edits.extend(
-                analyze(&doc, &ev, true)
-                    .edits
-                    .into_iter()
-                    .filter(|e| file.places.get(e.line) != Some(&Place::Unmapped)),
-            );
-        }
+        let edits = calc_edits(&file);
         let text = apply(&file, &edits).expect("calc's edits apply");
         let after = from_text(Path::new("f.md"), &text, true);
         assert_eq!(
@@ -93,6 +99,11 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(
             after.places, file.places,
             "calc changed what may be written"
+        );
+        let again = calc_edits(&after);
+        assert!(
+            again.is_empty(),
+            "a second calc edits again: {again:?}\n{src}\n---\n{text}"
         );
     });
 });
