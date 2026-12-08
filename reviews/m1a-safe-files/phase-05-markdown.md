@@ -137,4 +137,8 @@ bracket 1.4 s. All linear.
 
 ## Resolution
 
-Pending author response.
+- **F1** fixed in `ca35301`: a leading BOM is skipped before parsing, offsets shifted by 3, BOM kept on write; CLI test with the reviewer's file (`calc --check` exits 3, `calc` writes `# => 2` and `# => 4`); SPEC §14.5.
+- **F2** fixed in `f3189f7`: blank lines count as matching the file (never written), so a tab on a blank line leaves the block writable; unit test.
+- **F3** resolved in SPEC (`01628d7`): §14.5 says columns and quoted lines in messages about a `fence-indent` block follow CommonMark's text, not the file's bytes. Mapping them back was not worth the code for a case that is already warned about.
+- **F4** fixed in `01628d7`: a lone CR on a ```` ```vinex ```` fence line is a `fence-attribute` error ("a lone carriage return on a vinex fence line…", hint: use `\n` or `\r\n`), block not evaluated; unit test, SPEC §12.1 and §14.5. A lone CR inside block content is unchanged (not a line ending; the reviewer found no unsafe write).
+- **F5** fixed in `e31ca36`: the markdown target asserts a second calc makes no edits; `fuzz/markdown.dict`, passed by CI as `-dict=` for any `fuzz/<target>.dict`; `fuzz/KNOWN.md` notes corpora are CI-cached, not in git. Re-run: markdown target 150 s with the dictionary, 62,351 runs, no findings.
