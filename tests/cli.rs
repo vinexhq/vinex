@@ -1146,3 +1146,14 @@ fn set_reports_a_typed_column_error_with_and_without_write() {
     let (code, out, _) = vinex(&["check", path]);
     assert_eq!(code, 1, "{out}");
 }
+
+#[test]
+fn set_recognises_built_in_functions_in_any_case() {
+    let src = "# vinex 0.1\nx = 10\ntable t\n| n |\n| - |\n| 1 |\n";
+    let p = temp_copy("lower-fn.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "t[1].n=round(x / 3, 2)", "--write"]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::read_to_string(&p).unwrap();
+    assert!(after.contains("| = round(x / 3, 2) |"), "{after}");
+}

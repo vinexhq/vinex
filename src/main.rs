@@ -570,9 +570,10 @@ fn cmd_set(
                     || doc.table_idx.contains_key(*n)
                     || doc.grid_idx.contains_key(*n)
                     || table.col(n).is_some()
-            }) && fns
-                .iter()
-                .all(|f| doc.fns.contains_key(*f) || vinex::functions::BUILTINS.contains(f))
+            }) && fns.iter().all(|f| {
+                doc.fns.contains_key(*f)
+                    || vinex::functions::BUILTINS.contains(&f.to_uppercase().as_str())
+            })
         };
         let formula = match &literal {
             Some(_) => None,
