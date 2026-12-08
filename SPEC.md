@@ -1006,7 +1006,8 @@ reads and writes: [§14.6](#146-limits-and-safety).
 `calc -` and `set - --write` write the updated document to stdout, never to a
 file; status lines, values and diagnostics go to stderr. With `--json`, stdout
 is the JSON report and the document is its `content` field (for `calc`, in the
-file's entry). The document is not escaped.
+file's entry), with `"stdout": true` and `"written": false`, since nothing is
+written to disk. The document is not escaped.
 
 Values given on the command line (`set`, `add`) are expressions, except that a
 plain number with `,` grouping is accepted as in data cells. A value that doesn't
@@ -1122,7 +1123,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
   (`-`). This applies to every file argument, including `eval -f`. Symlinks are
   followed for reading: the file they resolve to must itself be a regular file
-  with one of those extensions, and its name decides `.vx` or Markdown. The
+  with one of those extensions, and its name decides `.vx` or Markdown. A hard
+  link is the file itself, so a hard link named `.vx` to any file is read (and
+  written in place, keeping both names). The
   type is checked before the file is opened (a FIFO or device named `x.vx` is
   never opened) and again on the open file. Anything else is refused with
   `error[path]` (exit 2) and nothing from it is printed:

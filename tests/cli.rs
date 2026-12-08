@@ -591,6 +591,9 @@ fn calc_on_stdin_with_json_puts_the_document_in_content() {
         report["files"][0]["content"],
         "# vinex 0.1\nx = 1 + 1  # => 2\n"
     );
+    // Nothing was written to disk; the document went to stdout.
+    assert_eq!(report["files"][0]["written"], false);
+    assert_eq!(report["files"][0]["stdout"], true);
 }
 
 #[cfg(unix)]
@@ -626,6 +629,10 @@ fn set_write_on_stdin_prints_the_document() {
     assert_eq!(code, 0, "{err}");
     let report: serde_json::Value = serde_json::from_str(&out).expect("stdout is JSON");
     assert_eq!(report["content"], "# vinex 0.1\nx = 5\ny = x * 2  # => 2\n");
+    assert_eq!(
+        (&report["written"], &report["stdout"]),
+        (&false.into(), &true.into())
+    );
 }
 
 #[test]

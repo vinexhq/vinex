@@ -671,11 +671,12 @@ fn cmd_set(
             }
         }
     }
-    let mut report = json!({"ok": code == 0, "values": out, "written": write});
+    let mut report = json!({"ok": code == 0, "values": out, "written": write && !to_stdout});
     if to_stdout {
         let text = files::apply(&file, &edits);
         if json {
             report["content"] = json!(text);
+            report["stdout"] = json!(true);
         } else {
             print!("{text}");
         }
@@ -794,7 +795,10 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         }
         let stale = changes.iter().filter(|c| !c["old"].is_null()).count();
         let mut file_code = if n_errors > 0 { 1 } else { 0 };
+        // `written`: saved to disk; `changed`: the document changed (on disk
+        // or on stdout).
         let mut wrote = false;
+        let mut changed = false;
         // `calc -` writes the document to stdout instead of a file.
         let mut document = None;
         match calc {
@@ -803,12 +807,15 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             Some(false) if file.path.as_os_str() == "-" => {
                 document = Some(files::apply(&file, &edits));
-                wrote = !edits.is_empty();
+                changed = !edits.is_empty();
             }
             Some(false) if !edits.is_empty() => {
                 let text = files::apply(&file, &edits);
                 match files::save(&file.path, &text) {
-                    Ok(()) => wrote = true,
+                    Ok(()) => {
+                        wrote = true;
+                        changed = true;
+                    }
                     Err(e) => {
                         let (exit, j, text) = file_error(&file.path, e);
                         file_code = exit;
@@ -831,6 +838,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             });
             if let Some(d) = document {
                 report["content"] = json!(d);
+                report["stdout"] = json!(true);
             }
             reports.push(report);
         } else {
@@ -846,7 +854,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 summary.push(format!("{n_warnings} warning(s)"));
             }
             match calc {
-                Some(false) if wrote => {
+                Some(false) if changed => {
                     if !changes.is_empty() {
                         summary.push(format!("updated {} result(s)", changes.len()));
                     }
