@@ -1205,3 +1205,32 @@ fn set_refuses_duplicate_targets_even_without_write() {
         (2, "error: the value must not contain control characters\n")
     );
 }
+
+#[test]
+fn calc_does_not_write_into_a_block_it_cannot_map_back() {
+    // Under a fence indented by 2, CommonMark reads the tab as 2 spaces.
+    let md = "  ```vinex\n  x = 1 +\n\t1  # => 5\n  ```\n\n```vinex\ny = 2 * 3\n```\n";
+    let p = temp_copy("unmapped.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("1:3: warning[fence-indent]"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        md.replace("y = 2 * 3", "y = 2 * 3  # => 6")
+    );
+}
+
+#[test]
+fn set_does_not_write_into_a_block_it_cannot_map_back() {
+    let md = "  ```vinex\n  x = 1\n  y = x +\n\t1\n  ```\n";
+    let p = temp_copy("unmapped-set.md", md);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "x=4", "--write"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("error: line 2 is in a block vinex can't write into (see `vinex check`)"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), md);
+}

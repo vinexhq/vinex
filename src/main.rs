@@ -740,6 +740,15 @@ fn cmd_set(
                 }
             }));
         }
+        if let Some(e) = edits
+            .iter()
+            .find(|e| file.places.get(e.line) == Some(&files::Place::Unmapped))
+        {
+            return fail(format!(
+                "line {} is in a block vinex can't write into (see `vinex check`)",
+                e.line + 1
+            ));
+        }
         let text = match files::apply(&file, &edits) {
             Ok(t) => t,
             Err(m) => return load_failed(&file.path, FileError::Internal(m), json),
@@ -981,6 +990,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             text_out.push_str(&report::render_on(d, &file.display, line));
         }
+        let unmapped = |line: usize| file.places.get(line) == Some(&files::Place::Unmapped);
         for unit in &file.units {
             let doc = parse_doc(&unit.lines);
             let ev = Evaluator::new(&doc);
@@ -1000,7 +1010,13 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 }
                 text_out.push_str(&report::render(d, &file.display, &doc));
             }
-            for (line, old, new) in &a.changes {
+            // `calc` doesn't write into a block it can't map back (its
+            // warning says so); `check` and `calc --check` still report it.
+            let shown = a
+                .changes
+                .iter()
+                .filter(|c| calc != Some(false) || !unmapped(c.0));
+            for (line, old, new) in shown {
                 changes.push(json!({"line": line + 1, "old": old, "new": new}));
                 if calc == Some(true) || (calc.is_none() && old.is_some()) {
                     let what = match old {
@@ -1022,7 +1038,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                     }
                 }
             }
-            edits.extend(a.edits);
+            edits.extend(a.edits.into_iter().filter(|e| !unmapped(e.line)));
         }
         let stale = changes.iter().filter(|c| !c["old"].is_null()).count();
         let mut file_code = if n_errors > 0 { 1 } else { 0 };

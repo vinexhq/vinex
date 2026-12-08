@@ -27,14 +27,25 @@ pub struct File {
     pub endings: Vec<&'static str>,
     pub markdown: bool,
     pub units: Vec<Unit>,
-    /// For each line, the byte column where its unit's text starts when
-    /// vinex may write into it: every line of a `.vx` file, the content
-    /// lines of a Markdown file's evaluated blocks that map back exactly.
-    /// Edits are made in unit text and land here.
-    pub writable: Vec<Option<usize>>,
+    /// For each line, whether and where vinex may write into it. Edits are
+    /// made in unit text and land here.
+    pub places: Vec<Place>,
     /// Errors and warnings about the file's structure, before evaluation:
     /// how its Markdown blocks were read.
     pub diags: Vec<Diag>,
+}
+
+/// Whether vinex may write into a line of a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// Not evaluated: prose, another code block, a `skip` or nested block.
+    Outside,
+    /// Evaluated, but its text isn't the file's bytes (a partial tab under
+    /// an indented fence): never written.
+    Unmapped,
+    /// Evaluated; its unit text starts at this byte column: every line of a
+    /// `.vx` file, and the content lines of Markdown blocks that map back.
+    At(usize),
 }
 
 /// Why a file argument couldn't be read or written.
@@ -646,7 +657,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
         endings.push(ending);
         rest = next;
     }
-    let (units, writable, diags) = if markdown {
+    let (units, places, diags) = if markdown {
         markdown_units(text, &lines, &endings)
     } else {
         let units = vec![Unit {
@@ -661,7 +672,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
                 })
                 .collect(),
         }];
-        (units, vec![Some(0); lines.len()], Vec::new())
+        (units, vec![Place::At(0); lines.len()], Vec::new())
     };
     File {
         path: path.to_path_buf(),
@@ -670,7 +681,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
         endings,
         markdown,
         units,
-        writable,
+        places,
         diags,
     }
 }
@@ -691,15 +702,14 @@ fn fence_warning(lines: &[String], line: usize, code: &str, msg: &str) -> Diag {
     }
 }
 
-/// The units of a Markdown document (SPEC §14.5); for each file line the
-/// byte column its unit text starts at when vinex may write into it; and
-/// the diagnostics about its blocks.
+/// The units of a Markdown document (SPEC §14.5), the place of each file
+/// line, and the diagnostics about its blocks.
 fn markdown_units(
     text: &str,
     lines: &[String],
     endings: &[&str],
-) -> (Vec<Unit>, Vec<Option<usize>>, Vec<Diag>) {
-    let mut writable = vec![None; lines.len()];
+) -> (Vec<Unit>, Vec<Place>, Vec<Diag>) {
+    let mut places = vec![Place::Outside; lines.len()];
     let mut diags = Vec::new();
     let mut shared = Unit {
         mode: Mode::Shared,
@@ -723,10 +733,21 @@ fn markdown_units(
             ));
             continue;
         }
-        if b.exact {
-            for l in &b.lines {
-                writable[l.no] = Some(l.col);
-            }
+        for l in &b.lines {
+            places[l.no] = if b.exact {
+                Place::At(l.col)
+            } else {
+                Place::Unmapped
+            };
+        }
+        if !b.exact {
+            diags.push(fence_warning(
+                lines,
+                b.fence,
+                "fence-indent",
+                "CommonMark reads a tab in this block's indentation as spaces, so vinex \
+                 can't map its content back to the file: it is evaluated but not written",
+            ));
         }
         let body = b.lines.into_iter().map(|l| SrcLine {
             no: l.no,
@@ -752,7 +773,7 @@ fn markdown_units(
     if !shared.lines.is_empty() {
         out.insert(0, shared);
     }
-    (out, writable, diags)
+    (out, places, diags)
 }
 
 /// A replacement of bytes `start..end` on one line, or a whole new line
@@ -788,7 +809,7 @@ pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
     // into lines vinex may write.
     let mut by_line = Vec::new();
     for e in edits.iter().filter(|e| !e.insert) {
-        let Some(at) = file.writable.get(e.line).copied().flatten() else {
+        let Some(&Place::At(at)) = file.places.get(e.line) else {
             return Err(format!(
                 "an edit outside a vinex block at line {}",
                 e.line + 1
