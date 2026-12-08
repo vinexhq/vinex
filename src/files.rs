@@ -666,10 +666,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
             lines: lines
                 .iter()
                 .enumerate()
-                .map(|(no, t)| SrcLine {
-                    no,
-                    text: t.clone(),
-                })
+                .map(|(no, t)| SrcLine::new(no, t.clone()))
                 .collect(),
         }];
         (units, vec![Place::At(0); lines.len()], Vec::new())
@@ -777,8 +774,11 @@ fn markdown_units(
                  can't map its content back to the file: it is evaluated but not written",
             ));
         }
+        let block = b.fence;
         let body = b.lines.into_iter().map(|l| SrcLine {
             no: l.no,
+            col: l.col,
+            block,
             text: l.text,
         });
         match mode {
@@ -786,6 +786,8 @@ fn markdown_units(
                 if !shared.lines.is_empty() {
                     shared.lines.push(SrcLine {
                         no: b.fence,
+                        col: 0,
+                        block,
                         text: String::new(),
                     });
                 }

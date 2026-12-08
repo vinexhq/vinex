@@ -13,6 +13,12 @@ use std::collections::{BTreeMap, HashMap};
 pub struct SrcLine {
     /// 0-based line number in the file.
     pub no: usize,
+    /// Byte column in the file line where `text` starts (a Markdown block's
+    /// content may be indented, SPEC §14.5).
+    pub col: usize,
+    /// The Markdown block the line is in; a declaration never continues
+    /// into another block.
+    pub block: usize,
     pub text: String,
 }
 
@@ -21,6 +27,8 @@ impl SrcLine {
     pub fn new(no: usize, text: impl Into<String>) -> SrcLine {
         SrcLine {
             no,
+            col: 0,
+            block: 0,
             text: text.into(),
         }
     }
@@ -829,7 +837,8 @@ impl<'a> Builder<'a> {
         let mut idx = vec![i];
         let mut depth = bracket_depth(split_comment(&self.lines[i].text).0);
         let mut j = i + 1;
-        while j < self.lines.len() {
+        // A Markdown block is a syntactic unit: nothing continues past it.
+        while j < self.lines.len() && self.lines[j].block == self.lines[i].block {
             let t = &self.lines[j].text;
             if t.trim().is_empty() {
                 if depth > 0 {
@@ -1042,7 +1051,10 @@ impl<'a> Builder<'a> {
         };
         let mut j = i + 1;
         let mut rows: Vec<usize> = Vec::new();
-        while j < self.lines.len() && self.lines[j].text.trim_start().starts_with('|') {
+        while j < self.lines.len()
+            && self.lines[j].block == self.lines[i].block
+            && self.lines[j].text.trim_start().starts_with('|')
+        {
             rows.push(j);
             j += 1;
         }
@@ -1265,11 +1277,13 @@ impl<'a> Builder<'a> {
         }
         let mut j = i + 1;
         let mut cells = BTreeMap::new();
-        while j < self.lines.len() {
+        let block = self.lines[i].block;
+        while j < self.lines.len() && self.lines[j].block == block {
             let l = &self.lines[j];
             if l.text.trim().is_empty() {
                 let more = self.lines[j + 1..]
                     .iter()
+                    .take_while(|x| x.block == block)
                     .find(|x| !x.text.trim().is_empty());
                 if more
                     .map(|x| x.text.starts_with(char::is_whitespace))
@@ -1595,5 +1609,36 @@ mod tests {
             .map(|r| (r.from.as_str(), r.to.as_str(), r.line, r.end))
             .collect();
         assert_eq!(rates, [("EUR", "USD", 1, 19), ("GBP", "USD", 2, 16)]);
+    }
+
+    /// Lines in Markdown blocks: each `(block, text)` on its own file line.
+    fn blocks_of(lines: &[(usize, &str)]) -> Doc {
+        let lines: Vec<SrcLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(no, &(block, text))| SrcLine {
+                block,
+                ..SrcLine::new(no, text)
+            })
+            .collect();
+        parse_doc(&lines)
+    }
+
+    #[test]
+    fn tables_and_grids_end_with_their_block() {
+        let doc = blocks_of(&[
+            (0, "table t"),
+            (0, "| a |"),
+            (0, "| - |"),
+            (0, "| 1 |"),
+            (1, "| 2 |"),
+            (2, "grid g"),
+            (2, "  A1: 1"),
+            (3, "  A2: 2"),
+        ]);
+        assert_eq!(doc.tables[0].rows.len(), 1);
+        assert_eq!(doc.grids[0].cells.len(), 1);
+        let errors: Vec<usize> = doc.diags.iter().map(|d| d.line).collect();
+        assert_eq!(errors, [4, 7], "{:?}", doc.diags);
     }
 }

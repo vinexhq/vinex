@@ -1237,6 +1237,9 @@ HTML blocks, indented code and inline code is never a vinex block.
   refuses (exit 2).
 - **Unclosed fences** run to the end of the document, as in CommonMark, with an
   `unclosed-fence` warning.
+- **Each block is a syntactic unit.** A declaration, table or grid never
+  continues into the next block: a bracket still open at the end of a block is
+  a `parse` error there, and the next block starts afresh.
 
 The fence attribute decides how a block is evaluated:
 
