@@ -212,29 +212,81 @@ const SHOWN: usize = 200;
 pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
     let start = start.min(text.len());
     let end = end.min(text.len()).max(start);
-    let n = text.chars().count();
-    if n <= SHOWN {
+    // Each character as shown: itself, or its escape.
+    let unit = |c: char| -> std::borrow::Cow<'static, str> {
+        let mut b = [0; 4];
+        match escape_controls(c.encode_utf8(&mut b)) {
+            std::borrow::Cow::Borrowed(_) => String::from(c).into(),
+            std::borrow::Cow::Owned(e) => e.into(),
+        }
+    };
+    let width = |c: char| -> usize {
+        let mut b = [0; 4];
+        escape_controls(c.encode_utf8(&mut b)).chars().count()
+    };
+    // Only the start of a long line is measured, and only a window around
+    // the caret is looked at, so a huge line costs nothing extra.
+    let mut total = 0;
+    if text.chars().all(|c| {
+        total += width(c);
+        total <= SHOWN
+    }) {
         return underline_short(text, start, end);
     }
-    let col = text.get(..start).map(|p| p.chars().count()).unwrap_or(0);
-    let from = col.saturating_sub(SHOWN / 4).min(n - SHOWN);
-    let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
-    let (b0, b1) = (byte(from), byte(from + SHOWN));
-    let (shown, caret) = underline_short(
-        &text[b0..b1],
-        start.saturating_sub(b0),
-        end.saturating_sub(b0).min(b1 - b0),
-    );
-    // Escapes make the window longer; cut it back.
-    let mut shown: String = shown.chars().take(SHOWN).collect();
-    let mut caret: String = caret.chars().take(SHOWN).collect();
-    if b0 > 0 {
-        shown.insert(0, '…');
-        caret.insert(0, ' ');
+    let (mut start, mut end) = (start, end);
+    while !text.is_char_boundary(start) {
+        start -= 1;
     }
-    if b1 < text.len() {
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let end = end.max(start);
+    let mut chars: Vec<char> = text[..start].chars().rev().take(SHOWN).collect();
+    chars.reverse();
+    let base = start - chars.iter().map(|c| c.len_utf8()).sum::<usize>();
+    let at = chars.len();
+    chars.extend(text[start..].chars().take(SHOWN + 1));
+    let span = text[start..end].chars().take(SHOWN + 1).count();
+    // Up to a quarter of the window before the caret, then as much as fits,
+    // never cutting an escape.
+    let mut from = at;
+    let mut before = 0;
+    while from > 0 && before + width(chars[from - 1]) <= SHOWN / 4 {
+        from -= 1;
+        before += width(chars[from]);
+    }
+    let mut to = from;
+    let mut used = 0;
+    while to < chars.len() && used + width(chars[to]) <= SHOWN {
+        used += width(chars[to]);
+        to += 1;
+    }
+    let first = base + chars[..from].iter().map(|c| c.len_utf8()).sum::<usize>();
+    let last = base + chars[..to].iter().map(|c| c.len_utf8()).sum::<usize>();
+    let mut shown = String::new();
+    let mut caret = String::new();
+    if first > 0 {
+        shown.push('…');
+        caret.push(' ');
+    }
+    for &c in &chars[from..to] {
+        shown.push_str(&unit(c));
+    }
+    if last < text.len() {
         shown.push('…');
     }
+    for &c in &chars[from..at.min(to)] {
+        if c == '\t' {
+            caret.push('\t');
+        } else {
+            caret.push_str(&" ".repeat(width(c)));
+        }
+    }
+    let marked: usize = chars[at.min(to)..(at + span).min(to)]
+        .iter()
+        .map(|&c| width(c))
+        .sum();
+    caret.push_str(&"^".repeat(marked.max(1)));
     (shown, caret)
 }
 
@@ -373,6 +425,28 @@ mod tests {
         assert_eq!(
             underline("x = nope", 4, 8),
             ("x = nope".into(), "    ^^^^".into())
+        );
+    }
+
+    #[test]
+    fn the_window_keeps_the_caret_and_whole_escapes() {
+        let line = format!("y = \"{}{}\" + nope", "a".repeat(300), "\u{1b}".repeat(60));
+        let at = line.find("nope").unwrap();
+        let (shown, caret) = underline(&line, at, at + 4);
+        assert!(shown.chars().count() <= 202, "{}", shown.chars().count());
+        let col = caret.find('^').expect("a caret");
+        assert_eq!(caret[col..].trim_end(), "^^^^");
+        assert_eq!(shown.chars().skip(col).take(4).collect::<String>(), "nope");
+        // No escape is cut: every `\u{` is a whole `\u{1b}`.
+        let body = shown.trim_start_matches('…').trim_end_matches('…');
+        assert_eq!(
+            body.matches("\\u{").count(),
+            body.matches("\\u{1b}").count(),
+            "{shown}"
+        );
+        assert!(
+            !body.starts_with("u{") && !body.starts_with('{') && !body.starts_with("1b}"),
+            "{shown}"
         );
     }
 }
