@@ -676,6 +676,8 @@ A cell in a data column is parsed, in order, as:
 7. otherwise **bare text** (`pro`, `São Paulo`, `Item #3`)
 
 Quote text that would otherwise parse as something else: `"12"`, `"true"`.
+A quoted cell uses the text escapes of [§4.4](#44-literals) (`\"`, `\\`,
+`\n`, `\t`, `\u{…}`), and in any cell `|` is written `\|`.
 A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
 `type` error on that cell.
 
@@ -684,10 +686,26 @@ A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
 - In a computed column, a cell **without** a leading `=` is **output**: the
   last computed value, written by `vinex calc` and ignored by the parser (the
   same rule as `# =>` annotations).
+- Output is the display form ([§11.2](#112-display-rules)), with `|` written
+  `\|`, and text written the way a data cell holds it: **bare** when bare
+  text reads back as the same text, otherwise **quoted** with escapes. Text
+  is quoted when it is empty, contains a control character, starts with `=`
+  or `"`, starts with `#` followed by a space or a tab (or is just `#`), has
+  leading or trailing spaces, or would read as another literal (`12`,
+  `true`, `2026-01-01`, `5 USD`). So output is never mistaken for an
+  override or a row comment, and a row stays on one line (see the example
+  below).
 - A cell **with** a leading `=` is a **per-row override** for that row only:
   `= 3000 USD/month` or `= seats * seat_price * 0.8`. `vinex check --overrides`
   lists them. This is the vinex equivalent of "the one row someone edited by
   hand in Excel", made visible.
+
+```vinex isolated
+table t
+| k | s = k & "\n\|x" | eq = "=" & k | tag = "#" & k |
+| - | --------------- | ------------ | ------------- |
+| 1 | "1\n\|x"        | "=1"         | #1            |
+```
 
 ### 9.5 Name resolution inside a row
 
@@ -829,7 +847,8 @@ import pass ([§16.3](#163-readable-pass)) does this for you.
 
 `vinex calc` writes each top-level value's result after `# =>` at the end of
 its line (or the last line of a multi-line declaration). It also fills
-computed-column cells and grid formula annotations.
+computed-column cells (written as in [§9.4](#94-computed-columns-and-overrides))
+and grid formula annotations.
 
 ```vinex skip
 ltv = price / churn            # => 725 USD

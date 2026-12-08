@@ -267,13 +267,37 @@ pub fn display(v: &Value, reg: &Registry) -> String {
     }
 }
 
-/// Display text inside a table cell: like `display`, but text is unquoted
-/// unless it would read back as something else.
+/// Display text inside a table cell: like `display` with `|` written `\|`,
+/// but text is bare when it reads back as the same text (§9.3).
 pub fn display_cell(v: &Value, reg: &Registry) -> String {
     match v {
-        Value::Text(s) => s.replace('|', "\\|"),
+        Value::Text(s) => text_cell(s, reg),
         Value::Blank => String::new(),
-        _ => display(v, reg),
+        _ => display(v, reg).replace('|', "\\|"),
+    }
+}
+
+/// Text as a table cell: bare when a data cell holding it reads back as the
+/// same text, otherwise quoted with escapes; `|` is always `\|`. Quoted when
+/// it is empty, holds a control character, starts with `=` or `"` or reads
+/// as a row comment (`#` then a space, a tab or nothing), has leading or
+/// trailing spaces, or would read as another literal (`12`, `true`).
+pub fn text_cell(s: &str, reg: &Registry) -> String {
+    let bare = s.replace('|', "\\|");
+    let comment = s
+        .strip_prefix('#')
+        .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']));
+    let quoted = s.is_empty()
+        || s.chars().any(is_control)
+        || s.starts_with(['=', '"'])
+        || comment
+        || s.trim() != s
+        || bare.replace("\\|", "|") != s
+        || crate::doc::parse_data_literal(&bare, reg).is_some();
+    if quoted {
+        quote(s).replace('|', "\\|")
+    } else {
+        bare
     }
 }
 
@@ -444,5 +468,54 @@ mod tests {
         assert_eq!(fmt_num(&p, &reg), "4%/month");
         let months = Num::with_unit(parse_decimal("6.2068").unwrap(), Unit::single("month"));
         assert_eq!(fmt_num(&months, &reg), "6.2068 months");
+    }
+
+    #[test]
+    fn text_in_a_cell_is_bare_only_when_it_reads_back_as_the_same_text() {
+        let reg = Registry::new();
+        let cell = |s: &str| display_cell(&Value::Text(s.into()), &reg);
+        for (text, written) in [
+            ("startup", "startup"),
+            ("São Paulo", "São Paulo"),
+            ("#ff0000", "#ff0000"),
+            ("Item #3", "Item #3"),
+            ("a|b", r"a\|b"),
+            (r"a\b", r"a\b"),
+            ("12", r#""12""#),
+            ("1,000", r#""1,000""#),
+            ("true", r#""true""#),
+            ("blank", r#""blank""#),
+            ("2026-01-01", r#""2026-01-01""#),
+            ("5 USD", r#""5 USD""#),
+            ("=1", r#""=1""#),
+            ("\"x", r#""\"x""#),
+            ("# 3", r##""# 3""##),
+            ("#\tx", r##""#\tx""##),
+            ("#", r##""#""##),
+            (" a", r#"" a""#),
+            ("a ", r#""a ""#),
+            ("", r#""""#),
+            ("1\n|x", r#""1\n\|x""#),
+            ("x\u{1b}[2Jy", r#""x\u{1b}[2Jy""#),
+        ] {
+            assert_eq!(cell(text), written, "{text:?}");
+            // A data cell holding it reads back as the same text.
+            let lines: Vec<crate::doc::SrcLine> = ["table t", "| a |", "| - |"]
+                .into_iter()
+                .map(String::from)
+                .chain([format!("| {written} |")])
+                .enumerate()
+                .map(|(no, text)| crate::doc::SrcLine { no, text })
+                .collect();
+            let doc = crate::doc::parse_doc(&lines);
+            let ev = crate::eval::Evaluator::new(&doc);
+            match ev.cell(0, 0, 0) {
+                Value::Text(t) => assert_eq!(t, text),
+                v => panic!("{text:?} read back as {v:?}"),
+            }
+        }
+        // Other values: `|` is escaped too.
+        let list = Value::List(Rc::new(vec![Value::Text("a|b".into())]));
+        assert_eq!(display_cell(&list, &reg), r#"["a\|b"]"#);
     }
 }

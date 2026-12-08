@@ -947,3 +947,27 @@ fn set_write_refuses_two_assignments_to_one_target() {
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
 }
+
+#[test]
+fn calc_writes_control_characters_in_computed_text_as_escapes() {
+    let src = "# vinex 0.1\ntable t\n| a | b = \"x\\u{1b}[2Jy\" | c = \"p\\nq\" |\n\
+               | - | - | - |\n| 1 | | |\n";
+    let row = r#"| 1 | "x\u{1b}[2Jy" | "p\nq" |"#;
+    let after = src.replace("| 1 | | |", row);
+    let (code, out, err) = vinex_stdin(&["calc", "-"], src);
+    assert_eq!((code, out.as_str()), (0, after.as_str()), "{err}");
+    let p = temp_copy("controls.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), after);
+    let (code, out, err) = vinex(&["check", path]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (_, out, _) = vinex(&["get", path, "t[1].b", "t[1].c", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["t[1].b"]["value"], "x\u{1b}[2Jy");
+    assert_eq!(v["values"]["t[1].c"]["value"], "p\nq");
+    let (code, _, err) = vinex(&["calc", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), after);
+}
