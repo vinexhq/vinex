@@ -38,9 +38,9 @@ Commit as the repository's configured git identity, message format
 `.gitattributes`: `* text=auto eol=lf`.
 
 **Acceptance criteria:**
-- [ ] `actionlint` (if available locally) or a careful read finds no syntax errors
-- [ ] all actions pinned by SHA
-- [ ] the gates job runs the three commands on all three OSes
+- [x] `actionlint` (if available locally) or a careful read finds no syntax errors
+- [x] all actions pinned by SHA
+- [x] the gates job runs the three commands on all three OSes
 
 ### Task 2: the M1a acceptance test with a PENDING list
 **Files:**
