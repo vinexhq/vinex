@@ -63,7 +63,22 @@ separator rows untouched.
 
 ### Task 2: row comments and cell encoding
 **Files:** `src/doc.rs`, `src/value.rs`, `src/report.rs`, `SPEC.md`
-**Acceptance:** cases 27, 28c delivered.
+**Acceptance:** cases 27, 28c delivered; and (phase 3 review S5) control characters in
+computed text cells: the all-ASCII file
+
+```
+# vinex 0.1
+table t
+| a | b = "x\u{1b}[2Jy" | c = "p\nq" |
+| - | - | - |
+| 1 | | |
+```
+
+after `vinex calc t.vx`, and as the stdout of `vinex calc - < t.vx`, holds no raw control
+byte (no ESC, no newline inside the row): cell `b` is written quoted with the escape
+(`"x\u{1b}[2Jy"`) and cell `c` as `"p\nq"`, the row stays one line, `check` passes, `get
+t.b` gives the text with a real ESC and `get t.c` the text with a real newline, and a
+second `calc` changes nothing.
 
 ### Task 3: row completion
 **Files:** `src/report.rs`, `src/doc.rs`, `SPEC.md`
