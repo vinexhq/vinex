@@ -956,6 +956,7 @@ file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 | Code   | When |
 |--------|------|
 | `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable. Nothing from the file is printed. |
+| `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
 
 ### 12.2 Semantics
 
