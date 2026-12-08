@@ -1,0 +1,294 @@
+# M1b — Evaluator rewrite
+
+- **Status:** draft 3 — revised after two adversarial review rounds in
+  `reviews/m1b-evaluator/design.md`; awaiting human sign-off
+- **Date:** 2026-12-08
+- **Roadmap:** `plans/roadmap-0.1.md`, milestone M1b
+- **Audit findings owned:** B6, B7, B8, B9, B10, B11, B-S13, B-S15, B-N6, and the memory
+  amplification of max-range literals (`plans/prototype-audit.md`, M1b section)
+- **Known fuzz finding owned:** long operator chains overflow the stack (`fuzz/KNOWN.md`)
+
+## Goal
+
+1. **Same result in any order.** A file's values never depend on which value is evaluated
+   first or which names a command asks for.
+2. **No stack exhaustion.** Long dependency chains (a 1,000,000-row running balance) and long
+   expressions (`1+1+…` with a million terms) work. The 1 GB stack thread is replaced by a
+   fixed, measured stack sized for the 256-level nesting limit.
+3. **Names checked up front.** Misspelled names are found by `check` without evaluating,
+   wherever they can be resolved statically.
+4. **Bounded and fast.** Structural limits fixed; resource limits fail the command cleanly;
+   the roadmap §3 performance ceilings enforced in CI.
+
+## 1. How evaluation works after M1b
+
+**Demand-driven, iterative, memoised.** A value is evaluated when something needs it, and
+only the parts actually needed are evaluated (an `IF` evaluates its taken branch; a table
+operator reads only the columns it uses). Evaluation uses an explicit work stack, never the
+Rust call stack, for both expressions and dependencies. Every value, cell and column is
+memoised.
+
+**Cycles are detected on what is actually evaluated.** A cycle is a value that, while being
+evaluated, needs itself. Dependencies in branches that aren't taken don't count, so
+`a = IF(use_b, b, 1)` with `b = a + 1` and `use_b = false` gives `a = 1`, `b = 2`, as today.
+
+**A cycle wins at the point of reading.** If evaluating a value **reads** a value that is
+`!cycle` (or is still being evaluated, which is how a cycle is found), the reading value is
+`!cycle` too — whatever the operation does with what it read. `IFERROR`, `ISERROR`, `IFNA`,
+`ISNUMBER`, `COUNT`, `&` reporting an earlier error, `XLOOKUP` skipping a list element: none
+of them can turn a cycle into something else. The same rule applies to `unknown-name`
+(§2.3). This is what makes results order-independent: the values that read the cycle are
+the same whichever value starts the evaluation, and each of them is `!cycle` (B6, B9).
+
+**Function recursion is detected per value.** The set of functions being called is reset
+whenever evaluation of a value, cell or column starts; a call that re-enters a function
+already being called **within that evaluation** is a cycle. A function called again while
+evaluating a different value it reads is not recursion (B7).
+
+```vinex skip
+a = IFERROR(b, 0)
+b = a + 1
+```
+
+```console
+$ vinex get cycle.vx b a      # same in any order
+b: error[cycle]: circular dependency: a → b → a
+  --> line 1:5
+  | a = IFERROR(b, 0)
+a: error[cycle]: circular dependency: a → b → a
+  --> line 1:5
+  | a = IFERROR(b, 0)
+$ vinex check cycle.vx
+cycle.vx:1:5: error[cycle]: circular dependency: a → b → a
+ 1 | a = IFERROR(b, 0)
+   |     ^^^^^^^^^^^^^
+  affects: a, b
+```
+
+- **One error per cycle.** `check` reports each cycle once: at its first member in file
+  order, with the path starting there. The path and the `affects` list are computed after
+  evaluation from the reads that were recorded (the cycle's strongly connected component),
+  so they don't depend on where evaluation started. For a cycle inside a computed column, the error is
+  reported once per formula with "affects N cells" (not once per row).
+- **Function recursion** follows the per-value rule above (B7: `fn f(x) = IF(x > 0, x + a,
+  0)` with `a = f(0)` and `b = f(1)` gives values). The message gives the call path (B-N6).
+- **No false cycles** (B8, B9): dependencies are per cell and per column, and they are the
+  ones actually read. Examples that now give values in any order:
+
+```vinex skip
+table t
+| a | run = prev(run) ?? 0 + a | share = a / SUM(t.a) | top = (t sort by a desc)[1].a |
+| - | ------------------------ | -------------------- | ----------------------------- |
+| 1 |                          |                      |                               |
+| 2 |                          |                      |                               |
+
+table s
+| v | bigger = ROWS(s where v > 1) |
+| - | ---------------------------- |
+| 1 |                              |
+| 2 |                              |
+```
+
+`ROWS(s where v > 1)` reads column `v` only; `t sort by a desc` reads column `a` and the
+indexed row reads `a` only. A table value is a lazy view: rows and columns are evaluated
+when read.
+
+## 2. Names and scope
+
+### 2.1 Resolution order
+
+In a formula, a bare name resolves to the first of:
+
+1. **in a predicate** (`where`, `t[pred]`): a column of the row being tested;
+2. a column of each enclosing tested row, innermost first (correlated predicates);
+3. a column of the current row, when the formula is a computed column or a cell formula;
+4. a function parameter;
+5. a top-level name.
+
+`$name` skips straight to 5. **`@name` skips level 1**: it means `name` in the nearest
+enclosing row that has a column `name` — an outer tested row, or the current row of the
+computed column (decision D1). `@name` with no enclosing row is a `parse` error; with
+enclosing rows but none having `name`, an `unknown-name` error.
+
+```vinex skip
+n = 1000
+fn big(tab, n) = ROWS(tab where seats > n)   # n is the parameter
+x = big(customers, 20)
+
+table orders
+| customer | amount | customer_total = SUM((orders where customer == @customer).amount) |
+
+active = customers where ROWS(orders where customer == id) > 0   # id: the outer row
+```
+
+`sort by` keys are column names of the sorted table, as today.
+
+### 2.2 Shadowing warning
+
+`check` warns `shadowed-name` when a name at one level hides the same name at a later
+level that the formula could plausibly mean: a column hiding a function parameter or a
+top-level value, or a parameter hiding a top-level value. The hint suggests `@name` or
+`$name`. Outside function bodies the warning is static. Inside a function body, a predicate
+over a parameter is only known when the function is called, so the warning comes from
+evaluation (once per function and name, deduplicated).
+
+### 2.3 Static name checks
+
+Before evaluating, `check` resolves every name it can:
+- everything outside predicates;
+- predicates over a declared table (`customers where seats > 20`): its columns are known.
+
+Inside a function body, a predicate over a parameter (`tab where seats > n`) can't be
+resolved statically. There, a name is a static `unknown-name` only if it is no parameter, no
+top-level name and no column of **any** declared table; otherwise it is checked when
+evaluated. Either way, `unknown-name` can't be caught by `IFERROR`, so a typo in a branch
+that isn't taken today is still reported by `check` (B11), and a runtime one can't be
+silenced.
+
+## 3. Limits
+
+### 3.1 Structural limits (fixed; part of file semantics)
+
+| Limit | Value |
+|-------|------:|
+| File size (M1a) | 50 MB |
+| Nesting depth (M1a) | 256 |
+| Table rows | 10,000,000 |
+| List length | 10,000,000 |
+| Range cells (grids) | 1,000,000 (already enforced) |
+| Text length | 10,000,000 characters, checked **before** building the text |
+
+Exceeding one is a `limit` error value. They are not configurable (SPEC §14.6 changes).
+
+### 3.2 Resource limits (never change a result)
+
+| Limit | Default | Flag |
+|-------|--------:|------|
+| Evaluation steps, per file | 10,000,000,000 | `--max-steps N` |
+| Memory | 2 GB | `--max-memory 512M` |
+| Wall-clock, per command | none | `--timeout 30s` |
+
+- Exceeding one: exit 2, `error[resource]` naming the limit and the file, and that file is
+  not written. With several files, the others are still processed and written (the budget
+  is per file, so argument order never matters).
+- Steps count work inside aggregates, ranges and table operators. One step costs about
+  85 ns in release, so the default is roughly 15 minutes of work: it stops runaway formulas,
+  not real models. `--timeout` is the usual way to bound time.
+- Memory is measured by a counting allocator (bytes in use, including parsing), checked at
+  every step. A single step's allocations are bounded by the number model (M1a) and the
+  structural limits (including text length, checked before allocating), so the check
+  happens before memory can run away.
+- Large numbers are shared, not copied: the 20,000-line `1e10000` file (237 MB today) must
+  stay under 100 MB.
+- MCP (M5) passes its own limits per request.
+
+### 3.3 Stack
+
+Evaluation and parsing of operator chains are iterative. Parsing still recurses on nesting,
+which the 256 limit bounds. The CLI runs on a worker thread with a fixed stack sized by a
+test: the deepest allowed nesting, in a debug build, on every CI OS, with a 2× margin
+(expected 16–64 MB). The fuzz targets measure their own size, since sanitizer builds use
+larger stack frames, and run with small resource limits (e.g. `--max-steps 10000000`,
+`--max-memory 256M`).
+
+## 4. Spec changes
+
+| Section | Change |
+|---------|--------|
+| §6.6 | Demand-driven evaluation; cycles are what's actually evaluated; per-cell, per-column dependencies; table values are lazy views; one error per cycle, "affects N cells" for columns; function recursion is a cycle when a call re-enters. |
+| §7.3 | Untaken branches are never evaluated and never create dependencies (already true; now stated with cycles). |
+| §9.5 | Resolution order (§2.1), `@name`, `shadowed-name` warning. |
+| §9.6 | Correlated predicates. |
+| §12.1 | `cycle` and `unknown-name` win at the point of reading; new `resource` code (exit 2); `shadowed-name` in the warnings table. |
+| §12.2 | A value that reads a `cycle` or `unknown-name` error is that error, whatever function reads it (`IFERROR`, `IS…`, `COUNT`, `&`, …). |
+| §14.1 | `--max-steps`, `--max-memory`, `--timeout`. |
+| §14.6 | Structural limits fixed (§3.1, including text length); resource limits (§3.2) replace "10 million steps, 256 MB, configurable". |
+| Appendix A | `@` IDENT as a primary. |
+
+**Output changes users will see:** `check` prints one error per cycle instead of one per
+member; `IFERROR(nosuch, 0)` and `IFERROR(<cycle>, 0)` are now errors instead of `0`.
+
+## 5. Non-goals
+
+- Changing any result that is correct today, other than the cycle and unknown-name cases
+  above. Every SPEC example and existing test keeps its value.
+- Indexed lookups (`SUMIFS` per row is still O(rows²); M8 adds indexes), parallel or
+  incremental evaluation, 34-digit precision, imports.
+
+## 6. Unknowns
+
+| Unknown | Resolution |
+|---------|------------|
+| Recursive `Drop` of a deep `Box` tree overflows the stack | POC in phase 1: arena AST (`Vec<Node>` with indices) |
+| Explicit-stack evaluator with short-circuiting (`IF`, `AND`, `OR`, `IFERROR`, `??`), user functions and table operators | POC in phase 1 on the expression subset; record the design in §7 |
+| Order-independence of uncatchable runtime cycles | Phase 2 property test: for random small files, every permutation of evaluation order gives the same values |
+| Counting-allocator overhead | Phase 5: perf cases with and without it |
+| Stack size for 256-deep nesting on each OS | Phase 3 test on CI |
+| `@` and Excel's implicit-intersection `@` in the 0.2 importer | The importer translates Excel's `@`; noted for the 0.2 design |
+
+## 7. POC results
+
+Pending — phases 1, 2 and 5.
+
+## 8. E2E acceptance test
+
+`tests/evaluator.rs`, written in full in phase 1 with a `PENDING` list. Debug-build timings
+use sizes that run in seconds; the large sizes run in the release perf job.
+
+| # | Input | Expected |
+|---|-------|----------|
+| 1 | `x = 1+1+…+1` with 1,000,000 terms; `get x` | `1,000,000` |
+| 2 | 100,000-row `prev()` running balance of 1s; `get t[-1].run` (debug); 1,000,000 rows in the perf job | `100,000` / `1,000,000` |
+| 3 | grid `B1 = 1`, `B{n} = B{n-1} + 1` for 100,000 cells; `get g.B100000` | `100,000` |
+| 4 | `a = IFERROR(b, 0)`, `b = a + 1`; `get a b` and `get b a` | `a = !cycle`, `b = !cycle` in both orders; `check` exit 1, exactly one `cycle` error, at line 1, path `a → b → a` |
+| 5 | `use_b = false`, `a = IF(use_b, b, 1)`, `b = a + 1` | `a = 1`, `b = 2`, `check` ok |
+| 6 | B8: `a = IF(row()==1, t[3].b, 1)`, `b = IF(row()==3, 7, a)` in a 3-row table | no `!cycle`; values as the audit expects |
+| 7 | B7: `fn f(x) = IF(x > 0, x + a, 0)`, `a = f(0)`, `b = f(1)`; `get a b` and `get b a` | `a = 0`, `b = 1` in both orders, `check` ok |
+| 7b | `p = IFERROR((1/0) & q, 7)`, `q = p + 1`; and `p = IF(ISNUMBER(q), 1, 2)`; and `p = COUNT([q, 1])` (each with `q = p + 1`), both orders | `p` and `q` `!cycle` in every file and order |
+| 8 | `fn f(n) = f(n - 1) + 1`, `x = f(3)` | `x = !cycle`, path `f → f` |
+| 9 | the `t` and `s` tables in §1, every column, in every order | values, never `!cycle` |
+| 10 | `a = IFERROR(t[3 - row()].a + row(), 0)` in a 2-row table | both cells `!cycle`, whichever is asked first |
+| 11 | `x = IF(false, nosuch, 1)`; `y = IFERROR(nosuch, 0)` | `check` exit 1, `unknown-name` at each `nosuch` |
+| 12 | `n = 1000`, `fn big(tab, n) = ROWS(tab where seats > n)`, table with seats 10, 25, 30; `big(t, 20)` | `2` |
+| 13 | the `orders` table in §2.1 with customers a, a, b and amounts 1, 2, 4 | `customer_total` = `3, 3, 4` |
+| 14 | `active` in §2.1 with customers 1, 2, 3 and orders for 1 and 3 | rows for customers 1 and 3 |
+| 15 | `@x` in a plain value declaration | `parse` error |
+| 16 | top-level `n = 5`; table `t` with column `n`; `x = ROWS(t where n > 3)` | `check` warning `shadowed-name` at `n` in the predicate |
+| 17 | 20-row table with `c = c + 1` | one `cycle` error, "affects 20 cells" |
+| 18 | `--max-steps 1000` on `SUM` over 2,000 rows, with `calc` | exit 2, `error[resource]`, file unchanged |
+| 19 | `calc a.vx b.vx --max-steps N` where only `a.vx` exceeds N | `a.vx` unchanged with `error[resource]`; `b.vx` written; exit 2 |
+| 20 | `--max-memory 50M` on the 20,000-line `1e10000` file | exit 2, `error[resource]`; without the flag `check` succeeds with peak memory under 100 MB (measured by the test) |
+| 21 | 256-deep nesting on a debug build, every CI OS | evaluates, no abort |
+| 22 | every SPEC example and the existing suites | unchanged |
+
+## 9. Phases
+
+### Phase 1 — New evaluator core for expressions
+
+Arena AST; iterative parse of operator chains; explicit-stack expression evaluation with
+short-circuiting and user-function calls, behind the existing interface;
+`tests/evaluator.rs` with every case and `PENDING`; POCs. Acceptance: cases 1, 22.
+
+### Phase 2 — Demand-driven dependencies and cycles
+
+Explicit-stack evaluation across values, cells and columns; memoisation; uncatchable,
+order-independent cycles (a cycle wins at the point of reading) reported once per cycle
+with paths from the recorded reads; per-value recursion detection; permutation property
+test covering `IFERROR`, `IS…`, `COUNT`, `&`, `XLOOKUP`, `AND`/`OR`, `??` and lazy tables. Acceptance: cases 2–10 (incl. 7b), 17, 22.
+
+### Phase 3 — Lazy tables, scope and `@`
+
+Tables as lazy views (per-column reads through operators, rows and function arguments);
+resolution order; correlated predicates; `@name`; fixed stack thread sized by test.
+Acceptance: cases 9 (table parts), 12–15, 21.
+
+### Phase 4 — Static name checks and warnings
+
+Static resolution pass; `unknown-name` uncatchable; `shadowed-name`. Acceptance: cases 11,
+16.
+
+### Phase 5 — Limits and performance
+
+Structural limits; resource limits and flags (per file); counting allocator; shared large
+numbers; text-length limit; row-invariant subexpression caching; evaluator fuzz target
+(small limits); perf ceilings enforced in CI. Acceptance: cases 18–20 and roadmap §3 ceilings.
