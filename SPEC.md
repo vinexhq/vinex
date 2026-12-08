@@ -623,14 +623,31 @@ table customers
   (`Item #3`), including inside formula cells, so a formula cell cannot carry a
   comment; put it after the row instead.
 - `|` inside a cell must be escaped as `\|`.
+- **Row comments.** In a row, a `#` that is the first non-space character
+  after a pipe starts the row comment when a space, a tab or the end of the
+  line follows it, **or** when no `|` follows it on the line. The rest of the
+  line is comment, even if it contains `|`. So `| #ff0000 | red |` is two
+  cells, while `| 2 |  # note | see appendix` and `| 2 |  #todo` are one cell
+  and a comment. Text that would read as a comment is quoted: `"# 3"`.
 - **Cell counting uses the header.** With `n` columns, a row's cells are the
-  text between its first `n + 1` unescaped `|`. Anything after that must be a
-  `#` comment (which may itself contain `|`); otherwise it is a `parse` error,
-  "row has more cells than the header". A row with fewer cells is padded with
+  text between its first `n + 1` unescaped `|` before the row comment.
+  Anything else before the comment is a `parse` error, "row has more cells
+  than the header". A row with fewer cells is padded with
   blanks and `check` warns; `fmt` writes the missing cells.
 - `table name excel` declares a table in **Excel mode**
   ([§10.2](#102-excel-mode)). The importer produces these for Excel Tables.
   Hand-written tables should stay strict.
+
+```vinex isolated
+# vinex 0.1
+table colors
+| hex     | name | n | twice = n * 2 |
+| ------- | ---- | - | ------------- |
+| #ff0000 | red  | 1 | 2             |
+| #00ff00 | lime | 2 | 4             |  # note | still the comment
+first = colors[1].hex   # => "#ff0000"
+total = SUM(colors.n)   # => 3
+```
 
 ### 9.2 Header cells
 

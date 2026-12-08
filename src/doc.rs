@@ -345,6 +345,27 @@ fn pipes(text: &str) -> Vec<usize> {
         .collect()
 }
 
+/// A data row's unescaped pipes before its row comment, and where the
+/// comment starts (§9.1): an unquoted `#` that is the first non-space
+/// character after a pipe starts it when a space, a tab or the end of the
+/// line follows, or when no `|` follows it on the line.
+fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
+    let all = pipes(text);
+    let b = text.as_bytes();
+    for (k, &p) in all.iter().enumerate() {
+        let lead = text[p + 1..].len() - text[p + 1..].trim_start_matches([' ', '\t']).len();
+        let h = p + 1 + lead;
+        if b.get(h) != Some(&b'#') {
+            continue;
+        }
+        let spaced = matches!(b.get(h + 1), None | Some(b' ' | b'\t'));
+        if spaced || k + 1 == all.len() {
+            return (all[..=k].to_vec(), Some(h));
+        }
+    }
+    (all, None)
+}
+
 fn is_sep_cell(s: &str) -> bool {
     let t = s.trim();
     let core = t.trim_start_matches(':').trim_end_matches(':');
@@ -1015,26 +1036,28 @@ impl<'a> Builder<'a> {
         let mut table_rows = Vec::new();
         for &r in body {
             let l = &self.lines[r];
-            let p = pipes(&l.text);
+            let (p, comment) = row_pipes(&l.text);
+            let code_end = comment.unwrap_or(l.text.len());
             let mut cells = Vec::new();
             let used = p.len().min(n + 1);
             for w in p[..used].windows(2) {
                 cells.push((w[0] + 1, w[1]));
             }
             let after = p.get(used - 1).map(|x| x + 1).unwrap_or(l.text.len());
-            let rest = l.text[after..].trim();
-            if !rest.is_empty() && !rest.starts_with('#') {
-                if cells.len() < n {
+            let rest = l.text[after..code_end].trim();
+            if !rest.is_empty() {
+                if cells.len() < n && comment.is_none() {
                     // GitHub tables may omit the trailing pipe.
                     cells.push((after, l.text.len()));
                 } else {
+                    let lead = l.text[after..].len() - l.text[after..].trim_start().len();
                     self.error(
                         l.no,
-                        after,
+                        after + lead,
                         rest.len(),
                         "parse",
                         "row has more cells than the header",
-                        Some("start a row comment with `#`".into()),
+                        Some("start a row comment with `# ` (a `#` and a space)".into()),
                     );
                 }
             }
@@ -1451,6 +1474,40 @@ mod tests {
         assert_eq!(
             msg(2),
             ("type", "column `d` holds date values, found text".into())
+        );
+    }
+
+    fn texts(doc: &Doc, t: usize) -> Vec<Vec<String>> {
+        let ev = crate::eval::Evaluator::new(doc);
+        (0..doc.tables[t].rows.len())
+            .map(|r| {
+                (0..doc.tables[t].cols.len())
+                    .map(|c| crate::value::display(&ev.cell(t, r, c), &doc.reg))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hash_after_a_pipe_starts_a_row_comment_when_spaced_or_last() {
+        let doc = doc_of(
+            "table t\n| a | b | c |\n| - | - | - |\n| 2 |  # note | see appendix\n\
+             | #ff0000 | red | x |\n| 3 |  #todo\n| 4 | #\n| 5 |\t#\tx | y",
+        );
+        assert!(
+            doc.diags.iter().all(|d| d.code == "short-row"),
+            "{:?}",
+            doc.diags
+        );
+        assert_eq!(
+            texts(&doc, 0),
+            [
+                ["2", "blank", "blank"],
+                ["\"#ff0000\"", "\"red\"", "\"x\""],
+                ["3", "blank", "blank"],
+                ["4", "blank", "blank"],
+                ["5", "blank", "blank"],
+            ]
         );
     }
 }
