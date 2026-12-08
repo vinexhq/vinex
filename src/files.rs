@@ -727,6 +727,21 @@ fn markdown_units(
             "" => Mode::Shared,
             "isolated" => Mode::Isolated,
             "skip" => continue,
+            attr if attr.contains('\r') => {
+                diags.push(Diag {
+                    sev: Sev::Error,
+                    code: "fence-attribute".into(),
+                    msg: "a lone carriage return on a vinex fence line: Markdown doesn't \
+                          end the line there, so the block is not evaluated"
+                        .into(),
+                    hint: Some("use \\n or \\r\\n line endings".into()),
+                    line: b.fence,
+                    col: 0,
+                    len: 1,
+                    name: None,
+                });
+                continue;
+            }
             attr => {
                 // A typo must not silently turn a block off.
                 let text = &lines[b.fence];
@@ -1023,5 +1038,22 @@ mod tests {
         }
         let f = from_text(Path::new("d.md"), "```vinex\nx = 1\n```\n", true);
         assert!(f.diags.is_empty());
+    }
+
+    #[test]
+    fn a_lone_carriage_return_on_a_vinex_fence_line_is_an_error() {
+        // Markdown doesn't end the fence line at a lone CR: the next line
+        // would become part of the info string and the block disappear.
+        for src in [
+            "```vinex\rx = 1 + 1\ny = 3 + 3\n```\n",
+            "~~~vinex isolated\rx = 1\n~~~\n",
+        ] {
+            let f = from_text(Path::new("d.md"), src, true);
+            let found: Vec<(&str, usize)> =
+                f.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
+            assert_eq!(found, vec![("fence-attribute", 0)], "{src:?}");
+            assert!(f.diags[0].msg.contains("carriage return"), "{:?}", f.diags);
+            assert!(f.units.is_empty());
+        }
     }
 }

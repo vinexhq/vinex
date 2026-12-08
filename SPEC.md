@@ -944,7 +944,7 @@ exact value.
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
 | `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
 | `import`         | static  | Missing file, path outside the project root, or import cycle. |
-| `fence-attribute` | static | A ```` ```vinex ```` fence with an attribute other than `isolated` or `skip` (e.g. ```` ```vinex isolate ````); the block is not evaluated ([§14.5](#145-markdown-files)). |
+| `fence-attribute` | static | A ```` ```vinex ```` fence with an attribute other than `isolated` or `skip` (e.g. ```` ```vinex isolate ````), or a lone carriage return on its fence line; the block is not evaluated ([§14.5](#145-markdown-files)). |
 | `type`           | runtime | Wrong value type for the operation. |
 | `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
 | `div-zero`       | runtime | Division by zero. |
@@ -1241,7 +1241,9 @@ byte order mark is skipped, as CommonMark renderers do, and kept on write.
   the original bytes. When CommonMark expands a tab in that indentation into
   spaces, the content isn't the file's bytes: the block is evaluated with a
   `fence-indent` warning, but `calc` doesn't write into it and `set --write`
-  refuses (exit 2).
+  refuses (exit 2). Columns and quoted lines in messages about such a block
+  follow CommonMark's text, not the file's bytes. Blank lines never make a
+  block unwritable.
 - **Unclosed fences** run to the end of the document, as in CommonMark, with an
   `unclosed-fence` warning.
 - **Each block is a syntactic unit.** A declaration, table or grid never
@@ -1257,7 +1259,9 @@ The fence attribute decides how a block is evaluated:
 | ` ```vinex skip ` | Not evaluated: syntax highlighting only. For fragments and deliberate errors. |
 
 Any other attribute (` ```vinex isolate `) is a `fence-attribute` error and the
-block is not evaluated, so a typo can't silently turn a block off.
+block is not evaluated, so a typo can't silently turn a block off. So is a lone
+carriage return on a ` ```vinex ` fence line: Markdown doesn't end the line
+there, so the next line would join the info string and the block would vanish.
 
 Locations in messages refer to lines in the `.md` file. This spec uses
 `isolated` for complete examples and `skip` for fragments, so

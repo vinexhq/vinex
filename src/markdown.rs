@@ -5,6 +5,7 @@
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     /// The rest of the info string, trimmed: `""`, `"isolated"`, `"skip"`, …
+    /// Untrimmed when the fence line has a lone CR (which it keeps).
     pub attr: String,
     /// 0-based line of the opening fence.
     pub fence: usize,
@@ -71,10 +72,26 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
         }
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                // A lone CR doesn't end the fence line, and the parser drops
+                // it from the info string: keep it in the attribute so a
+                // `vinex` fence written that way is an error, not lost.
+                let raw = src[range.start..].split('\n').next().unwrap_or("");
+                let raw = raw.trim_start_matches(['`', '~']);
+                let cr = raw.contains('\r')
+                    && raw
+                        .split('\r')
+                        .next()
+                        .and_then(|h| h.split_whitespace().next())
+                        == Some("vinex");
                 let mut words = info.splitn(2, char::is_whitespace);
-                if words.next() == Some("vinex") {
+                if cr || words.next() == Some("vinex") {
+                    let attr = if cr {
+                        raw.trim_start()["vinex".len()..].to_string()
+                    } else {
+                        words.next().unwrap_or("").trim().to_string()
+                    };
                     open = Some(Block {
-                        attr: words.next().unwrap_or("").trim().to_string(),
+                        attr,
                         fence: line_of(range.start),
                         lines: Vec::new(),
                         exact: true,
