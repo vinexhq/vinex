@@ -202,4 +202,13 @@ Internal: `table foo-bar` accepted unnormalised — fine to defer.
 
 ## Resolution
 
-Pending author response.
+- **B1** fixed in `5af8ce1`: every JSON string (keys and values, every command) writes control, reordering, tag and invisible characters as `\uXXXX` (surrogate pairs above U+FFFF); `no_raw_controls` checks all those classes; `json_output_never_carries_dangerous_characters_raw` runs `get`/`eval`/`inputs`/`check`/`calc`/`set` (incl. `--rate`, resource) with an RLO file name. SPEC §14.3, §14.6.
+- **B2** fixed in `1b83d04`: ZWJ exempt only between two `Extended_Pictographic` (Unicode 18.0 emoji-data; skin tone/VS16 allowed before it), VS15/VS16 only after one or a keycap base before U+20E3; otherwise `invisible-text`, shown `\u{200d}`, refused by `set --write`. Diagnostic source lines escape every joiner (caret alignment). Tests: `"admin"`+ZWJ/+VS16, 👨‍👩‍👧, ❤️, 🏳️‍🌈, 🧑🏽‍💻, 1️⃣. Deviation 2 withdrawn. SPEC §4.4, §14.6.
+- **S1** fixed by B1's serializer-level escape (`5af8ce1`), covered by the same test (per-file `file`, resource `message`/`file`, `set` target and `--rate` errors).
+- **S2** fixed in `5240436`: an invisible character after `\` warns (kept, not a parse error, to avoid breaking existing `\x` text). SPEC §4.4.
+- **S3** fixed in `026a507`: a first word that is `vinex` once classed characters are removed is a vinex fence with an unknown attribute (`fence-attribute`); a reordering/line-structure/tag character on a vinex fence line is the §4.2 `parse` error; neither block is evaluated. SPEC §4.2, §14.5 (prose not checked).
+- **S4** fixed in `b3ed743`: `ident` checks while normalising and stops at the first bad character, checks limits every 65,536 characters; names in messages cut at 200 characters (unknown name/unit/function, duplicates, not a name); no suggestions for names over 200 characters. 48 MB of U+FDFA: 246 MB RSS, 1.2 KB JSON, 0.7 s (any `--max-memory` down to 300M); 48 MB of U+3316: `--max-memory 300M` → 315 MB RSS, resource error; 500M → 515 MB.
+- **N1** fixed in `2cbcc82`: unknown unit `m2` (from `m²`) hints "for a power, write `m^2`" (not for currencies, `0a34d84`).
+- **N2** fixed in `ad186f0`: a lone CR in a string is one error.
+- **N3** fixed in `4ebe5bc` (duplicate parameter `fn f(ｘ, x)` → `duplicate-name`; `set` cell targets shown normalised; `--rate ＥＵＲ` is `EUR`) and `5ff4c08` (Default_Ignorable table checked over every code point against unicode-security 0.1.3 = Unicode 18.0, dev-dependency; SPEC §4.2 note on subdivision flags). `set --write` on a file with refused characters: left as is (nothing hidden; the errors stay in the file).
+- Re-check: differential on SPEC/README/examples (identical) and a 10% corpus sample (5,074 inputs): only refused-character inputs, already-invalid name messages, and the new unit hint differ; fuzz lexer/document/calc 76 s each, clean.

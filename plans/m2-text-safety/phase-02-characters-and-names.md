@@ -57,15 +57,17 @@ escapes invisible characters in all output. Rules: `CLAUDE.md`, `.claude/rules/`
 User-visible:
 1. `calc` leaves a line holding a reordering, line-structure or tag character unwritten
    (annotation and computed cells), and doesn't list it as a change (fuzz finding above).
-2. The ZWJ and variation selectors are never escaped in output, also outside text (design:
-   "except … inside text"); they can only appear raw in comments and text anyway (in code they
-   are errors, named in the message).
+2. ~~ZWJ and variation selectors never escaped~~ — withdrawn after review B2: they are exempt
+   only inside an emoji (ZWJ between two `Extended_Pictographic`, VS15/VS16 after one or a
+   keycap base); elsewhere `invisible-text` and escaped. Diagnostic source lines escape every
+   one of them (caret alignment).
 3. The hint of a refused character is the same everywhere: "to keep it in text, write
    `\u{202e}`; otherwise delete it" (also in comments).
 4. `invisible-text` once per declaration, table column or grid; message "text contains U+200B
    ZERO WIDTH SPACE, which is invisible", hint "if it is meant to be there, write it as
    `\u{200b}`".
-5. JSON text fields escaped also include `file`, `section`, and a change's `old`/`new`.
+5. JSON text fields escaped also include `file`, `section`, and a change's `old`/`new`; and
+   (review B1) every JSON string writes these characters as `\uXXXX` escapes.
 6. `set --write` refuses invisible characters too: "the value must not contain control or
    invisible characters" (was "control characters").
 7. `get`/`set` print a name argument in its normalised form (`ｐｒｉｃｅ` → `price`).
@@ -113,3 +115,13 @@ parse error does (rendering dominates).
   suite (12 at once, alongside the 50,000-file differential run) and 1,920 runs of the test
   alone (32 at once), all passed. No change made; the test already prints the file's ACL
   and extended attributes when it fails, which is what's needed to find the cause.
+
+### After the review (`5af8ce1`..`0a34d84`)
+
+Fixes for B1, B2, S1–S4, N1–N3 (see the review's Resolution). More user-visible changes:
+an invisible character after `\` in a string warns; a fence whose first word is `vinex` with
+invisible characters in it is `fence-attribute`, a refused character on a vinex fence line is
+`parse`; names in messages are cut at 200 characters; unknown unit `m2` hints `m^2`; a
+duplicate parameter is `duplicate-name`; `--rate` codes are normalised. `unicode-security
+=0.1.3` is a dev-dependency (Unicode 18.0 data for the ignorable-table test).
+
