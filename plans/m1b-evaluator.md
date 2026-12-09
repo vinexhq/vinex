@@ -382,7 +382,26 @@ order-independent?
 
 ### Phase 5
 
-Pending.
+**Question.** What does counting every allocation cost, and can the limits be checked
+without changing results?
+
+**Design chosen.** `src/limits.rs`: a thread-local budget (steps per file, memory, deadline)
+and `Counting<A>`, a global allocator that keeps the bytes in use (around `System`, or
+`mimalloc` with that feature). Every step checks steps and memory; the clock is read every
+1,024 checks; displays and JSON check memory as they grow. Running out stops the machine and
+the command reports `error[resource]` for the file without printing or writing anything
+evaluated after.
+
+**Learned.**
+- Overhead of the counting allocator (release, macOS arm64, three runs each): within noise,
+  at most about 2% (1M-row balance 2.37–2.41 s with it, 2.33–2.36 s without). musl, with
+  and without mimalloc: CI only.
+- One copy per declaration of `1e10000` can't stay under 100 MB (20,000 × 4.6 KB of
+  malloc-rounded digits is 92 MB): plain literals over 4,096 bits are shared per thread, and
+  case 20 uses `--max-memory 10M` (the file needs about 21 MB).
+- The 50 MB chain needed 24-byte nodes and a spine for left-deep operator chains: 1.76 GB
+  resident under the 2 GB default (it was 2.5 GB).
+- Measurements and deviations: `plans/m1b-evaluator/phase-05-limits-and-performance.md`.
 
 ## 8. E2E acceptance test
 
@@ -411,7 +430,7 @@ use sizes that run in seconds; the large sizes run in the release perf job.
 | 17 | 20-row table with `c = c + 1` | one `cycle` error, "affects 20 cells" |
 | 18 | `--max-steps 1000` on `SUM` over 2,000 rows, with `calc` | exit 2, `error[resource]`, file unchanged |
 | 19 | `calc a.vx b.vx --max-steps N` where only `a.vx` exceeds N | `a.vx` unchanged with `error[resource]`; `b.vx` written; exit 2 |
-| 20 | `--max-memory 50M` on the 20,000-line `1e10000` file | exit 2, `error[resource]`; without the flag `check` succeeds with peak memory under 100 MB (measured by the test) |
+| 20 | `--max-memory 10M` (was 50M; phase 5) on the 20,000-line `1e10000` file | exit 2, `error[resource]`; without the flag `check` succeeds with peak memory under 100 MB (measured by the test) |
 | 21 | 256-deep nesting on a debug build, every CI OS | evaluates, no abort |
 | 22 | every SPEC example and the existing suites | unchanged |
 
