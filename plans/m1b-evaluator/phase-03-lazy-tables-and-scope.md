@@ -64,6 +64,7 @@ push; move cases out of `PENDING`.
 | 3. `@name` | `9c8a7c7` (evaluation), `ca9afd3` (static check, SPEC) |
 | 4. Stack | `e892a21` (display depth, N4), `336ad01` (32 MB, test), `8d051d8` (flat drop), `c7eceb8` (fuzz) |
 | Fix | `c38fdc1` (row column suggestion) |
+| Review fixes | `9029348` (B1), `a0b9a0f` (S1), `92b1128` (S2), `168381a` (S3, N1), `18421f4` (N2, N3) |
 
 `tests/evaluator.rs` after phase 3: delivered 1–10 (incl. 7b), 12–15, 17, 21, 22; pending
 11, 16, 18, 19, 20.
@@ -106,18 +107,33 @@ push; move cases out of `PENDING`.
 
 **User-visible (for sign-off)**
 1. In a row condition the current row of a computed column is visible (level 3), so
-   `row()` and `prev()` inside a `where` in a computed column now give the current row's
-   values instead of an `arg` error; function parameters are visible in conditions in the
-   body (was: top-level or unknown).
+   `row()` and `prev()` inside a `where` in a computed column now give the computed
+   column's row (never the tested row) instead of an `arg` error; function parameters are
+   visible in conditions in the body (was: top-level or unknown). **Results can change**:
+   a condition in a computed column naming a top-level value that is also a column of its
+   own table now means that row's column (`limit_ = 2` and a column `limit_`: `ROWS(s where
+   v > limit_)` used 2, now the row's value); `$limit_` gets the top-level one. Phase 4's
+   `shadowed-name` warning will flag these.
 2. `@name` (new syntax): a column of the nearest enclosing row. With no enclosing row:
    `error[parse]: `@y` has no enclosing row`, hint "`@y` is a column of the current row of a
    computed column, or of the outer row in a nested `where`; here, write `y`".
-3. Reading a table reads only what is used: `ROWS(t)`, `t where …`, `t sort by …` no longer
-   take a cycle or unknown name from a cell they don't read; `get t` shows such a cell's
-   error in its place instead of the whole table being that error.
+3. Reading a table reads only what is used: `ROWS(t)`, `t where …`, `t sort by …`,
+   `ISERROR(t)`, `FIRST(t)` no longer take a cycle or unknown name from a cell they don't
+   read (`ISERROR(t)` is `false`: a table is not an error). `get t` shows such a cell's
+   error in its place instead of the whole table being that error, and still exits 1: `get`,
+   `eval` and `set` list a requested table's or row's error cells (`t[1].b: error[cycle]…`,
+   at most 20 on stderr; all in JSON `errors` with `name`, `ok: false`); `eval --json`
+   gains an `errors` key.
 4. A nested condition's error names its row once (`row 1: …`, not `row 1: row 1: …`).
 5. Lists, rows and tables nested more than 256 levels deep (only through declarations that
-   hold each other) display as `…` and are `{"type": "list", "display": "…"}` in JSON.
+   hold each other) display as `…` and are `{"type": "list", "display": "…", "truncated":
+   true}` in JSON; text made from them (`&`, `CONCAT`) has the `…` too.
+8. Inside a table's or row's cells, a row shows as `row (…)` and a table as `table (N rows)`;
+   in JSON they are `{"type", "columns", "display", "truncated": true}` (review B1: a column
+   holding its own table, `| a | c = t |`, is a table in each cell, no cycle, and shows in a
+   line). Before, such files were cycles.
+9. `$v` where `v` is only a column or parameter: "no top-level name `v`", hint "`v` is a
+   column here: write `v`, without `$`"; `@zz` with enclosing rows suggests `@`-names.
 6. A missing column of any row value suggests the closest name (`did you mean `seats`?`),
    as `t[1].x` did; `FIRST(t).x` listed the columns before.
 7. The CLI runs on a 32 MB stack instead of 1 GB.
@@ -130,4 +146,9 @@ push; move cases out of `PENDING`.
   each other (new case) timeout → 4.46 s. Share of total at 100,000 rows times out before
   and after: its cost is `SUM(t.value)` per row (quadratic), which lazy tables don't change
   (phase 5's row-invariant caching does); at 10,000 rows 24.6 s → 22.5 s.
-- Fuzz: `document` 40,354 runs and `calc` 28,636 runs (75 s each), no findings.
+- Fuzz: `document` 40,354 runs and `calc` 28,636 runs (75 s each), no findings; after the
+  review fixes `document` 46,899 and `calc` 31,883 runs (75 s each), no findings.
+- Review B1 (debug): `| a | c = t |` with `x = ROWS(t)`: `check`/`get` hung (killed after
+  20 s) → 0.00 s; `COUNT(v40)` with `v{i} = [v{i-1}, v{i-1}]`: v20 0.16 s, v40 killed at 5 s
+  (doubling per level) → 0.00 s. 300,000 nested values `check` (release): 4.46 s → 2.4 s
+  (shared lists remembered as holding no tables).

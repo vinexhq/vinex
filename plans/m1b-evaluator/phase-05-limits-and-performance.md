@@ -47,5 +47,13 @@ push.
 - [ ] running out of steps doesn't depend on the order: two values each needing more than half
       the budget give the same `error[resource]` for `get f.vx a b` and `get f.vx b a`; remove
       the "resource limits aside" caveat from SPEC §6.6 (phase 2 review N3)
+- [ ] a step or resource limit hit in a computed column is reported once per formula
+      ("affects N cells"), not once per row: SPEC §9.5's `customer_total = SUM((orders where
+      customer == @customer).amount)` over 2,000 rows (phase 3 review N5)
+- [ ] `tests/evaluator.rs`'s stack test (`deepest_files`) also covers a Markdown file, calc's
+      write-back (`files::apply`), `set`, and nested `where` with `@`, `XLOOKUP`, `sort by`,
+      `??`, `&` and `not` 256 deep (phase 3 review N6)
+- [ ] `to_json` of a 256-deep value doesn't rebuild the display at every level (quadratic
+      in depth; slow for 50,000 such values in `set` and the calc fuzz target; phase 3)
 - [ ] gates green; SPEC §14.1, §14.6, §12.1 updated
 - [ ] user-visible deviations listed for the human at the end of the phase

@@ -198,4 +198,11 @@
 
 ## Resolution
 
-Pending author response.
+- **B1** fixed in `9029348`: a read walks each list once (visited set by address), reads the tables and rows reached through lists and never what their cells hold; rows and tables inside cells show short (`row (…)`, `table (N rows)`; JSON `"truncated": true`); shared lists known to hold no table or row are remembered. Cases 9b (self-referencing table: values, no cycle; `COUNT(u)` in `u` is a cycle) and 9c (`v{i} = [v{i-1}, v{i-1}]`, 40 levels) were seen hanging; now 0.00 s each. Unit test counts list walks (481,104 → under 6,000 for 2,000 values).
+- **S1** fixed in `a0b9a0f`: `get`, `eval`, `set` exit 1 with a table or row holding error cells, listing them (stderr, at most 20; JSON `errors` with `name`, `ok: false`); SPEC §14.4; deviation 3 reworded.
+- **S2** fixed in `92b1128`: `set` parses cell formulas with `parse_in_row` (both the classification and the formula); CLI test for `= @a * 10` and `@a * 10`.
+- **S3** fixed in `168381a`: §9.6 lists every operation that reads no cells and says `ISERROR(t)` is false; §9.5 says `row()`/`prev()` in a condition mean the computed column's row, with a checked example. Kept that meaning (not the tested row): level 3 of the resolution order, and a tested row of a filtered or sorted table has no previous row.
+- **N1** fixed in `168381a` (SPEC §9.5) and deviation 1; phase 4 delivers `shadowed-name`.
+- **N2, N3** fixed in `18421f4`: `$v` says it is a column/parameter here; `@zz` suggests the closest enclosing column.
+- **N4** fixed in `9029348`: `"truncated": true` on capped JSON; §11.2 says text made from such values shows `…`.
+- **N5, N6** moved to phase 5's acceptance (with the quadratic `to_json` display found while measuring).
