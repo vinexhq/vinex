@@ -42,12 +42,15 @@ CEILINGS = {
 BASELINES = {
     "x86_64-unknown-linux-musl": {
         "share.vx": 0.57, "balance.vx": 2.74, "grid.vx": 0.38, "decls.vx": 1.18,
+        "names.vx": 0.31,
     },
     "x86_64-pc-windows-msvc": {
         "share.vx": 1.08, "balance.vx": 5.88, "grid.vx": 0.73, "decls.vx": 2.05,
+        "names.vx": 0.67,
     },
     "aarch64-apple-darwin": {
         "share.vx": 0.45, "balance.vx": 2.52, "grid.vx": 0.26, "decls.vx": 0.81,
+        "names.vx": 0.32,
     },
 }
 BASELINE_FACTOR = 3
