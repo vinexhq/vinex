@@ -262,7 +262,7 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
     // Each name once, at its first place in the file: those that aren't
     // ASCII (only a group with one of them warns), then the ASCII names
     // that look like one of them, then the built-in names that do, unless
-    // a declared name hides them.
+    // a declared one has their name (`fn abs`: it has their skeletons too).
     let mut skeletons = Skeletons::default();
     let mut seen: HashSet<Cow<str>> = HashSet::new();
     let mut members: Vec<Member> = Vec::new();
@@ -290,7 +290,6 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
         builtin: kind,
         function: *kind == "function",
     });
-    let mut hidden: Option<HashSet<Cow<str>>> = None;
     for m in ascii.chain(builtin) {
         let alike: Vec<usize> = m
             .keys(&mut skeletons)
@@ -299,14 +298,6 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
             .collect();
         if alike.is_empty() || !seen.insert(m.id()) {
             continue;
-        }
-        if m.site.is_none() {
-            // Rare: only now is every declared name compared with it.
-            let hidden =
-                hidden.get_or_insert_with(|| sites.iter().map(|s| member(s).id()).collect());
-            if hidden.contains(&m.id()) {
-                continue;
-            }
         }
         let i = members.len();
         parent.push(i);
@@ -472,6 +463,17 @@ mod tests {
         assert_eq!(
             warnings("fn abs(x) = x\nfn sum(x) = x\nrn = 1\nm = 2"),
             [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_declared_name_takes_the_place_of_the_built_in_one() {
+        assert_eq!(
+            warnings("fn abs(x) = x\n\u{430}bs = 1"),
+            [
+                "2:1: confusable-name: `\u{430}bs` looks like `abs` (line 1) \
+              (`\u{430}bs` contains U+0430 (Cyrillic))"
+            ]
         );
     }
 

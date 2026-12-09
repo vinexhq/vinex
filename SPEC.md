@@ -224,7 +224,9 @@ show up immediately as a nonsensical unit.
   when at least one of them isn't ASCII (`rn` and `m`, or `I` and `l`, are
   ordinary names). Function names are case-insensitive, so they are
   compared in lowercase and in uppercase: `fn аbs` and `fn АВЅ` (Cyrillic)
-  both look like `ABS`. One warning per group of look-alikes, at its
+  both look like `ABS`. A declared name that is also a built-in one
+  (`fn abs`) takes its place: `аbs` then looks like the declared
+  `abs`, not the built-in `ABS`. One warning per group of look-alikes, at its
   first name that isn't ASCII, listing the others (at most 20, then "and N
   more"); the hint names the first character that isn't ASCII and its
   script:
