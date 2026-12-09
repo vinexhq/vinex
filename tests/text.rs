@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M2 is done when this is empty.
 const PENDING: &[&str] = &[
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "15b", "15c", "15d", "16",
-    "17", "19", "20",
+    "2", "3", "4", "6", "7", "8", "9", "10", "11", "12", "13", "15b", "15c", "15d", "16", "17",
+    "19", "20",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -308,9 +308,15 @@ fn cases() -> Vec<Case> {
                 cx.holds("a.vx", [BOM, b"# vinex 0.1\nx = 1\n"].concat())?;
                 cx.clean("a.vx")?;
                 // Markdown keeps its BOM too.
-                cx.write("a.md", [BOM, b"```vinex\nx = 1  # => 0\n```\n"].concat());
+                cx.write(
+                    "a.md",
+                    [BOM, b"```vinex\nx = 1 + 1  # => 0\n```\n"].concat(),
+                );
                 cx.vinex(&["calc", "a.md"]).exit(0)?;
-                cx.holds("a.md", [BOM, b"```vinex\nx = 1  # => 1\n```\n"].concat())?;
+                cx.holds(
+                    "a.md",
+                    [BOM, b"```vinex\nx = 1 + 1  # => 2\n```\n"].concat(),
+                )?;
                 // `calc -` prints the document with its BOM, the version line after it.
                 let out = cx.vinex_stdin(&["calc", "-"], Some([BOM, b"x = 1\n"].concat()));
                 out.exit(0)?

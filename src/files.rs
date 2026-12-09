@@ -21,6 +21,9 @@ pub struct Unit {
 pub struct File {
     pub path: PathBuf,
     pub display: String,
+    /// Whether the text started with a byte order mark. It isn't part of
+    /// the first line; a write puts it back first.
+    pub bom: bool,
     pub lines: Vec<String>,
     /// Each line's ending as read (`"\n"`, `"\r\n"`; the last line's may be
     /// `""` or a lone `"\r"`), so untouched lines are written back as they were.
@@ -639,6 +642,10 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
 }
 
 pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
+    let (bom, text) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
     let mut lines = Vec::new();
     let mut endings = Vec::new();
     let mut rest = text;
@@ -674,6 +681,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
     File {
         path: path.to_path_buf(),
         display: path.display().to_string(),
+        bom,
         lines,
         endings,
         markdown,
@@ -899,7 +907,10 @@ pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
         }
         lines.insert(e.line, (e.text.clone(), nl));
     }
-    Ok(lines.iter().flat_map(|(l, e)| [l.as_str(), e]).collect())
+    let bom = if file.bom { "\u{feff}" } else { "" };
+    Ok(std::iter::once(bom)
+        .chain(lines.iter().flat_map(|(l, e)| [l.as_str(), e]))
+        .collect())
 }
 
 #[cfg(test)]
@@ -955,6 +966,18 @@ mod tests {
         assert_eq!(apply(&f, &[pragma.clone()]).unwrap(), "# vinex 0.1\n");
         let f = from_text(Path::new("x.vx"), "x = 1", false);
         assert_eq!(apply(&f, &[pragma]).unwrap(), "# vinex 0.1\nx = 1");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_kept_before_a_new_version_line() {
+        let mut pragma = edit(0, 0, 0, "# vinex 0.1");
+        pragma.insert = true;
+        let f = from_text(Path::new("x.vx"), "\u{feff}x = 1\n", false);
+        assert_eq!(f.lines, ["x = 1"]);
+        assert_eq!(
+            apply(&f, &[pragma]).unwrap(),
+            "\u{feff}# vinex 0.1\nx = 1\n"
+        );
     }
 
     #[test]

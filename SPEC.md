@@ -119,6 +119,10 @@ show up immediately as a nonsensical unit.
 ### 4.1 Files
 
 - Extension: `.vx`. Media type: `text/x-vinex`. Encoding: UTF-8, LF or CRLF.
+  A leading byte order mark (`EF BB BF`, which editors on Windows write) is
+  accepted in `.vx` files, Markdown and stdin: it is not part of the first
+  line, and a write keeps it at the start of the file, before a version line
+  `calc` inserts.
 - Version pragma on the first line: `# vinex 0.1`. If it is missing, tools
   assume the latest version and warn, and `vinex fmt` and `vinex calc` insert
   it. Files should always carry it, so results stay reproducible when

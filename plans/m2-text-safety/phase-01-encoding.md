@@ -32,3 +32,8 @@ and §7. This phase handles how files are decoded. Rules: `CLAUDE.md`, `.claude/
 - Case 6 declares `café` precomposed and reads it decomposed (`cafe` + U+0301), the
   behaviour §1.2 describes; case 17 puts each function in its own file, so the two aren't
   one look-alike group.
+- **Task 2 done.** `files::from_text` strips the BOM into `File::bom` and `files::apply` puts it
+  back first, so every reader (`.vx`, Markdown, stdin) and writer (`calc`, `calc -`,
+  `set --write`) gets it from one place, and columns on line 1 don't count it. Files: not
+  `src/report.rs`/`src/main.rs` as planned (no change needed there) but `src/markdown.rs`,
+  whose own BOM skip became dead code and was removed (internal).

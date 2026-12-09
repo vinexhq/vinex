@@ -59,11 +59,8 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
     // Open tags around the current event: a fence is at the top level when
     // there are none.
     let mut depth = 0usize;
-    // CommonMark implementations skip a leading byte order mark (editors on
-    // Windows write one); offsets stay those of the whole file.
-    let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
-    for (event, range) in Parser::new(&src[bom..]).into_offset_iter() {
-        let range = range.start + bom..range.end + bom;
+    // A leading byte order mark is already gone (`files::from_text`).
+    for (event, range) in Parser::new(src).into_offset_iter() {
         let outer = depth;
         match &event {
             Event::Start(_) => depth += 1,
