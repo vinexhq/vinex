@@ -1447,3 +1447,34 @@ fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
     );
     assert!(err.contains("needs more than 64M of memory"), "{err}");
 }
+
+#[test]
+fn a_command_that_takes_longer_than_its_timeout_fails_with_a_resource_error() {
+    // About 4 million rows tested: seconds of work in a debug build.
+    let rows: String = (0..2000)
+        .map(|i| format!("| c{} | {} |  |\n", i % 7, i % 13))
+        .collect();
+    let text = format!(
+        "# vinex 0.1\ntable orders\n\
+         | customer | amount | customer_total = SUM((orders where customer == @customer).amount) |\n\
+         | - | - | - |\n{rows}"
+    );
+    let f = temp_copy("timeout.vx", &text);
+    let p = f.to_str().unwrap();
+    let start = std::time::Instant::now();
+    let (code, out, err) = vinex(&["calc", p, "--timeout", "300ms"]);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.contains("error[resource]"), "{err}");
+    assert!(
+        err.contains("took longer than 300ms; raise the limit with --timeout"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+    let (code, _, err) = vinex(&["check", p, "--timeout", "soon"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("`soon` is not a duration such as 30s or 500ms"),
+        "{err}"
+    );
+}

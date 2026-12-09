@@ -30,6 +30,9 @@ struct Cli {
     /// Most memory in use, e.g. 512M or 4G [default: 2G]
     #[arg(long, global = true, value_name = "SIZE", value_parser = vinex::limits::parse_size)]
     max_memory: Option<usize>,
+    /// Most time for the whole command, e.g. 30s or 500ms [default: none]
+    #[arg(long, global = true, value_name = "DURATION", value_parser = vinex::limits::parse_duration)]
+    timeout: Option<std::time::Duration>,
 }
 
 /// `--markdown`: stdin is read as Markdown.
@@ -156,6 +159,7 @@ fn run() -> u8 {
     vinex::limits::set(Limits {
         steps: cli.max_steps.unwrap_or(vinex::limits::DEFAULT_STEPS),
         memory: cli.max_memory.unwrap_or(vinex::limits::DEFAULT_MEMORY),
+        timeout: cli.timeout,
     });
     let code = match cli.cmd {
         Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),

@@ -1120,7 +1120,7 @@ file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 |--------|------|
 | `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable. Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
-| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``. Nothing else from the file is printed and it is not written. |
+| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
 Warnings don't change the exit code. Besides stale annotations
 ([§11.1](#111-annotations)):
@@ -1251,7 +1251,8 @@ payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
 ## 14. CLI
 
 Binary: `vinex`. Every command accepts `--json`, and the resource limits
-`--max-steps N` and `--max-memory SIZE` ([§14.6](#146-limits-and-safety)).
+`--max-steps N`, `--max-memory SIZE` and `--timeout DURATION`
+([§14.6](#146-limits-and-safety)).
 File arguments accept `-` for
 stdin, which is read as `.vx`, or as Markdown with `--markdown` (`--markdown`
 with any other file argument, or none, is a usage error). Which files vinex
@@ -1496,11 +1497,13 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   |-------|--------:|------|
   | Evaluation steps, per file | 10,000,000,000 | `--max-steps N` |
   | Memory in use | 2G | `--max-memory SIZE` (`512M`, `4G`, `64K`, or bytes) |
+  | Wall-clock time, for the whole command | none | `--timeout DURATION` (`30s`, `500ms`, `2m`) |
 
   A step is a node of an expression evaluated, a cell a column, range or table
   operator reads, or a value given to a built-in (`SUM` over 1,000 values
   takes 1,000 steps). The default is roughly 15 minutes of work: it stops
-  runaway formulas, not real models. Memory is every byte vinex has
+  runaway formulas, not real models; `--timeout` is the usual way to bound
+  time. Once the time is up, every file not yet done fails. Memory is every byte vinex has
   allocated, reading and parsing included, checked at every step and while
   output is built: a value can be shown in more ways than fit (`v2 = [v1,
   v1]`, …, 40 levels deep holds 2^40 numbers), and its display or JSON then

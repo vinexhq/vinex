@@ -1,4 +1,4 @@
-//! Resource limits (§14.6): evaluation steps and memory.
+//! Resource limits (§14.6): evaluation steps, memory and wall-clock time.
 //!
 //! They never change a result, only whether a command finishes: running out
 //! stops the work on the current file, which then fails with
@@ -9,6 +9,7 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Evaluation steps allowed per file by default: about 15 minutes of work.
 pub const DEFAULT_STEPS: u64 = 10_000_000_000;
@@ -22,6 +23,8 @@ pub struct Limits {
     pub steps: u64,
     /// Bytes in use, as the [`Counting`] allocator counts them.
     pub memory: usize,
+    /// For the whole command; none by default.
+    pub timeout: Option<Duration>,
 }
 
 impl Default for Limits {
@@ -29,6 +32,7 @@ impl Default for Limits {
         Limits {
             steps: DEFAULT_STEPS,
             memory: DEFAULT_MEMORY,
+            timeout: None,
         }
     }
 }
@@ -38,6 +42,7 @@ impl Default for Limits {
 pub enum Exceeded {
     Steps(u64),
     Memory(usize),
+    Time(Duration),
 }
 
 impl Exceeded {
@@ -53,6 +58,10 @@ impl Exceeded {
                 "{what} needs more than {} of memory; raise the limit with --max-memory",
                 show_size(n)
             ),
+            Exceeded::Time(t) => format!(
+                "{what} took longer than {}; raise the limit with --timeout",
+                show_duration(t)
+            ),
         }
     }
 }
@@ -61,6 +70,9 @@ struct Budget {
     limits: Cell<Limits>,
     steps: Cell<u64>,
     exceeded: Cell<Option<Exceeded>>,
+    deadline: Cell<Option<Instant>>,
+    /// Checks until the clock is read again.
+    tick: Cell<u32>,
 }
 
 thread_local! {
@@ -69,16 +81,25 @@ thread_local! {
             limits: Cell::new(Limits {
                 steps: DEFAULT_STEPS,
                 memory: DEFAULT_MEMORY,
+                timeout: None,
             }),
             steps: Cell::new(0),
             exceeded: Cell::new(None),
+            deadline: Cell::new(None),
+            tick: Cell::new(0),
         }
     };
 }
 
-/// Sets the limits for this thread's work.
+/// How many checks pass between two readings of the clock.
+const TICKS: u32 = 1024;
+
+/// Sets the limits for this thread's work, and starts its clock.
 pub fn set(limits: Limits) {
-    BUDGET.with(|b| b.limits.set(limits));
+    BUDGET.with(|b| {
+        b.limits.set(limits);
+        b.deadline.set(limits.timeout.map(|t| Instant::now() + t));
+    });
     start_file();
 }
 
@@ -139,10 +160,18 @@ pub fn afford(bytes: usize) -> bool {
 }
 
 fn within(b: &Budget) -> bool {
-    let max = b.limits.get().memory;
-    if in_use() > max {
-        b.exceeded.set(Some(Exceeded::Memory(max)));
+    let limits = b.limits.get();
+    if in_use() > limits.memory {
+        b.exceeded.set(Some(Exceeded::Memory(limits.memory)));
         return false;
+    }
+    if let (Some(deadline), Some(timeout)) = (b.deadline.get(), limits.timeout) {
+        let tick = b.tick.get();
+        b.tick.set((tick + 1) % TICKS);
+        if tick == 0 && Instant::now() > deadline {
+            b.exceeded.set(Some(Exceeded::Time(timeout)));
+            return false;
+        }
     }
     true
 }
@@ -208,6 +237,37 @@ fn show_size(n: usize) -> String {
     format!("{n} bytes")
 }
 
+/// A duration given as `30s`, `500ms`, `2m` or a number of seconds.
+pub fn parse_duration(s: &str) -> Result<Duration, String> {
+    let t = s.trim();
+    let (digits, unit) = match t.find(|c: char| !c.is_ascii_digit()) {
+        Some(i) => (&t[..i], &t[i..]),
+        None => (t, "s"),
+    };
+    let n: u64 = digits
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("`{s}` is not a duration such as 30s or 500ms"))?;
+    match unit {
+        "ms" => Ok(Duration::from_millis(n)),
+        "s" => Ok(Duration::from_secs(n)),
+        "m" => n
+            .checked_mul(60)
+            .map(Duration::from_secs)
+            .ok_or_else(|| format!("`{s}` is too long")),
+        _ => Err(format!("`{s}` is not a duration such as 30s or 500ms")),
+    }
+}
+
+fn show_duration(t: Duration) -> String {
+    if t.subsec_millis() == 0 {
+        format!("{}s", t.as_secs())
+    } else {
+        format!("{}ms", t.as_millis())
+    }
+}
+
 /// A size given as `512M`, `2G`, `64K` or a number of bytes.
 pub fn parse_size(s: &str) -> Result<usize, String> {
     let t = s.trim();
@@ -241,5 +301,18 @@ mod tests {
         assert_eq!(show_size(2 << 30), "2G");
         assert_eq!(show_size(50 << 20), "50M");
         assert_eq!(show_size(1000), "1000 bytes");
+    }
+
+    #[test]
+    fn durations_are_milliseconds_seconds_or_minutes() {
+        assert_eq!(parse_duration("500ms"), Ok(Duration::from_millis(500)));
+        assert_eq!(parse_duration("30s"), Ok(Duration::from_secs(30)));
+        assert_eq!(parse_duration("2m"), Ok(Duration::from_secs(120)));
+        assert_eq!(parse_duration("15"), Ok(Duration::from_secs(15)));
+        for bad in ["", "0s", "s", "1.5s", "-1s", "1h", "soon"] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+        assert_eq!(show_duration(Duration::from_millis(300)), "300ms");
+        assert_eq!(show_duration(Duration::from_secs(30)), "30s");
     }
 }
