@@ -926,10 +926,15 @@ fn share_literal(key: &str, n: Num) -> Rc<Num> {
 
 fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
     let sugg = reg.suggest(name);
+    // `m2`, also how `m²` reads (NFKC): a known unit and a power.
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let power = base.len() < name.len() && !base.is_empty() && reg.resolve(base).is_some();
     ParseError {
         code: "unknown-unit",
         msg: format!("unknown unit `{}`", crate::text::brief(name)),
-        hint: if sugg.is_empty() {
+        hint: if power {
+            Some(format!("for a power, write `{base}^{}`", &name[base.len()..]))
+        } else if sugg.is_empty() {
             Some(format!(
                 "declare it with `unit {name}`, or check the spelling"
             ))
@@ -1211,5 +1216,16 @@ mod tests {
         }
         assert!(t.elapsed().as_millis() < 200);
         assert!(parse_expression("1 m^100 + 1 m^-100 * 0", &Registry::new()).is_ok());
+    }
+
+    #[test]
+    fn a_unit_with_a_trailing_power_hints_the_exponent() {
+        // `m²` is the name `m2` (NFKC); the exponent is written `^2`.
+        let reg = Registry::new();
+        for src in ["2 m\u{b2}", "2 m2"] {
+            let e = parse_expression(src, &reg).unwrap_err();
+            assert_eq!(e.msg, "unknown unit `m2`", "{src}");
+            assert_eq!(e.hint.as_deref(), Some("for a power, write `m^2`"), "{src}");
+        }
     }
 }
