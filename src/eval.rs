@@ -73,6 +73,8 @@ pub struct Evaluator<'d> {
     /// those are.
     invariant: RefCell<crate::util::FastMap<(usize, usize), Value>>,
     invariant_parts: RefCell<HashMap<usize, Rc<Vec<bool>>>>,
+    /// Top-level names by length, once a suggestion needs them.
+    top_names: OnceCell<Vec<(usize, String)>>,
     /// The most tasks a machine held at once (for tests).
     #[cfg(test)]
     most_tasks: StdCell<usize>,
@@ -145,6 +147,7 @@ impl<'d> Evaluator<'d> {
             cells_loaded: StdCell::new(0),
             invariant: RefCell::new(Default::default()),
             invariant_parts: RefCell::new(HashMap::new()),
+            top_names: OnceCell::new(),
             #[cfg(test)]
             most_tasks: StdCell::new(0),
             extra: Vec::new(),
@@ -977,6 +980,23 @@ impl<'d> Evaluator<'d> {
         self.lookup_top(name, span, scope)
     }
 
+    /// The top-level names (values, tables, grids), by length in lowercase
+    /// characters, for suggestions.
+    fn top_names(&self) -> &[(usize, String)] {
+        self.top_names.get_or_init(|| {
+            let d = self.doc;
+            let mut names: Vec<(usize, String)> = d
+                .value_idx
+                .keys()
+                .chain(d.table_idx.keys())
+                .chain(d.grid_idx.keys())
+                .map(|n| (n.to_lowercase().chars().count(), n.clone()))
+                .collect();
+            names.sort();
+            names
+        })
+    }
+
     /// Notes `name`, a column found as `found` in a condition in a function
     /// body, if it hides a parameter or a top-level name: what the static
     /// pass can't know there (§9.5).
@@ -1073,13 +1093,17 @@ impl<'d> Evaluator<'d> {
             let (msg, hint) = crate::resolve::not_top_level(name, what);
             return Err(self.locate(Value::err_hint("unknown-name", msg, hint), src, span));
         }
-        let names = self
-            .doc
-            .value_idx
-            .keys()
-            .chain(self.doc.table_idx.keys())
-            .chain(self.doc.grid_idx.keys())
-            .chain(self.scope_names(scope));
+        // A typo is within two characters of the name's length: only those
+        // top-level names are compared, and each comparison is a step.
+        let len = name.to_lowercase().chars().count();
+        let top = self.top_names();
+        let from = top.partition_point(|(n, _)| *n + 2 < len);
+        let to = top.partition_point(|(n, _)| *n <= len + 2);
+        let near = &top[from..to];
+        if !crate::limits::step(near.len() as u64) {
+            return Err(Value::err("resource", "a resource limit was exceeded"));
+        }
+        let names = near.iter().map(|(_, n)| n).chain(self.scope_names(scope));
         let (msg, hint) = crate::resolve::unknown_name(name, names);
         Err(self.locate(err_with("unknown-name", msg, hint), src, span))
     }
@@ -3229,5 +3253,25 @@ mod tests {
                 "{got}"
             );
         }
+    }
+
+    #[test]
+    fn suggesting_a_name_looks_only_at_names_of_a_close_length_and_counts_the_work() {
+        let n = 4_000;
+        let decls = |unknown: &str| -> String {
+            (0..n).map(|i| format!("x{i} = {unknown}{i}\n")).collect()
+        };
+        let all: Vec<String> = (0..n).map(|i| format!("x{i}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        // `nosuchN` is too long to be a typo of any `xN`: nothing to compare.
+        assert!(!runs_out_of_steps(&decls("nosuch"), &all, 100_000));
+        // `yN` could be one of any `xN` of its length: that work counts.
+        assert!(runs_out_of_steps(&decls("y"), &all, 100_000));
+        let got = results_in_small_stack(decls("y"), vec!["x12".into()]);
+        assert!(
+            got[0].starts_with("!unknown-name: unknown name `y12`"),
+            "{}",
+            got[0]
+        );
     }
 }
