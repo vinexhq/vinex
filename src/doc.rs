@@ -1136,6 +1136,19 @@ impl<'a> Builder<'a> {
                     break;
                 }
                 Some(Tok::Ident(p)) => {
+                    // `ｘ` and `x` are one name (§4.3).
+                    if params.contains(p) {
+                        let col = toks[k].start;
+                        self.error(
+                            no,
+                            col,
+                            toks[k].end - col,
+                            "duplicate-name",
+                            format!("parameter `{p}` appears twice in `{name}`"),
+                            None,
+                        );
+                        return next;
+                    }
                     params.push(p.clone());
                     k += 1;
                     if toks.get(k).map(|t| &t.tok) == Some(&Tok::Sym(",")) {
@@ -1898,6 +1911,16 @@ mod tests {
             .iter()
             .map(|d| (d.line, d.col, d.code.clone(), d.msg.clone()))
             .collect()
+    }
+
+    #[test]
+    fn a_parameter_twice_is_a_duplicate_name() {
+        let d = diags_of("fn f(\u{ff58}, x) = x");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(
+            (d[0].1, d[0].2.as_str(), d[0].3.as_str()),
+            (10, "duplicate-name", "parameter `x` appears twice in `f`")
+        );
     }
 
     #[test]

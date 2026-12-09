@@ -1169,7 +1169,7 @@ exact value.
 |------------------|---------|------|
 | `parse`          | static  | Syntax error, a file that isn't UTF-8 text ([§4.1](#41-files)), or a character that changes how text displays ([§4.2](#42-comments-headings-and-descriptions)). |
 | `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
-| `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
+| `duplicate-name` | static  | Name, unit or rate defined twice with different definitions, or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
 | `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |

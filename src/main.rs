@@ -753,6 +753,11 @@ fn cmd_set(
         if let Some((other, _)) = targets.iter().find(|(_, x)| *x == Target::Cell(t, r, c)) {
             return fail(format!("`{target}` and `{other}` are the same cell"));
         }
+        // Shown with the table and column as they are named (§4.3).
+        let shown_target = match (target.find('['), target.rfind(']')) {
+            (Some(a), Some(b)) if a < b => format!("{tname}{}.{col}", &target[a..=b]),
+            _ => target.to_string(),
+        };
         let computed = table.cols[c].formula.is_some();
         if computed && !force {
             return fail(format!(
@@ -832,17 +837,20 @@ fn cmd_set(
         };
         ev.cell_overrides.insert((t, r, c), content);
         cell_writes.push((t, r, c, shown));
-        targets.push((target.to_string(), Target::Cell(t, r, c)));
+        targets.push((shown_target, Target::Cell(t, r, c)));
     }
-    let mut rated: Vec<&str> = Vec::new();
+    let mut rated: Vec<String> = Vec::new();
     for r in rates {
         let Some((code, value)) = split_assignment(r) else {
             return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`"));
         };
-        if rated.contains(&code) {
+        // A currency code is a name: `ＥＵＲ` is `EUR` (§4.3).
+        let code = vinex::text::ident(code).map_or_else(|_| code.to_string(), |c| c.into_owned());
+        let code = code.as_str();
+        if rated.iter().any(|c| c == code) {
             return fail(format!("--rate `{code}` is given more than once"));
         }
-        rated.push(code);
+        rated.push(code.to_string());
         if write && value.chars().any(|c| c == '\n' || c == '\r') {
             return fail("the value must be a single line".into());
         }

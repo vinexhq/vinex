@@ -937,6 +937,26 @@ fn set_finds_a_name_however_it_is_written() {
     ]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["values"]["price"]["display"], "1", "{out}");
+    // A table cell and a rate code too.
+    let p = temp_copy(
+        "nfkc-cell.vx",
+        "# vinex 0.1\nrate EUR = 1.10 USD\ntable tb\n| price |\n| 1 |\n",
+    );
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", path, "\u{ff54}\u{ff42}[1].\u{ff50}rice=10"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("tb[1].price = 10 "), "{out}");
+    let (code, _, err) = vinex(&[
+        "set",
+        path,
+        "--rate",
+        "\u{ff25}\u{ff35}\u{ff32}=1.20 USD",
+        "--write",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(std::fs::read_to_string(&p)
+        .unwrap()
+        .contains("rate EUR = 1.20 USD\n"));
 }
 
 #[cfg(target_os = "macos")]
