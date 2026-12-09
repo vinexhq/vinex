@@ -472,6 +472,12 @@ fn is_nested(v: &Value) -> bool {
     matches!(v, Value::List(_) | Value::Row(_) | Value::Table(_))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Values shown by [`write_display`] (for tests).
+    static SHOWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Appends `v`'s display at `depth` levels of nesting to `out` (one buffer,
 /// so deep values take time in proportion to what is shown), inside rows
 /// of the tables `around`.
@@ -482,6 +488,8 @@ fn write_display(
     depth: usize,
     around: &mut Vec<usize>,
 ) {
+    #[cfg(test)]
+    SHOWN.with(|n| n.set(n.get() + 1));
     if out.cut() {
         return;
     }
@@ -685,8 +693,39 @@ fn nested_json(
     let mut o = serde_json::Map::new();
     o.insert("type".into(), kind.into());
     columns_into(&mut o, v);
+    // The display is made of the items' displays, as `write_display` would
+    // show them: each level is shown once, not again for every level above.
+    let shown = |j: &Json| j["display"].as_str().unwrap_or("").to_string();
+    let display = match (v, items.as_array()) {
+        (Value::List(list), Some(items)) => {
+            let mut s = "[".to_string();
+            s.push_str(
+                &items
+                    .iter()
+                    .take(10)
+                    .map(shown)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            if list.len() > 10 {
+                s.push_str(&format!(", … ({} items)", list.len()));
+            }
+            s.push(']');
+            s
+        }
+        (Value::Row(r), Some(items)) => {
+            let cells: Vec<String> = r
+                .cols
+                .iter()
+                .zip(items)
+                .map(|(c, j)| format!("{c}: {}", shown(j)))
+                .collect();
+            format!("row ({})", cells.join(", "))
+        }
+        _ => display_around(v, reg, around),
+    };
     o.insert(key.into(), items);
-    o.insert("display".into(), display_around(v, reg, around).into());
+    o.insert("display".into(), display.into());
     Json::Object(o)
 }
 
@@ -831,6 +870,30 @@ mod tests {
             j,
             &json!({"type": "list", "display": "…", "truncated": true})
         );
+    }
+
+    #[test]
+    fn json_of_a_deep_value_shows_each_level_once() {
+        let reg = Registry::new();
+        let mut v = Value::num(num::int(1));
+        for _ in 0..256 {
+            v = Value::List(Rc::new(vec![v, Value::num(num::int(2))]));
+        }
+        SHOWN.with(|n| n.set(0));
+        let j = to_json(&v, &reg);
+        assert_eq!(j["display"], display(&v, &reg));
+        assert_eq!(j["items"][0]["display"], display(&j_inner(&v), &reg));
+        // Not the 256 × 256 / 2 values of showing every level again.
+        let shown = SHOWN.with(|n| n.get());
+        assert!(shown < 2_000, "{shown} values shown");
+    }
+
+    /// The first item of list `v`.
+    fn j_inner(v: &Value) -> Value {
+        let Value::List(items) = v else {
+            panic!("a list")
+        };
+        items[0].clone()
     }
 
     #[test]
