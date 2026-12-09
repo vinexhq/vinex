@@ -830,29 +830,48 @@ fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
 #[cfg(target_os = "macos")]
 #[test]
 fn calc_keeps_acls_and_extended_attributes() {
-    let p = temp_copy("acl.vx", "x = 1\n");
+    // A directory of its own, emptied first: a pid reused from an earlier
+    // run must not find that run's file (with its ACL) here.
+    let dir = std::env::temp_dir().join(format!("vinex-acl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("acl.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    // Everything known about the file, for a failure message.
+    let state = || {
+        let out = |cmd: &str, args: &[&str]| {
+            let o = Command::new(cmd).args(args).arg(&p).output().unwrap();
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        };
+        format!(
+            "ls -le: {}xattr -l: {}",
+            out("ls", &["-le"]),
+            out("xattr", &["-l"])
+        )
+    };
     let run = |cmd: &str, args: &[&str]| {
         let out = Command::new(cmd).args(args).arg(&p).output().unwrap();
-        assert!(out.status.success(), "{cmd} {args:?}: {out:?}");
+        assert!(out.status.success(), "{cmd} {args:?}: {out:?}\n{}", state());
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     run("chmod", &["+a", "user:nobody allow write"]);
     run("xattr", &["-w", "com.example.tag", "hello"]);
-    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
-    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}\n{}", state());
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
-    let acl = Command::new("ls")
-        .arg("-le")
-        .arg(&p)
-        .output()
-        .unwrap()
-        .stdout;
-    assert!(
-        String::from_utf8_lossy(&acl).contains("user:nobody allow write"),
+    let acl = run("ls", &["-le"]);
+    assert!(acl.contains("user:nobody allow write"), "{}", state());
+    assert_eq!(
+        run("xattr", &["-p", "com.example.tag"]).trim(),
+        "hello",
         "{}",
-        String::from_utf8_lossy(&acl)
+        state()
     );
-    assert_eq!(run("xattr", &["-p", "com.example.tag"]).trim(), "hello");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(target_os = "linux")]
