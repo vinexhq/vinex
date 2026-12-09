@@ -885,8 +885,10 @@ impl<'d> Evaluator<'d> {
         }
         if let Some(g) = scope.ctx.grid {
             if is_cell_ref(name) {
-                let (col, row) = parse_cell_ref(name).unwrap();
-                return Ok(Key::GCell(g, row, col));
+                return match parse_cell_ref(name) {
+                    Some((col, row)) => Ok(Key::GCell(g, row, col)),
+                    None => Err(Value::err("ref", format!("no cell `{name}`"))),
+                };
             }
         }
         if let Some(v) = scope.params.as_ref().and_then(|l| l.get(name)) {
@@ -2589,6 +2591,13 @@ mod tests {
                 "`p` is a parameter here: write `p`, without `$`".into()
             )
         );
+    }
+
+    #[test]
+    fn a_cell_reference_beyond_any_row_number_is_a_ref_error() {
+        let decls = "grid g\n  A1: = B99999999999999999999999 + 1\n".to_string();
+        let got = results_in_small_stack(decls, vec!["g.A1".into()]);
+        assert_eq!(got, ["!ref: no cell `B99999999999999999999999` @ 1:8"]);
     }
 
     #[test]
