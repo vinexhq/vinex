@@ -326,6 +326,59 @@ fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
     ))
 }
 
+/// The errors a requested value shows (§14.4): the value itself, or the
+/// cells of a table or row that are errors, each with its name.
+fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
+    let cell =
+        |t: usize, r: usize, col: &str| format!("{}[{}].{col}", ev.doc.tables[t].name, r + 1);
+    match v {
+        Value::Error(_) => vec![(name.to_string(), v.clone())],
+        Value::Table(t) => t
+            .loaded()
+            .iter()
+            .enumerate()
+            .flat_map(|(i, row)| {
+                row.iter()
+                    .zip(t.cols.iter())
+                    .filter(|(c, _)| c.is_error())
+                    .map(move |(c, col)| (cell(t.table, t.rows.get(i), col), c.clone()))
+            })
+            .collect(),
+        Value::Row(r) => r
+            .loaded()
+            .iter()
+            .zip(r.cols.iter())
+            .filter(|(c, _)| c.is_error())
+            .map(|(c, col)| (cell(r.table, r.row, col), c.clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The errors as JSON objects.
+fn errors_json(errors: &[(String, Value)]) -> Vec<serde_json::Value> {
+    errors
+        .iter()
+        .filter_map(|(name, v)| match v {
+            Value::Error(e) => {
+                Some(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Prints the errors of a table's or row's cells (at most 20) to stderr.
+fn print_cell_errors(errors: &[(String, Value)], ev: &Evaluator) {
+    const SHOWN: usize = 20;
+    for (name, v) in errors.iter().take(SHOWN) {
+        eprint!("{}: {}", esc(name), render_expr_error(v, ev, None));
+    }
+    if errors.len() > SHOWN {
+        eprintln!("… and {} more cells with errors", errors.len() - SHOWN);
+    }
+}
+
 fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let loaded = match file.map(|f| load(f, json)).transpose() {
         Ok(f) => f,
@@ -340,18 +393,20 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     };
     let mut ev = Evaluator::new(&doc);
     let (v, src) = eval_text(&mut ev, expr);
+    let errors = shown_errors(expr, &v, &ev);
     if json {
-        print_json(&json!({"ok": !v.is_error(), "value": to_json(&v, &ev.reg)}));
+        print_json(&json!({
+            "ok": errors.is_empty(),
+            "value": to_json(&v, &ev.reg),
+            "errors": errors_json(&errors),
+        }));
     } else if v.is_error() {
         eprint!("{}", render_expr_error(&v, &ev, Some(src)));
     } else {
         print_value(&v, &ev, None);
+        print_cell_errors(&errors, &ev);
     }
-    if v.is_error() {
-        1
-    } else {
-        0
-    }
+    u8::from(!errors.is_empty())
 }
 
 fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
@@ -375,20 +430,18 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
                 (v, Some(s))
             }
         };
-        if v.is_error() {
+        let shown = shown_errors(name, &v, &ev);
+        if !shown.is_empty() {
             code = 1;
-            if !json {
-                eprint!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
-            }
         }
         if json {
-            if let Value::Error(e) = &v {
-                errors
-                    .push(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}));
-            }
+            errors.extend(errors_json(&shown));
             values.insert(name.clone(), to_json(&v, &ev.reg));
-        } else if !v.is_error() {
+        } else if v.is_error() {
+            eprint!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
+        } else {
             print_value(&v, &ev, if names.len() > 1 { Some(name) } else { None });
+            print_cell_errors(&shown, &ev);
         }
     }
     let warning = stale_warning(&doc, &ev, &file);
@@ -802,7 +855,8 @@ fn cmd_set(
                 .unwrap_or_else(|| Value::err("unknown-name", format!("unknown name `{name}`")))
         };
         let (old, new) = (lookup(&base), lookup(&ev));
-        if new.is_error() {
+        let shown_errs = shown_errors(name, &new, &ev);
+        if !shown_errs.is_empty() {
             code = 1;
         }
         if json {
@@ -820,6 +874,8 @@ fn cmd_set(
             }
             if new.is_error() {
                 eprint!("{}", render_expr_error(&new, &ev, None));
+            } else {
+                print_cell_errors(&shown_errs, &ev);
             }
         }
     }

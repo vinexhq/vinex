@@ -1316,3 +1316,36 @@ fn a_markdown_file_with_a_byte_order_mark_is_read_as_commonmark_reads_it() {
         md.replace("# => 7", "# => 2").replace("# => 5", "# => 4")
     );
 }
+
+#[test]
+fn a_table_or_row_with_error_cells_fails_get_and_eval() {
+    let f = temp_copy(
+        "broken_cells.vx",
+        "# vinex 0.1\ntable t\n| a | b = c + 1 | c = b + 1 |\n| - | - | - |\n| 1 | | |\n",
+    );
+    let p = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["get", p, "t"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("!cycle"), "{out}");
+    assert!(err.contains("t[1].b: error[cycle]"), "{err}");
+    let (code, out, _) = vinex(&["get", p, "t[1]", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["ok"], false, "{j}");
+    let names: Vec<&str> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["t[1].b", "t[1].c"], "{j}");
+    assert_eq!(j["errors"][0]["code"], "cycle", "{j}");
+    let (code, out, _) = vinex(&["eval", "-f", p, "t select a, b", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["ok"], false, "{j}");
+    assert_eq!(j["errors"][0]["name"], "t[1].b", "{j}");
+    // The cells it doesn't hold don't count.
+    let (code, out, err) = vinex(&["eval", "-f", p, "t select a"]);
+    assert_eq!(code, 0, "{out}{err}");
+}

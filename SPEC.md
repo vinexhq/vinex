@@ -1372,7 +1372,7 @@ added row 4 to customers (mrr = 145 USD/month)
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, with `name`, and `ok` is `false`). |
 | 2 | Usage error, unreadable file, or I/O error. |
 | 3 | `--check` found stale annotations or unformatted files. |
 
