@@ -6,7 +6,7 @@ use crate::eval::Evaluator;
 use crate::files::Edit;
 use crate::value::{display, display_cell, escape_controls, Value};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
 pub struct Analysis {
@@ -29,7 +29,9 @@ struct ErrorSink<'a> {
     ev: &'a Evaluator<'a>,
     seen: HashMap<(usize, usize, &'static str), usize>,
     diags: Vec<Diag>,
-    static_lines: std::collections::HashSet<(usize, usize)>,
+    /// The names each diagnostic affects, in order, and as a set.
+    names: Vec<(Vec<String>, HashSet<String>)>,
+    static_lines: HashSet<(usize, usize)>,
 }
 
 impl<'a> ErrorSink<'a> {
@@ -49,15 +51,15 @@ impl<'a> ErrorSink<'a> {
         }
         let key = (line, col, e.code);
         if let Some(&i) = self.seen.get(&key) {
-            let d: &mut Diag = &mut self.diags[i];
-            let names = d.name.get_or_insert_with(String::new);
-            if !names.split(", ").any(|n| n == name) {
-                names.push_str(", ");
-                names.push_str(name);
+            let (list, set) = &mut self.names[i];
+            if set.insert(name.to_string()) {
+                list.push(name.to_string());
             }
             return;
         }
         self.seen.insert(key, self.diags.len());
+        self.names
+            .push((vec![name.to_string()], HashSet::from([name.to_string()])));
         self.diags.push(Diag {
             sev: Sev::Error,
             code: e.code.into(),
@@ -66,8 +68,16 @@ impl<'a> ErrorSink<'a> {
             line,
             col,
             len,
-            name: Some(name.to_string()),
+            name: None,
         });
+    }
+
+    /// The diagnostics, each naming everything it affects.
+    fn finish(mut self) -> Vec<Diag> {
+        for (d, (names, _)) in self.diags.iter_mut().zip(self.names) {
+            d.name = Some(names.join(", "));
+        }
+        self.diags
     }
 }
 
@@ -158,7 +168,7 @@ pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String)
 
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     let mut out = Analysis::default();
-    let static_lines: std::collections::HashSet<(usize, usize)> = doc
+    let static_lines: HashSet<(usize, usize)> = doc
         .diags
         .iter()
         .filter(|d| d.sev == Sev::Error)
@@ -168,6 +178,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         ev,
         seen: HashMap::new(),
         diags: Vec::new(),
+        names: Vec::new(),
         static_lines,
     };
     let text = |l: usize| doc.line_text.get(&l).map(|s| s.as_str()).unwrap_or("");
@@ -233,7 +244,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         }
     }
     out.diags = doc.diags.clone();
-    out.diags.extend(sink.diags);
+    out.diags.extend(sink.finish());
     if !doc.pragma && !markdown {
         out.diags.push(Diag {
             sev: Sev::Warning,
@@ -413,10 +424,27 @@ pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
     }
     if let Some(n) = &d.name {
         if n.contains(", ") {
-            s.push_str(&format!("  affects: {}\n", escape_controls(n)));
+            s.push_str(&format!("  {}\n", affects(n)));
         }
     }
     s
+}
+
+/// What a diagnostic affects, from its names: values by name, cells (whose
+/// names have a `.`: `t[2].c`, `g.B3`) counted, since a computed column
+/// can have millions.
+fn affects(names: &str) -> String {
+    let (cells, values): (Vec<&str>, Vec<&str>) = names.split(", ").partition(|n| n.contains('.'));
+    let count = match cells.len() {
+        1 => "1 cell".to_string(),
+        n => format!("{n} cells"),
+    };
+    let values = escape_controls(&values.join(", ")).into_owned();
+    match (values.is_empty(), cells.is_empty()) {
+        (true, _) => format!("affects {count}"),
+        (false, true) => format!("affects: {values}"),
+        (false, false) => format!("affects: {values} and {count}"),
+    }
 }
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
@@ -451,6 +479,46 @@ mod tests {
             .find(|d| d.sev == Sev::Error)
             .expect("an error");
         render(d, "f.vx", &doc)
+    }
+
+    /// The error diagnostics `check` gives for `lines`, rendered.
+    fn errors(lines: &[&str]) -> Vec<String> {
+        let lines: Vec<SrcLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, *l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        analyze(&doc, &ev, true)
+            .diags
+            .iter()
+            .filter(|d| d.sev == Sev::Error)
+            .map(|d| render(d, "f.vx", &doc))
+            .collect()
+    }
+
+    #[test]
+    fn a_cycle_is_reported_once_with_what_it_affects() {
+        assert_eq!(
+            errors(&["b = a + 1", "a = IFERROR(b, 0)", "c = ISERROR(a)"]),
+            ["f.vx:1:5: error[cycle]: circular dependency: b → a → b\n \
+              1 | b = a + 1\n   |     ^^^^^\n  affects: b, a, c\n"]
+        );
+        let cells = errors(&[
+            "x = t[1].c",
+            "table t",
+            "| a | c = c + a |",
+            "| - | - |",
+            "| 1 | |",
+            "| 2 | |",
+        ]);
+        assert_eq!(cells.len(), 1, "{cells:?}");
+        assert!(
+            cells[0].ends_with("  affects: x and 2 cells\n"),
+            "{}",
+            cells[0]
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M1b is done when this is empty.
-const PENDING: &[&str] = &["9", "11", "12", "13", "14", "16", "17", "18", "19", "20"];
+const PENDING: &[&str] = &["9", "11", "12", "13", "14", "16", "18", "19", "20"];
 
 /// "No hang": a delivered case's commands each finish within this (debug build).
 const NO_HANG: Duration = Duration::from_secs(30);
