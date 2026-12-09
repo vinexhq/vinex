@@ -846,6 +846,28 @@ fn json_text_fields_show_invisible_characters_escaped() {
     assert_eq!(v["files"][0]["changes"][0]["old"], "9\\u{200b}", "{out}");
 }
 
+#[test]
+fn set_finds_a_name_however_it_is_written() {
+    // A name is its NFKC form (§4.3): a fullwidth target is `price`.
+    let p = temp_copy("nfkc-set.vx", "# vinex 0.1\nprice = 1\ntotal = price * 2\n");
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", path, "\u{ff50}\u{ff52}\u{ff49}\u{ff43}\u{ff45}=5"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("price = 5 "),
+        "the name as normalised: {out}"
+    );
+    let (_, out, _) = vinex(&[
+        "get",
+        path,
+        "--json",
+        "\u{ff50}\u{ff52}\u{ff49}\u{ff43}\u{ff45}",
+        "total",
+    ]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["price"]["display"], "1", "{out}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn calc_keeps_acls_and_extended_attributes() {

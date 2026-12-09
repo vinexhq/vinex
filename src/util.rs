@@ -103,15 +103,6 @@ pub fn cell_name(col: usize, row: usize) -> String {
     format!("{letters}{row}")
 }
 
-pub fn is_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) if c.is_alphabetic() || c == '_' => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_alphanumeric() || c == '_')
-}
-
 /// Splits a line into code and comment at the first `#` outside a string.
 pub fn split_comment(line: &str) -> (&str, Option<&str>) {
     let mut in_str = false;

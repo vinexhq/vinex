@@ -4,8 +4,9 @@ use crate::ast::{Expr, Node, NodeId};
 use crate::lexer::{lex, lex_head, Tok};
 use crate::num::{check_range, mul_reduced, R};
 use crate::parser::{parse_expression, parse_from, parse_in_row, parse_unit_text, ParseError};
+use crate::text::{class, ident, refused, Place};
 use crate::units::{Registry, Unit};
-use crate::util::{bracket_depth, is_ident, split_comment};
+use crate::util::{bracket_depth, split_comment};
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -296,6 +297,13 @@ fn diag_from(e: &ParseError, src: &Source, name: Option<&str>) -> Diag {
         len: (e.span.1.saturating_sub(e.span.0)).max(1),
         name: name.map(|s| s.to_string()),
     }
+}
+
+/// The name a `table` or `grid` line declares: the word as written, or its
+/// NFKC form when it is a name (§4.3). The line has lexed, so the word holds
+/// no character refused in code.
+fn normalised(word: &str) -> String {
+    ident(word).map_or_else(|_| word.to_string(), |n| n.into_owned())
 }
 
 fn annot_for(text: &str, line: usize) -> Annot {
@@ -1166,7 +1174,7 @@ impl<'a> Builder<'a> {
         let no = self.lines[i].no;
         let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
         let words: Vec<&str> = head.split_whitespace().collect();
-        let name = words[1].to_string();
+        let name = normalised(words[1]);
         let excel = match words.get(2) {
             None => false,
             Some(&"excel") if words.len() == 3 => true,
@@ -1369,17 +1377,41 @@ impl<'a> Builder<'a> {
             Some(k) => (left[..k].trim(), Some(left[k + 1..].trim())),
             None => (left.trim(), None),
         };
-        if !is_ident(name) {
-            self.error(
-                line,
-                col,
-                text.len().max(1),
-                "parse",
-                format!("`{name}` is not a valid column name"),
-                Some("column names follow identifier rules, e.g. `unit_price`".into()),
-            );
-            return Err(());
+        // A column's name is its NFKC form, as any name (§4.3).
+        let lead = left.len() - left.trim_start().len();
+        if let Some((off, c)) = name.char_indices().find(|&(_, c)| class(c).is_some()) {
+            if let Some((msg, hint)) = refused(c, Place::Code) {
+                self.error(
+                    line,
+                    col + lead + off,
+                    c.len_utf8(),
+                    "parse",
+                    msg,
+                    Some(hint),
+                );
+                return Err(());
+            }
         }
+        let name = match ident(name) {
+            Ok(n) => n,
+            Err(msg) => {
+                let msg = if name.is_ascii() {
+                    format!("`{name}` is not a valid column name")
+                } else {
+                    msg
+                };
+                self.error(
+                    line,
+                    col,
+                    text.len().max(1),
+                    "parse",
+                    msg,
+                    Some("column names follow identifier rules, e.g. `unit_price`".into()),
+                );
+                return Err(());
+            }
+        };
+        let name = name.as_ref();
         let spec = match spec_text {
             None => None,
             Some(t) if ["number", "text", "date", "bool"].contains(&t) => {
@@ -1432,7 +1464,7 @@ impl<'a> Builder<'a> {
         let no = self.lines[i].no;
         let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
         let words: Vec<&str> = head.split_whitespace().collect();
-        let name = words[1].to_string();
+        let name = normalised(words[1]);
         if words.len() > 2 {
             self.error(no, 0, head.len(), "parse", "expected `grid name`", None);
         }
@@ -1924,5 +1956,23 @@ mod tests {
             warned("grid g\n  A1: x\u{200b}\n  A2: = \"\u{200b}\""),
             [(1, 7)]
         );
+    }
+
+    #[test]
+    fn table_grid_and_column_names_are_their_nfkc_form() {
+        let doc = doc_of("table \u{ff54}\u{ff42}\n| \u{ff50}rice | x\u{b2} = \u{ff50}rice |\n| 1 | |\ngrid \u{1d454}\n  A1: 1");
+        assert!(doc.diags.is_empty(), "{:?}", doc.diags);
+        let t = &doc.tables[doc.table_idx["tb"]];
+        let names: Vec<&str> = t.cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["price", "x2"]);
+        assert!(doc.grid_idx.contains_key("g"));
+        let d = diags_of("table t\n| a\u{200b}b |\n| 1 |");
+        assert_eq!((d[0].0, d[0].1), (1, 3), "{d:?}");
+        assert!(
+            d[0].3.starts_with("U+200B ZERO WIDTH SPACE is invisible"),
+            "{d:?}"
+        );
+        let d = diags_of("table t\n| \u{ff54}\u{ff4f} |\n| 1 |");
+        assert!(d[0].3.contains("looks like the keyword `to`"), "{d:?}");
     }
 }

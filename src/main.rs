@@ -523,6 +523,9 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     // What is printed, in order: (to stdout, text).
     let mut printed: Vec<(bool, String)> = Vec::new();
     for name in names {
+        // A name is shown as its NFKC form (§4.3); an expression as typed.
+        let normal = vinex::text::ident(name).map(|n| n.into_owned());
+        let name = normal.as_ref().unwrap_or(name);
         let (v, src) = match ev.value_by_name(name) {
             Some(v) => (v, None),
             None => {
@@ -663,11 +666,12 @@ fn cmd_set(
         if write && typed.chars().any(|c| c == '\n' || c == '\r') {
             return fail("the value must be a single line".into());
         }
-        if vinex::util::is_ident(target) {
+        // A name is its NFKC form (§4.3), however it is typed.
+        if let Ok(name) = vinex::text::ident(target) {
             if write && typed.chars().any(vinex::text::is_escaped) {
                 return fail("the value must not contain control or invisible characters".into());
             }
-            let Some(&i) = doc.value_idx.get(target) else {
+            let Some(&i) = doc.value_idx.get(name.as_ref()) else {
                 return fail(format!("`{target}` is not a value in {}", file.display));
             };
             let decl = &doc.values[i];
@@ -704,7 +708,7 @@ fn cmd_set(
             if targets.iter().any(|(_, t)| *t == Target::Value(i)) {
                 return fail(format!("`{target}` is assigned more than once"));
             }
-            targets.push((target.to_string(), Target::Value(i)));
+            targets.push((name.into_owned(), Target::Value(i)));
             continue;
         }
         // table[row].column
