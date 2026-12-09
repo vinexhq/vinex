@@ -38,6 +38,11 @@ impl NodeId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// The node at `i` in an expression's arena (`i` below its length).
+    pub fn from_index(i: usize) -> NodeId {
+        NodeId(u32::try_from(i).expect("fewer than 2^32 nodes"))
+    }
 }
 
 /// A node's span, stored compactly (declarations are far below 4 GB).
@@ -258,6 +263,15 @@ impl Expr {
 
     pub fn root(&self) -> NodeId {
         self.root
+    }
+
+    /// How many nodes the expression has.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 
     pub fn root_node(&self) -> &Node {

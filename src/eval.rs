@@ -68,6 +68,11 @@ pub struct Evaluator<'d> {
     /// into tables and rows (for tests).
     lists_walked: StdCell<u64>,
     cells_loaded: StdCell<u64>,
+    /// Parts of computed columns' formulas that are the same in every row
+    /// (formula, node), once computed, and for each formula which parts
+    /// those are.
+    invariant: RefCell<HashMap<(usize, usize), Value>>,
+    invariant_parts: RefCell<HashMap<usize, Rc<Vec<bool>>>>,
     /// The most tasks a machine held at once (for tests).
     #[cfg(test)]
     most_tasks: StdCell<usize>,
@@ -138,6 +143,8 @@ impl<'d> Evaluator<'d> {
             plain_lists: RefCell::new(HashMap::new()),
             lists_walked: StdCell::new(0),
             cells_loaded: StdCell::new(0),
+            invariant: RefCell::new(HashMap::new()),
+            invariant_parts: RefCell::new(HashMap::new()),
             #[cfg(test)]
             most_tasks: StdCell::new(0),
             extra: Vec::new(),
@@ -176,6 +183,9 @@ impl<'d> Evaluator<'d> {
             .collect();
         let plain = self.plain_lists.borrow_mut().drain().collect::<Vec<_>>();
         values.extend(plain.into_iter().map(|(_, (_, l))| Value::List(l)));
+        values.extend(self.invariant.borrow_mut().drain().map(|(_, v)| v));
+        // Formulas are known by address: overrides added later may reuse one.
+        self.invariant_parts.borrow_mut().clear();
         crate::value::drop_flat(values);
     }
 
@@ -619,6 +629,13 @@ impl<'d> Evaluator<'d> {
                 Task::Finish => self.finish(m),
                 Task::Gather(g) => self.gather(m, g),
                 Task::LoadTop(n, reads) => self.load_top(m, n as usize, reads),
+                Task::Keep(key) => {
+                    let a = m.active.last().expect("a key being evaluated");
+                    if a.taint.is_none() {
+                        let v = m.vals.last().expect("the part's value").clone();
+                        self.invariant.borrow_mut().insert(key, v);
+                    }
+                }
                 Task::Spine(mut spine) => {
                     let (f, id) = (spine.f, spine.ops.pop().expect("never empty"));
                     if !spine.ops.is_empty() {
@@ -1093,6 +1110,18 @@ impl<'d> Evaluator<'d> {
         let ast = m.frames[f as usize].ast;
         let scope = m.frames[f as usize].scope.clone();
         let ctx = scope.ctx;
+        if let (Some((t, _)), None, None) = (ctx.row, &scope.tested, &scope.params) {
+            if self.invariant_parts(ast, t)[id.index()] {
+                let key = (ast as *const Expr as usize, id.index());
+                if let Some(v) = self.invariant.borrow().get(&key) {
+                    return self.done(m, f, id, v.clone());
+                }
+                let clean = m.active.last().is_some_and(|a| a.taint.is_none());
+                if clean {
+                    m.tasks.push(Task::Keep(key));
+                }
+            }
+        }
         let v = match &ast[id] {
             Node::Num(k, _) => Value::Num(ast.num(*k).clone()),
             Node::Str(s, _) => Value::Text((**s).clone()),
@@ -1894,6 +1923,47 @@ impl<'d> Evaluator<'d> {
         self.read_at(m, f, id, Key::Cell(t, r - k as usize, c));
     }
 
+    /// The nodes of `ast`, a formula of declared table `t`, worth computing
+    /// once for all its rows: the largest parts that don't depend on the
+    /// row (no column of `t`, `@name`, `row()` or `prev()` in them), other
+    /// than names and literals.
+    fn invariant_parts(&self, ast: &Expr, t: usize) -> Rc<Vec<bool>> {
+        let key = ast as *const Expr as usize;
+        if let Some(parts) = self.invariant_parts.borrow().get(&key) {
+            return parts.clone();
+        }
+        let table = &self.doc.tables[t];
+        let n = ast.len();
+        // Children come before their parents.
+        let mut varies = vec![false; n];
+        for i in 0..n {
+            let node = &ast[NodeId::from_index(i)];
+            varies[i] = match node {
+                Node::Name(name, _) => table.col(name).is_some(),
+                Node::At(..) => true,
+                Node::Call(c, _) if matches!(c.name.to_uppercase().as_str(), "ROW" | "PREV") => {
+                    true
+                }
+                _ => node.children().iter().any(|c| varies[c.index()]),
+            };
+        }
+        let leaf = |node: &Node| node.children().is_empty();
+        let mut parts: Vec<bool> = (0..n)
+            .map(|i| !varies[i] && !leaf(&ast[NodeId::from_index(i)]))
+            .collect();
+        // Only the largest: a part inside another isn't kept apart.
+        for i in 0..n {
+            if !varies[i] {
+                for c in ast[NodeId::from_index(i)].children() {
+                    parts[c.index()] = false;
+                }
+            }
+        }
+        let parts = Rc::new(parts);
+        self.invariant_parts.borrow_mut().insert(key, parts.clone());
+        parts
+    }
+
     /// The declared table that node `id` names, unless shadowed here.
     fn declared_name(&self, ast: &Expr, id: NodeId, scope: &Scope) -> Option<usize> {
         match &ast[id] {
@@ -1984,6 +2054,10 @@ enum Task {
     LoadTop(u32, Reads),
     /// Continue the operators of a left-deep chain.
     Spine(Box<Spine>),
+    /// Keep the value on top, a part of a computed column's formula that
+    /// is the same in every row (formula, node), unless the key saw a cycle
+    /// or an unknown name meanwhile.
+    Keep((usize, usize)),
     /// Continue reading cells.
     Load(Box<Load>),
 }
@@ -3088,6 +3162,45 @@ mod tests {
             assert_eq!(crate::value::display(&v, &ev.reg), shown, "{}", &src[..20]);
             let most = ev.most_tasks.get();
             assert!(most < 100, "{}: {most} tasks", &src[..20]);
+        }
+    }
+
+    /// A table `t` of `n` rows with a column `value` and the computed
+    /// columns `cols` (`name = formula`).
+    fn table_of(n: usize, cols: &[&str]) -> String {
+        let mut s = format!("table t\n| value | {} |\n| - |", cols.join(" | "));
+        s.push_str(&" - |".repeat(cols.len()));
+        s.push('\n');
+        for i in 0..n {
+            s.push_str(&format!("| {} |{}\n", i % 7 + 1, " |".repeat(cols.len())));
+        }
+        s
+    }
+
+    #[test]
+    fn what_a_computed_column_computes_the_same_in_every_row_is_computed_once() {
+        let decls = table_of(2_000, &["share = value / SUM(t.value)"]);
+        // Once per row, `SUM` alone would take 2,000 × 2,000 steps.
+        assert!(!runs_out_of_steps(&decls, &["t.share"], 100_000));
+        let got = results_in_small_stack(
+            table_of(3, &["share = value / SUM(t.value)", "k = SUM(t.value) * 2"]),
+            vec!["t.share".into(), "t.k".into()],
+        );
+        assert_eq!(got, ["[0.166667, 0.333333, 0.5]", "[12, 12, 12]"]);
+    }
+
+    #[test]
+    fn a_part_of_a_computed_column_that_reads_a_cycle_is_that_cycle_in_every_row() {
+        let decls = format!(
+            "p = q + 1\nq = p + 1\n{}",
+            table_of(3, &["c = IFERROR(p, 0) + value", "d = IFERROR(nosuch, 0)"])
+        );
+        let names = ["t[1].c", "t[3].c", "t[3].d", "t[1].d"];
+        for got in in_any_order(&decls, &names) {
+            assert!(
+                got.starts_with("!cycle") || got.starts_with("!unknown-name"),
+                "{got}"
+            );
         }
     }
 }
