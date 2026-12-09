@@ -350,7 +350,10 @@ example and on SPEC.
 
 **M7 — Imports between files.** SPEC §6.5. Acceptance: tests for `..` escape, symlink
 escape, import cycles, `unit` and `rate` propagation with conflicts, and `set` on an
-imported input exiting 2 with the declaring file named.
+imported input exiting 2 with the declaring file named. The static name pass
+(`src/resolve.rs`, `Resolver::is_top`, `value_end`) must learn import aliases and imported
+names: today `import "other.vx" as a` with `y = IF(false, a.price, 1)` adds a static
+`unknown-name` for `a` on top of the `import` error (M1b phase 4 review N5).
 
 **M8 — Precision and remaining built-ins.** Pure-Rust 34-digit arithmetic (no GMP; library
 chosen by POC under the dependency policy); solver semantics (§6); `IRR`, `XIRR`, `RATE`,
