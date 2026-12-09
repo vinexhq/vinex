@@ -1467,9 +1467,22 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   directory of the file given on the command line, the current directory when
   reading from stdin (`-`), or `--root` when given. The MCP
   server takes `--root` and refuses paths outside it.
-- Default limits (configurable, independent; whichever is hit first applies):
-  10 million evaluation steps, 1 million table rows, 256 MB memory. Exceeding a
-  limit gives a `limit` error.
+- **Structural limits** are part of what a file means: they are fixed, measured
+  on the input, and the same on every machine. Exceeding one gives a `limit`
+  error:
+
+  | Limit | Value | Exceeded |
+  |-------|------:|----------|
+  | File or stdin | 50 MB | static, at line 1 (**Size**, below) |
+  | Nesting of brackets, calls and unary operators | 256 levels | static ([§4.5](#45-lines-and-continuation)) |
+  | Rows in a table | 10,000,000 | static, at the first row beyond; the table holds no rows and is a `limit` error wherever it is read |
+  | Items in a list, arguments in a call | 10,000,000 | static, at the first item beyond |
+  | Cells in a grid range | 1,000,000 | the range is a `limit` error |
+  | Characters in a text | 10,000,000 | static for a literal; otherwise the value is a `limit` error: a data cell, or text made by `&`, `CONCAT`, `TEXTJOIN`, `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER` or from a value's display ([§11.2](#112-display-rules)), found before the text is built |
+
+  A message that shows a value (`XLOOKUP`'s "… not found") cuts its display
+  after about 1,000 characters with `…`.
+- Evaluation stops after 10 million steps with a `limit` error.
 - **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or
   `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
   (`-`). This applies to every file argument, including `eval -f`. Symlinks are
