@@ -263,3 +263,30 @@ The skeleton cache matched the full `unicode_security::skeleton` on 3,000,000 ra
 - Performance (combining-mark-heavy names): recorded, not changed (linear; case 22 defines the bound).
 
 Noise re-run after the fixes (58,858 files): `confusable-name` 0, `case-name` the same 11 corpus true positives; no keyword look-alike error in SPEC, README or examples.
+
+## Fix re-review (2026-12-09)
+
+Scoped to `git diff 4c1d350..133a8c3`, debug build at 133a8c3. I re-ran the original scenario files and probed the changed rules for regressions.
+
+| Finding | Status | What was run → seen |
+|---------|--------|---------------------|
+| B1 decoy | **verified** | `price`, `fn f(РRICE)`, `fn рrice` → `confusable-name` on `рrice` (hint U+0440 vs U+0070). With the decoy as a value: confusable and case-name. A column `ТОТАL` decoy before `fn tоtal`: warns. `ABS`/`АВЅ`/`аbs`: `аbs` warns and lists the built-in. |
+| B2 keywords | **verified** | `truе = false` and its use → `error[parse]` "looks like the keyword `true`" at both places. The same for `blаnk`, `lіmit`, `tо`, `аsс`, a column `truе`, a parameter `fаlse`, `unit оr`. No noise: Greek `το`, `ος`, `η` and Russian `то`, `по`, `на` stay names. |
+| B3 plural | **verified** | `unit seat` + `unit ѕeats` → "looks like `seats` (plural of `seat`, line 2)"; `unit ѕeat` after a use of `seats` also warns. |
+| S1 anchor/hint | **verified** | `größе`, `preçо`, `Δprіce` are now warned, and the hint names the Cyrillic character and the Latin one it replaces. With the impostor first (`ѕеа`/`sea`, `рrice`/`price`), the warning is still on the impostor. |
+| S2 built-in names | **verified; rule sound** | `fn abs`, `fn Sum` → `duplicate-name` "conflicts with the built-in function". Values, columns and parameters named `count`, `day`, `text`, `min`, `first`, `len`, `sum` stay legal and quiet. Making the conflict an error removes the evaluation split, which is the right fix. |
+| S3 fence look-alikes | **verified** | `vınex`, `vіnex`, `vinеx`, `ｖｉｎｅｘ`, `ⅴinex`, `VİNEX`, `vínex`, `vinеx isolated` → `fence-attribute`. `vinexlog`, `vine`, `text`, `console`, `rust` stay prose. `vlnex` (ASCII typo) stays prose; acceptable. |
+| S4 cell refs | **deferred, accepted** | Grids are unstable in 0.1; SPEC §4.3 and the roadmap record it. |
+| S5 short names | **verified; rule sound** | `T`/`t`, `m`/`M` are quiet (`phys.vx` ok); `abc`/`ABC` and `Total`/`total` still warn. A three-character threshold keeps maths notation quiet and still catches word names. |
+| N1 emoji | **verified** | `🏳︎‍🌈`, `🏳🏻‍🌈`, `👨︎‍💻`, `👨🏻‍👩` warn. `🏳️‍🌈`, `👨🏿‍🦰`, `🫱🏻‍🫲🏿`, `🧑🏻‍❤️‍💋‍🧑🏼`, `🏃🏽‍♀️‍➡️`, `🧔🏻‍♂️`, `⛹🏻‍♀️`, `👁️‍🗨️` are quiet. |
+| N2 | verified | `char::UNICODE_VERSION` asserted. |
+| N3 | accepted | Documented in SPEC §4.3. |
+| N4 JSON name | **verified** | `"name": "prіce, price"` and `"Price, price"`. |
+| N5 punctuation | **verified** | `vinex,isolated`, `vinex-isolated`, `vinex.isolated`, `vinex_isolated`, `vinex;`, `{vinex}`, `{.vinex}` → `fence-attribute`. |
+| N6, N7 | accepted | SPEC example updated; the author's fuzz runs are recorded. |
+
+Noise: `check --json` over SPEC.md, README.md and `examples/*` gives `ok`, no errors or warnings, and `calc --check SPEC.md` is ok.
+Realistic non-English names were checked: Greek letters, Portuguese, German, Russian words and units, katakana, CJK, `kΩ`, `μs`. The only
+hit is the documented `В` vs unit `B`. Timing: case-22 input 2.23–2.33 s (2.14 s before the fixes), within the bound.
+
+**Verdict: APPROVE.** No blockers or should-fix items remain. S2 and S5 are rule changes awaiting the human's confirmation; both are sound.
