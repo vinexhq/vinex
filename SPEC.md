@@ -210,9 +210,10 @@ show up immediately as a nonsensical unit.
   written. Text values are never normalised.
 
 - Case-sensitive. `vinex check` warns `case-name` when two names declared
-  in the same scope differ only by case (after NFKC, by Unicode default case
-  folding): `Price` and `price`; `ß` and `SS`; two columns `Total` and
-  `total` of one table. Top-level names (values, functions, tables, grids),
+  in the same scope, each at least three characters long, differ only by
+  case (after NFKC, by Unicode default case folding): `Price` and `price`;
+  `straße` and `STRASSE`; two columns `Total` and `total` of one table.
+  Shorter names are notation (`T` and `t`, `m` and `M`) and don't warn. Top-level names (values, functions, tables, grids),
   units, the parameters of one function and the columns of one table are
   each a scope: a column `Total` and a value `total` don't warn. One warning
   per group, at its second name.

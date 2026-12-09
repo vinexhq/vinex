@@ -77,7 +77,11 @@ fn case_names(doc: &Doc) -> Vec<Diag> {
     let mut first: HashMap<Folded, (&NameSite, Option<usize>)> = HashMap::new();
     let mut groups: Vec<Vec<&NameSite>> = Vec::new();
     let mut seen: HashSet<(NameKind, &str)> = HashSet::new();
-    for s in sites {
+    // Names shorter than three characters are notation (`T` and `t`).
+    for s in sites
+        .into_iter()
+        .filter(|s| s.name.chars().nth(2).is_some())
+    {
         let scope = scope(s.kind);
         match first.entry((scope, fold(&s.name))) {
             Entry::Vacant(v) => {
@@ -699,14 +703,14 @@ mod tests {
         assert_eq!(
             warnings(
                 "Price = 1\nprice = 2\ntable t\n| Total | total |\n| 1 | 2 |\n\
-                 fn f(a, A) = a\nunit seat\nunit Seat"
+                 fn f(abc, ABC) = abc\nunit seat\nunit Seat"
             ),
             [
                 "2:1: case-name: `price` differs only by case from `Price` (line 1) \
                  (names are case-sensitive: these are different names)",
                 "4:11: case-name: `total` differs only by case from `Total` (line 4) \
                  (names are case-sensitive: these are different names)",
-                "6:9: case-name: `A` differs only by case from `a` (line 6) \
+                "6:11: case-name: `ABC` differs only by case from `abc` (line 6) \
                  (names are case-sensitive: these are different names)",
                 "8:6: case-name: `Seat` differs only by case from `seat` (line 7) \
                  (names are case-sensitive: these are different names)",
@@ -721,6 +725,17 @@ mod tests {
             ),
             [""; 0]
         );
+    }
+
+    #[test]
+    fn names_shorter_than_three_characters_may_differ_by_case() {
+        // `T` and `t`, `m` and `M`: temperature and time, mass and molar
+        // mass. Notation, not a slip.
+        assert_eq!(
+            warnings("T = 300\nt = 5\nm = 2\nM = 0.018\nVo = 1\nvo = 2\n\u{df} = 1\nSS = 2"),
+            [""; 0]
+        );
+        assert_eq!(warnings("abc = 1\nABC = 2").len(), 1);
     }
 
     #[test]
