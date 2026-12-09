@@ -93,6 +93,12 @@ Implemented from the spec:
   names; `@name` for the enclosing row in filters; lazy tables; resource
   limits (`--max-steps`, `--max-memory`, `--timeout`) that never change a
   result; performance ceilings enforced in CI
+- text safety (milestone M2): UTF-8 with an optional BOM; UTF-16/UTF-32 and
+  invalid bytes reported with their location; bidi, line-structure, tag and
+  invisible characters refused in code and comments (Trojan Source) and
+  escaped in all output; names normalised to NFKC; `confusable-name`
+  (including look-alikes of built-ins, units and keywords) and `case-name`
+  warnings
 
 Not built yet:
 
