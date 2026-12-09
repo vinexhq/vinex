@@ -192,19 +192,15 @@ pub fn needs_escape(s: &str) -> bool {
 }
 
 /// Whether `c` at byte `i` of `s` joins or selects an emoji (UTS #51): a
-/// zero width joiner between two `Extended_Pictographic` characters (the
-/// first may carry a skin tone or a variation selector), or VS15/VS16 right
+/// zero width joiner inside a recognised emoji ZWJ sequence
+/// ([`in_zwj_sequence`]), or VS15/VS16 right
 /// after an `Extended_Pictographic` character or a keycap base (`#`, `*`,
 /// a digit) that U+20E3 follows.
 fn in_emoji(s: &str, i: usize, c: char) -> bool {
     let next = s[i + c.len_utf8()..].chars().next();
     let mut before = s[..i].chars().rev();
     match c {
-        '\u{200d}' => {
-            let first =
-                before.find(|&p| !matches!(p, '\u{fe0e}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}'));
-            first.is_some_and(is_pictographic) && next.is_some_and(is_pictographic)
-        }
+        '\u{200d}' => in_zwj_sequence(s, i),
         '\u{fe0e}' | '\u{fe0f}' => match before.next() {
             Some(p) if is_pictographic(p) => true,
             Some('#' | '*' | '0'..='9') => next == Some('\u{20e3}'),
@@ -213,6 +209,51 @@ fn in_emoji(s: &str, i: usize, c: char) -> bool {
         _ => false,
     }
 }
+/// A variation selector or a skin tone: part of the emoji before it.
+fn is_emoji_modifier(c: char) -> bool {
+    matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}')
+}
+
+/// Whether the zero width joiner at byte `i` of `s` is inside a recognised
+/// emoji ZWJ sequence: the emoji it joins, and those joined to them, are
+/// one of [`crate::emoji::SEQUENCES`], variation selectors and skin tones
+/// aside. At most [`crate::emoji::MOST`] emoji are looked at on each side,
+/// so a long run costs no more.
+fn in_zwj_sequence(s: &str, i: usize) -> bool {
+    use crate::emoji::{MOST, SEQUENCES};
+    const ZWJ: char = '\u{200d}';
+    let mut seq: Vec<u32> = Vec::with_capacity(MOST + 1);
+    // Before the joiner, nearest first: each emoji with its modifiers
+    // after it, joined to the one before by a joiner.
+    let mut before = s[..i].chars().rev().peekable();
+    loop {
+        while before.next_if(|&c| is_emoji_modifier(c)).is_some() {}
+        match before.next() {
+            Some(c) if c != ZWJ && seq.len() < MOST => seq.push(c as u32),
+            _ => return false,
+        }
+        if before.next_if_eq(&ZWJ).is_none() {
+            break;
+        }
+    }
+    seq.reverse();
+    // After it: an emoji right after each joiner.
+    let mut after = s[i + ZWJ.len_utf8()..].chars().peekable();
+    loop {
+        match after.next() {
+            Some(c) if c != ZWJ && !is_emoji_modifier(c) && seq.len() < MOST => seq.push(c as u32),
+            _ => return false,
+        }
+        while after.next_if(|&c| is_emoji_modifier(c)).is_some() {}
+        if after.next_if_eq(&ZWJ).is_none() {
+            break;
+        }
+    }
+    let mut key = [0; MOST];
+    key[..seq.len()].copy_from_slice(&seq);
+    SEQUENCES.binary_search(&key).is_ok()
+}
+
 /// The first character of `text` that is [`warned_at`] its place, with its
 /// byte offset.
 pub fn invisible_in(text: &str) -> Option<(usize, char)> {
@@ -620,6 +661,17 @@ mod tests {
             ("admin\u{fe0f}", "admin\\u{fe0f}"),
             ("a\u{200d}b", "a\\u{200d}b"),
             ("\u{1f468}\u{200d}x", "\u{1f468}\\u{200d}x"),
+            // Two emoji that no recognised ZWJ sequence joins show as two.
+            ("\u{1f44d}\u{200d}\u{1f44d}", "\u{1f44d}\\u{200d}\u{1f44d}"),
+            // Nor does a family of five, or a skin tone make one.
+            (
+                "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}\u{200d}\u{1f466}",
+                "\u{1f468}\\u{200d}\u{1f469}\\u{200d}\u{1f467}\\u{200d}\u{1f466}\\u{200d}\u{1f466}",
+            ),
+            (
+                "\u{1f44d}\u{1f3fb}\u{200d}\u{1f44d}",
+                "\u{1f44d}\u{1f3fb}\\u{200d}\u{1f44d}",
+            ),
             ("1\u{fe0f}", "1\\u{fe0f}"),
             ("\u{6f22}\u{e0100}", "\u{6f22}\\u{e0100}"),
         ] {

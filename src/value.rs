@@ -1061,7 +1061,7 @@ mod tests {
             escape_controls("a\u{200b}\u{feff}\u{3164}\u{e0041}\u{2065}b"),
             "a\\u{200b}\\u{feff}\\u{3164}\\u{e0041}\\u{2065}b"
         );
-        let emoji = "\u{1f468}\u{200d}\u{1f469} \u{2764}\u{fe0f} a\u{b7}b";
+        let emoji = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{2764}\u{fe0f} a\u{b7}b";
         assert_eq!(escape_controls(emoji), emoji);
         assert_eq!(quote(emoji), format!("\"{emoji}\""));
         assert_eq!(quote("admin\u{200b}"), "\"admin\\u{200b}\"");

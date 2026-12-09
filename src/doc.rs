@@ -2036,7 +2036,7 @@ mod tests {
         assert_eq!(warned("s = \"a\u{200b}\" & \"\u{2060}\""), [(0, 6)]);
         assert_eq!(warned("# a\u{200b}\ns = 1 # \u{200b}"), []);
         assert_eq!(
-            warned("t = \"\u{1f468}\u{200d}\u{1f469} \u{2764}\u{fe0f}\""),
+            warned("t = \"\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{2764}\u{fe0f}\""),
             []
         );
         assert_eq!(warned("t = \"\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}\""), []);

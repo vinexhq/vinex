@@ -3,6 +3,7 @@
 pub mod ast;
 pub mod dates;
 pub mod doc;
+pub mod emoji;
 pub mod eval;
 pub mod files;
 pub mod functions;
