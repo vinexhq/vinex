@@ -220,16 +220,28 @@ fn is_emoji_modifier(c: char) -> bool {
 /// aside. At most [`crate::emoji::MOST`] emoji are looked at on each side,
 /// so a long run costs no more.
 fn in_zwj_sequence(s: &str, i: usize) -> bool {
-    use crate::emoji::{MOST, SEQUENCES};
+    use crate::emoji::{takes_skin_tone, MOST, SEQUENCES};
     const ZWJ: char = '\u{200d}';
+    // An emoji's modifiers, if they keep it in a sequence: VS16, and a skin
+    // tone on an emoji that takes one; VS15 (text presentation) breaks it.
+    let fits = |base: char, modifier: char| match modifier {
+        '\u{fe0f}' => true,
+        '\u{fe0e}' => false,
+        _ => takes_skin_tone(base),
+    };
     let mut seq: Vec<u32> = Vec::with_capacity(MOST + 1);
     // Before the joiner, nearest first: each emoji with its modifiers
     // after it, joined to the one before by a joiner.
     let mut before = s[..i].chars().rev().peekable();
     loop {
-        while before.next_if(|&c| is_emoji_modifier(c)).is_some() {}
+        let mut modifiers = Vec::new();
+        while let Some(m) = before.next_if(|&c| is_emoji_modifier(c)) {
+            modifiers.push(m);
+        }
         match before.next() {
-            Some(c) if c != ZWJ && seq.len() < MOST => seq.push(c as u32),
+            Some(c) if c != ZWJ && seq.len() < MOST && modifiers.iter().all(|&m| fits(c, m)) => {
+                seq.push(c as u32)
+            }
             _ => return false,
         }
         if before.next_if_eq(&ZWJ).is_none() {
@@ -240,11 +252,16 @@ fn in_zwj_sequence(s: &str, i: usize) -> bool {
     // After it: an emoji right after each joiner.
     let mut after = s[i + ZWJ.len_utf8()..].chars().peekable();
     loop {
-        match after.next() {
-            Some(c) if c != ZWJ && !is_emoji_modifier(c) && seq.len() < MOST => seq.push(c as u32),
+        let base = match after.next() {
+            Some(c) if c != ZWJ && !is_emoji_modifier(c) && seq.len() < MOST => c,
             _ => return false,
+        };
+        seq.push(base as u32);
+        while let Some(m) = after.next_if(|&c| is_emoji_modifier(c)) {
+            if !fits(base, m) {
+                return false;
+            }
         }
-        while after.next_if(|&c| is_emoji_modifier(c)).is_some() {}
         if after.next_if_eq(&ZWJ).is_none() {
             break;
         }
@@ -745,6 +762,16 @@ mod tests {
             (
                 "\u{1f44d}\u{1f3fb}\u{200d}\u{1f44d}",
                 "\u{1f44d}\u{1f3fb}\\u{200d}\u{1f44d}",
+            ),
+            // Text presentation (VS15) or a skin tone on an emoji that takes
+            // none breaks a sequence: the two show as two.
+            (
+                "\u{1f3f3}\u{fe0e}\u{200d}\u{1f308}",
+                "\u{1f3f3}\u{fe0e}\\u{200d}\u{1f308}",
+            ),
+            (
+                "\u{1f3f3}\u{1f3fb}\u{200d}\u{1f308}",
+                "\u{1f3f3}\u{1f3fb}\\u{200d}\u{1f308}",
             ),
             ("1\u{fe0f}", "1\\u{fe0f}"),
             ("\u{6f22}\u{e0100}", "\u{6f22}\\u{e0100}"),

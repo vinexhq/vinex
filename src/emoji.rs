@@ -1,9 +1,28 @@
+//! Emoji data (UTS #51, Emoji 18.0) for telling a joiner inside an emoji
+//! from a hidden one (SPEC §4.4).
+//!
 //! The recognised emoji ZWJ sequences (`RGI_Emoji_ZWJ_Sequence`, UTS #51,
 //! Emoji 18.0: `emoji-zwj-sequences.txt`, dated 2026-01-09), for telling a
 //! joiner inside an emoji from a hidden one (SPEC §4.4). Each sequence is
 //! its elements without variation selectors and skin tones, padded with 0;
 //! sorted. Generated from the Unicode file; © Unicode, Inc., Unicode
 //! licence (Unicode-3.0).
+
+/// Whether `c` takes a skin tone (U+1F3FB..U+1F3FF).
+pub fn takes_skin_tone(c: char) -> bool {
+    let c = c as u32;
+    MODIFIER_BASES
+        .binary_search_by(|&(a, b)| {
+            if b < c {
+                std::cmp::Ordering::Less
+            } else if a > c {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
 
 /// The most elements a sequence has.
 pub const MOST: usize = 4;
@@ -271,6 +290,51 @@ pub const SEQUENCES: [[u32; MOST]; 261] = [
     [0x1F9DF, 0x2640, 0, 0],
     [0x1F9DF, 0x2642, 0, 0],
     [0x1FAF1, 0x1FAF2, 0, 0],
+];
+
+/// The emoji that take a skin tone (`Emoji_Modifier_Base`, Emoji 18.0:
+/// `emoji-data.txt`, dated 2026-01-30), as sorted inclusive ranges.
+pub const MODIFIER_BASES: [(u32, u32); 40] = [
+    (0x261D, 0x261D),
+    (0x26F9, 0x26F9),
+    (0x270A, 0x270D),
+    (0x1F385, 0x1F385),
+    (0x1F3C2, 0x1F3C4),
+    (0x1F3C7, 0x1F3C7),
+    (0x1F3CA, 0x1F3CC),
+    (0x1F442, 0x1F443),
+    (0x1F446, 0x1F450),
+    (0x1F466, 0x1F478),
+    (0x1F47C, 0x1F47C),
+    (0x1F481, 0x1F483),
+    (0x1F485, 0x1F487),
+    (0x1F48F, 0x1F48F),
+    (0x1F491, 0x1F491),
+    (0x1F4AA, 0x1F4AA),
+    (0x1F574, 0x1F575),
+    (0x1F57A, 0x1F57A),
+    (0x1F590, 0x1F590),
+    (0x1F595, 0x1F596),
+    (0x1F645, 0x1F647),
+    (0x1F64B, 0x1F64F),
+    (0x1F6A3, 0x1F6A3),
+    (0x1F6B4, 0x1F6B6),
+    (0x1F6C0, 0x1F6C0),
+    (0x1F6CC, 0x1F6CC),
+    (0x1F90C, 0x1F90C),
+    (0x1F90F, 0x1F90F),
+    (0x1F918, 0x1F91F),
+    (0x1F926, 0x1F926),
+    (0x1F930, 0x1F939),
+    (0x1F93C, 0x1F93E),
+    (0x1F977, 0x1F977),
+    (0x1F9B5, 0x1F9B6),
+    (0x1F9B8, 0x1F9B9),
+    (0x1F9BB, 0x1F9BB),
+    (0x1F9CD, 0x1F9CF),
+    (0x1F9D1, 0x1F9DD),
+    (0x1FAC3, 0x1FAC5),
+    (0x1FAF0, 0x1FAFA),
 ];
 
 #[cfg(test)]
