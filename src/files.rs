@@ -789,6 +789,25 @@ fn markdown_units(
                 "this vinex block has no closing fence, so it runs to the end of the document",
             ));
         }
+        // A character that reorders, breaks or hides text on the fence line
+        // is the error it is anywhere (§4.2); the block is not evaluated. A
+        // lone CR has its own message below.
+        let fence = &lines[b.fence];
+        if let Some((col, c)) = crate::text::refused_anywhere(fence).filter(|&(_, c)| c != '\r') {
+            if let Some((msg, hint)) = crate::text::refused(c, crate::text::Place::Text) {
+                diags.push(Diag {
+                    sev: Sev::Error,
+                    code: "parse".into(),
+                    msg,
+                    hint: Some(hint),
+                    line: b.fence,
+                    col,
+                    len: c.len_utf8(),
+                    name: None,
+                });
+                continue;
+            }
+        }
         let mode = match b.attr.as_str() {
             "" => Mode::Shared,
             "isolated" => Mode::Isolated,
@@ -1179,6 +1198,31 @@ mod tests {
         }
         let f = from_text(Path::new("d.md"), "```vinex\nx = 1\n```\n", true);
         assert!(f.diags.is_empty());
+    }
+
+    #[test]
+    fn a_fence_that_only_looks_like_vinex_is_an_error_not_prose() {
+        // An invisible character in the info string must not silently turn
+        // a block off, and a reordering one is the §4.2 error.
+        for (src, code, col) in [
+            (
+                "```vinex\u{200b} isolated\nz = 1 + 1 # => 3\n```\n",
+                "fence-attribute",
+                3,
+            ),
+            ("```vi\u{200d}nex\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vinex \u{202e}isolated\nz = 1\n```\n", "parse", 9),
+            ("```vinex\u{202e}\nz = 1\n```\n", "parse", 8),
+        ] {
+            let f = from_text(Path::new("d.md"), src, true);
+            let found: Vec<(&str, usize, usize)> = f
+                .diags
+                .iter()
+                .map(|d| (d.code.as_str(), d.line, d.col))
+                .collect();
+            assert_eq!(found, vec![(code, 0, col)], "{src:?}");
+            assert!(f.units.is_empty(), "{src:?}");
+        }
     }
 
     #[test]

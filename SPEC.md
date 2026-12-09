@@ -162,7 +162,9 @@ show up immediately as a nonsensical unit.
   ([§11](#11-result-annotations-and-display)). On a line of its own it is an
   ordinary comment.
 - **Characters that change how text displays** are refused wherever they are
-  — comments, descriptions, headings, row comments, strings, cells and code —
+  — comments, descriptions, headings, row comments, strings, cells, code and
+  vinex fence lines ([§14.5](#145-markdown-files); Markdown prose is not
+  checked) —
   so a file means what it looks like (Trojan Source, CVE-2021-42574). Each is
   a `parse` error at the character, naming it, with a hint giving its `\u{…}`
   escape; `calc` leaves a line holding one as it is (it doesn't rewrite its
@@ -1540,6 +1542,12 @@ Any other attribute (` ```vinex isolate `) is a `fence-attribute` error and the
 block is not evaluated, so a typo can't silently turn a block off. So is a lone
 carriage return on a ` ```vinex ` fence line: Markdown doesn't end the line
 there, so the next line would join the info string and the block would vanish.
+A first word that is `vinex` with invisible characters in it (`vinex` +
+U+200B) is a vinex fence with an unknown attribute, the same error, never
+prose. A reordering, line-structure or tag character on a vinex fence line is
+the `parse` error of [§4.2](#42-comments-headings-and-descriptions), and the
+block is not evaluated. Markdown prose outside vinex blocks is not checked
+for these characters.
 
 Locations in messages refer to lines in the `.md` file. This spec uses
 `isolated` for complete examples and `skip` for fragments, so
