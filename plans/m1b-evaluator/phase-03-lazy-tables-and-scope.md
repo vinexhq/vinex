@@ -38,6 +38,12 @@ push; move cases out of `PENDING`.
 
 ## Phase acceptance
 
-- [ ] cases 9, 12–15, 21 pass
+- [ ] cases 9, 12–15, 21 pass; case 15 also asserts the `@` error's message and hint (today it
+      passes only because the lexer doesn't know `@`; phase 1 review N3)
+- [ ] a failing predicate inside a nested `where` names its row once: case 14's file with a
+      typo gives `row 1: unknown name …`, not `row 1: row 1: …` (pre-existing; phase 1 review)
+- [ ] a function parameter is visible inside a `where` in the function's body:
+      `fn rowfn(x) = customers where seats > x` reads the parameter `x` (pre-existing; case 12
+      covers it; phase 1 review)
 - [ ] gates green; SPEC §9.5, §9.6, Appendix A updated
 - [ ] user-visible deviations listed for the human at the end of the phase

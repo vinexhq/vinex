@@ -136,4 +136,9 @@ None. I could not produce a single changed result, message, location or exit cod
 **Verdict: CHANGES REQUESTED** (no blockers; S1 and S2 to address).
 
 ## Resolution
-Pending author response.
+- S1: fixed. 40-byte nodes and one copy per distinct number literal (b979a5b); lexing as the parser goes, no per-character table (5d788f9). 5M-term chain: 2.06 GB → 577 MB (release); design §7 records it; phase 5 acceptance adds a 50 MB chain under the 2 GB default.
+- S2: fixed (114b130). The small-stack test covers where, sort, select, limit, members, indexes, a long list literal, calls with a chain argument and a chain body, `==`, `to` and `??`; making where/sort/select/limit/member/index/a binary operator recurse on its child overflows it (each checked, not committed). A call's own recursion is one level per call, bounded by nesting.
+- N1: deferred to phase 5 (performance ceilings, row-frame reuse).
+- N2: fixed (114b130): the comment says lookups recurse per dependency (phase 2) and other built-ins per nesting level.
+- N3: added to phase 3's acceptance (assert the `@` message and hint).
+- Pre-existing (double "row 1:", parameters invisible in a body's `where`): added to phase 3's acceptance.

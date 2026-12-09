@@ -41,5 +41,8 @@ push.
 
 - [ ] every case in `tests/evaluator.rs` passes; `PENDING` empty
 - [ ] perf job enforces the ceilings and passes on CI
+- [ ] a 50 MB one-declaration chain (`x = 1+1+…+1`, 25,000,000 terms) gives its value under
+      the default `--max-memory` (2 GB), release build (phase 1 review S1: 10 MB peaks at
+      577 MB after the S1 fixes, design §7)
 - [ ] gates green; SPEC §14.1, §14.6, §12.1 updated
 - [ ] user-visible deviations listed for the human at the end of the phase

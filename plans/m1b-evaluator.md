@@ -271,11 +271,23 @@ measurements on a 1,000,000-term `1+1+…+1` (2 MB file) and on chains of `and`,
 - Results unchanged: every unit, CLI and safety test and `calc --check SPEC.md` pass
   without edits to expected values. `SWITCH` and `IFNA` had no tests; a CLI test now pins
   that each short-circuiting form evaluates only what it returns.
-- 1,000,000 terms: `get` takes 1.2 s in release (4.4 s debug) and peaks at 560 MB. Memory
-  is the arena and the tokens: a `Node` is 112 bytes (the `Num` variant: `R` + `Unit` +
-  span) and a `Token` 56, plus a heap allocation per number. For phase 5's memory limit and
-  ceilings, boxing the `Num` payload and dropping tokens per declaration are the obvious
-  cuts.
+- Memory (after the phase 1 review, S1). Nodes are 40 bytes (spans as `u32` pairs, calls and
+  ranges boxed), each distinct number literal is stored once per expression (keyed by how
+  it was written), and the parser lexes as it goes (two tokens of lookahead; a declaration
+  reader lexes only up to its `=`, after checking that the whole text lexes). Release, macOS
+  arm64, peak RSS:
+
+  | Input (one declaration) | End of phase 1 | After S1 |
+  |-------------------------|---------------:|---------:|
+  | `1+1+…+1`, 5,000,000 terms (10 MB), `get` | 2.06 GB | 577 MB |
+  | same, `check` | — | 576 MB |
+  | 1,430,000 distinct 6-digit numbers summed (10.5 MB), `get` | — | 474 MB |
+  | `true and …`, 1,100,000 terms (9.9 MB), `get` | — | 171 MB |
+
+  About 58 bytes per input byte for the worst shape (single-character operands), so a 50 MB
+  chain needs about 2.9 GB: phase 5 must bring it under its 2 GB default (its acceptance
+  says so). Remaining costs: the nodes, the work stack (24-byte tasks, one per pending
+  operator) and the values.
 - `&` chains are quadratic in the text length (each step copies the text so far), as before;
   phase 5's text-length limit bounds it.
 
