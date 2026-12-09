@@ -266,7 +266,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         }
     }
     let mut warnings = Vec::new();
-    for d in crate::resolve::check(doc) {
+    for d in crate::resolve::check_with(doc, ev.shadowed()) {
         match d.sev {
             Sev::Error => sink.found(d),
             Sev::Warning => warnings.push(d),
@@ -577,6 +577,37 @@ mod tests {
                 "f.vx:2:13: error[unknown-name]: unknown name `nosuch`\n \
                  2 | y = IFERROR(nosuch, 0)\n   |             ^^^^^^\n  affects: y, z\n",
             ]
+        );
+    }
+
+    #[test]
+    fn a_function_body_condition_over_a_parameter_warns_when_evaluated() {
+        let lines: Vec<SrcLine> = [
+            "seats = 1",
+            "table c",
+            "| seats |",
+            "| - |",
+            "| 2 |",
+            "fn f(p) = ROWS(p where seats > 0) + ROWS(p where seats > 1)",
+            "fn g(p) = ROWS(p where seats > 0)",
+            "x = f(c) + f(c)",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(no, l)| SrcLine::new(no, *l))
+        .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let warnings: Vec<String> = analyze(&doc, &ev, true)
+            .diags
+            .iter()
+            .filter(|d| d.code == "shadowed-name")
+            .map(|d| format!("{}:{} {}", d.line + 1, d.col + 1, d.msg))
+            .collect();
+        // Once for `f` (not for `g`, never called), at the first place.
+        assert_eq!(
+            warnings,
+            ["6:24 `seats` here is a column of the row being tested, not the top-level `seats`"]
         );
     }
 

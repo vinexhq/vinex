@@ -4,6 +4,7 @@ use crate::ast::{BinOp, Expr, Node, NodeId, Span};
 use crate::doc::{CellContent, ColSpec, Doc, Source};
 use crate::ops;
 use crate::parser::ParseError;
+use crate::resolve::{Found, Shadow};
 use crate::units::Registry;
 use crate::util::{cell_name, closest, is_cell_ref, parse_cell_ref};
 use crate::value::{to_text, RowVal, Rows, TableVal, Value, VxError, SHOWN_DEPTH};
@@ -73,11 +74,17 @@ pub struct Evaluator<'d> {
     extra: Vec<Source>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
+    /// Names in conditions in function bodies found hiding another one
+    /// (`shadowed-name`), and where, so each is noted once.
+    shadows: RefCell<Shadows>,
     /// The names that meant something when evaluated, by source and
     /// offset (for the static resolution's tests).
     #[cfg(test)]
     pub(crate) resolved: RefCell<std::collections::HashSet<(usize, usize)>>,
 }
+
+/// Names found hiding another one, and their places (source, offset).
+type Shadows = (Vec<Shadow>, HashSet<(usize, usize)>);
 
 /// Lists known to hold no table or row within so many levels, by address.
 type PlainLists = HashMap<*const Vec<Value>, (usize, Rc<Vec<Value>>)>;
@@ -135,6 +142,7 @@ impl<'d> Evaluator<'d> {
             extra: Vec::new(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
+            shadows: RefCell::new(Default::default()),
             #[cfg(test)]
             resolved: RefCell::new(Default::default()),
         }
@@ -860,7 +868,14 @@ impl<'d> Evaluator<'d> {
     /// a column of the tested rows, innermost first; of the current row;
     /// a grid cell; a parameter; a top-level name.
     fn lookup(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
-        if let Some(k) = tested_rows(scope.tested.as_ref()).find_map(|t| t.col(name)) {
+        let mut tested = tested_rows(scope.tested.as_ref()).enumerate();
+        if let Some((depth, k)) = tested.find_map(|(i, t)| t.col(name).map(|k| (i, k))) {
+            let found = if depth == 0 {
+                Found::Tested
+            } else {
+                Found::Enclosing
+            };
+            self.note_shadow(name, span, scope, found);
             return Ok(k);
         }
         if let Some((t, r)) = scope.ctx.row {
@@ -875,9 +890,43 @@ impl<'d> Evaluator<'d> {
             }
         }
         if let Some(v) = scope.params.as_ref().and_then(|l| l.get(name)) {
+            self.note_shadow(name, span, scope, Found::Param);
             return Err(v.clone());
         }
         self.lookup_top(name, span, scope)
+    }
+
+    /// Notes `name`, found as `found` in a condition in a function body, if
+    /// it hides a parameter or a top-level name: what the static pass can't
+    /// know there (§9.5).
+    fn note_shadow(&self, name: &str, span: Span, scope: &Scope, found: Found) {
+        let (Some(params), Some(_)) = (&scope.params, &scope.tested) else {
+            return;
+        };
+        let param = found != Found::Param && params.contains_key(name);
+        let d = self.doc;
+        let top = d.value_idx.contains_key(name)
+            || d.table_idx.contains_key(name)
+            || d.grid_idx.contains_key(name);
+        if !param && !top {
+            return;
+        }
+        let mut shadows = self.shadows.borrow_mut();
+        if shadows.1.insert((scope.ctx.src, span.0)) {
+            shadows.0.push(Shadow {
+                src: scope.ctx.src,
+                span,
+                name: name.to_string(),
+                found,
+                param,
+            });
+        }
+    }
+
+    /// The names evaluation found hiding another one in conditions in
+    /// function bodies.
+    pub fn shadowed(&self) -> Vec<Shadow> {
+        self.shadows.borrow().0.clone()
     }
 
     /// `@name`: column `name` of the nearest row around the one being tested

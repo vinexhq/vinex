@@ -166,6 +166,12 @@ const HINTS: usize = 100;
 /// The `unknown-name` errors and `shadowed-name` warnings of every formula
 /// in `doc`, in file order.
 pub fn check(doc: &Doc) -> Vec<Diag> {
+    check_with(doc, Vec::new())
+}
+
+/// Like [`check`], with the shadowing evaluation found (`seen`: in
+/// conditions in function bodies, over tables only known when called).
+pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
     let mut r = Resolver {
         doc,
         columns: doc
@@ -241,7 +247,8 @@ pub fn check(doc: &Doc) -> Vec<Diag> {
             r.formula(e, &place);
         }
     }
-    let shadows = std::mem::take(&mut r.shadows);
+    let mut shadows = std::mem::take(&mut r.shadows);
+    shadows.extend(seen.into_iter().map(|sh| (sh, None)));
     r.diags.extend(warnings(doc, shadows));
     r.diags.sort_by_key(|d| (d.line, d.col));
     r.diags
