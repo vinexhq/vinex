@@ -220,4 +220,14 @@ second file argument (S2).
 **CHANGES REQUESTED**
 
 ## Resolution
-Pending author response.
+- B1: fixed in `7ce8d9f` — once exceeded, evaluation returns a placeholder without a machine and analysis/stale check/read-back stop; `--max-memory=500M` on the 1M-row balance 4.2 s/2.83 GB → 0.42 s/557 MB (test: limited peak < half of unlimited, step-limited time < half).
+- S1: fixed in `7ce8d9f` — lexer (every 4,096 tokens), document reader (per declaration, every 1,024 rows) and resolver check time and memory; 50 MB chain `--timeout=1s` 10.9 s → 1.2 s, `--max-memory=300M` 2.06 GB → 317 MB.
+- S2: fixed in `f965afd` — time up is sticky across files and `start_file` reads the clock; CLI test with a second file that isn't written (`7ce8d9f`).
+- S3: fixed in `6ccf0b7` — `get`/`eval --json` write JSON as text (byte-identical, tested) and print it without copies; 500k×4 table 2.5 GB (fail) → 1.18 GB ok, 1M-row balance table 2.52 GB (fail) → 1.79 GB ok; perf case added (`44075b8`).
+- S4: fixed in `f965afd` — `checked_add`; a deadline beyond the clock is none (unit test).
+- S5: fixed in `44075b8` — every case must exit 0; laptop baselines removed, all targets at the ceilings until CI baselines are recorded (step in the phase file, before merge).
+- N1: recorded as later work in roadmap M8 and the phase file.
+- N2: recorded as later work in roadmap M8 and the phase file.
+- N3: fixed in `0dbb375` — `--max-steps 0` is a usage error (test with all three flags).
+- N4: fixed in `7ce8d9f` — memory and time checked once more at each file's end.
+- N5: fixed in `7ce8d9f` — 200,000-row file plus a second file; bound is half the unlimited time.

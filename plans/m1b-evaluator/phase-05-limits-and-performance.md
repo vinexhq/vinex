@@ -138,6 +138,8 @@ push.
 ## Measurements (release, macOS arm64, Apple M-series)
 
 `scripts/perf.py --enforce aarch64-apple-darwin`; limit = min(roadmap ceiling, 3 × baseline).
+After review S5 the laptop baselines were dropped: every target is held to the ceilings
+until its baselines are recorded from a CI run (see Review fixes).
 
 | Case | Before (`b22dfaa`) | After | Limit (ceiling) |
 |------|-------------------:|------:|----------------:|
@@ -159,3 +161,40 @@ only (not run locally).
 
 Fuzzing (cargo-fuzz, ASan, macOS arm64, `-max_len=4096 -rss_limit_mb=2048`): `eval` 76 s
 (30,196 runs), `document` 76 s (40,371), `calc` 76 s (25,673): no findings.
+
+## Review fixes (`reviews/m1b-evaluator/phase-05-limits-and-performance.md`)
+
+| Finding | Commits |
+|---------|---------|
+| S4, S2 | `f965afd` |
+| B1, S1, N4, N5 | `7ce8d9f` |
+| N3 | `0dbb375` |
+| S3 | `6ccf0b7` |
+| S5 | `44075b8` |
+
+Release, macOS arm64, peak resident memory:
+
+| Command | Before the fixes | After |
+|---------|-----------------:|------:|
+| `check` 1M-row balance, no limit | 2.8 s, 1.42 GB | 2.8 s, 1.42 GB |
+| same, `--max-memory=500M` | 4.2 s, 2.83 GB | 0.42 s, 557 MB |
+| same, `--max-steps=1000` | 4.2 s, 2.82 GB | 0.63 s, 865 MB (the step limit applies from the first step, after parsing) |
+| same, `--timeout=1ms` | 4.1 s, 2.8 GB | 0.19 s, 251 MB (reading the file) |
+| `get` 50 MB chain, `--timeout=1s` | 10.9 s | 1.2 s |
+| same, `--max-memory=300M` | 11.0 s, 2.06 GB | 2.9 s, 317 MB |
+| `get --json` 500,000 × 4 table (16 MB) | `error[resource]`, 2.5 GB | ok, 1.18 GB |
+| `get --json` 1M-row balance table | `error[resource]`, 2.52 GB | ok, 1.79 GB |
+
+**Still to do before the M1b PR is merged:** record each target's baselines in
+`scripts/perf.py` `BASELINES` from the "baselines measured" line the perf job prints on its
+first run of this branch (macOS, Windows, musl + mimalloc), then re-run the job.
+
+**Later work (recorded, not fixed):**
+- N1: row-invariant caching treats a name that is a column of the formula's own table as
+  varying even inside a condition over another view of it (`share = value / SUM((t where
+  value > 0).value)` is quadratic: 20,000 rows take 24 s). M8's per-table indexes for
+  conditional aggregates are the place to fix it; noted in the roadmap's M8.
+- N2: per-row override formulas (`= value / SUM(t.value)` in every data cell) are cached
+  per formula, so never shared (20,000 rows: 82 s; pre-existing). Matters for imported
+  Excel files (M9/0.2); noted in M8.
+- `set --json` and `inputs --json` still build the serde tree (one value each).

@@ -360,7 +360,10 @@ chosen by POC under the dependency policy); solver semantics (§6); `IRR`, `XIRR
 `NPER`; `--precision` and `--exact`; the ~45 missing built-ins with characterisation tests;
 per-table indexes so row-dependent lookups and conditional aggregates aren't quadratic:
 hash indexes for exact matches (`SUMIFS`, `COUNTIFS`, `XLOOKUP`, `MATCH` exact) and sorted
-indexes with prefix sums for range criteria (`">"`, `"<="`, …). Acceptance: the mpmath vector file (every irrational function
+indexes with prefix sums for range criteria (`">"`, `"<="`, …); the same for conditions
+inside computed columns that M1b's row-invariant caching can't share (a `where` over the
+formula's own table, `share = value / SUM((t where value > 0).value)`, and per-row override
+formulas, both quadratic today: M1b phase 5 review N1, N2). Acceptance: the mpmath vector file (every irrational function
 and solver, hard rounding cases, multi-root cash flows such as `[-100, 230, -132]` with a
 stated expected root per guess, and `domain` cases) passes on every CI OS with identical
 output; the `SUMIFS`, `XLOOKUP` and range-criterion performance cases in §3 meet their ceilings;
