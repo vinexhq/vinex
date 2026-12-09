@@ -110,7 +110,8 @@ in the review's test, and `confusable-name` against built-ins covers the dangero
 | Input | After M2 |
 |-------|----------|
 | UTF-8 with a BOM | accepted, `.vx` and Markdown and stdin; kept on write; a version line `calc` inserts goes **after** the BOM |
-| UTF-16 with a BOM, or BOM-less input whose first four bytes are `x 00 y 00` or `00 x 00 y` with `x`, `y` non-NUL | `error[parse]` at 1:1 "this file is UTF-16; vinex reads UTF-8", hint "save it as UTF-8" |
+| UTF-16 or UTF-32: a BOM `FF FE`/`FE FF`, or a NUL among the first four bytes (no UTF-8 BOM) | `error[parse]` at 1:1 "this file is UTF-16 or UTF-32; vinex reads UTF-8", hint "save it as UTF-8" (phase 1 review S1; was UTF-16 only, by the `x 00 y 00` rule) |
+| a NUL byte anywhere else | `error[parse]` at its line and column, "a NUL byte (U+0000): this isn't UTF-8 text" (phase 1 review S1) |
 | invalid UTF-8 anywhere (including Markdown prose) | `error[parse]` at the line and column of the first invalid byte, "invalid UTF-8: byte 0xFF"; the source line is not printed |
 
 A file with an encoding error is never written (`calc`, `set --write`), and nothing else from
@@ -139,7 +140,8 @@ keywords are errors; reordering controls in strings and comments, raw line-struc
   character (`d = א - ב` displays as `d = ב - א`; UTS #55). Not addressed in 0.1; noted for a
   later milestone.
 - Look-alikes across files (imports are M7); in Markdown prose; in text values.
-- Encodings other than UTF-8/UTF-16 (reported as invalid UTF-8).
+- Encodings other than UTF-8, UTF-16 and UTF-32 (reported as invalid UTF-8, or read as UTF-8
+  when their bytes happen to be valid UTF-8).
 
 ## 4. Unknowns
 

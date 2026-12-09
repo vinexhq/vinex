@@ -91,39 +91,52 @@ fn read_bounded(r: impl std::io::Read) -> Result<String, FileError> {
 
 /// The text of a file's bytes, which must be UTF-8 (SPEC §4.1).
 fn decode(buf: Vec<u8>) -> Result<String, FileError> {
-    // A byte order mark, or text whose first two characters are ASCII (or
-    // Latin-1) with a NUL beside each: `x 00 y 00` or `00 x 00 y`.
-    let utf16 = match buf.get(..4) {
-        Some(&[a, b, c, d]) => {
-            (b == 0 && d == 0 && a != 0 && c != 0) || (a == 0 && c == 0 && b != 0 && d != 0)
-        }
-        _ => false,
-    };
-    if utf16 || buf.starts_with(b"\xFF\xFE") || buf.starts_with(b"\xFE\xFF") {
+    let bom = buf.starts_with(b"\xEF\xBB\xBF");
+    // UTF-16 and UTF-32 start with a byte order mark (`FF FE 00 00` is
+    // UTF-32's), or have a NUL among their first four bytes unless the
+    // file is UTF-16 starting with two characters beyond U+00FF (then the
+    // first NUL, after them, is reported where it is).
+    let wide = buf.starts_with(b"\xFF\xFE")
+        || buf.starts_with(b"\xFE\xFF")
+        || (!bom && buf.iter().take(4).any(|&b| b == 0));
+    if wide {
         return Err(FileError::Encoding {
             line: 1,
             col: 1,
-            msg: "this file is UTF-16; vinex reads UTF-8".into(),
+            msg: "this file is UTF-16 or UTF-32; vinex reads UTF-8".into(),
             hint: Some("save it as UTF-8"),
         });
     }
-    String::from_utf8(buf).map_err(|e| {
-        let at = e.utf8_error().valid_up_to();
-        let bytes = e.as_bytes();
-        // Valid up to `at`; a byte order mark isn't in the first line.
-        let start = if bytes.starts_with(b"\xEF\xBB\xBF") {
-            3
-        } else {
-            0
-        };
-        let before = std::str::from_utf8(&bytes[start..at]).unwrap_or_default();
-        let line_start = before.rfind('\n').map_or(0, |k| k + 1);
-        FileError::Encoding {
-            line: before.matches('\n').count() + 1,
-            col: before[line_start..].chars().count() + 1,
-            msg: format!("invalid UTF-8: byte 0x{:02X}", bytes[at]),
-            hint: None,
+    // The first NUL or byte that isn't UTF-8, whichever comes first.
+    let (buf, at, bad) = match String::from_utf8(buf) {
+        Ok(text) => match text.find('\0') {
+            None => return Ok(text),
+            Some(at) => (text.into_bytes(), at, None),
+        },
+        Err(e) => {
+            let end = e.utf8_error().valid_up_to();
+            let buf = e.into_bytes();
+            match buf[..end].iter().position(|&b| b == 0) {
+                Some(at) => (buf, at, None),
+                None => {
+                    let b = buf[end];
+                    (buf, end, Some(b))
+                }
+            }
         }
+    };
+    let msg = match bad {
+        None => "a NUL byte (U+0000): this isn't UTF-8 text".to_string(),
+        Some(b) => format!("invalid UTF-8: byte 0x{b:02X}"),
+    };
+    // Valid up to `at`; a byte order mark isn't in the first line.
+    let before = std::str::from_utf8(&buf[if bom { 3 } else { 0 }..at]).unwrap_or_default();
+    let line_start = before.rfind('\n').map_or(0, |k| k + 1);
+    Err(FileError::Encoding {
+        line: before.matches('\n').count() + 1,
+        col: before[line_start..].chars().count() + 1,
+        msg,
+        hint: None,
     })
 }
 
@@ -1029,21 +1042,47 @@ mod tests {
         );
     }
 
+    const WIDE: &str = "1:1 this file is UTF-16 or UTF-32; vinex reads UTF-8";
+
     #[test]
-    fn utf16_is_named_at_the_start() {
-        let utf16 = "1:1 this file is UTF-16; vinex reads UTF-8";
-        assert_eq!(decode_error(b"\xFF\xFEx\0"), utf16);
-        assert_eq!(decode_error(b"\xFE\xFF\0x"), utf16);
+    fn a_nul_anywhere_else_is_located() {
+        let nul = "a NUL byte (U+0000): this isn't UTF-8 text";
+        assert_eq!(decode_error(b"x = 1\ny = \0\n"), format!("2:5 {nul}"));
+        // `中文 = 1` in UTF-16 LE: no NUL in the first four bytes, but not
+        // UTF-8 at its third.
+        let utf16: Vec<u8> = "中文 = 1"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(decode_error(&utf16), "1:3 invalid UTF-8: byte 0x87");
+        // Whichever comes first: a NUL or a byte that isn't UTF-8.
+        assert_eq!(
+            decode_error(b"x = 1 \xFF\0"),
+            "1:7 invalid UTF-8: byte 0xFF"
+        );
+        // After a byte order mark, in characters.
+        assert_eq!(decode_error(b"\xEF\xBB\xBF\0"), format!("1:1 {nul}"));
     }
 
     #[test]
-    fn utf16_without_a_byte_order_mark_is_told_by_its_first_four_bytes() {
-        let utf16 = "1:1 this file is UTF-16; vinex reads UTF-8";
-        assert_eq!(decode_error(b"x\0=\0"), utf16);
-        assert_eq!(decode_error(b"\0x\0="), utf16);
-        // Not that pattern: UTF-8 (with NULs, which aren't text anyway).
-        for ok in [&b"x\0\0\0"[..], b"\0\0x\0", b"x\0="] {
-            assert!(read_bounded(ok).is_ok(), "{ok:?}");
+    fn utf16_is_named_at_the_start() {
+        assert_eq!(decode_error(b"\xFF\xFEx\0"), WIDE);
+        assert_eq!(decode_error(b"\xFE\xFF\0x"), WIDE);
+    }
+
+    #[test]
+    fn a_nul_in_the_first_four_bytes_is_utf16_or_utf32() {
+        let cases: [&[u8]; 7] = [
+            b"x\0=\0",
+            b"\0x\0=",
+            b"x\0\0\0",        // UTF-32 LE
+            b"\0\0\0x",        // UTF-32 BE
+            b"\x2D\x4E\x20\0", // `中 ` in UTF-16 LE, no byte order mark
+            b"x\0",            // shorter than four bytes
+            b"\0",
+        ];
+        for bytes in cases {
+            assert_eq!(decode_error(bytes), WIDE, "{bytes:?}");
         }
     }
 

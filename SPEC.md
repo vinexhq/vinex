@@ -125,11 +125,12 @@ show up immediately as a nonsensical unit.
   `calc` inserts. Text that isn't UTF-8 is a `parse` error, and nothing else from
   the file is printed (not even the line it is on); the file is never written
   (`calc`, `set --write`):
-  - UTF-16 — a byte order mark `FF FE` or `FE FF`, or no mark but first four
-    bytes `x 00 y 00` or `00 x 00 y` with `x` and `y` not NUL — at 1:1:
-    `this file is UTF-16; vinex reads UTF-8`, hint `save it as UTF-8`;
-  - bytes that aren't UTF-8, anywhere (Markdown prose included), at the line
-    and column of the first such byte: `invalid UTF-8: byte 0xFF`.
+  - UTF-16 or UTF-32 — a byte order mark `FF FE` or `FE FF`, or a NUL byte
+    among the first four bytes (with no UTF-8 byte order mark) — at 1:1:
+    `this file is UTF-16 or UTF-32; vinex reads UTF-8`, hint `save it as UTF-8`;
+  - a byte that isn't UTF-8, or a NUL byte, anywhere else (Markdown prose
+    included), at the line and column of the first one: `invalid UTF-8: byte
+    0xFF`, `a NUL byte (U+0000): this isn't UTF-8 text`.
 
   ```
   data.vx:2:5: error[parse]: invalid UTF-8: byte 0xFF
@@ -1542,7 +1543,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   ```
 
   A file that is read but isn't UTF-8 text is not a `path` error: it is
-  `error[parse]` at the first byte that isn't (exit 1, [§4.1](#41-files)).
+  `error[parse]` (exit 1, [§4.1](#41-files)).
 
 - **Writing** (`calc`, `set --write`). vinex writes only files it may read,
   never `-` (stdin goes to stdout instead, [§14.1](#141-commands)). It refuses,

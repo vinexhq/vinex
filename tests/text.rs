@@ -328,13 +328,25 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let text = [b"\xFF\xFE".as_slice(), &utf16le("x = 1\nsecret = 2\n")].concat();
                 cx.write("a.vx", &text);
-                unreadable(cx, "a.vx", "1:1", "this file is UTF-16", "secret")?;
+                unreadable(
+                    cx,
+                    "a.vx",
+                    "1:1",
+                    "this file is UTF-16 or UTF-32; vinex reads UTF-8",
+                    "secret",
+                )?;
                 cx.vinex(&["check", "a.vx"])
                     .stderr_has("hint: save it as UTF-8")?;
                 // Big-endian, and Markdown.
                 let text = [b"\xFE\xFF".as_slice(), &utf16be("x = 1\nsecret = 2\n")].concat();
                 cx.write("b.md", &text);
-                unreadable(cx, "b.md", "1:1", "this file is UTF-16", "secret")
+                unreadable(
+                    cx,
+                    "b.md",
+                    "1:1",
+                    "this file is UTF-16 or UTF-32; vinex reads UTF-8",
+                    "secret",
+                )
             },
         },
         Case {
@@ -359,9 +371,37 @@ fn cases() -> Vec<Case> {
             id: "4",
             run: |cx| {
                 cx.write("a.vx", utf16le("x = 1\nsecret = 2\n"));
-                unreadable(cx, "a.vx", "1:1", "this file is UTF-16", "secret")?;
+                unreadable(
+                    cx,
+                    "a.vx",
+                    "1:1",
+                    "this file is UTF-16 or UTF-32; vinex reads UTF-8",
+                    "secret",
+                )?;
+                let wide = "this file is UTF-16 or UTF-32; vinex reads UTF-8";
                 cx.write("b.vx", utf16be("x = 1\nsecret = 2\n"));
-                unreadable(cx, "b.vx", "1:1", "this file is UTF-16", "secret")
+                unreadable(cx, "b.vx", "1:1", wide, "secret")?;
+                // UTF-32, both byte orders.
+                let utf32 = |be: bool| -> Vec<u8> {
+                    "x = 1\nsecret = 2\n"
+                        .chars()
+                        .flat_map(|c| {
+                            let n = c as u32;
+                            if be {
+                                n.to_be_bytes()
+                            } else {
+                                n.to_le_bytes()
+                            }
+                        })
+                        .collect()
+                };
+                cx.write("c.vx", utf32(false));
+                unreadable(cx, "c.vx", "1:1", wide, "secret")?;
+                cx.write("d.vx", utf32(true));
+                unreadable(cx, "d.vx", "1:1", wide, "secret")?;
+                // A NUL further on is located.
+                cx.write("e.vx", "secret = 1\ny = \0\n");
+                unreadable(cx, "e.vx", "2:5", "a NUL byte (U+0000)", "secret")
             },
         },
         Case {
