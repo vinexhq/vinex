@@ -612,6 +612,46 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_in_the_cells_of_one_column_is_reported_once() {
+        // The column's formula, and a cell formula in each row (review N1).
+        let lines: Vec<SrcLine> = [
+            "price = 1",
+            "table t",
+            "| price | b = price * 2 | c |",
+            "| - | - | - |",
+            "| 1 | | =price + 1 |",
+            "| 2 | | =price + 2 |",
+            "| 3 | =7 | =price + 3 |",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(no, l)| SrcLine::new(no, *l))
+        .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let warnings: Vec<String> = analyze(&doc, &ev, true)
+            .diags
+            .iter()
+            .filter(|d| d.code == "shadowed-name")
+            .map(|d| render(d, "f.vx", &doc))
+            .collect();
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        // The third row's `b` is its own formula.
+        assert!(warnings[0].starts_with("f.vx:3:15: "), "{}", warnings[0]);
+        assert!(
+            warnings[0].ends_with("  affects 2 cells\n"),
+            "{}",
+            warnings[0]
+        );
+        assert!(warnings[1].starts_with("f.vx:5:10: "), "{}", warnings[1]);
+        assert!(
+            warnings[1].ends_with("  affects 3 cells\n"),
+            "{}",
+            warnings[1]
+        );
+    }
+
+    #[test]
     fn affects_lists_at_most_20_values() {
         let names = |n: usize| (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
         let first20 = names(20).join(", ");

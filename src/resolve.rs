@@ -78,6 +78,9 @@ struct Place<'d> {
     grid: bool,
     params: Option<&'d [String]>,
     label: Option<String>,
+    /// The table column the formula computes (a computed column, or a
+    /// cell formula in it): its warnings are reported once for the column.
+    column: Option<(usize, usize)>,
 }
 
 /// Where a name that hides another one was found (§9.5).
@@ -166,8 +169,9 @@ struct Resolver<'d> {
     /// The columns of each value that is a table.
     values: HashMap<usize, Shape>,
     diags: Vec<Diag>,
-    /// Names hiding another one, and what their formula is called.
-    shadows: Vec<(Shadow, Option<String>)>,
+    /// Names hiding another one, with the formulas (or cells) they are in,
+    /// and the table column they compute.
+    shadows: Vec<Noted>,
     /// Unknown names given a suggestion so far (at most [`HINTS`]).
     hints: usize,
 }
@@ -205,29 +209,31 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
                 grid: false,
                 params: None,
                 label: Some(v.name.clone()),
+                column: None,
             };
             r.formula(e, &place);
         }
     }
     for (t, table) in doc.tables.iter().enumerate() {
         let cell = |r: usize, c: usize| format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
-        let row = |src, label| Place {
+        let row = |src, label, c| Place {
             src,
             row: Some(t),
             grid: false,
             params: None,
             label,
+            column: Some((t, c)),
         };
         for (c, col) in table.cols.iter().enumerate() {
             if let Some((Ok(e), src)) = &col.formula {
                 let label = (!table.rows.is_empty()).then(|| cell(0, c));
-                r.formula(e, &row(*src, label));
+                r.formula(e, &row(*src, label, c));
             }
         }
         for (i, cells) in table.rows.iter().enumerate() {
             for (c, x) in cells.iter().enumerate() {
                 if let CellContent::Formula(Ok(e), src) = &x.content {
-                    r.formula(e, &row(*src, Some(cell(i, c))));
+                    r.formula(e, &row(*src, Some(cell(i, c)), c));
                 }
             }
         }
@@ -241,6 +247,7 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
                     grid: true,
                     params: None,
                     label: Some(format!("{}.{name}", grid.name)),
+                    column: None,
                 };
                 r.formula(e, &place);
             }
@@ -256,47 +263,64 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
                 grid: false,
                 params: Some(&f.params),
                 label: None,
+                column: None,
             };
             r.formula(e, &place);
         }
     }
     let mut shadows = std::mem::take(&mut r.shadows);
-    shadows.extend(seen.into_iter().map(|sh| (sh, None)));
+    shadows.extend(seen.into_iter().map(|sh| (sh, Vec::new(), None)));
     r.diags.extend(warnings(doc, shadows));
     r.diags.sort_by_key(|d| (d.line, d.col));
     r.diags
 }
 
-/// What makes `shadowed-name` warnings the same one: in a function body,
-/// its name and kind (§9.5); elsewhere, its place.
+/// A name hiding another one, the formulas or cells it is in, and the
+/// table column it computes.
+type Noted = (Shadow, Vec<String>, Option<(usize, usize)>);
+
+/// What makes `shadowed-name` warnings the same one: in a function body or
+/// a table column, its name and kind (§9.5); elsewhere, its place.
 #[derive(PartialEq, Eq, Hash)]
 enum ShadowKey {
     Body(usize, String, Found, bool),
+    Column(usize, usize, String, Found, bool),
     Place(usize, usize),
 }
 
 /// The `shadowed-name` warnings for `shadows`, each named after its
 /// formula: one per place, and in a function body one per name, at its
 /// first place (§9.5).
-fn warnings(doc: &Doc, shadows: Vec<(Shadow, Option<String>)>) -> Vec<Diag> {
+fn warnings(doc: &Doc, shadows: Vec<Noted>) -> Vec<Diag> {
     let bodies: HashSet<usize> = doc.fns.values().map(|f| f.src).collect();
-    let mut first: HashMap<ShadowKey, (Shadow, Option<String>)> = HashMap::new();
-    for (sh, label) in shadows {
-        let key = if bodies.contains(&sh.src) {
-            ShadowKey::Body(sh.src, sh.name.clone(), sh.found, sh.param)
-        } else {
-            ShadowKey::Place(sh.src, sh.span.0)
+    // The first place (in file order) of each warning, and every formula or
+    // cell it is in.
+    let mut first: HashMap<ShadowKey, (Shadow, Vec<String>, HashSet<String>)> = HashMap::new();
+    for (sh, labels, column) in shadows {
+        let key = match column {
+            _ if bodies.contains(&sh.src) => {
+                ShadowKey::Body(sh.src, sh.name.clone(), sh.found, sh.param)
+            }
+            Some((t, c)) => ShadowKey::Column(t, c, sh.name.clone(), sh.found, sh.param),
+            None => ShadowKey::Place(sh.src, sh.span.0),
         };
-        match first.get(&key) {
-            Some((old, _)) if old.span.0 <= sh.span.0 => {}
-            _ => {
-                first.insert(key, (sh, label));
+        let place = |s: &Shadow| (doc.sources[s.src].loc(s.span.0), s.span.0);
+        let entry = first
+            .entry(key)
+            .or_insert_with(|| (sh.clone(), Vec::new(), HashSet::new()));
+        if place(&sh) < place(&entry.0) {
+            entry.0 = sh;
+        }
+        for l in labels {
+            if entry.2.insert(l.clone()) {
+                entry.1.push(l);
             }
         }
     }
     first
         .into_values()
-        .map(|(sh, label)| {
+        .map(|(sh, labels, _)| {
+            let label = (!labels.is_empty()).then(|| labels.join(", "));
             let (msg, hint) = sh.text();
             let (line, col) = doc.sources[sh.src].loc(sh.span.0);
             Diag {
@@ -510,7 +534,31 @@ impl<'d> Resolver<'d> {
                 found,
                 param,
             };
-            self.shadows.push((sh, place.label.clone()));
+            let labels = match place.column {
+                // A computed column: every cell it computes.
+                Some((t, c)) if place.src == self.column_src(t, c) => {
+                    let table = &self.doc.tables[t];
+                    let computed = table.rows.iter().enumerate().filter(|(_, cells)| {
+                        matches!(
+                            cells.get(c).map(|x| &x.content),
+                            Some(CellContent::Output(_))
+                        )
+                    });
+                    computed
+                        .map(|(r, _)| format!("{}[{}].{}", table.name, r + 1, table.cols[c].name))
+                        .collect()
+                }
+                _ => place.label.clone().into_iter().collect(),
+            };
+            self.shadows.push((sh, labels, place.column));
+        }
+    }
+
+    /// The source of table `t`'s column `c` formula, if it has one.
+    fn column_src(&self, t: usize, c: usize) -> usize {
+        match &self.doc.tables[t].cols[c].formula {
+            Some((_, src)) => *src,
+            None => usize::MAX,
         }
     }
 
