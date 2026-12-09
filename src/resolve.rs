@@ -15,6 +15,7 @@
 use crate::ast::{Expr, Node, NodeId, Span};
 use crate::doc::{CellContent, Diag, Doc, Sev};
 use crate::util::{closest, is_cell_ref};
+use crate::value::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -244,6 +245,20 @@ impl<'d> Resolver<'d> {
                     let col = matches!(c.args.first().map(|&a| &e[a]), Some(Node::Name(..)));
                     let rest = c.args.iter().skip(usize::from(col));
                     stack.extend(rest.map(|&a| (a, scope)));
+                }
+                Node::Call(c, sp) => {
+                    let upper = c.name.to_uppercase();
+                    if !self.doc.fns.contains_key(&c.name)
+                        && !crate::functions::BUILTINS.contains(&upper.as_str())
+                    {
+                        let suggest = self.hints < HINTS;
+                        self.hints += usize::from(suggest);
+                        let v = crate::functions::not_provided(&upper, self.doc, suggest);
+                        if let Value::Error(err) = v {
+                            self.error(place, sp.get(), err.msg.clone(), err.hint.clone());
+                        }
+                    }
+                    stack.extend(c.args.iter().map(|&a| (a, scope)));
                 }
                 node => stack.extend(node.children().into_iter().map(|c| (c, scope))),
             }
@@ -684,9 +699,10 @@ mod tests {
     #[test]
     fn only_the_first_100_unknown_names_get_a_suggestion() {
         // Suggesting costs a pass over every name: bounded per file.
-        let src: String = (0..101)
+        let mut src: String = (0..101)
             .map(|i| format!("x{i} = IF(false, x{i}a, 1)\n"))
             .collect();
+        src.push_str("y = IF(false, SUMM(1), 1)\n");
         let lines: Vec<SrcLine> = src
             .lines()
             .enumerate()
@@ -694,7 +710,20 @@ mod tests {
             .collect();
         let doc = parse_doc(&lines);
         let hints: Vec<bool> = check(&doc).iter().map(|d| d.hint.is_some()).collect();
-        assert_eq!(hints.len(), 101);
-        assert!(hints[..100].iter().all(|&h| h) && !hints[100]);
+        assert_eq!(hints.len(), 102);
+        assert!(hints[..100].iter().all(|&h| h) && !hints[100] && !hints[101]);
+    }
+
+    #[test]
+    fn unknown_and_refused_functions_are_found_too() {
+        let src = "fn g(x) = x\nx = IF(false, SUMM(1) + today() + g(1) + sum(2) + Rand(), 1)\n";
+        assert_eq!(
+            found(src),
+            [
+                "2:15 unknown-name: unknown function `SUMM`",
+                "2:25 unknown-name: TODAY() is not available: vinex files are deterministic",
+                "2:51 unknown-name: RAND() is not available: vinex files are deterministic",
+            ]
+        );
     }
 }

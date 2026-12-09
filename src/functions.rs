@@ -17,6 +17,35 @@ pub const SHAPE_ONLY: &[&str] = &[
     "ROWS", "FIRST", "LAST", "ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT",
 ];
 
+/// The error for calling `name` (upper-cased), a function that is no
+/// built-in and not declared in `doc`: refused (§13.1) or unknown, with the
+/// closest function's name if `suggest`.
+pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
+    if matches!(name, "TODAY" | "NOW" | "RAND" | "RANDBETWEEN") {
+        return Value::err_hint(
+            "unknown-name",
+            format!("{name}() is not available: vinex files are deterministic"),
+            if name == "TODAY" || name == "NOW" {
+                "declare an input such as `as_of = 2026-12-07`"
+            } else {
+                "declare the value as an input"
+            },
+        );
+    }
+    let msg = format!("unknown function `{name}`");
+    if !suggest {
+        return Value::err("unknown-name", msg);
+    }
+    let mut names: Vec<String> = BUILTINS.iter().map(|s| s.to_string()).collect();
+    names.extend(doc.fns.keys().cloned());
+    let sugg = crate::util::closest(name, names.iter());
+    if sugg.is_empty() {
+        Value::err("unknown-name", msg)
+    } else {
+        Value::err_hint("unknown-name", msg, format!("did you mean `{}`?", sugg[0]))
+    }
+}
+
 pub const BUILTINS: &[&str] = &[
     "SUM",
     "PRODUCT",
@@ -814,28 +843,7 @@ impl<'d> Evaluator<'d> {
                     reg.display(&n.unit)
                 })
             }
-            "TODAY" | "NOW" | "RAND" | "RANDBETWEEN" => {
-                return Err(Value::err_hint(
-                    "unknown-name",
-                    format!("{name}() is not available: vinex files are deterministic"),
-                    if name == "TODAY" || name == "NOW" {
-                        "declare an input such as `as_of = 2026-12-07`"
-                    } else {
-                        "declare the value as an input"
-                    },
-                ))
-            }
-            _ => {
-                let mut names: Vec<String> = BUILTINS.iter().map(|s| s.to_string()).collect();
-                names.extend(self.doc.fns.keys().cloned());
-                let sugg = crate::util::closest(name, names.iter());
-                let msg = format!("unknown function `{name}`");
-                return Err(if sugg.is_empty() {
-                    Value::err("unknown-name", msg)
-                } else {
-                    Value::err_hint("unknown-name", msg, format!("did you mean `{}`?", sugg[0]))
-                });
-            }
+            _ => return Err(not_provided(name, self.doc, true)),
         })
     }
 
