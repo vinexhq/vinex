@@ -7,9 +7,10 @@ use crate::functions::BUILTINS;
 use crate::text::brief;
 use crate::units::Registry;
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{IsNormalized, UnicodeNormalization};
 
 /// The look-alike warnings of `doc`.
 pub fn check(doc: &Doc) -> Vec<Diag> {
@@ -31,21 +32,23 @@ fn fold(s: &str) -> Cow<'_, str> {
             s.into()
         };
     }
-    let folded: String = s
-        .chars()
-        .flat_map(|c| {
-            let keep = c == '\u{131}';
-            let lower: Vec<char> = if keep {
-                vec![c]
-            } else {
+    let mut folded = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_ascii() {
+            folded.push(c.to_ascii_lowercase());
+        } else if c == '\u{131}' {
+            folded.push(c);
+        } else {
+            folded.extend(
                 c.to_lowercase()
                     .flat_map(char::to_uppercase)
-                    .flat_map(char::to_lowercase)
-                    .collect()
-            };
-            lower
-        })
-        .collect();
+                    .flat_map(char::to_lowercase),
+            );
+        }
+    }
+    if unicode_normalization::is_nfc_quick(folded.chars()) == IsNormalized::Yes {
+        return folded.into();
+    }
     folded.nfc().collect::<String>().into()
 }
 
@@ -59,30 +62,50 @@ fn scope(kind: NameKind) -> NameKind {
     }
 }
 
+/// A scope and a name in it, case-folded.
+type Folded<'a> = (NameKind, Cow<'a, str>);
+
 /// One `case-name` warning per group of names in one scope that differ
 /// only by case, at its second name.
 fn case_names(doc: &Doc) -> Vec<Diag> {
     let mut sites: Vec<&NameSite> = doc.names.iter().collect();
     sites.sort_by_key(|s| (s.line, s.col));
-    let mut groups: HashMap<(NameKind, Cow<str>), Vec<&NameSite>> = HashMap::new();
-    let mut order = Vec::new();
-    // Each name once per scope, at its first place.
+    // Each name's first place, by scope and folded name; the groups of
+    // more than one name, in the order of their second; the names in them
+    // (each once per scope, at its first place).
+    let mut first: HashMap<Folded, (&NameSite, Option<usize>)> = HashMap::new();
+    let mut groups: Vec<Vec<&NameSite>> = Vec::new();
     let mut seen: HashSet<(NameKind, &str)> = HashSet::new();
     for s in sites {
-        if !seen.insert((scope(s.kind), &s.name)) {
-            continue;
-        }
-        let key = (scope(s.kind), fold(&s.name));
-        let g = groups.entry(key).or_default();
-        g.push(s);
-        if g.len() == 2 {
-            order.push((scope(s.kind), fold(&s.name)));
+        let scope = scope(s.kind);
+        match first.entry((scope, fold(&s.name))) {
+            Entry::Vacant(v) => {
+                v.insert((s, None));
+            }
+            Entry::Occupied(mut o) => {
+                let (f, g) = o.get_mut();
+                if f.name == s.name {
+                    continue;
+                }
+                match g {
+                    None => {
+                        seen.insert((scope, &f.name));
+                        seen.insert((scope, &s.name));
+                        groups.push(vec![f, s]);
+                        *g = Some(groups.len() - 1);
+                    }
+                    Some(i) => {
+                        if seen.insert((scope, &s.name)) {
+                            groups[*i].push(s);
+                        }
+                    }
+                }
+            }
         }
     }
-    order
+    groups
         .iter()
-        .map(|k| {
-            let g = &groups[k];
+        .map(|g| {
             let anchor = g[1];
             let others = listed(
                 g.iter()
@@ -124,15 +147,24 @@ struct Member<'a> {
     function: bool,
 }
 
-impl Member<'_> {
-    fn keys(&self, skeleton: impl Fn(&str) -> String) -> Vec<String> {
+impl<'a> Member<'a> {
+    fn keys(&self, skeletons: &mut Skeletons) -> Vec<String> {
         if self.function {
             vec![
-                skeleton(&self.name.to_lowercase()),
-                skeleton(&self.name.to_uppercase()),
+                skeletons.of(&self.name.to_lowercase()),
+                skeletons.of(&self.name.to_uppercase()),
             ]
         } else {
-            vec![skeleton(self.name)]
+            vec![skeletons.of(self.name)]
+        }
+    }
+
+    /// Its identity: function names are case-insensitive.
+    fn id(&self) -> Cow<'a, str> {
+        if self.function {
+            self.name.to_uppercase().into()
+        } else {
+            self.name.into()
         }
     }
 
@@ -155,16 +187,53 @@ fn builtins() -> &'static [(String, &'static str)] {
     })
 }
 
-/// The skeleton of an ASCII name, character by character (the same as
-/// [`skeleton`]: `ascii_skeletons_are_skeletons`).
-fn ascii_skeleton(s: &str) -> String {
-    static TABLE: OnceLock<Vec<String>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        (0..128u8)
-            .map(|b| skeleton(&(b as char).to_string()))
-            .collect()
-    });
-    s.bytes().map(|b| table[b as usize].as_str()).collect()
+/// Skeletons, character by character where that gives the same string:
+/// when no character of the name or of its prototype has a canonical
+/// combining class, so the normalisations reorder nothing
+/// (`cached_skeletons_are_skeletons`). Names are short and repeat their
+/// characters; the full skeleton costs much more.
+#[derive(Default)]
+struct Skeletons {
+    /// A character's skeleton, or `None` where it has a combining mark.
+    chars: HashMap<char, Option<String>>,
+}
+
+impl Skeletons {
+    fn of(&mut self, s: &str) -> String {
+        static ASCII: OnceLock<Vec<String>> = OnceLock::new();
+        let ascii = ASCII.get_or_init(|| {
+            (0..128u8)
+                .map(|b| skeleton(&char::from(b).to_string()))
+                .collect()
+        });
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            if c.is_ascii() {
+                out.push_str(&ascii[c as usize]);
+                continue;
+            }
+            let one = self.chars.entry(c).or_insert_with(|| {
+                let simple = |s: &str| {
+                    s.chars()
+                        .nfd()
+                        .all(|c| unicode_normalization::char::canonical_combining_class(c) == 0)
+                };
+                let k = skeleton(&c.to_string());
+                (simple(&c.to_string()) && simple(&k)).then_some(k)
+            });
+            match one {
+                Some(k) => out.push_str(k),
+                None => return skeleton(s),
+            }
+        }
+        out
+    }
+}
+
+/// Joins the groups of `a` and `b`.
+fn union(parent: &mut [usize], a: usize, b: usize) {
+    let (a, b) = (find(parent, a), find(parent, b));
+    parent[b] = a;
 }
 
 fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -178,86 +247,96 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
 /// One `confusable-name` warning per group of names with equal skeletons —
 /// the names the file declares and the built-in ones — when one of them
 /// isn't ASCII.
-fn confusables(doc: &Doc) -> Vec<Diag> {
+fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
     if doc.names.iter().all(|s| s.name.is_ascii()) {
         return Vec::new();
     }
-    // One member per name, at its first place in the file; a declared
-    // function hides the built-in one it names.
+    let member = |s: &'a NameSite| Member {
+        name: &s.name,
+        site: Some(s),
+        builtin: "",
+        function: s.kind == NameKind::Function,
+    };
     let mut sites: Vec<&NameSite> = doc.names.iter().collect();
     sites.sort_by_key(|s| (s.line, s.col));
+    // Each name once, at its first place in the file: those that aren't
+    // ASCII (only a group with one of them warns), then the ASCII names
+    // that look like one of them, then the built-in names that do, unless
+    // a declared name hides them.
+    let mut skeletons = Skeletons::default();
     let mut seen: HashSet<Cow<str>> = HashSet::new();
     let mut members: Vec<Member> = Vec::new();
-    for s in sites {
-        let function = s.kind == NameKind::Function;
-        let id = if function {
-            s.name.to_uppercase().into()
-        } else {
-            Cow::from(s.name.as_str())
-        };
-        if seen.insert(id) {
-            members.push(Member {
-                name: &s.name,
-                site: Some(s),
-                builtin: "",
-                function,
-            });
-        }
-    }
-    for (name, builtin) in builtins() {
-        if seen.insert(name.into()) {
-            let function = *builtin == "function";
-            members.push(Member {
-                name,
-                site: None,
-                builtin,
-                function,
-            });
-        }
-    }
-    // Look-alikes of the names that aren't ASCII (the only ones that can
-    // warn), then the ASCII names that look like one of them.
-    let mut parent: Vec<usize> = (0..members.len()).collect();
+    let mut parent: Vec<usize> = Vec::new();
     let mut owner: HashMap<String, usize> = HashMap::new();
-    for (i, m) in members
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| !m.name.is_ascii())
-    {
-        for k in m.keys(skeleton) {
-            let o = *owner.entry(k).or_insert(i);
-            let (a, b) = (find(&mut parent, o), find(&mut parent, i));
-            parent[b] = a;
+    for s in sites.iter().filter(|s| !s.name.is_ascii()) {
+        let m = member(s);
+        if seen.insert(m.id()) {
+            let i = members.len();
+            parent.push(i);
+            for k in m.keys(&mut skeletons) {
+                let o = *owner.entry(k).or_insert(i);
+                union(&mut parent, o, i);
+            }
+            members.push(m);
         }
     }
-    for (i, m) in members
+    let ascii = sites
         .iter()
-        .enumerate()
-        .filter(|(_, m)| m.name.is_ascii())
-    {
-        for k in m.keys(ascii_skeleton) {
-            if let Some(&o) = owner.get(&k) {
-                let (a, b) = (find(&mut parent, o), find(&mut parent, i));
-                parent[b] = a;
+        .filter(|s| s.name.is_ascii())
+        .map(|s| member(s));
+    let builtin = builtins().iter().map(|(name, kind)| Member {
+        name,
+        site: None,
+        builtin: kind,
+        function: *kind == "function",
+    });
+    let mut hidden: Option<HashSet<Cow<str>>> = None;
+    for m in ascii.chain(builtin) {
+        let alike: Vec<usize> = m
+            .keys(&mut skeletons)
+            .iter()
+            .filter_map(|k| owner.get(k).copied())
+            .collect();
+        if alike.is_empty() || !seen.insert(m.id()) {
+            continue;
+        }
+        if m.site.is_none() {
+            // Rare: only now is every declared name compared with it.
+            let hidden =
+                hidden.get_or_insert_with(|| sites.iter().map(|s| member(s).id()).collect());
+            if hidden.contains(&m.id()) {
+                continue;
             }
         }
+        let i = members.len();
+        parent.push(i);
+        for o in alike {
+            union(&mut parent, o, i);
+        }
+        members.push(m);
     }
-    // The groups of more than one name, in the order of their first name.
+    // Groups of more than one name, each in the order of the file (the
+    // built-in names last), in the order of their first name.
     let roots: Vec<usize> = (0..members.len()).map(|i| find(&mut parent, i)).collect();
     let mut size = vec![0usize; members.len()];
     for &r in &roots {
         size[r] += 1;
     }
-    let mut groups: HashMap<usize, Vec<&Member>> = HashMap::new();
-    let mut order = Vec::new();
+    let mut at: Vec<Option<usize>> = vec![None; members.len()];
+    let mut groups: Vec<Vec<&Member>> = Vec::new();
     for (m, &r) in members.iter().zip(&roots).filter(|(_, &r)| size[r] > 1) {
-        let g = groups.entry(r).or_default();
-        if g.is_empty() {
-            order.push(r);
-        }
-        g.push(m);
+        let g = *at[r].get_or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[g].push(m);
     }
-    order.iter().filter_map(|r| warning(&groups[r])).collect()
+    let place = |m: &Member| m.site.map_or((1, 0, 0), |s| (0, s.line, s.col));
+    for g in &mut groups {
+        g.sort_by_key(|m| place(m));
+    }
+    groups.sort_by_key(|g| place(g[0]));
+    groups.iter().filter_map(|g| warning(g)).collect()
 }
 
 /// The most names a warning lists.
@@ -397,11 +476,32 @@ mod tests {
     }
 
     #[test]
-    fn ascii_skeletons_are_skeletons() {
-        for a in 0..128u8 {
-            for b in 0..128u8 {
-                let s = String::from_utf8(vec![a, b]).unwrap();
-                assert_eq!(ascii_skeleton(&s), skeleton(&s), "{s:?}");
+    fn cached_skeletons_are_skeletons() {
+        // ASCII, letters, decomposable letters, combining marks (which
+        // reorder), and characters whose prototype has a mark.
+        let chars: Vec<char> = (0..128u8)
+            .map(char::from)
+            .chain([
+                '\u{e9}', '\u{1ec7}', '\u{430}', '\u{456}', '\u{3a9}', '\u{2126}',
+            ])
+            .chain([
+                '\u{301}',
+                '\u{323}',
+                '\u{302}',
+                '\u{334}',
+                '\u{1e9b}',
+                '\u{1d68a}',
+            ])
+            .chain([
+                '\u{fb01}', '\u{2460}', '\u{a7f2}', '\u{a4f}', '\u{1f1}', '\u{457}',
+            ])
+            .collect();
+        let mut cache = Skeletons::default();
+        for &a in &chars {
+            for &b in &chars {
+                for s in [format!("{a}{b}"), format!("{a}{b}{a}")] {
+                    assert_eq!(cache.of(&s), skeleton(&s), "{s:?}");
+                }
             }
         }
     }
