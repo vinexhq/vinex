@@ -556,13 +556,14 @@ pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
 }
 
 /// Like [`diag_json`], at the 1-based file column `col`. Text fields show
-/// control and invisible characters escaped, as text output does (§14.3).
+/// control and invisible characters escaped, as text output does; the file
+/// name is exact (§14.3).
 pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
     json!({
         "code": d.code,
         "message": escape_controls(&d.msg),
         "hint": d.hint.as_deref().map(escape_controls),
-        "file": escape_controls(file),
+        "file": file,
         "line": d.line + 1,
         "col": col,
         "name": d.name,
@@ -878,6 +879,7 @@ mod tests {
         let j = diag_json_on(&d, "f\u{200b}.vx", 1);
         assert_eq!(j["message"], "cannot use text \"a\\u{200b}\" here");
         assert_eq!(j["hint"], "\\u{2060}");
-        assert_eq!(j["file"], "f\\u{200b}.vx");
+        // A file name is exact, as the report's own `file` is (§14.3).
+        assert_eq!(j["file"], "f\u{200b}.vx");
     }
 }

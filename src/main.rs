@@ -219,7 +219,7 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
         text.push_str(&format!("\n  hint: {h}"));
     }
     let (line, col) = at.unzip();
-    let j = json!({"code": code, "message": esc(&msg), "hint": hint.map(esc), "file": esc(&file),
+    let j = json!({"code": code, "message": esc(&msg), "hint": hint.map(esc), "file": file,
                    "line": line, "col": col, "name": null});
     (exit, j, text)
 }
@@ -415,10 +415,8 @@ fn errors_json(errors: &[(String, Value)]) -> Vec<serde_json::Value> {
     errors
         .iter()
         .filter_map(|(name, v)| match v {
-            Value::Error(e) => Some(
-                json!({"name": esc(name), "code": e.code, "message": esc(&e.msg),
-                            "hint": e.hint.as_deref().map(esc)}),
-            ),
+            Value::Error(e) => Some(json!({"name": name, "code": e.code, "message": esc(&e.msg),
+                            "hint": e.hint.as_deref().map(esc)})),
             _ => None,
         })
         .collect()
@@ -465,7 +463,7 @@ fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
 
 /// The JSON error of a file that ran out of a resource (§14.3).
 fn resource_json(msg: &str, file: Option<&str>) -> serde_json::Value {
-    json!({"code": "resource", "message": msg, "hint": null, "file": file,
+    json!({"code": "resource", "message": esc(msg), "hint": null, "file": file,
            "line": null, "col": null, "name": null})
 }
 
@@ -646,7 +644,7 @@ fn cmd_set(
     };
     let fail_with = |code: &str, msg: String| {
         if json {
-            print_json(&json!({"ok": false, "errors": [{"code": code, "message": msg}]}));
+            print_json(&json!({"ok": false, "errors": [{"code": code, "message": esc(&msg)}]}));
         } else if code == "arg" {
             eprintln!("error: {}", esc(&msg));
         } else {

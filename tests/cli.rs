@@ -862,6 +862,42 @@ fn json_output_never_carries_dangerous_characters_raw() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn json_fields_have_one_form_each() {
+    // §14.3: a file name and a name are exact (JSON-escaped only); a
+    // message shows a dangerous character as its `\u{…}` escape.
+    let raw = |s: &str| s.contains('\u{202e}');
+    let json = |args: &[&str]| -> serde_json::Value {
+        let (_, out, err) = vinex(args);
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}{err}"))
+    };
+    let p = temp_copy(
+        "one\u{202e}form.vx",
+        "# vinex 0.1\nx = nosuch\ny = 1 + 1 # => 2\n",
+    );
+    let f = p.to_str().unwrap();
+    let missing = p.with_file_name("no\u{202e}such.vx");
+    for args in [
+        vec!["check", f, "--json"],
+        vec!["check", missing.to_str().unwrap(), "--json"],
+        vec!["--max-steps", "1", "check", f, "--json"],
+    ] {
+        let v = json(&args);
+        let file = &v["files"][0]["file"];
+        assert!(file.as_str().is_some_and(raw), "{args:?}: {v}");
+        let e = &v["files"][0]["errors"][0];
+        assert_eq!(&e["file"], file, "{args:?}: {v}");
+        assert!(!e["message"].as_str().is_some_and(raw), "{args:?}: {v}");
+    }
+    let v = json(&["set", f, "pr\u{202e}ice", "--json"]);
+    let m = v["errors"][0]["message"].as_str().unwrap();
+    assert!(m.contains("pr\\u{202e}ice"), "{v}");
+    let v = json(&["get", f, "pr\u{202e}ice", "--json"]);
+    assert_eq!(v["errors"][0]["name"], "pr\u{202e}ice", "{v}");
+    assert!(v["values"].get("pr\u{202e}ice").is_some(), "{v}");
+}
+
 #[test]
 fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
     // Windows doesn't allow control characters in file names.

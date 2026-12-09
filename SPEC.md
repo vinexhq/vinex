@@ -1500,8 +1500,9 @@ added row 4 to customers (mrr = 145 USD/month)
   output's bytes are safe on a terminal and decode to the exact text. Text
   fields meant for reading (`display`, `message`, `hint`, `description`,
   `section`, a change's `old` and `new`) also show them as `\u{…}` escapes,
-  as text output does ([§14.6](#146-limits-and-safety)); a text `value` is the
-  exact text.
+  as text output does ([§14.6](#146-limits-and-safety)); a text `value`, a
+  `file` and a `name` (and the keys of `values`) are exact, so a file or
+  name reads back as written.
 - Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
   Warnings have the same fields. In `check` and `calc`, `name` lists the
   declarations involved, comma-separated (`total, t[2].c`): those whose formula
