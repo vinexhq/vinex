@@ -4,14 +4,16 @@
 Usage: python3 scripts/perf.py <path-to-vinex> [--enforce TARGET]
 
 Generates each case into a temporary directory, runs it with a timeout and
-prints a Markdown table of the results: seconds, "timeout", or "abort (exit
-code N)". Every case runs under vinex's default resource limits.
+prints a Markdown table of the results: seconds, "timeout", "exit N" or
+"wrong output". Every case runs under vinex's default resource limits and
+must exit 0.
 
 Report-only by default: always exits 0. With `--enforce TARGET` (a target
-triple, e.g. aarch64-apple-darwin), exits 1 unless every case finishes
-normally and every case with a ceiling takes at most its limit: the
-roadmap §3 ceiling, and 3x the baseline recorded below for TARGET when
-there is one. Standard library only.
+triple, e.g. aarch64-apple-darwin), exits 1 unless every case exits 0
+with the output expected and every case with a ceiling takes at most its
+limit: the roadmap §3 ceiling, and 3x the baseline recorded below for
+TARGET when there is one. It then prints the times measured, to record as
+TARGET's baselines from a CI run. Standard library only.
 """
 
 import os
@@ -30,21 +32,14 @@ CEILINGS = {
     "decls.vx": 3.0,
 }
 
-# Recorded baselines, in seconds, by target and case file: the median of 5
-# runs of the release build. A case may take at most 3x its baseline (and
-# never more than its ceiling).
-# - aarch64-apple-darwin: Apple M-series laptop, M1b phase 5. CI's macOS
-#   runner measured 1.3-2.1x slower than it in M1b phase 4.
-# Other targets have only the ceilings until their baselines are recorded
-# from a CI run.
-BASELINES = {
-    "aarch64-apple-darwin": {
-        "share.vx": 0.50,
-        "balance.vx": 2.45,
-        "grid.vx": 0.33,
-        "decls.vx": 0.91,
-    },
-}
+# Recorded baselines, in seconds, by target and case file, from a run of
+# this script on the CI runner of that target (the perf job prints them as
+# "baselines measured"). A case may take at most 3x its baseline (and
+# never more than its ceiling). None is recorded yet: every target is held
+# to the roadmap ceilings only until the first CI run of M1b phase 5 is
+# recorded here (before the M1b PR is merged). A laptop's times are not
+# used: CI runners differ from it by 1.3-2x.
+BASELINES = {}
 BASELINE_FACTOR = 3
 
 
@@ -107,7 +102,9 @@ def operator_chain(terms):
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
 
 
-# (name, file, generate, command after the file, expected stdout, timeout)
+# (name, file, generate, command after the file, expected stdout, timeout).
+# Every case must exit 0: these files have no errors and fit within the
+# default resource limits.
 CASES = [
     ("100,000-row table, prev() balance + share of total", "share.vx",
      lambda: table_with_share(100_000), ["check"], None, TIMEOUT_S),
@@ -124,6 +121,10 @@ CASES = [
     # M1b: a 50 MB chain gives its value within the default memory limit.
     ("50 MB operator chain, `get x`", "chain.vx",
      lambda: operator_chain(25_000_000), ["get", "{file}", "x"], "25,000,000", 600),
+    # JSON of a large table within the default memory limit (review S3).
+    ("1,000,000-row balance, `get --json t`", "balance_json.vx",
+     lambda: running_balance(1_000_000), ["get", "--json", "{file}", "t"],
+     '{"errors":[],"ok":true,', TIMEOUT_S),
 ]
 
 
@@ -143,16 +144,14 @@ def run_case(vinex, path, command, expected, timeout):
     except subprocess.TimeoutExpired:
         return None, "timeout"
     elapsed = time.monotonic() - start
+    # 1 would mean errors appeared, 2 a resource limit (or an abort).
+    if proc.returncode != 0:
+        return None, f"exit {proc.returncode}"
     if expected is not None:
         got = proc.stdout.decode("utf-8", "replace").strip()
-        if proc.returncode != 0 or got != expected:
-            return None, f"wrong output (exit {proc.returncode}): {got[:40]!r}"
-    # 0 = ok, 1 = the file has errors, 3 = stale: all finished normally.
-    # 2 includes running out of a default resource limit.
-    if proc.returncode in (0, 1, 3):
-        note = "" if proc.returncode == 0 else f" (exit {proc.returncode})"
-        return elapsed, note
-    return None, f"abort (exit code {proc.returncode})"
+        if not got.startswith(expected):
+            return None, f"wrong output: {got[:40]!r}"
+    return elapsed, ""
 
 
 def main():
@@ -172,6 +171,7 @@ def main():
     baselines = BASELINES.get(target, {}) if target else {}
     rows = []
     failed = []
+    measured = {}
     with tempfile.TemporaryDirectory(prefix="vinex-perf-") as tmp:
         for name, filename, generate, command, expected, timeout in CASES:
             path = os.path.join(tmp, filename)
@@ -180,6 +180,8 @@ def main():
                     f.write(generate())
                 size = f"{os.path.getsize(path) / 1_000_000:.1f} MB"
                 seconds, note = run_case(vinex, path, command, expected, timeout)
+                if seconds is not None and filename in CEILINGS:
+                    measured[filename] = round(seconds, 2)
             except Exception as e:  # reported, and a failure when enforcing
                 size, seconds, note = "-", None, f"error ({e})"
             limits = [CEILINGS[filename]] if filename in CEILINGS else []
@@ -203,6 +205,7 @@ def main():
     if target is None:
         return 0
     print()
+    print(f"baselines measured ({target}): {measured!r}")
     if failed:
         print(f"perf ({target}): over the limit or not finished: {', '.join(failed)}")
         return 1
