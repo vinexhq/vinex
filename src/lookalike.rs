@@ -9,10 +9,103 @@ use crate::units::Registry;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization;
 
 /// The look-alike warnings of `doc`.
 pub fn check(doc: &Doc) -> Vec<Diag> {
-    confusables(doc)
+    let mut out = confusables(doc);
+    out.extend(case_names(doc));
+    out.sort_by_key(|d| (d.line, d.col));
+    out
+}
+
+/// `s` under Unicode default case folding, for comparing names: equal
+/// for names that differ only by case. Lowercase of uppercase of
+/// lowercase, character by character, makes `ß`, `ẞ` and `SS` one name, and
+/// `σ`, `ς` and `Σ`; the dotless `ı` folds to itself, as Unicode has it.
+fn fold(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() {
+        return if s.bytes().any(|b| b.is_ascii_uppercase()) {
+            s.to_ascii_lowercase().into()
+        } else {
+            s.into()
+        };
+    }
+    let folded: String = s
+        .chars()
+        .flat_map(|c| {
+            let keep = c == '\u{131}';
+            let lower: Vec<char> = if keep {
+                vec![c]
+            } else {
+                c.to_lowercase()
+                    .flat_map(char::to_uppercase)
+                    .flat_map(char::to_lowercase)
+                    .collect()
+            };
+            lower
+        })
+        .collect();
+    folded.nfc().collect::<String>().into()
+}
+
+/// Where a name is declared, for `case-name`: top-level names, units, the
+/// parameters of one function and the columns of one table are each a
+/// scope.
+fn scope(kind: NameKind) -> NameKind {
+    match kind {
+        NameKind::Value | NameKind::Function | NameKind::Table | NameKind::Grid => NameKind::Value,
+        k => k,
+    }
+}
+
+/// One `case-name` warning per group of names in one scope that differ
+/// only by case, at its second name.
+fn case_names(doc: &Doc) -> Vec<Diag> {
+    let mut sites: Vec<&NameSite> = doc.names.iter().collect();
+    sites.sort_by_key(|s| (s.line, s.col));
+    let mut groups: HashMap<(NameKind, Cow<str>), Vec<&NameSite>> = HashMap::new();
+    let mut order = Vec::new();
+    // Each name once per scope, at its first place.
+    let mut seen: HashSet<(NameKind, &str)> = HashSet::new();
+    for s in sites {
+        if !seen.insert((scope(s.kind), &s.name)) {
+            continue;
+        }
+        let key = (scope(s.kind), fold(&s.name));
+        let g = groups.entry(key).or_default();
+        g.push(s);
+        if g.len() == 2 {
+            order.push((scope(s.kind), fold(&s.name)));
+        }
+    }
+    order
+        .iter()
+        .map(|k| {
+            let g = &groups[k];
+            let anchor = g[1];
+            let others = listed(
+                g.iter()
+                    .enumerate()
+                    .filter(|&(k, _)| k != 1)
+                    .map(|(_, s)| format!("`{}` (line {})", brief(&s.name), s.line + 1)),
+                g.len() - 1,
+            );
+            Diag {
+                sev: Sev::Warning,
+                code: "case-name".into(),
+                msg: format!(
+                    "`{}` differs only by case from {others}",
+                    brief(&anchor.name)
+                ),
+                hint: Some("names are case-sensitive: these are different names".into()),
+                line: anchor.line,
+                col: anchor.col,
+                len: anchor.len,
+                name: None,
+            }
+        })
+        .collect()
 }
 
 /// The UTS #39 skeleton of `s`: equal skeletons look alike.
@@ -310,6 +403,55 @@ mod tests {
                 let s = String::from_utf8(vec![a, b]).unwrap();
                 assert_eq!(ascii_skeleton(&s), skeleton(&s), "{s:?}");
             }
+        }
+    }
+
+    #[test]
+    fn names_of_one_scope_that_differ_only_by_case_warn() {
+        assert_eq!(
+            warnings(
+                "Price = 1\nprice = 2\ntable t\n| Total | total |\n| 1 | 2 |\n\
+                 fn f(a, A) = a\nunit seat\nunit Seat"
+            ),
+            [
+                "2:1: case-name: `price` differs only by case from `Price` (line 1) \
+                 (names are case-sensitive: these are different names)",
+                "4:11: case-name: `total` differs only by case from `Total` (line 4) \
+                 (names are case-sensitive: these are different names)",
+                "6:9: case-name: `A` differs only by case from `a` (line 6) \
+                 (names are case-sensitive: these are different names)",
+                "8:6: case-name: `Seat` differs only by case from `seat` (line 7) \
+                 (names are case-sensitive: these are different names)",
+            ]
+        );
+        // Columns, parameters, units and top-level names are different
+        // scopes; so are the columns of two tables.
+        assert_eq!(
+            warnings(
+                "total = 1\nunit Total\nfn f(TOTAL) = 1\n\
+                 table t\n| Total |\n| 1 |\n\ntable u\n| total |\n| 1 |"
+            ),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn case_folding_equates_what_unicode_folds() {
+        for (a, b) in [
+            ("Price", "PRICE"),
+            ("stra\u{df}e", "STRASSE"),
+            ("stra\u{df}e", "STRA\u{1e9e}E"),
+            ("\u{3c3}\u{3c2}", "\u{3a3}\u{3a3}"),
+            ("\u{130}", "i\u{307}"),
+            ("\u{1c4}", "\u{1c6}"),
+            ("\u{13a0}", "\u{ab70}"),
+            ("\u{10d0}", "\u{1c90}"),
+            ("\u{1f0}", "J\u{30c}"),
+        ] {
+            assert_eq!(fold(a), fold(b), "{a} {b}");
+        }
+        for (a, b) in [("\u{131}", "i"), ("\u{131}", "I"), ("a", "\u{e4}")] {
+            assert_ne!(fold(a), fold(b), "{a} {b}");
         }
     }
 }

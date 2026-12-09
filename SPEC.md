@@ -209,7 +209,13 @@ show up immediately as a nonsensical unit.
   shows the normalised name; `calc` and `set` never rewrite how a name is
   written. Text values are never normalised.
 
-- Case-sensitive. `vinex check` warns when two names differ only by case.
+- Case-sensitive. `vinex check` warns `case-name` when two names declared
+  in the same scope differ only by case (after NFKC, by Unicode default case
+  folding): `Price` and `price`; `ß` and `SS`; two columns `Total` and
+  `total` of one table. Top-level names (values, functions, tables, grids),
+  units, the parameters of one function and the columns of one table are
+  each a scope: a column `Total` and a value `total` don't warn. One warning
+  per group, at its second name.
 - **Look-alike names** warn `confusable-name`: two declared names whose
   [UTS #39](https://www.unicode.org/reports/tr39/) skeletons are equal
   (`price` and `prіce` with a Cyrillic `і`), compared over every name the
@@ -1226,6 +1232,7 @@ Warnings don't change the exit code. Besides stale annotations
 | `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
 | `confusable-name` | A declared name looks like another one or a built-in function or unit: their UTS #39 skeletons are equal and one of them isn't ASCII ([§4.3](#43-identifiers-and-keywords)). Once per group of look-alikes. |
+| `case-name` | Two names declared in the same scope differ only by case ([§4.3](#43-identifiers-and-keywords)). Once per group. |
 | `invisible-text` | A string or bare text cell holds an invisible character written raw, so `role = "admin"` + U+200B is not `"admin"` though it looks it ([§4.4](#44-literals)). Once per declaration, table column or grid; the hint gives its `\u{…}` escape. |
 | `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, in a formula that doesn't write `$name` ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one, and `@name` where it keeps the column (of the current or an enclosing row), which silences the warning. Also a condition comparing a column of the row being tested with itself (`customer == customer`, `<`, `!=`, …) while an enclosing row has that column: hint `@customer` for the enclosing row's value. Found without evaluating, like `unknown-name`; a column hiding a name in a function body's condition over a table only known when the function is called is found when it is evaluated. In a function body, reported once per name and kind (a column hiding a parameter; a column hiding a top-level name; …); in a table column (its formula and the cell formulas in it), once per name and kind, with the cells it affects. |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
