@@ -98,16 +98,23 @@ const TICKS: u32 = 1024;
 pub fn set(limits: Limits) {
     BUDGET.with(|b| {
         b.limits.set(limits);
-        b.deadline.set(limits.timeout.map(|t| Instant::now() + t));
+        // A timeout beyond what the clock can count is no deadline.
+        b.deadline
+            .set(limits.timeout.and_then(|t| Instant::now().checked_add(t)));
+        b.exceeded.set(None);
     });
     start_file();
 }
 
-/// Starts the work on a file: its steps start from zero.
+/// Starts the work on a file: its steps start from zero. Time is for the
+/// whole command: once it is up, every file fails.
 pub fn start_file() {
     BUDGET.with(|b| {
         b.steps.set(0);
-        b.exceeded.set(None);
+        if !matches!(b.exceeded.get(), Some(Exceeded::Time(_))) {
+            b.exceeded.set(None);
+        }
+        clock(b);
     });
 }
 
@@ -140,10 +147,23 @@ pub fn step(n: u64) -> bool {
     })
 }
 
-/// Checks the memory limit (for work that isn't evaluation: parsing,
-/// building output); `false` once a limit is exceeded.
+/// Checks the memory and time limits, reading the clock (for work that
+/// isn't evaluation, every so often: reading, parsing, building output);
+/// `false` once a limit is exceeded.
 pub fn check() -> bool {
-    BUDGET.with(|b| b.exceeded.get().is_none() && within(b))
+    BUDGET.with(|b| b.exceeded.get().is_none() && within(b) && clock(b))
+}
+
+/// Reads the clock: `false`, with the time limit exceeded, past the
+/// deadline.
+fn clock(b: &Budget) -> bool {
+    match (b.deadline.get(), b.limits.get().timeout) {
+        (Some(deadline), Some(timeout)) if Instant::now() > deadline => {
+            b.exceeded.set(Some(Exceeded::Time(timeout)));
+            false
+        }
+        _ => true,
+    }
 }
 
 /// Whether `bytes` more fit in the memory limit; when they don't, the limit
@@ -165,12 +185,11 @@ fn within(b: &Budget) -> bool {
         b.exceeded.set(Some(Exceeded::Memory(limits.memory)));
         return false;
     }
-    if let (Some(deadline), Some(timeout)) = (b.deadline.get(), limits.timeout) {
+    if b.deadline.get().is_some() {
         let tick = b.tick.get();
         b.tick.set((tick + 1) % TICKS);
-        if tick == 0 && Instant::now() > deadline {
-            b.exceeded.set(Some(Exceeded::Time(timeout)));
-            return false;
+        if tick == 0 {
+            return clock(b);
         }
     }
     true
@@ -314,5 +333,18 @@ mod tests {
         }
         assert_eq!(show_duration(Duration::from_millis(300)), "300ms");
         assert_eq!(show_duration(Duration::from_secs(30)), "30s");
+    }
+
+    #[test]
+    fn a_timeout_beyond_the_clock_is_no_deadline() {
+        std::thread::spawn(|| {
+            set(Limits {
+                timeout: Some(Duration::MAX),
+                ..Limits::default()
+            });
+            assert!(check());
+        })
+        .join()
+        .unwrap();
     }
 }
