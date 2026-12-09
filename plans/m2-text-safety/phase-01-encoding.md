@@ -48,7 +48,13 @@ and §7. This phase handles how files are decoded. Rules: `CLAUDE.md`, `.claude/
   the end (line 8,738,132) 0.27 s / 0.44 s (cold cache); one 50 MB line of `é` with `0xFF` at
   the end (column 26,214,396) 0.07 s / 0.07 s; a 50 MB file with a BOM 0.13 s / 0.07 s.
   UTF-16 is decided on the first four bytes.
-- **Deviation (user-visible, minor):** a UTF-32 little-endian file (`FF FE 00 00`) starts
-  like UTF-16's byte order mark and is reported as UTF-16 (hint still "save it as UTF-8");
-  the design's non-goal said encodings other than UTF-8/16 are reported as invalid UTF-8.
-  UTF-32 big-endian is reported as invalid UTF-8 (`byte 0xFE` at 1:3).
+- **Review S1 (user-visible, replaces the UTF-32 note above):** a NUL among the first four
+  bytes (no UTF-8 BOM), or a UTF-16 BOM, is "this file is UTF-16 or UTF-32; vinex reads UTF-8"
+  at 1:1; a NUL anywhere else is a located `error[parse]` "a NUL byte (U+0000): this isn't
+  UTF-8 text". So UTF-32, short UTF-16 and BOM-less UTF-16 are refused too; NUL in Markdown
+  prose is now an error. Design §1.4 and §3 updated. 50 MB with a NUL at the end: 0.02 s;
+  the extra NUL scan on a valid 50 MB file: `check` 0.14 s (debug).
+- **Case 22 on CI:** the case runs alone after the others and always prints its ratio
+  (`case 22: 2.87 (…; macos aarch64; before M2 2.96)`). The first CI run records the ratio on
+  each OS; if one is noticeably above 2.96, take the largest as `PRE_M2_RATIO` before
+  phase 3 lands.

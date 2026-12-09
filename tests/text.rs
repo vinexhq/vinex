@@ -33,6 +33,9 @@ const PRE_M2_RATIO: f64 = 2.96;
 
 type Outcome = Result<(), String>;
 
+/// Cases that measure time: run one at a time, after the others.
+const ALONE: &[&str] = &["22"];
+
 struct Case {
     id: &'static str,
     run: fn(&Cx) -> Outcome,
@@ -306,6 +309,11 @@ fn cases() -> Vec<Case> {
                 cx.vinex(&["calc", "a.vx"]).exit(0)?;
                 cx.holds("a.vx", [BOM, b"# vinex 0.1\nx = 1\n"].concat())?;
                 cx.clean("a.vx")?;
+                // Columns on the first line don't count the BOM.
+                cx.write("c.vx", [BOM, b"x = )\n"].concat());
+                cx.vinex(&["check", "c.vx"])
+                    .exit(1)?
+                    .stderr_has("c.vx:1:5: error[parse]")?;
                 // Markdown keeps its BOM too.
                 cx.write(
                     "a.md",
@@ -522,7 +530,21 @@ fn cases() -> Vec<Case> {
                 cx.write("a.vx", "s = \"a\u{2028}b\"\n");
                 cx.error_at("a.vx", "1:7", "parse", "U+2028")?;
                 cx.write("b.vx", "# a\u{e0041}b\nx = 1\n");
-                cx.error_at("b.vx", "1:4", "parse", "U+E0041")
+                cx.error_at("b.vx", "1:4", "parse", "U+E0041")?;
+                // U+FEFF after the start is invisible, not a byte order mark:
+                // a second one at the start, and one in a name, are named and
+                // shown escaped.
+                for (text, at) in [
+                    ("\u{feff}\u{feff}x = 1\n", "1:1"),
+                    ("x = 1\ny\u{feff} = 2\n", "2:2"),
+                ] {
+                    cx.write("c.vx", text);
+                    cx.error_at("c.vx", at, "parse", "U+FEFF")?;
+                    cx.vinex(&["check", "c.vx"])
+                        .stderr_has("\\u{feff}")?
+                        .all_lacks("\u{feff}")?;
+                }
+                Ok(())
             },
         },
         Case {
@@ -649,6 +671,14 @@ fn cases() -> Vec<Case> {
                     t_rows = t_rows.min(out.elapsed);
                 }
                 let ratio = t_names.as_secs_f64() / t_rows.as_secs_f64();
+                // Always shown, even when the test passes (`writeln!` to the
+                // handle isn't captured), so CI records each OS's ratio.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "case 22: {ratio:.2} ({t_names:?} / {t_rows:?}; {} {}; before M2 {PRE_M2_RATIO})",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                );
                 check(ratio <= 1.5 * PRE_M2_RATIO, || {
                     format!(
                         "100,000 names took {t_names:?}, {ratio:.2}× the reference \
@@ -689,22 +719,63 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// Runs a case in a fresh directory. A crash in any of its commands fails it,
-/// whatever its checks said. Also reports whether any command timed out.
-fn run_case(c: &Case, limit: Duration) -> (Outcome, bool) {
+/// What running a case came to.
+enum Run {
+    Passed,
+    /// Its expectations don't hold (yet).
+    Failed(String),
+    /// A command it ran crashed, whatever its checks said.
+    Crashed(String),
+}
+
+/// Runs a case in a fresh directory; also reports whether any command
+/// timed out.
+fn run_case(c: &Case, limit: Duration) -> (Run, bool) {
     let cx = Cx {
         dir: case_dir(c.id),
         limit,
         crashes: RefCell::new(Vec::new()),
         timed_out: Cell::new(false),
     };
-    let mut outcome = (c.run)(&cx);
+    let outcome = (c.run)(&cx);
     let _ = std::fs::remove_dir_all(&cx.dir);
     let crashes = cx.crashes.take();
-    if !crashes.is_empty() {
-        outcome = Err(crashes.join("\n\n"));
+    let run = match outcome {
+        _ if !crashes.is_empty() => Run::Crashed(crashes.join("\n\n")),
+        Ok(()) => Run::Passed,
+        Err(e) => Run::Failed(e),
+    };
+    (run, cx.timed_out.get())
+}
+
+/// Whether a case's run is what its place in `PENDING` asks for. A crash is
+/// never the failure a pending case is waiting for (M2 adds checks, not
+/// crash fixes): it fails the test either way.
+fn verdict(id: &str, pending: bool, run: Run) -> Outcome {
+    match (pending, run) {
+        (_, Run::Crashed(e)) => Err(format!("case {id} crashed: {e}")),
+        (false, Run::Passed) | (true, Run::Failed(_)) => Ok(()),
+        (false, Run::Failed(e)) => Err(format!("case {id} fails: {e}")),
+        (true, Run::Passed) => Err(format!("case {id} now passes — remove it from PENDING")),
     }
-    (outcome, cx.timed_out.get())
+}
+
+/// Runs a case with its time limit and gives its verdict.
+fn judge(c: &Case) -> Outcome {
+    let pending = PENDING.contains(&c.id);
+    let limit = if pending { PENDING_LIMIT } else { NO_HANG };
+    let (mut run, timed_out) = run_case(c, limit);
+    if pending && timed_out && matches!(run, Run::Failed(_)) {
+        // A case a phase fixed but that is slow isn't left in PENDING
+        // unnoticed.
+        run = run_case(c, NO_HANG).0;
+    }
+    if let (true, Run::Failed(e)) = (pending, &run) {
+        if std::env::var_os("VINEX_TEXT_VERBOSE").is_some() {
+            eprintln!("pending case {} fails: {e}\n", c.id);
+        }
+    }
+    verdict(c.id, pending, run)
 }
 
 fn case_dir(id: &str) -> PathBuf {
@@ -723,36 +794,29 @@ fn m2_acceptance() {
             "PENDING names unknown case {id}"
         );
     }
-    let results: Vec<Outcome> = std::thread::scope(|s| {
-        let handles: Vec<_> = cases
-            .iter()
-            .map(|c| {
-                s.spawn(move || {
-                    let pending = PENDING.contains(&c.id);
-                    let limit = if pending { PENDING_LIMIT } else { NO_HANG };
-                    let (mut outcome, timed_out) = run_case(c, limit);
-                    if pending && outcome.is_err() && timed_out {
-                        // A case a phase fixed but that is slow isn't left in
-                        // PENDING unnoticed.
-                        outcome = run_case(c, NO_HANG).0;
-                    }
-                    if let (true, Err(e)) = (pending, &outcome) {
-                        if std::env::var_os("VINEX_TEXT_VERBOSE").is_some() {
-                            eprintln!("pending case {} fails: {e}\n", c.id);
-                        }
-                    }
-                    match (pending, outcome) {
-                        (false, Ok(())) | (true, Err(_)) => Ok(()),
-                        (false, Err(e)) => Err(format!("case {} fails: {e}", c.id)),
-                        (true, Ok(())) => {
-                            Err(format!("case {} now passes — remove it from PENDING", c.id))
-                        }
-                    }
-                })
-            })
+    // Timed cases run alone, after the others, so they aren't measured
+    // while every other case runs at once.
+    let (alone, together): (Vec<&Case>, Vec<&Case>) =
+        cases.iter().partition(|c| ALONE.contains(&c.id));
+    let mut results: Vec<Outcome> = std::thread::scope(|s| {
+        let handles: Vec<_> = together
+            .into_iter()
+            .map(|c| s.spawn(move || judge(c)))
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    results.extend(alone.into_iter().map(judge));
     let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+#[test]
+fn a_crash_fails_the_test_even_in_a_pending_case() {
+    let crash = || Run::Crashed("vinex [\"check\"] crashed".into());
+    assert!(verdict("9", true, crash()).is_err());
+    assert!(verdict("9", false, crash()).is_err());
+    // An ordinary failure is what a pending case is expected to give.
+    assert!(verdict("9", true, Run::Failed("no".into())).is_ok());
+    assert!(verdict("9", true, Run::Passed).is_err());
+    assert!(verdict("9", false, Run::Passed).is_ok());
 }

@@ -8,7 +8,9 @@ escapes invisible characters in all output. Rules: `CLAUDE.md`, `.claude/rules/`
 ## Tasks
 1. Character classes (reordering, line-structure, tags, invisible, middle dots) and their
    rules in code, comments and strings/bare cells (design §1.1 table); `warning[invisible-text]`
-   (ZWJ and variation selectors exempt). Files: `src/lexer.rs`, `src/doc.rs`, new
+   (ZWJ and variation selectors exempt). U+FEFF after the start of the file (a second BOM, or
+   one mid-file) is an invisible character like any other: `error[parse]` naming U+FEFF in
+   code, shown as `\u{feff}` (case 15c pins both). Files: `src/lexer.rs`, `src/doc.rs`, new
    `src/text.rs`, `SPEC.md` §4.2, §4.4, §12.1.
 2. Escaping of every class in diagnostics, annotations, cells and JSON text fields (not JSON
    `value`). Files: `src/value.rs`, `src/report.rs`, `SPEC.md` §11, §14.3.
