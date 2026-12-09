@@ -136,7 +136,8 @@ show up immediately as a nonsensical unit.
   data.vx:2:5: error[parse]: invalid UTF-8: byte 0xFF
   ```
 - Character properties (which characters make a name, NFKC, the invisible
-  characters of [§4.2](#42-comments-headings-and-descriptions)) are those of
+  characters of [§4.2](#42-comments-headings-and-descriptions), case
+  folding, look-alike skeletons and emoji sequences) are those of
   **Unicode 18.0**. A later Unicode version is adopted deliberately, as a
   language change.
 - Version pragma on the first line: `# vinex 0.1`. If it is missing, tools

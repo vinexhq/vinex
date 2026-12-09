@@ -661,6 +661,8 @@ mod tests {
         assert_eq!(unicode_ident::UNICODE_VERSION, (18, 0, 0));
         assert_eq!(unicode_normalization::UNICODE_VERSION, (18, 0, 0));
         assert_eq!(unicode_security::UNICODE_VERSION, (18, 0, 0));
+        // `case-name` folds with the standard library's case tables.
+        assert_eq!(char::UNICODE_VERSION, (18, 0, 0));
         let spec = include_str!("../SPEC.md");
         assert!(
             spec.contains("Unicode 18.0"),
@@ -801,6 +803,8 @@ mod tests {
         // A UTS #39 skeleton drops exactly the Default_Ignorable_Code_Point
         // characters (unicode-security, Unicode 18.0).
         assert_eq!(unicode_security::UNICODE_VERSION, (18, 0, 0));
+        // `case-name` folds with the standard library's case tables.
+        assert_eq!(char::UNICODE_VERSION, (18, 0, 0));
         for c in (0..=0x10ffff).filter_map(char::from_u32) {
             let dropped = unicode_security::skeleton(c.encode_utf8(&mut [0; 4]))
                 .next()
