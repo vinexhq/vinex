@@ -126,7 +126,13 @@ fn case_names(doc: &Doc) -> Vec<Diag> {
                 line: anchor.line,
                 col: anchor.col,
                 len: anchor.len,
-                name: None,
+                name: Some(named(
+                    &anchor.name,
+                    g.iter()
+                        .enumerate()
+                        .filter(|&(k, _)| k != 1)
+                        .map(|(_, s)| s.name.as_str()),
+                )),
             }
         })
         .collect()
@@ -360,6 +366,15 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
 /// The most names a warning lists.
 const LISTED: usize = 20;
 
+/// A warning's `name` (§14.3): the name it is on, then at most [`LISTED`]
+/// others, comma-separated.
+fn named<'a>(first: &'a str, others: impl Iterator<Item = &'a str>) -> String {
+    std::iter::once(first)
+        .chain(others.take(LISTED))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The first [`LISTED`] of `n` items, then "and N more".
 fn listed(items: impl Iterator<Item = String>, n: usize) -> String {
     let shown: Vec<String> = items.take(LISTED).collect();
@@ -445,7 +460,14 @@ fn warning(group: &[&Member]) -> Option<Diag> {
         line: site.line,
         col: site.col,
         len: site.len,
-        name: None,
+        name: Some(named(
+            anchor.name,
+            group
+                .iter()
+                .enumerate()
+                .filter(|&(k, m)| k != at && m.site.is_some())
+                .map(|(_, m)| m.name),
+        )),
     })
 }
 
@@ -612,6 +634,33 @@ mod tests {
         );
         // One warning for a unit and its plural.
         assert_eq!(warnings("unit seat\nunit \u{455}eat").len(), 1);
+    }
+
+    #[test]
+    fn a_warning_names_the_declared_names_it_is_about() {
+        let doc = |src: &str| {
+            let lines: Vec<SrcLine> = src
+                .lines()
+                .enumerate()
+                .map(|(no, text)| SrcLine::new(no, text))
+                .collect();
+            parse_doc(&lines)
+        };
+        let names = |src: &str| -> Vec<Option<String>> {
+            check(&doc(src)).into_iter().map(|d| d.name).collect()
+        };
+        // The name warned about first, then the others that are declared.
+        assert_eq!(
+            names("price = 1\npr\u{456}ce = 2\n\u{430}bs = 3"),
+            [
+                Some("pr\u{456}ce, price".to_string()),
+                Some("\u{430}bs".to_string())
+            ]
+        );
+        assert_eq!(
+            names("Price = 1\nprice = 2"),
+            [Some("price, Price".to_string())]
+        );
     }
 
     #[test]

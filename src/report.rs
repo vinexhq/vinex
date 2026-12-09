@@ -514,7 +514,9 @@ pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
     if let Some(h) = &d.hint {
         s.push_str(&format!("  hint: {}\n", escape_controls(h)));
     }
-    if let Some(n) = &d.name {
+    // A look-alike warning's names are in its message already.
+    let lists_names = matches!(d.code.as_str(), "confusable-name" | "case-name");
+    if let Some(n) = d.name.as_ref().filter(|_| !lists_names) {
         if n.contains(", ") {
             s.push_str(&format!("  {}\n", affects(n)));
         }
@@ -574,6 +576,26 @@ pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::doc::{parse_doc, SrcLine};
+
+    #[test]
+    fn a_look_alike_warning_lists_its_names_in_its_message_only() {
+        // Its `name` is for JSON; the message already lists them, and they
+        // aren't values it affects.
+        let lines = [
+            SrcLine::new(0, "price = 1"),
+            SrcLine::new(1, "pr\u{456}ce = 2"),
+        ];
+        let doc = parse_doc(&lines);
+        let a = analyze(&doc, &Evaluator::new(&doc), false);
+        let d = a
+            .diags
+            .iter()
+            .find(|d| d.code == "confusable-name")
+            .unwrap();
+        assert_eq!(d.name.as_deref(), Some("pr\u{456}ce, price"));
+        let text = render(d, "f.vx", &doc);
+        assert!(!text.contains("affects"), "{text}");
+    }
 
     #[test]
     fn ascii_shown_is_printable_ascii() {
