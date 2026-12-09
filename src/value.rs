@@ -776,6 +776,215 @@ fn scalar_json(v: &Value, reg: &Registry) -> Json {
     }
 }
 
+/// [`to_json`] as text, written as it goes: the same text as serializing
+/// the tree, without holding the tree (a table of millions of cells would
+/// take gigabytes as a `serde_json::Value`). Keys are in serde_json's
+/// order (sorted). Stops early once a resource limit is exceeded (§14.6).
+pub fn json_text(v: &Value, reg: &Registry) -> String {
+    let mut around = Vec::new();
+    let shown = displays(v, reg, 0, &mut around);
+    let mut out = String::new();
+    write_json(&mut out, v, reg, 0, &mut around, &shown);
+    out
+}
+
+/// The displays of a value's lists, rows and tables (`kids`: those among
+/// its items, in order), made before its JSON is written: a container's
+/// `display` comes before its items in the JSON, and is made of theirs.
+struct Displays {
+    text: String,
+    kids: Vec<Displays>,
+}
+
+/// Whether `v` is shown short in JSON at `depth` inside the tables
+/// `around`: nested too deep, or a row or table of a table around it.
+fn json_short(v: &Value, depth: usize, around: &[usize]) -> bool {
+    let held = match v {
+        Value::Row(r) => Some(r.table),
+        Value::Table(t) => Some(t.table),
+        _ => None,
+    };
+    (depth >= SHOWN_DEPTH && is_nested(v)) || held.is_some_and(|t| around.contains(&t))
+}
+
+fn held_table(v: &Value) -> Option<usize> {
+    match v {
+        Value::Row(r) => Some(r.table),
+        Value::Table(t) => Some(t.table),
+        _ => None,
+    }
+}
+
+/// The items a list, row or table holds, in JSON order.
+fn items_of(v: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
+    match v {
+        Value::List(items) => Box::new(items.iter()),
+        Value::Row(r) => Box::new(r.loaded().iter()),
+        Value::Table(t) => Box::new(t.loaded().iter().flatten()),
+        _ => Box::new(std::iter::empty()),
+    }
+}
+
+fn displays(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> Displays {
+    if !is_nested(v) || json_short(v, depth, around) || !crate::limits::check() {
+        let text = if depth >= SHOWN_DEPTH && is_nested(v) {
+            "…".to_string()
+        } else {
+            display_around(v, reg, around)
+        };
+        return Displays {
+            text,
+            kids: Vec::new(),
+        };
+    }
+    let held = held_table(v);
+    around.extend(held);
+    let mut kids = Vec::new();
+    let mut shown: Vec<String> = Vec::new();
+    let take = match v {
+        Value::List(_) => 10,
+        Value::Row(_) => usize::MAX,
+        _ => 0,
+    };
+    for (i, x) in items_of(v).enumerate() {
+        let kid = is_nested(x).then(|| displays(x, reg, depth + 1, around));
+        if i < take {
+            shown.push(match &kid {
+                Some(k) => k.text.clone(),
+                None => display_around(x, reg, around),
+            });
+        }
+        kids.extend(kid);
+    }
+    if held.is_some() {
+        around.pop();
+    }
+    let text = match v {
+        Value::List(list) => {
+            let mut s = format!("[{}", shown.join(", "));
+            if list.len() > 10 {
+                s.push_str(&format!(", … ({} items)", list.len()));
+            }
+            s.push(']');
+            s
+        }
+        Value::Row(r) => {
+            let cells: Vec<String> = r
+                .cols
+                .iter()
+                .zip(&shown)
+                .map(|(c, d)| format!("{c}: {d}"))
+                .collect();
+            format!("row ({})", cells.join(", "))
+        }
+        _ => display_around(v, reg, around),
+    };
+    Displays { text, kids }
+}
+
+/// A JSON string.
+fn json_str(out: &mut String, s: &str) {
+    out.push_str(&Json::from(s).to_string());
+}
+
+fn write_json(
+    out: &mut String,
+    v: &Value,
+    reg: &Registry,
+    depth: usize,
+    around: &mut Vec<usize>,
+    shown: &Displays,
+) {
+    if !crate::limits::check() {
+        return;
+    }
+    let columns = |out: &mut String, cols: &[String]| {
+        out.push_str("\"columns\":[");
+        for (i, c) in cols.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            json_str(out, c);
+        }
+        out.push_str("],");
+    };
+    let cols: Option<&[String]> = match v {
+        Value::Row(r) => Some(&r.cols),
+        Value::Table(t) => Some(&t.cols),
+        _ => None,
+    };
+    if !is_nested(v) {
+        out.push_str(&scalar_json(v, reg).to_string());
+        return;
+    }
+    out.push('{');
+    if let Some(c) = cols {
+        columns(out, c);
+    }
+    out.push_str("\"display\":");
+    json_str(out, &shown.text);
+    if json_short(v, depth, around) {
+        out.push_str(",\"truncated\":true,\"type\":");
+        json_str(out, v.type_name());
+        out.push('}');
+        return;
+    }
+    let held = held_table(v);
+    around.extend(held);
+    let mut kids = shown.kids.iter();
+    let mut item = |out: &mut String, x: &Value, around: &mut Vec<usize>| {
+        let none = Displays {
+            text: String::new(),
+            kids: Vec::new(),
+        };
+        let kid = if is_nested(x) { kids.next() } else { None };
+        write_json(out, x, reg, depth + 1, around, kid.unwrap_or(&none));
+    };
+    match v {
+        Value::List(items) => {
+            out.push_str(",\"items\":[");
+            for (i, x) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                item(out, x, around);
+            }
+            out.push_str("],\"type\":\"list\"}");
+        }
+        Value::Row(r) => {
+            out.push_str(",\"type\":\"row\",\"values\":[");
+            for (i, x) in r.loaded().iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                item(out, x, around);
+            }
+            out.push_str("]}");
+        }
+        Value::Table(t) => {
+            out.push_str(",\"rows\":[");
+            for (i, row) in t.loaded().iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('[');
+                for (j, x) in row.iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    item(out, x, around);
+                }
+                out.push(']');
+            }
+            out.push_str("],\"type\":\"table\"}");
+        }
+        _ => {}
+    }
+    if held.is_some() {
+        around.pop();
+    }
+}
+
 /// Renders a table value as a Markdown table (for `vinex query`/`get`).
 pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
     let rows = t.loaded();
@@ -932,6 +1141,75 @@ mod tests {
         for i in ints {
             let n = Num::plain(num::int(i));
             assert_eq!(fmt_num(&n, &reg), fmt_decimal(&n.v, 4, true), "{i}");
+        }
+    }
+
+    #[test]
+    fn json_text_is_the_json_of_a_value_written_as_it_goes() {
+        let reg = Registry::new();
+        let table = |t: usize, rows: Vec<Vec<Value>>| {
+            let cols = Rc::new(vec!["a".to_string(), "b|c".to_string()]);
+            let tv = TableVal {
+                table: t,
+                cols: cols.clone(),
+                col_idx: Rc::new(vec![0, 1]),
+                rows: Rows::First(rows.len()),
+                cells: OnceCell::new(),
+            };
+            let _ = tv.cells.set(rows);
+            Rc::new(tv)
+        };
+        let row = |t: usize, vals: Vec<Value>| {
+            let r = RowVal {
+                table: t,
+                row: 0,
+                cols: Rc::new(vec!["a".to_string(), "b".to_string()]),
+                col_idx: Rc::new(vec![0, 1]),
+                vals: OnceCell::new(),
+            };
+            let _ = r.vals.set(vals);
+            Value::Row(Rc::new(r))
+        };
+        let usd = Unit::single("USD");
+        let mut deep = Value::num(num::int(1));
+        for _ in 0..300 {
+            deep = Value::List(Rc::new(vec![deep, Value::Text("\u{9b}\"x".into())]));
+        }
+        let inner = Value::Table(table(1, vec![vec![Value::Blank, Value::Bool(true)]]));
+        let own = row(0, vec![Value::Date(19_000), inner.clone()]);
+        let values = vec![
+            Value::num(num::int(-1234567)),
+            Value::from(Num {
+                v: R::new(1.into(), 3.into()),
+                unit: usd.clone(),
+                pct: false,
+                exact: false,
+            }),
+            Value::from(Num {
+                v: R::new(7.into(), 100.into()),
+                unit: Unit::none(),
+                pct: true,
+                exact: true,
+            }),
+            Value::Text("tab\tquote\" \u{1b}".into()),
+            Value::err_hint("ref", "no column `x`", "did you mean `y`?"),
+            Value::err("div-zero", "division by zero"),
+            Value::Grid(0),
+            Value::List(Rc::new((0..12).map(|i| Value::num(num::int(i))).collect())),
+            deep,
+            own.clone(),
+            Value::Table(table(
+                0,
+                vec![
+                    vec![own.clone(), inner.clone()],
+                    vec![Value::Blank, row(0, vec![])],
+                ],
+            )),
+            Value::List(Rc::new(vec![inner, own])),
+        ];
+        for v in values {
+            let tree = serde_json::to_string(&to_json(&v, &reg)).unwrap();
+            assert_eq!(json_text(&v, &reg), tree);
         }
     }
 

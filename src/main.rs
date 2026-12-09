@@ -238,16 +238,25 @@ fn esc_lines(s: &str) -> String {
 /// Prints JSON with DEL and C1 characters escaped too (`\u009b`); JSON
 /// already escapes C0. Both read back as the same text.
 fn print_json(v: &serde_json::Value) {
-    let s = v.to_string();
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) {
-            out.push_str(&format!("\\u{:04x}", c as u32));
-        } else {
-            out.push(c);
+    print_json_text(&v.to_string());
+}
+
+/// Prints JSON text as [`print_json`] does, as it goes: a large value's
+/// text isn't copied.
+fn print_json_text(s: &str) {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut w = std::io::BufWriter::new(stdout.lock());
+    let mut rest = s;
+    // A write error (a closed pipe) ends the output; there's nothing to tell.
+    while let Some(at) = rest.find(|c: char| c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c)) {
+        let c = rest[at..].chars().next().unwrap_or_default();
+        if write!(w, "{}\\u{:04x}", &rest[..at], c as u32).is_err() {
+            return;
         }
+        rest = &rest[at + c.len_utf8()..];
     }
-    println!("{out}");
+    let _ = writeln!(w, "{rest}");
 }
 
 /// The namespace commands like `get` operate on.
@@ -453,12 +462,14 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let (v, src) = eval_text(&mut ev, expr);
     let errors = shown_errors(expr, &v, &ev);
     let (mut out, mut err) = (String::new(), String::new());
+    // JSON is written as text: a large table's tree wouldn't fit.
     let report = if json {
-        Some(json!({
-            "ok": errors.is_empty(),
-            "value": ev.json(&v),
-            "errors": errors_json(&errors),
-        }))
+        Some(format!(
+            "{{\"errors\":{},\"ok\":{},\"value\":{}}}",
+            json!(errors_json(&errors)),
+            errors.is_empty(),
+            ev.json_text(&v)
+        ))
     } else if v.is_error() {
         err = render_expr_error(&v, &ev, Some(src));
         None
@@ -471,7 +482,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
         return code;
     }
     match report {
-        Some(r) => print_json(&r),
+        Some(r) => print_json_text(&r),
         None => {
             print!("{out}");
             eprint!("{err}");
@@ -491,7 +502,8 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     };
     let mut ev = Evaluator::new(&doc);
     let mut code = 0;
-    let mut values = serde_json::Map::new();
+    // Each value's JSON text, by name (sorted, as serde_json's maps are).
+    let mut values = std::collections::BTreeMap::new();
     let mut errors = Vec::new();
     // What is printed, in order: (to stdout, text).
     let mut printed: Vec<(bool, String)> = Vec::new();
@@ -509,7 +521,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         }
         if json {
             errors.extend(errors_json(&shown));
-            values.insert(name.clone(), ev.json(&v));
+            values.insert(name.clone(), ev.json_text(&v));
         } else if v.is_error() {
             let e = format!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
             printed.push((false, e));
@@ -538,9 +550,22 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         None => warning,
     };
     if json {
-        print_json(
-            &json!({"ok": code == 0, "values": values, "errors": errors, "warnings": warning.iter().collect::<Vec<_>>()}),
+        let mut out = format!(
+            "{{\"errors\":{},\"ok\":{},\"values\":{{",
+            json!(errors),
+            code == 0
         );
+        for (i, (name, v)) in std::mem::take(&mut values).into_iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&json!(name).to_string());
+            out.push(':');
+            out.push_str(&v);
+        }
+        let warnings = json!(warning.iter().collect::<Vec<_>>());
+        out.push_str(&format!("}},\"warnings\":{warnings}}}"));
+        print_json_text(&out);
         return code;
     }
     for (to_stdout, text) in printed {

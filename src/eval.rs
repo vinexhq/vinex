@@ -300,6 +300,12 @@ impl<'d> Evaluator<'d> {
         crate::value::to_json(v, &self.reg)
     }
 
+    /// [`Evaluator::json`] as text, written without building the tree.
+    pub fn json_text(&self, v: &Value) -> String {
+        self.load_cells(v);
+        crate::value::json_text(v, &self.reg)
+    }
+
     pub fn grid_cell(&self, g: usize, row: usize, col: usize) -> Value {
         self.demand(Key::GCell(g, row, col))
     }
