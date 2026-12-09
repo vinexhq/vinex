@@ -354,6 +354,32 @@ order-independent?
   declarations 0.88 s → 0.89 s, 20,000 `1e10000` 0.13 s → 0.13 s; the 100,000-row
   share-of-total case times out before and after (phase 5's row-invariant caching).
 
+### Phase 3: lazy tables, scope, stack
+
+**Design chosen.**
+- **Views.** A table value is (declared table, rows, columns, cells once read); a row value
+  the same for one row. Operators build views (`where`, `sort by` reading only their
+  columns; `select`, `limit`, `t[i]`, `FIRST`, `ROWS` reading nothing). A `Load` task on the
+  work stack reads a view's cells (noting cycles and unknown names) before a built-in that
+  uses cells, `&`, `XLOOKUP` and output; output reads are nobody's dependency.
+- **Scopes** hold a chain of tested rows, the current row, the grid and the parameters;
+  tested-row columns are cells read when named. `@name` starts the chain one row out, and
+  is checked when parsing.
+- **Stack.** The CLI thread has 32 MB (`vinex::STACK_SIZE`). What still recurses is bounded
+  by the 256 nesting limit: parsing (about 30 KB per level in a debug build: 256 levels need
+  about 7.8 MB on macOS arm64) and showing values, which now stops at 256 levels
+  (values holding each other nest without limit). The test re-runs itself as a child doing
+  `check` and `get --json` on the deepest files on half the stack, on every CI OS. Fuzz
+  targets measured 2.5 MB at most under ASan and use 8 MB.
+
+**Learned.**
+- Freeing the memo could recurse through values holding each other (`v2 = [v1]`, …), as
+  deep as the chain, depending on the memo's order; found while measuring the stack, fixed
+  with an explicit-stack drop.
+- `to_json` of a 256-deep value builds a display string per level (quadratic in depth);
+  harmless for one value, slow for 50,000 of them (`set`, the calc fuzz target). Left for
+  phase 5.
+
 ### Phase 5
 
 Pending.
