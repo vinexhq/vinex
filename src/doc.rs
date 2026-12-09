@@ -1956,6 +1956,9 @@ mod tests {
         assert_eq!(warned("s = \"admin\u{200d}\""), [(0, 10)]);
         assert_eq!(warned("s = \"admin\u{fe0f}\""), [(0, 10)]);
         assert_eq!(warned("fn f(x) = x & \"\u{200b}\""), [(0, 15)]);
+        // `\m` reads as `m`: an invisible character after a backslash is
+        // kept, and warned about.
+        assert_eq!(warned("r = \"ad\\\u{200b}min\""), [(0, 8)]);
         assert_eq!(
             warned("table t\n| a | b = \"\u{200b}\" |\n|---|---|\n| x\u{200b} | |\n| \"\u{200b}\" | |\n| = \"\u{200b}\" | |"),
             [(1, 11), (3, 3)]

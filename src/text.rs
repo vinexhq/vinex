@@ -224,7 +224,8 @@ pub fn invisible_in_strings(code: &str) -> Option<(usize, char)> {
     let (mut in_str, mut escape) = (false, false);
     // Quotes and backslashes are ASCII, never part of another character.
     for (i, b) in code.bytes().enumerate() {
-        if in_str && !escape && may_be_classed(b) {
+        // After a backslash too: `\` + U+200B is kept as U+200B.
+        if in_str && may_be_classed(b) {
             if let Some(c) = code[i..].chars().next().filter(|&c| warned_at(code, i, c)) {
                 return Some((i, c));
             }
