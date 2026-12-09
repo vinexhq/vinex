@@ -73,6 +73,10 @@ pub struct Evaluator<'d> {
     extra: Vec<Source>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
+    /// The names that meant something when evaluated, by source and
+    /// offset (for the static resolution's tests).
+    #[cfg(test)]
+    pub(crate) resolved: RefCell<std::collections::HashSet<(usize, usize)>>,
 }
 
 /// Lists known to hold no table or row within so many levels, by address.
@@ -93,6 +97,14 @@ pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
 impl Drop for Evaluator<'_> {
     fn drop(&mut self) {
         self.reset();
+    }
+}
+
+/// An error with a hint, if there is one.
+fn err_with(code: &'static str, msg: String, hint: Option<String>) -> Value {
+    match hint {
+        Some(h) => Value::err_hint(code, msg, h),
+        None => Value::err(code, msg),
     }
 }
 
@@ -123,6 +135,8 @@ impl<'d> Evaluator<'d> {
             extra: Vec::new(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
+            #[cfg(test)]
+            resolved: RefCell::new(Default::default()),
         }
     }
 
@@ -885,11 +899,8 @@ impl<'d> Evaluator<'d> {
                 .row
                 .into_iter()
                 .flat_map(|(t, _)| self.doc.tables[t].cols.iter().map(|c| &c.name));
-            let msg = format!("no enclosing row has a column `{name}`");
-            match closest(name, tested.chain(row)).first() {
-                Some(c) => Value::err_hint("unknown-name", msg, format!("did you mean `@{c}`?")),
-                None => Value::err("unknown-name", msg),
-            }
+            let (msg, hint) = crate::resolve::no_enclosing(name, tested.chain(row));
+            err_with("unknown-name", msg, hint)
         } else {
             // Found when parsing (§9.5); kept so evaluation never assumes it.
             let (msg, hint) = crate::parser::at_without_row(name);
@@ -926,12 +937,8 @@ impl<'d> Evaluator<'d> {
                 Some(p) if p.contains_key(name) => "a parameter",
                 _ => "a column",
             };
-            let v = Value::err_hint(
-                "unknown-name",
-                format!("no top-level name `{name}`"),
-                format!("`{name}` is {what} here: write `{name}`, without `$`"),
-            );
-            return Err(self.locate(v, src, span));
+            let (msg, hint) = crate::resolve::not_top_level(name, what);
+            return Err(self.locate(Value::err_hint("unknown-name", msg, hint), src, span));
         }
         let names = self
             .doc
@@ -940,23 +947,8 @@ impl<'d> Evaluator<'d> {
             .chain(self.doc.table_idx.keys())
             .chain(self.doc.grid_idx.keys())
             .chain(self.scope_names(scope));
-        let sugg = closest(name, names);
-        let v = if sugg.is_empty() {
-            Value::err("unknown-name", format!("unknown name `{name}`"))
-        } else {
-            Value::err_hint(
-                "unknown-name",
-                format!("unknown name `{name}`"),
-                format!(
-                    "did you mean {}?",
-                    sugg.iter()
-                        .map(|s| format!("`{s}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            )
-        };
-        Err(self.locate(v, src, span))
+        let (msg, hint) = crate::resolve::unknown_name(name, names);
+        Err(self.locate(err_with("unknown-name", msg, hint), src, span))
     }
 
     /// Evaluates a whole expression.
@@ -1014,18 +1006,21 @@ impl<'d> Evaluator<'d> {
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
             Node::Blank(_) => Value::Blank,
-            Node::Name(n, span) => match self.lookup(n, span.get(), &scope) {
-                Ok(key) => return self.read_at(m, f, id, key),
-                Err(v) => v,
-            },
-            Node::Top(n, span) => match self.lookup_top(n, span.get(), &scope) {
-                Ok(key) => return self.read_at(m, f, id, key),
-                Err(v) => v,
-            },
-            Node::At(n, span) => match self.lookup_enclosing(n, span.get(), &scope) {
-                Ok(key) => return self.read_at(m, f, id, key),
-                Err(v) => v,
-            },
+            Node::Name(n, span) | Node::Top(n, span) | Node::At(n, span) => {
+                let found = match &ast[id] {
+                    Node::Name(..) => self.lookup(n, span.get(), &scope),
+                    Node::Top(..) => self.lookup_top(n, span.get(), &scope),
+                    _ => self.lookup_enclosing(n, span.get(), &scope),
+                };
+                #[cfg(test)]
+                if !matches!(&found, Err(Value::Error(e)) if e.code == "unknown-name") {
+                    self.resolved.borrow_mut().insert((ctx.src, span.get().0));
+                }
+                match found {
+                    Ok(key) => return self.read_at(m, f, id, key),
+                    Err(v) => v,
+                }
+            }
             Node::List(items, _) => return m.then_all(f, id, 0, items),
             Node::Neg(a, _)
             | Node::Not(a, _)

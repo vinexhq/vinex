@@ -1,0 +1,700 @@
+//! Static name resolution (SPEC §9.5, §12.1): the names that can't mean
+//! anything where they are written, found without evaluating, so a typo in
+//! a branch that isn't taken is still reported.
+//!
+//! Names resolve as when evaluated (`Evaluator::lookup`): in a row
+//! condition, a column of the tested row, then of each enclosing tested row;
+//! a column of the current row; a grid cell; a parameter; a top-level name.
+//! The rows a condition tests are known when its table is a declared table,
+//! or a value, `where`, `sort by`, `limit` or `select` of one. Otherwise
+//! (a function's parameter, say) a table value is still a view of some
+//! declared table, so a name that is no column of any declared table can't
+//! be one of its columns either; any other name there is left to
+//! evaluation.
+
+use crate::ast::{Expr, Node, NodeId, Span};
+use crate::doc::{CellContent, Diag, Doc, Sev};
+use crate::util::{closest, is_cell_ref};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// `unknown name `name``, with the closest of `candidates` as a hint.
+pub fn unknown_name<'a>(
+    name: &str,
+    candidates: impl Iterator<Item = &'a String>,
+) -> (String, Option<String>) {
+    let sugg = closest(name, candidates);
+    let msg = format!("unknown name `{name}`");
+    if sugg.is_empty() {
+        return (msg, None);
+    }
+    let list: Vec<String> = sugg.iter().map(|s| format!("`{s}`")).collect();
+    (msg, Some(format!("did you mean {}?", list.join(", "))))
+}
+
+/// `$name` where `name` is only `what` (a column or a parameter).
+pub fn not_top_level(name: &str, what: &str) -> (String, String) {
+    (
+        format!("no top-level name `{name}`"),
+        format!("`{name}` is {what} here: write `{name}`, without `$`"),
+    )
+}
+
+/// `@name` where no enclosing row has a column `name`, with the closest of
+/// the enclosing rows' columns as a hint.
+pub fn no_enclosing<'a>(
+    name: &str,
+    columns: impl Iterator<Item = &'a String>,
+) -> (String, Option<String>) {
+    let msg = format!("no enclosing row has a column `{name}`");
+    let hint = closest(name, columns)
+        .first()
+        .map(|c| format!("did you mean `@{c}`?"));
+    (msg, hint)
+}
+
+/// The columns a row condition's rows have: known, or only known to be
+/// columns of some declared table.
+#[derive(Clone)]
+enum Shape {
+    Known(Rc<Vec<String>>),
+    Unknown,
+}
+
+/// A row condition being resolved: its rows' columns, and the condition
+/// around it.
+struct Tested {
+    shape: Shape,
+    outer: Option<usize>,
+}
+
+/// Where a formula is: its source, the declared table of its row (computed
+/// column or cell formula), whether it is in a grid, a function's
+/// parameters, and what to call it in a diagnostic.
+struct Place<'d> {
+    src: usize,
+    row: Option<usize>,
+    grid: bool,
+    params: Option<&'d [String]>,
+    label: Option<String>,
+}
+
+/// What a name means at some point of a formula.
+#[derive(PartialEq)]
+enum Res {
+    Column,
+    /// Possibly a column of a row whose table isn't known statically.
+    Maybe,
+    Cell,
+    Param,
+    Top,
+    Function,
+    Unknown,
+}
+
+/// What a value's expression ends in, following its table operators.
+enum End {
+    Shape(Shape),
+    Value(usize),
+}
+
+struct Resolver<'d> {
+    doc: &'d Doc,
+    /// Every column name of every declared table.
+    columns: HashSet<&'d str>,
+    /// The columns of each value that is a table.
+    values: HashMap<usize, Shape>,
+    diags: Vec<Diag>,
+    /// Unknown names given a suggestion so far (at most [`HINTS`]).
+    hints: usize,
+}
+
+/// How many unknown names in a file get a suggestion: each costs a pass
+/// over every name in the file.
+const HINTS: usize = 100;
+
+/// The `unknown-name` errors of every formula in `doc`, in file order.
+pub fn check(doc: &Doc) -> Vec<Diag> {
+    let mut r = Resolver {
+        doc,
+        columns: doc
+            .tables
+            .iter()
+            .flat_map(|t| t.cols.iter().map(|c| c.name.as_str()))
+            .collect(),
+        values: HashMap::new(),
+        diags: Vec::new(),
+        hints: 0,
+    };
+    for v in &doc.values {
+        if let Ok(e) = &v.expr {
+            let place = Place {
+                src: v.src,
+                row: None,
+                grid: false,
+                params: None,
+                label: Some(v.name.clone()),
+            };
+            r.formula(e, &place);
+        }
+    }
+    for (t, table) in doc.tables.iter().enumerate() {
+        let cell = |r: usize, c: usize| format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
+        let row = |src, label| Place {
+            src,
+            row: Some(t),
+            grid: false,
+            params: None,
+            label,
+        };
+        for (c, col) in table.cols.iter().enumerate() {
+            if let Some((Ok(e), src)) = &col.formula {
+                let label = (!table.rows.is_empty()).then(|| cell(0, c));
+                r.formula(e, &row(*src, label));
+            }
+        }
+        for (i, cells) in table.rows.iter().enumerate() {
+            for (c, x) in cells.iter().enumerate() {
+                if let CellContent::Formula(Ok(e), src) = &x.content {
+                    r.formula(e, &row(*src, Some(cell(i, c))));
+                }
+            }
+        }
+    }
+    for grid in &doc.grids {
+        for (name, cell) in grid.cells.values() {
+            if let CellContent::Formula(Ok(e), src) = &cell.content {
+                let place = Place {
+                    src: *src,
+                    row: None,
+                    grid: true,
+                    params: None,
+                    label: Some(format!("{}.{name}", grid.name)),
+                };
+                r.formula(e, &place);
+            }
+        }
+    }
+    let mut fns: Vec<_> = doc.fns.values().collect();
+    fns.sort_by_key(|f| f.line);
+    for f in fns {
+        if let Ok(e) = &f.body {
+            let place = Place {
+                src: f.src,
+                row: None,
+                grid: false,
+                params: Some(&f.params),
+                label: None,
+            };
+            r.formula(e, &place);
+        }
+    }
+    r.diags.sort_by_key(|d| (d.line, d.col));
+    r.diags
+}
+
+impl<'d> Resolver<'d> {
+    fn formula(&mut self, e: &Expr, place: &Place) {
+        let mut tested: Vec<Tested> = Vec::new();
+        let mut shapes: HashMap<usize, Shape> = HashMap::new();
+        let mut stack: Vec<(NodeId, Option<usize>)> = vec![(e.root(), None)];
+        while let Some((id, scope)) = stack.pop() {
+            match &e[id] {
+                Node::Name(n, sp) => {
+                    if self.resolve(n, scope, &tested, place) == Res::Unknown {
+                        let (msg, hint) = self.unknown(n, scope, &tested, place);
+                        self.error(place, sp.get(), msg, hint);
+                    }
+                }
+                Node::Top(n, sp) => {
+                    if !self.is_top(n) && !self.doc.fns.contains_key(n) {
+                        let (msg, hint) = self.not_top(n, scope, &tested, place);
+                        self.error(place, sp.get(), msg, hint);
+                    }
+                }
+                Node::At(n, sp) => {
+                    let outer = scope.and_then(|i| tested[i].outer);
+                    if let Some((msg, hint)) = self.enclosing(n, outer, &tested, place) {
+                        self.error(place, sp.get(), msg, hint);
+                    }
+                }
+                Node::Where(a, p, _) => {
+                    let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
+                    tested.push(Tested {
+                        shape,
+                        outer: scope,
+                    });
+                    stack.push((*a, scope));
+                    stack.push((*p, Some(tested.len() - 1)));
+                }
+                Node::Index(a, i, _) if e.is_predicate(*i) => {
+                    let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
+                    tested.push(Tested {
+                        shape,
+                        outer: scope,
+                    });
+                    stack.push((*a, scope));
+                    stack.push((*i, Some(tested.len() - 1)));
+                }
+                // `prev(col)` names a column of the current row, checked
+                // when evaluated (a `ref` error).
+                Node::Call(c, _)
+                    if !self.doc.fns.contains_key(&c.name) && c.name.to_uppercase() == "PREV" =>
+                {
+                    let col = matches!(c.args.first().map(|&a| &e[a]), Some(Node::Name(..)));
+                    let rest = c.args.iter().skip(usize::from(col));
+                    stack.extend(rest.map(|&a| (a, scope)));
+                }
+                node => stack.extend(node.children().into_iter().map(|c| (c, scope))),
+            }
+        }
+    }
+
+    /// What `name` means in the row condition `scope` (or outside any).
+    fn resolve(&self, name: &str, scope: Option<usize>, tested: &[Tested], place: &Place) -> Res {
+        let mut s = scope;
+        while let Some(i) = s {
+            match &tested[i].shape {
+                Shape::Known(cols) if cols.iter().any(|c| c == name) => return Res::Column,
+                Shape::Unknown if self.columns.contains(name) => return Res::Maybe,
+                _ => {}
+            }
+            s = tested[i].outer;
+        }
+        if place
+            .row
+            .is_some_and(|t| self.doc.tables[t].col(name).is_some())
+        {
+            return Res::Column;
+        }
+        if place.grid && is_cell_ref(name) {
+            return Res::Cell;
+        }
+        if place.params.is_some_and(|p| p.iter().any(|x| x == name)) {
+            return Res::Param;
+        }
+        if self.is_top(name) {
+            return Res::Top;
+        }
+        if self.doc.fns.contains_key(name) {
+            return Res::Function;
+        }
+        Res::Unknown
+    }
+
+    /// The error for `$name`, `name` being no top-level name.
+    fn not_top(
+        &mut self,
+        name: &str,
+        scope: Option<usize>,
+        tested: &[Tested],
+        place: &Place,
+    ) -> (String, Option<String>) {
+        let names = self.scope_names(scope, tested, place);
+        if !names.iter().any(|n| n == name) {
+            return self.unknown(name, scope, tested, place);
+        }
+        let what = match place.params {
+            Some(p) if p.iter().any(|x| x == name) => "a parameter",
+            _ => "a column",
+        };
+        let (msg, hint) = not_top_level(name, what);
+        (msg, Some(hint))
+    }
+
+    /// The error for `@name` in the row condition whose enclosing one is
+    /// `outer`: none when an enclosing row has (or may have) the column, or
+    /// when there is no enclosing row (a `parse` error).
+    fn enclosing(
+        &self,
+        name: &str,
+        outer: Option<usize>,
+        tested: &[Tested],
+        place: &Place,
+    ) -> Option<(String, Option<String>)> {
+        let mut s = outer;
+        while let Some(i) = s {
+            match &tested[i].shape {
+                Shape::Known(cols) if cols.iter().any(|c| c == name) => return None,
+                Shape::Unknown if self.columns.contains(name) => return None,
+                _ => {}
+            }
+            s = tested[i].outer;
+        }
+        let row = place.row.map(|t| &self.doc.tables[t]);
+        if row.is_some_and(|t| t.col(name).is_some()) || (outer.is_none() && row.is_none()) {
+            return None;
+        }
+        let row_cols = row.into_iter().flat_map(|t| t.cols.iter().map(|c| &c.name));
+        let mut cols = Vec::new();
+        let mut s = outer;
+        while let Some(i) = s {
+            if let Shape::Known(c) = &tested[i].shape {
+                cols.extend(c.iter());
+            }
+            s = tested[i].outer;
+        }
+        Some(no_enclosing(name, cols.into_iter().chain(row_cols)))
+    }
+
+    /// The error for a name that means nothing here, with a suggestion for
+    /// the first [`HINTS`] in the file.
+    fn unknown(
+        &mut self,
+        name: &str,
+        scope: Option<usize>,
+        tested: &[Tested],
+        place: &Place,
+    ) -> (String, Option<String>) {
+        if self.hints == HINTS {
+            return unknown_name(name, std::iter::empty());
+        }
+        self.hints += 1;
+        let names = self.scope_names(scope, tested, place);
+        unknown_name(name, self.top_names().chain(names.iter()))
+    }
+
+    fn is_top(&self, name: &str) -> bool {
+        let d = self.doc;
+        d.value_idx.contains_key(name)
+            || d.table_idx.contains_key(name)
+            || d.grid_idx.contains_key(name)
+    }
+
+    fn top_names(&self) -> impl Iterator<Item = &'d String> {
+        let d = self.doc;
+        d.value_idx
+            .keys()
+            .chain(d.table_idx.keys())
+            .chain(d.grid_idx.keys())
+    }
+
+    /// The column and parameter names known in `scope`, innermost first.
+    fn scope_names(&self, scope: Option<usize>, tested: &[Tested], place: &Place) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut s = scope;
+        while let Some(i) = s {
+            if let Shape::Known(cols) = &tested[i].shape {
+                out.extend(cols.iter().cloned());
+            }
+            s = tested[i].outer;
+        }
+        if let Some(t) = place.row {
+            out.extend(self.doc.tables[t].cols.iter().map(|c| c.name.clone()));
+        }
+        out.extend(place.params.into_iter().flatten().cloned());
+        out
+    }
+
+    /// The columns of the rows of table expression `id`, which is in
+    /// `scope`. Memoised per node, so a long chain of `where` is walked once.
+    fn shape(
+        &mut self,
+        e: &Expr,
+        id: NodeId,
+        scope: Option<usize>,
+        tested: &[Tested],
+        place: &Place,
+        memo: &mut HashMap<usize, Shape>,
+    ) -> Shape {
+        let mut chain = Vec::new();
+        let mut at = id;
+        let found = loop {
+            if let Some(s) = memo.get(&at.index()) {
+                break s.clone();
+            }
+            match &e[at] {
+                Node::Where(a, ..) | Node::Sort(a, ..) | Node::Limit(a, ..) => {
+                    chain.push(at);
+                    at = *a;
+                }
+                Node::Select(_, cols, _) => break Shape::Known(Rc::new(cols.clone())),
+                Node::Name(n, _) if self.resolve(n, scope, tested, place) == Res::Top => {
+                    break self.top_shape(n)
+                }
+                Node::Top(n, _) => break self.top_shape(n),
+                _ => break Shape::Unknown,
+            }
+        };
+        memo.insert(at.index(), found.clone());
+        for n in chain {
+            memo.insert(n.index(), found.clone());
+        }
+        found
+    }
+
+    /// The columns of top-level name `name`, if it is a table.
+    fn top_shape(&mut self, name: &str) -> Shape {
+        if let Some(&i) = self.doc.value_idx.get(name) {
+            return self.value_shape(i);
+        }
+        match self.doc.table_idx.get(name) {
+            Some(&t) => self.table_shape(t),
+            None => Shape::Unknown,
+        }
+    }
+
+    fn table_shape(&self, t: usize) -> Shape {
+        let cols = self.doc.tables[t].cols.iter().map(|c| c.name.clone());
+        Shape::Known(Rc::new(cols.collect()))
+    }
+
+    /// The columns of value `i`, if it is a table. Values naming values are
+    /// followed without recursion, each once.
+    fn value_shape(&mut self, i: usize) -> Shape {
+        let mut pending = vec![i];
+        let mut open = HashSet::from([i]);
+        while let Some(&v) = pending.last() {
+            if self.values.contains_key(&v) {
+                pending.pop();
+                continue;
+            }
+            match self.value_end(v) {
+                End::Shape(s) => {
+                    self.values.insert(v, s);
+                }
+                End::Value(w) => match self.values.get(&w) {
+                    Some(s) => {
+                        self.values.insert(v, s.clone());
+                    }
+                    // A cycle: evaluation reports it.
+                    None if open.contains(&w) => {
+                        self.values.insert(v, Shape::Unknown);
+                    }
+                    None => {
+                        open.insert(w);
+                        pending.push(w);
+                    }
+                },
+            }
+        }
+        self.values[&i].clone()
+    }
+
+    /// Where value `i`'s expression leads, through its table operators.
+    fn value_end(&self, i: usize) -> End {
+        let Ok(e) = &self.doc.values[i].expr else {
+            return End::Shape(Shape::Unknown);
+        };
+        let mut at = e.root();
+        loop {
+            match &e[at] {
+                Node::Where(a, ..) | Node::Sort(a, ..) | Node::Limit(a, ..) => at = *a,
+                Node::Select(_, cols, _) => return End::Shape(Shape::Known(Rc::new(cols.clone()))),
+                Node::Name(n, _) | Node::Top(n, _) => {
+                    if let Some(&w) = self.doc.value_idx.get(n) {
+                        return End::Value(w);
+                    }
+                    return End::Shape(match self.doc.table_idx.get(n) {
+                        Some(&t) => self.table_shape(t),
+                        None => Shape::Unknown,
+                    });
+                }
+                _ => return End::Shape(Shape::Unknown),
+            }
+        }
+    }
+
+    fn error(&mut self, place: &Place, span: Span, msg: String, hint: Option<String>) {
+        let (line, col) = self.doc.sources[place.src].loc(span.0);
+        self.diags.push(Diag {
+            sev: Sev::Error,
+            code: "unknown-name".into(),
+            msg,
+            hint,
+            line,
+            col,
+            len: span.1.saturating_sub(span.0).max(1),
+            name: place.label.clone(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{parse_doc, SrcLine};
+
+    /// `line:col code: message` (1-based) for each static diagnostic.
+    fn found(src: &str) -> Vec<String> {
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        check(&doc)
+            .iter()
+            .map(|d| format!("{}:{} {}: {}", d.line + 1, d.col + 1, d.code, d.msg))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_in_a_branch_never_taken_is_unknown() {
+        assert_eq!(
+            found("x = IF(false, nosuch, 1)\ny = 2"),
+            ["1:15 unknown-name: unknown name `nosuch`"]
+        );
+    }
+
+    #[test]
+    fn formulas_in_tables_grids_and_function_bodies_are_resolved() {
+        let src = "table t\n| a | b = a + nob |\n| - | - |\n| 1 | |\n| 2 | =a + noc |\n\
+                   grid g\n  A1: 1\n  A2: = A1 + nod\n\
+                   fn f(p) = p + noe\n";
+        assert_eq!(
+            found(src),
+            [
+                "2:15 unknown-name: unknown name `nob`",
+                "5:12 unknown-name: unknown name `noc`",
+                "8:14 unknown-name: unknown name `nod`",
+                "9:15 unknown-name: unknown name `noe`",
+            ]
+        );
+    }
+
+    #[test]
+    fn names_resolve_as_when_evaluated() {
+        // Columns of tested, enclosing and current rows, grid cells,
+        // parameters, values, tables, grids and functions: nothing unknown.
+        let src = "n = 1\ntable c\n| id | seats |\n| - | - |\n| 1 | 2 |\n\
+                   table o\n| customer | k = ROWS(o where customer == @customer) + n |\n| - | - |\n| 1 | |\n\
+                   a = c where ROWS(o where customer == id and k > seats) > 0\n\
+                   b = (c select id) where id > 1\nb2 = b where id > 0\nb3 = b2 limit 1\n\
+                   d = c[seats > 1].id + f(1) + ROWS(b3 where id > 0)\n\
+                   grid g\n  A1: 1\n  A2: = A1 + g.A1\n\
+                   fn f(p) = p + n + ROWS(p where seats > p)\nfn h(t) = t where customer > 0\n";
+        assert_eq!(found(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_condition_over_a_known_table_sees_only_its_columns() {
+        // `kind` is a column of `o` only.
+        let src = "table c\n| id | seats |\n| - | - |\n| 1 | 2 |\n\
+                   a = c where kind > 1\nb = (c select id) where seats > 1\nv = c\nw = v where kind > 1\n\
+                   table o\n| kind |\n| - |\n| 1 |\n";
+        assert_eq!(
+            found(src),
+            [
+                "5:13 unknown-name: unknown name `kind`",
+                "6:25 unknown-name: unknown name `seats`",
+                "8:13 unknown-name: unknown name `kind`",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_condition_over_an_unknown_table_sees_the_columns_of_every_table() {
+        // `seats` may be a column of `p`; `zz` is no column of any table.
+        let src = "table c\n| id | seats |\n| - | - |\n| 1 | 2 |\n\
+                   fn f(p) = ROWS(p where seats > zz)\nx = IF(true, c, c)[id > zz2]\n";
+        assert_eq!(
+            found(src),
+            [
+                "5:32 unknown-name: unknown name `zz`",
+                "6:25 unknown-name: unknown name `zz2`",
+            ]
+        );
+    }
+
+    #[test]
+    fn dollar_and_at_names_are_resolved_too() {
+        let src = "n = 1\ntable s\n| v | total |\n| - | - |\n| 1 | 2 |\n\
+                   a = IF(false, ROWS(s where $v > $n + $nx), 1)\n\
+                   b = IF(false, ROWS(s where ROWS(s where v > @totl + @total) > 0), 1)\n\
+                   fn f(p) = IF(false, $p, 1)\n";
+        assert_eq!(
+            found(src),
+            [
+                "6:28 unknown-name: no top-level name `v`",
+                "6:38 unknown-name: unknown name `nx`",
+                "7:45 unknown-name: no enclosing row has a column `totl`",
+                "8:21 unknown-name: no top-level name `p`",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_column_prev_takes_is_no_name() {
+        // `prev(balance)` with no column `balance` is a `ref` error, when
+        // evaluated; its lag is a name like any other.
+        let src = "table t\n| a | b = prev(balance, lag) ?? PREV(a) |\n| - | - |\n| 1 | |\n";
+        assert_eq!(found(src), ["2:25 unknown-name: unknown name `lag`"]);
+    }
+
+    /// The names `check` finds unknown without evaluating that meant
+    /// something when evaluated, in the `.vx` or Markdown file `path`.
+    fn unknown_but_found(path: &std::path::Path) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let md = path.extension().is_some_and(|e| e == "md");
+        let file = crate::files::from_text(path, &text, md);
+        let mut out = Vec::new();
+        for unit in &file.units {
+            let doc = parse_doc(&unit.lines);
+            let ev = crate::eval::Evaluator::new(&doc);
+            crate::report::analyze(&doc, &ev, md);
+            let found: HashSet<(usize, usize)> = ev
+                .resolved
+                .borrow()
+                .iter()
+                .map(|&(src, off)| ev.source(src).loc(off))
+                .collect();
+            for d in check(&doc) {
+                if found.contains(&(d.line, d.col)) {
+                    out.push(format!(
+                        "{}:{}:{} {}",
+                        path.display(),
+                        d.line + 1,
+                        d.col + 1,
+                        d.msg
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn no_name_found_unknown_means_something_when_evaluated() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![
+            root.join("SPEC.md"),
+            root.join("README.md"),
+            root.join("examples/pricing.vx"),
+        ];
+        // More files to try, e.g. a fuzz corpus copied to `.vx` files.
+        if let Ok(dir) = std::env::var("VINEX_RESOLVE_FILES") {
+            let entries = std::fs::read_dir(dir).expect("a directory");
+            files.extend(entries.map(|e| e.expect("an entry").path()));
+        }
+        // On the CLI's stack: files may nest as deep as allowed.
+        let wrong = std::thread::Builder::new()
+            .stack_size(crate::STACK_SIZE)
+            .spawn(move || -> Vec<String> {
+                files.iter().flat_map(|p| unknown_but_found(p)).collect()
+            })
+            .expect("a thread")
+            .join()
+            .expect("no panic");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn only_the_first_100_unknown_names_get_a_suggestion() {
+        // Suggesting costs a pass over every name: bounded per file.
+        let src: String = (0..101)
+            .map(|i| format!("x{i} = IF(false, x{i}a, 1)\n"))
+            .collect();
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let hints: Vec<bool> = check(&doc).iter().map(|d| d.hint.is_some()).collect();
+        assert_eq!(hints.len(), 101);
+        assert!(hints[..100].iter().all(|&h| h) && !hints[100]);
+    }
+}
