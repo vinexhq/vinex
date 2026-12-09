@@ -38,7 +38,9 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
 
 **Not covered** (may change in any 0.1.x release, documented as unstable):
 - grids and `table … excel` (Excel mode), until 0.2's importer validates them against
-  Excel's cached values (SPEC §10 gets an "unstable in 0.1" note)
+  Excel's cached values (SPEC §10 gets an "unstable in 0.1" note); look-alikes of cell
+  references (`А1`, Cyrillic, read where `A1` is meant) are left to grid stabilisation
+  (M2 phase 3 review S4)
 - the Rust library API (D11), message and hint wording, performance
 
 **Limits and determinism.** A file's results must not depend on the machine or the shell:

@@ -271,7 +271,9 @@ show up immediately as a nonsensical unit.
   same; a function you declare can't take one of them, [§6.2](#62-functions));
   `vinex fmt` writes built-in functions in uppercase.
 - Names shaped like cell references (`Q1`, `FY27`, `H2`) are ordinary
-  identifiers outside grids. Inside grids see [§10](#10-grids).
+  identifiers outside grids. Inside grids see [§10](#10-grids). In 0.1 a
+  name that only looks like a cell reference (`А1`, with a Cyrillic `А`) is
+  not reported: grids are unstable in 0.1.
 
 ```vinex isolated
 # vinex 0.1
