@@ -1048,9 +1048,14 @@ exact value.
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
 - Dates: ISO `2026-12-07`. Text: quoted. Lists: `[1, 2, 3]` (truncated after
   10 items). Tables: `table (N rows)`.
+- Rows: `row (a: 1, b: 2)`. Inside a table's or a row's cells, a row shows as
+  `row (…)` (a table always shows as `table (N rows)`), so a table whose
+  column holds the table itself shows in a line.
 - Lists, rows and tables nested more than 256 levels deep (the nesting limit
   of an expression, [§4.5](#45-lines-and-continuation); only values that hold
   each other, such as `v2 = [v1]`, go deeper) show as `…`.
+- Text made from a value (`&`, `CONCAT`, `TEXTJOIN`) uses this display, `…`
+  and `row (…)` included.
 - `--precision N` and `--exact` override this on the CLI.
 
 ---
@@ -1356,9 +1361,11 @@ added row 4 to customers (mrr = 145 USD/month)
   `{ "ok": false, "errors": [ … ] }`. `line` and `col` are `null` for `path`.
 - Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
   cell encoded like a value.
-- A list, row or table nested more than 256 levels deep is
-  `{ "type": "list", "display": "…" }` (with its type), as in its display
-  ([§11.2](#112-display-rules)).
+- A row or table inside a table's or row's cells, and a list, row or table
+  nested more than 256 levels deep, is shown short, as in its display
+  ([§11.2](#112-display-rules)), and marked:
+  `{ "type": "row", "columns": [...], "display": "row (…)", "truncated": true }`,
+  `{ "type": "list", "display": "…", "truncated": true }`.
 
 ### 14.4 Exit codes
 

@@ -8,7 +8,7 @@ use crate::units::Registry;
 use crate::util::{cell_name, closest, is_cell_ref, parse_cell_ref};
 use crate::value::{to_text, RowVal, Rows, TableVal, Value, VxError, SHOWN_DEPTH};
 use std::cell::{Cell as StdCell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub const MAX_STEPS: u64 = 10_000_000;
@@ -62,10 +62,19 @@ pub struct Evaluator<'d> {
     steps: StdCell<u64>,
     /// Each declared table's column names and indexes, shared by its views.
     columns: Vec<Columns>,
+    /// Shared lists known to hold no table or row within so many levels,
+    /// kept alive so their address stays theirs: showing values that hold
+    /// each other then walks each list once.
+    plain_lists: RefCell<PlainLists>,
+    /// Lists walked looking for tables and rows to read (for tests).
+    lists_walked: StdCell<u64>,
     extra: Vec<Source>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
 }
+
+/// Lists known to hold no table or row within so many levels, by address.
+type PlainLists = HashMap<*const Vec<Value>, (usize, Rc<Vec<Value>>)>;
 
 /// Column names, and each one's column in a declared table.
 type Columns = (Rc<Vec<String>>, Rc<Vec<usize>>);
@@ -81,20 +90,8 @@ pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
 
 impl Drop for Evaluator<'_> {
     fn drop(&mut self) {
-        drop_memo(self.memo.get_mut());
+        self.reset();
     }
-}
-
-/// Empties the memo without recursing through values that hold each other.
-fn drop_memo(memo: &mut HashMap<Key, Slot>) {
-    let values = memo
-        .drain()
-        .filter_map(|(_, slot)| match slot {
-            Slot::Done(v) => Some(v),
-            _ => None,
-        })
-        .collect();
-    crate::value::drop_flat(values);
 }
 
 /// Errors that win at the point of reading (§12.2): a value that reads one is
@@ -118,6 +115,8 @@ impl<'d> Evaluator<'d> {
                     (Rc::new(names), Rc::new((0..t.cols.len()).collect()))
                 })
                 .collect(),
+            plain_lists: RefCell::new(HashMap::new()),
+            lists_walked: StdCell::new(0),
             extra: Vec::new(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
@@ -137,8 +136,21 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// Forgets every value, without recursing through values that hold
+    /// each other.
     pub fn reset(&self) {
-        drop_memo(&mut self.memo.borrow_mut());
+        let mut values: Vec<Value> = self
+            .memo
+            .borrow_mut()
+            .drain()
+            .filter_map(|(_, slot)| match slot {
+                Slot::Done(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        let plain = self.plain_lists.borrow_mut().drain().collect::<Vec<_>>();
+        values.extend(plain.into_iter().map(|(_, (_, l))| Value::List(l)));
+        crate::value::drop_flat(values);
     }
 
     fn key_name(&self, k: &Key) -> String {
@@ -591,20 +603,20 @@ impl<'d> Evaluator<'d> {
             .map(|v| (v.clone(), 0))
             .collect();
         if !todo.is_empty() {
-            self.load(
-                m,
-                Box::new(Load {
-                    todo,
-                    filling: None,
-                }),
-            );
+            let l = Load {
+                todo,
+                seen: HashSet::new(),
+                filling: None,
+            };
+            self.load(m, Box::new(l));
         }
     }
 
-    /// Walks [`Load::todo`]: reads the cells of each table and row not read
-    /// yet (one gather at a time), and notes the errors in those that are.
+    /// Walks [`Load::todo`]: each list once, reading the cells of the
+    /// tables and rows it reaches (one gather at a time) and noting the
+    /// errors among them; never what those cells hold.
     fn load<'e>(&'e self, m: &mut Machine<'e>, mut l: Box<Load>) {
-        if let Some((v, depth)) = l.filling.take() {
+        if let Some(v) = l.filling.take() {
             let Value::List(cells) = m.pop() else {
                 unreachable!("a view's cells are gathered as a list")
             };
@@ -623,42 +635,83 @@ impl<'d> Evaluator<'d> {
                 }
                 _ => unreachable!("only tables and rows are read"),
             }
-            // Its cells are walked like any other's.
-            l.todo.push((v, depth));
+            // Its cells were noted as they were read.
         }
         while let Some((v, depth)) = l.todo.pop() {
-            let (cells, many): (Vec<&Value>, _) = match &v {
-                Value::List(items) => (items.iter().collect(), None),
+            let ptr = match &v {
+                Value::List(items) => Rc::as_ptr(items) as *const (),
+                Value::Table(t) => Rc::as_ptr(t) as *const (),
+                Value::Row(r) => Rc::as_ptr(r) as *const (),
+                _ => unreachable!("only containers are walked"),
+            };
+            if !l.seen.insert(ptr) {
+                continue;
+            }
+            match &v {
+                Value::List(items) => {
+                    self.lists_walked.set(self.lists_walked.get() + 1);
+                    if depth < SHOWN_DEPTH && self.holds_views(items, SHOWN_DEPTH - depth) {
+                        let inner = items.iter().filter(|x| is_container(x));
+                        l.todo.extend(inner.map(|x| (x.clone(), depth + 1)));
+                    }
+                }
                 Value::Table(t) => match t.cells.get() {
-                    Some(rows) => (rows.iter().flatten().collect(), None),
+                    Some(rows) => rows.iter().flatten().for_each(|c| self.saw(m, c)),
                     None => {
                         let many = Many::Cells(t.clone(), t.col_idx.clone());
-                        (Vec::new(), Some((many, t.rows.len() * t.cols.len())))
+                        l.filling = Some(v.clone());
+                        m.tasks.push(Task::Load(l));
+                        let n = t.rows.len() * t.cols.len();
+                        return self.gather(m, Box::new(Gather::new(many, n, None)));
                     }
                 },
                 Value::Row(r) => match r.vals.get() {
-                    Some(vals) => (vals.iter().collect(), None),
-                    None => (Vec::new(), Some((Many::RowCells(r.clone()), r.cols.len()))),
+                    Some(vals) => vals.iter().for_each(|c| self.saw(m, c)),
+                    None => {
+                        let many = Many::RowCells(r.clone());
+                        l.filling = Some(v.clone());
+                        m.tasks.push(Task::Load(l));
+                        return self.gather(m, Box::new(Gather::new(many, r.cols.len(), None)));
+                    }
                 },
                 _ => unreachable!("only containers are walked"),
-            };
-            if let Some((many, n)) = many {
-                l.filling = Some((v.clone(), depth));
-                m.tasks.push(Task::Load(l));
-                return self.gather(m, Box::new(Gather::new(many, n, None)));
-            }
-            let is_list = matches!(v, Value::List(_));
-            for c in cells {
-                // A table's or row's cells were read; a list's items are
-                // values already seen.
-                if !is_list {
-                    self.saw(m, c);
-                }
-                if is_container(c) && depth < SHOWN_DEPTH {
-                    l.todo.push((c.clone(), depth + 1));
-                }
             }
         }
+    }
+
+    /// Whether `list` holds a table or a row within `levels` levels of
+    /// lists. Shared lists found to hold none are remembered.
+    fn holds_views(&self, list: &Rc<Vec<Value>>, levels: usize) -> bool {
+        let mut plain = self.plain_lists.borrow_mut();
+        let known = |plain: &PlainLists, l: &Rc<Vec<Value>>, need: usize| {
+            plain.get(&Rc::as_ptr(l)).is_some_and(|(k, _)| *k >= need)
+        };
+        if known(&plain, list, levels) {
+            return false;
+        }
+        // Lists being looked through: the list, its next item, its levels.
+        let mut stack = vec![(list.clone(), 0, levels)];
+        while let Some(top) = stack.last_mut() {
+            let (i, lv) = (top.1, top.2);
+            let Some(x) = top.0.get(i).cloned() else {
+                let (l, _, lv) = stack.pop().expect("checked");
+                self.lists_walked.set(self.lists_walked.get() + 1);
+                // Held elsewhere too (beyond this walk): worth remembering.
+                if Rc::strong_count(&l) > 2 {
+                    plain.insert(Rc::as_ptr(&l), (lv, l));
+                }
+                continue;
+            };
+            top.1 += 1;
+            match x {
+                Value::Row(_) | Value::Table(_) => return true,
+                Value::List(c) if lv > 1 && !known(&plain, &c, lv - 1) => {
+                    stack.push((c, 0, lv - 1));
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Notes a cycle or unknown-name error the current key has seen.
@@ -1767,15 +1820,18 @@ impl Gather {
     }
 }
 
-/// Reads the cells of the tables and rows in some values, and in the
-/// lists, tables and rows they hold (to [`SHOWN_DEPTH`]), so that what
-/// shows or computes with them sees their cells; notes the cycles and
-/// unknown names among the cells, as any read does.
+/// Reads the cells of the tables and rows in some values, and in the lists
+/// they hold (to [`SHOWN_DEPTH`]), so that what shows or computes with them
+/// sees their cells; notes the cycles and unknown names among the cells, as
+/// any read does. Tables and rows inside cells are shown short
+/// ([`crate::value::Shown::InCell`]): their cells are never read here.
 struct Load {
     /// Lists, tables and rows still to walk, with their depth.
     todo: Vec<(Value, usize)>,
+    /// Those already walked (values share what they hold).
+    seen: HashSet<*const ()>,
     /// The table or row whose cells are being gathered.
-    filling: Option<(Value, usize)>,
+    filling: Option<Value>,
 }
 
 fn is_container(v: &Value) -> bool {
@@ -2087,6 +2143,28 @@ mod tests {
     }
 
     #[test]
+    fn showing_values_that_hold_each_other_walks_each_list_once() {
+        let n = 2_000;
+        let mut decls = "v0 = [1]\n".to_string();
+        for i in 1..n {
+            decls.push_str(&format!("v{i} = [v{}, 2]\n", i - 1));
+        }
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine::new(no, text))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        for i in 0..n {
+            ev.value(i);
+        }
+        // Not 256 lists for each value (review B1).
+        let walked = ev.lists_walked.get();
+        assert!(walked < 3 * n as u64, "{walked} lists walked");
+    }
+
+    #[test]
     fn values_holding_each_other_are_dropped_on_a_small_stack() {
         let n = 30_000;
         let mut decls = "v0 = 1\n".to_string();
@@ -2235,6 +2313,26 @@ mod tests {
                 "[3, 3, 4]",
                 "[\"a\"]",
                 "!unknown-name: row 1: no enclosing row has a column `nosuch` @ 12:37"
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_and_tables_inside_cells_show_short() {
+        let decls = "table t\n| a | r = t[1] | l = [t[2]] |\n| - | - | - |\n| 1 | | |\n| 2 | | |\n";
+        let got = results_in_small_stack(
+            decls.into(),
+            ["t[2]", "[t[1]]", "CONCAT(t select r, l)", "t.r"]
+                .map(String::from)
+                .to_vec(),
+        );
+        assert_eq!(
+            got,
+            [
+                "row (a: 2, r: row (…), l: [row (…)])",
+                "[row (a: 1, r: row (…), l: [row (…)])]",
+                "\"row (…)[row (…)]row (…)[row (…)]\"",
+                "[row (a: 1, r: row (…), l: [row (…)]), row (a: 1, r: row (…), l: [row (…)])]",
             ]
         );
     }

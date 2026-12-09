@@ -551,6 +551,76 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "9b",
+            unsafe_while_pending: false,
+            run: |cx| {
+                // A column holding its own table: no cell reads itself, so no
+                // cycle; one that counts its table's cells does (phase 3
+                // review B1: reading cells walked nested tables `rows^256`).
+                let t = table("| a | c = t |", ["| 1 | |", "| 2 | |"].map(String::from));
+                let u = table("| a | d = COUNT(u) |", ["| 1 | |"].map(String::from));
+                cx.write(
+                    "self.vx",
+                    &format!("{PRAGMA}table t\n{t}\ntable u\n{u}\nx = ROWS(t)\ny = SUM(t.a)\n"),
+                );
+                let start = Instant::now();
+                cx.displays(
+                    "self.vx",
+                    &[
+                        ("x", "2"),
+                        ("y", "3"),
+                        ("t.c", "[table (2 rows), table (2 rows)]"),
+                    ],
+                )?;
+                let v = cx.get("self.vx", &["u[1].d"])?;
+                check(is_cycle(&v["u[1].d"]), || {
+                    format!("u[1].d should be !cycle: {v}")
+                })?;
+                let json = cx.vinex(&["get", "self.vx", "t", "--json"]);
+                json.exit(0)?;
+                let c = &json.json()?["values"]["t"]["rows"][0][1];
+                check(
+                    c["truncated"] == true && c["display"] == "table (2 rows)",
+                    || format!("a table in a cell is shown short: {c}"),
+                )?;
+                cx.vinex(&["get", "self.vx", "t"])
+                    .exit(0)?
+                    .all_has("|   1 | table (2 rows) |")?;
+                cx.vinex(&["check", "self.vx"]).exit(1)?;
+                check(start.elapsed() < Duration::from_secs(10), || {
+                    format!("took {:?}", start.elapsed())
+                })?;
+                Ok(Done::Passed)
+            },
+        },
+        Case {
+            id: "9c",
+            unsafe_while_pending: false,
+            run: |cx| {
+                // Lists sharing their items: each is walked once (review B1).
+                let mut s = format!("{PRAGMA}v0 = 1\n");
+                for i in 1..=40 {
+                    s.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
+                }
+                cx.write("dag.vx", &s);
+                let start = Instant::now();
+                for (expr, shown) in [
+                    ("COUNT(v40)", "0"),
+                    ("ROWS(v40)", "2"),
+                    ("XLOOKUP(1, [1], [1, v40])", "1"),
+                    ("LEN(\"\" & ROWS(v40))", "1"),
+                ] {
+                    cx.vinex(&["eval", "-f", "dag.vx", expr])
+                        .exit(0)?
+                        .all_has(shown)?;
+                }
+                check(start.elapsed() < Duration::from_secs(10), || {
+                    format!("took {:?}", start.elapsed())
+                })?;
+                Ok(Done::Passed)
+            },
+        },
+        Case {
             id: "10",
             unsafe_while_pending: false,
             run: |cx| {
@@ -761,7 +831,8 @@ fn cases() -> Vec<Case> {
                     .exit(0)?
                     .all_has(&nest("[", "…", "]"))?;
                 let json = cx.vinex(&["get", "nest.vx", "v49999", "--json"]);
-                json.exit(0)?.all_has(r#""display":"…","type":"list""#)?;
+                json.exit(0)?
+                    .all_has(r#""display":"…","truncated":true,"type":"list""#)?;
                 cx.vinex(&["check", "nest.vx"]).exit(0)?;
                 Ok(Done::Passed)
             },

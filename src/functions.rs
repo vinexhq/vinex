@@ -5,7 +5,7 @@ use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
-use crate::value::{to_text, Num, Value};
+use crate::value::{to_text_as, Num, Shown, Value};
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -134,9 +134,13 @@ fn plain_arg(v: &Value, what: &str, ev: &Evaluator) -> Result<R, Value> {
 }
 
 fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
+    text_arg_as(v, ev, Shown::Full)
+}
+
+fn text_arg_as(v: &Value, ev: &Evaluator, how: Shown) -> Result<String, Value> {
     match v {
         Value::Error(_) => Err(v.clone()),
-        other => Ok(to_text(other, &ev.reg)),
+        other => Ok(to_text_as(other, &ev.reg, how)),
     }
 }
 
@@ -168,6 +172,24 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
                 }
             }
             other => out.push((other, false)),
+        }
+    }
+    out
+}
+
+/// Text arguments flattened like [`flatten`]: a table's cells show the rows
+/// and tables they hold short, as in the table (§11.2).
+fn flatten_text(vals: &[Value]) -> Vec<(Value, Shown)> {
+    let mut out = Vec::new();
+    for v in vals {
+        match v {
+            Value::List(items) => out.extend(items.iter().map(|x| (x.clone(), Shown::Full))),
+            Value::Table(t) => {
+                for r in t.loaded() {
+                    out.extend(r.iter().map(|x| (x.clone(), Shown::InCell)));
+                }
+            }
+            other => out.push((other.clone(), Shown::Full)),
         }
     }
     out
@@ -562,8 +584,8 @@ impl<'d> Evaluator<'d> {
             // ---- text --------------------------------------------------
             "CONCAT" => {
                 let mut s = String::new();
-                for (v, _) in flatten(args.to_vec()) {
-                    s.push_str(&text_arg(&v, self)?);
+                for (v, how) in flatten_text(args) {
+                    s.push_str(&text_arg_as(&v, self, how)?);
                 }
                 Value::Text(s)
             }
@@ -572,8 +594,8 @@ impl<'d> Evaluator<'d> {
                 let sep = text_arg(&ev(0), self)?;
                 let skip = as_bool(&ev(1), ctx.excel, "ignore_empty")?;
                 let mut parts = Vec::new();
-                for (v, _) in flatten(args[2..].to_vec()) {
-                    let t = text_arg(&v, self)?;
+                for (v, how) in flatten_text(&args[2..]) {
+                    let t = text_arg_as(&v, self, how)?;
                     if !(skip && t.is_empty()) {
                         parts.push(t);
                     }
