@@ -739,24 +739,8 @@ fn cases() -> Vec<Case> {
             id: "21",
             unsafe_while_pending: false,
             run: |cx| {
-                let n = 256;
-                let nest = |open: &str, inner: &str, close: &str| {
-                    format!("{}{inner}{}", open.repeat(n), close.repeat(n))
-                };
-                let body = [
-                    ("p", nest("(", "1", ")"), "1"),
-                    ("c", nest("ABS(", "1", ")"), "1"),
-                    ("i", nest("IF(true, ", "1", ", 0)"), "1"),
-                    ("e", nest("IFERROR(", "1", ", 0)"), "1"),
-                    ("u", format!("{}1", "-".repeat(n)), "1"),
-                    ("w", format!("{}1", "1^".repeat(n - 1)), "1"),
-                ];
-                let mut s = PRAGMA.to_string();
-                for (name, expr, _) in &body {
-                    s.push_str(&format!("{name} = {expr}\n"));
-                }
-                s.push_str(&format!("fn f(x) = {}\ny = f(1)\n", nest("(", "x", ")")));
-                cx.write("deep.vx", &s);
+                let body = deepest_values();
+                cx.write("deep.vx", &deepest_files()[0]);
                 let names: Vec<&str> = body.iter().map(|(n, _, _)| *n).collect();
                 let values = cx.get("deep.vx", &names)?;
                 for (name, _, shown) in &body {
@@ -766,17 +750,13 @@ fn cases() -> Vec<Case> {
                 }
                 cx.displays("deep.vx", &[("y", "1")])?;
                 // Too deep for JSON readers: read the text output.
-                cx.write("list.vx", &format!("{PRAGMA}l = {}\n", nest("[", "1", "]")));
+                cx.write("list.vx", &deepest_files()[1]);
                 cx.vinex(&["get", "list.vx", "l"])
                     .exit(0)?
                     .all_has(&nest("[", "1", "]"))?;
                 // Values nested across declarations go deeper than any
                 // expression: they show 256 levels (phase 2 review N4).
-                let mut s = format!("{PRAGMA}v0 = 1\n");
-                for i in 1..50_000 {
-                    s.push_str(&format!("v{i} = [v{}]\n", i - 1));
-                }
-                cx.write("nest.vx", &s);
+                cx.write("nest.vx", &deepest_files()[2]);
                 cx.vinex(&["get", "nest.vx", "v49999"])
                     .exit(0)?
                     .all_has(&nest("[", "…", "]"))?;
@@ -801,6 +781,104 @@ fn cases() -> Vec<Case> {
             },
         },
     ]
+}
+
+/// `open` and `close` around `inner`, as deep as an expression may nest.
+fn nest(open: &str, inner: &str, close: &str) -> String {
+    let n = 256;
+    format!("{}{inner}{}", open.repeat(n), close.repeat(n))
+}
+
+/// Values nested as deep as allowed, in every way an expression nests, and
+/// how they display.
+fn deepest_values() -> Vec<(&'static str, String, &'static str)> {
+    vec![
+        ("p", nest("(", "1", ")"), "1"),
+        ("c", nest("ABS(", "1", ")"), "1"),
+        ("i", nest("IF(true, ", "1", ", 0)"), "1"),
+        ("e", nest("IFERROR(", "1", ", 0)"), "1"),
+        ("u", format!("{}1", "-".repeat(256)), "1"),
+        ("w", format!("{}1", "1^".repeat(255)), "1"),
+        ("x", nest("[1][", "1", "]"), "1"),
+        ("r", nest("ROWS(t where ", "true", ") > 0"), "true"),
+    ]
+}
+
+/// The deepest files the CLI must handle: [`deepest_values`] with a
+/// function and a table; a list literal nested 256 deep; 50,000 values
+/// each holding the one before.
+fn deepest_files() -> [String; 3] {
+    let mut deep = PRAGMA.to_string();
+    for (name, expr, _) in deepest_values() {
+        deep.push_str(&format!("{name} = {expr}\n"));
+    }
+    deep.push_str(&format!("fn f(x) = {}\ny = f(1)\n", nest("(", "x", ")")));
+    deep.push_str(&format!(
+        "table t\n| a | b = {} |\n| - | - |\n| 1 | |\n",
+        nest("(", "a", ")")
+    ));
+    let mut values = format!("{PRAGMA}v0 = 1\n");
+    for i in 1..50_000 {
+        values.push_str(&format!("v{i} = [v{}]\n", i - 1));
+    }
+    let list = format!("{PRAGMA}l = {}\n", nest("[", "1", "]"));
+    [deep, list, values]
+}
+
+/// What `check` and `get --json` do with the deepest files, in this
+/// process.
+fn deepest_work() {
+    for text in deepest_files() {
+        let file = vinex::files::from_text(Path::new("deep.vx"), &text, false);
+        for unit in &file.units {
+            let doc = vinex::doc::parse_doc(&unit.lines);
+            let ev = vinex::eval::Evaluator::new(&doc);
+            let analysis = vinex::report::analyze(&doc, &ev, false);
+            assert!(analysis.diags.is_empty(), "{:?}", analysis.diags);
+            for i in doc.values.len().saturating_sub(10)..doc.values.len() {
+                let json = vinex::value::to_json(&ev.value(i), &ev.reg);
+                assert!(serde_json::to_string(&json).is_ok());
+            }
+            for t in 0..doc.tables.len() {
+                let json = vinex::value::to_json(&ev.table(t), &ev.reg);
+                assert!(serde_json::to_string(&json).is_ok());
+            }
+        }
+    }
+}
+
+/// The CLI's worker thread has a fixed stack (design §3.3): the deepest
+/// files must fit in half of it, in a debug build, on every OS CI runs.
+/// A child process does the work, so an overflow fails this test instead
+/// of aborting the others. `VINEX_TEST_STACK_KB` sets the child's stack
+/// (to measure what the work needs: the smallest size that passes).
+#[test]
+fn the_deepest_files_need_at_most_half_the_cli_stack() {
+    if let Some(kb) = std::env::var_os("VINEX_TEST_STACK_KB") {
+        let kb: usize = kb.to_str().and_then(|s| s.parse().ok()).expect("a size");
+        let worker = std::thread::Builder::new()
+            .stack_size(kb << 10)
+            .spawn(deepest_work)
+            .expect("start the worker");
+        worker.join().expect("the deepest work");
+        return;
+    }
+    let half = vinex::STACK_SIZE / 2;
+    let out = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "the_deepest_files_need_at_most_half_the_cli_stack",
+            "--exact",
+            "--nocapture",
+        ])
+        .env("VINEX_TEST_STACK_KB", (half >> 10).to_string())
+        .output()
+        .expect("run the child");
+    assert!(
+        out.status.success(),
+        "the deepest files don't fit in half the CLI stack ({} MB): {}",
+        half >> 20,
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn run_case(c: &Case, limit: Duration) -> (Outcome, bool) {

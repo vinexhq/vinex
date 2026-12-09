@@ -994,7 +994,7 @@ mod tests {
     /// Runs `f` on a thread with a CLI-sized stack: deep expressions need it.
     fn big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
         std::thread::Builder::new()
-            .stack_size(1 << 30)
+            .stack_size(crate::STACK_SIZE)
             .spawn(f)
             .unwrap()
             .join()

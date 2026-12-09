@@ -114,10 +114,9 @@ fn combine(a: u8, b: u8) -> u8 {
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
-    // Long dependency chains (e.g. a grid column where each cell reads the
-    // one above) recurse deeply; give evaluation a large stack.
+    // A fixed stack, sized by a test for the deepest nesting allowed.
     let worker = std::thread::Builder::new()
-        .stack_size(1 << 30)
+        .stack_size(vinex::STACK_SIZE)
         .spawn(run)
         .expect("start worker thread");
     ExitCode::from(worker.join().unwrap_or(2))
