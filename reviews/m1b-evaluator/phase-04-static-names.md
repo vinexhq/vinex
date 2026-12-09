@@ -86,4 +86,28 @@ Base build at cfe6236 in `/tmp/vx-m1b-p4/base` for differential runs; files in `
 
 ## Resolution
 
-Pending author response.
+- **S1:** awaiting human decision (changes the signed-off design §2.2; not implemented).
+- **S2:** fixed in `b309f35`. Function-body warnings are deduplicated by function, name and
+  kind (`ShadowKey::Body`). Test `a_function_body_warns_once_per_name_and_kind` uses the
+  reviewer's `fn f(qty) = qty + … ROWS(items where qty > 1)`: both warnings, at 6:13 and
+  6:42. SPEC warnings table: "once per name and kind".
+- **S3:** fixed in `937fb36`. For a column of the current or an enclosing row, the hint is
+  "write `@n` for this row's column / the enclosing row's column, or `$n` for the top-level
+  `n`" (or "…, or rename the parameter"). A column of the tested row keeps "write `$n`…"
+  (no `@` form; part of S1). The test also checks that following the hint silences the
+  warning. SPEC warnings table updated.
+- **N1:** fixed in `7fbf808`. A table column's warnings (its formula and the cell formulas
+  in it) are reported once per name and kind, at the first place in file order, with every
+  cell as `name` ("affects N cells"). The computed column's cells are those it computes,
+  not cell formulas overriding it. 100,000 cell formulas `=price + i` (debug): one warning
+  per column, 3.8 s. Test `a_warning_in_the_cells_of_one_column_is_reported_once`.
+- **N2:** `17b3475`. SPEC §14.3 defines `name` for errors and warnings: the declarations
+  whose formula contains the problem plus those that read it, not necessarily error values;
+  `null` for a function body no value reads. §14.4: `calc` still writes results and exits 1
+  when the only error is static (`x = IF(false, nosuch, 1)` gets `# => 1`).
+- **N3:** not addressed: a design follow-up that belongs with S1 (a new warning, needs the
+  human).
+- **N4:** recorded for M3a in `plans/prototype-audit.md` (`2206702`).
+- **N5:** recorded in the M7 roadmap item (`plans/roadmap-0.1.md`, `2206702`).
+
+Gates (test, clippy, Windows clippy, fmt, `calc --check SPEC.md`) green at `2206702`.
