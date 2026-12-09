@@ -212,3 +212,39 @@ Internal: `table foo-bar` accepted unnormalised — fine to defer.
 - **N2** fixed in `ad186f0`: a lone CR in a string is one error.
 - **N3** fixed in `4ebe5bc` (duplicate parameter `fn f(ｘ, x)` → `duplicate-name`; `set` cell targets shown normalised; `--rate ＥＵＲ` is `EUR`) and `5ff4c08` (Default_Ignorable table checked over every code point against unicode-security 0.1.3 = Unicode 18.0, dev-dependency; SPEC §4.2 note on subdivision flags). `set --write` on a file with refused characters: left as is (nothing hidden; the errors stay in the file).
 - Re-check: differential on SPEC/README/examples (identical) and a 10% corpus sample (5,074 inputs): only refused-character inputs, already-invalid name messages, and the new unit hint differ; fuzz lexer/document/calc 76 s each, clean.
+
+## Fix re-review (2026-12-09)
+
+Scoped to `git diff 2e43db4..b0259c2`, by the same reviewer. Built at b0259c2 (debug and
+release); `cargo test` passes and `calc --check SPEC.md README.md` is ok (clippy/fmt not
+re-run). Cases re-run in `/tmp/vx-m2-p2/`.
+
+| Finding | Status | Evidence |
+|---|---|---|
+| B1 | fixed | All earlier cases (`get --json` value and expression **keys**, `inputs --json`, `eval --json`, `check`/`calc --check --json` with an RLO file name, resource JSON, `set --json` target and `--rate` errors, ZWJ/VS16 values) scanned byte by byte: no raw C0/C1, bidi, U+2028/9, ZWSP, ZWJ, VS16 or tag characters. `value` of `"a\u{202e}b\u{1b}c\u{85}d\u{2028}e\u{e0041}"` decodes exactly (surrogate pair correct). |
+| B2 | fixed | `"admin"`+ZWJ, `"admin"`+VS16, `"admin"`+ZWJ+😀, 😀+ZWJ+`"admin"`, ❤️+VS16+VS16, `"1"`+VS16 (no keycap), a bare cell `admin`+ZWJ: all warn and display `\u{…}`; `set --write 'role="admin‍"'` refused (exit 2). 👨‍👩‍👧, ❤️, 🏳️‍🌈, 1️⃣, ©️, 🧑🏽‍💻 stay raw with no warning; `set --write` accepts 👨‍👩. Back-scan over VS/skin tones is linear (stops at the previous ZWJ). |
+| S1 | fixed (nit left, below) | Same scan as B1. |
+| S2 | fixed | `"ad\<U+200B>min"` and `"admin\<U+200B>"` warn at the character. |
+| S3 | fixed | ```` ```vinex<ZWSP> ````, ```` ```<ZWSP>vinex ````, `~~~vin<SHY>ex`, ```` ```vinex<ZWJ> isolated ````, ```` ```vinex<FEFF> ```` → `fence-attribute`; ```` ```vinex<RLO> ```` and ```` ```vinex <RLO>isolated ```` → §4.2 `parse`; `calc --check` exit 1. |
+| S4 | fixed | 48 MB U+FDFA (release): 246 MB RSS, 1,218 bytes of JSON, 1.1 s; same with `--max-memory 300M` (0.7 s). 48 MB U+3316 (valid 6× name), default limit: 1.1 GB RSS, 847 bytes, 9.0 s (was 2.07 GB, 288 MB). |
+| N1 | fixed | `2 m²` → hint "for a power, write `m^2`"; `2 USD2` keeps the currency suggestions. |
+| N2 | fixed | Lone CR in a string: one error, 9:7. |
+| N3 | fixed (one item left by decision) | `fn f(ｘ, x)` → `duplicate-name` at 3:9; `set 'tb[1].ｐｒｉｃｅ=10'` echoes `tb[1].price`; `--rate ＥＵＲ=…` works and duplicates `EUR`; ignorable table checked over all code points against unicode-security (18.0). `set --write` on files with refused characters left as is (accepted: nothing hidden). |
+
+New nits (not blocking):
+
+- **R1 — `file` is shown two ways in one report.** `check --json "g<RLO>e.vx"`: the
+  per-file `"file"` is `g‮e.vx` (JSON escape, decodes to raw RLO), while each
+  error's `"file"` and the `get` stale-annotation warning are `g\\u{202e}e.vx`. SPEC §14.3
+  now leaves `file` out of the human-escaped fields, so the diagnostic one is the odd one
+  out. Likewise `message` is listed as human-escaped, but `set`/`get` argument errors and the
+  resource message are only JSON-escaped (`cannot parse target \`pr‮ice\``), so a
+  consumer that decodes and prints them gets a raw RLO. Bytes on the terminal are safe; pick
+  one form per field and make §14.3 say it.
+- **R2 — an unsanctioned ZWJ between two emoji is still exempt.** `"👍‍👍"` (no RGI sequence)
+  shows as two thumbs with no warning; it differs from `"👍👍"`. Only text made of emoji
+  can hide this way; worth a sentence in §4.4, or a check against RGI sequences later.
+- `` ```Vinex `` (capital) is still silently prose (pre-existing; S3 covered invisible and
+  reordering characters).
+
+**Verdict: APPROVE** — every blocker and should-fix item is resolved; R1 and R2 are nits.

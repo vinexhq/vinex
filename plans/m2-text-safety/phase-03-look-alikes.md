@@ -18,3 +18,12 @@ and normalise identifiers. This phase adds `confusable-name` and `case-name`. Ru
 ## Phase acceptance
 - [ ] cases 16–22 delivered; `PENDING` empty
 - [ ] noise report in the phase file; gates green; deviations listed
+
+## Carried over from the phase 2 fix re-review (nits)
+
+4. R1: one form for a file name across a `check --json` report (the per-file `file` and each
+   error's `file` agree), and every JSON `message` follows SPEC §14.3 (`\u{…}` in messages).
+5. R2: a ZWJ between two emoji that don't form a recognised emoji ZWJ sequence (`"👍‍👍"`)
+   warns `invisible-text` (use the emoji-zwj-sequences list, or an RGI check).
+6. A fence whose info word is `vinex` in another case (```` ```Vinex ````) is a
+   `fence-attribute` error (pre-existing; a typo must not silently turn a block off).
