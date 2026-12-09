@@ -13,16 +13,59 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// Up to three names close to `name`.
+/// Up to three names close to `name` (ignoring case): within one edit for
+/// names of up to three characters, two otherwise; closest first, then by
+/// name. Cheap per candidate (no allocation for ASCII names, and a
+/// candidate whose length is too different is skipped at once), since a
+/// file can have many unknown names and many names to suggest.
 pub fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let target: Vec<char> = name.to_lowercase().chars().collect();
     let max = if name.chars().count() <= 3 { 1 } else { 2 };
+    let mut chars = Vec::new();
+    let mut rows = (Vec::new(), Vec::new());
     let mut c: Vec<(usize, &String)> = candidates
-        .map(|k| (levenshtein(&k.to_lowercase(), &name.to_lowercase()), k))
-        .filter(|(d, _)| *d <= max)
+        .filter_map(|k| {
+            chars.clear();
+            if k.is_ascii() {
+                chars.extend(k.chars().map(|c| c.to_ascii_lowercase()));
+            } else {
+                chars.extend(k.to_lowercase().chars());
+            }
+            within(&chars, &target, max, &mut rows).map(|d| (d, k))
+        })
         .collect();
     c.sort();
     c.dedup();
     c.into_iter().take(3).map(|(_, k)| k.clone()).collect()
+}
+
+/// The edit distance between `a` and `b` if it is at most `max`, with the
+/// two rows of the table to work in.
+fn within(
+    a: &[char],
+    b: &[char],
+    max: usize,
+    rows: &mut (Vec<usize>, Vec<usize>),
+) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max {
+        return None;
+    }
+    let (prev, cur) = rows;
+    prev.clear();
+    prev.extend(0..=b.len());
+    for i in 1..=a.len() {
+        cur.clear();
+        cur.push(i);
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost));
+        }
+        if cur.iter().min().is_some_and(|&m| m > max) {
+            return None;
+        }
+        std::mem::swap(prev, cur);
+    }
+    Some(prev[b.len()]).filter(|&d| d <= max)
 }
 
 /// `B2`, `AA10`: an Excel-style cell reference.
@@ -120,6 +163,20 @@ pub fn bracket_depth(code: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closest_finds_names_within_one_or_two_edits_ignoring_case() {
+        let names: Vec<String> = [
+            "price", "Prices", "pride", "rice", "x", "xy", "abc", "ΣIGMA",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(closest("prise", names.iter()), ["price", "pride", "Prices"]);
+        assert_eq!(closest("xz", names.iter()), ["x", "xy"]);
+        assert_eq!(closest("abd", names.iter()), ["abc"]);
+        assert_eq!(closest("sigma", names.iter()), ["ΣIGMA"]);
+        assert!(closest("zzzzzz", names.iter()).is_empty());
+    }
+
     #[test]
     fn cells() {
         assert!(is_cell_ref("B2"));
