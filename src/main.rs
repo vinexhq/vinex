@@ -667,7 +667,7 @@ fn cmd_set(
         let Node::Name(tname, _) = &e[*tname] else {
             return fail(format!("`{target}` is not a table cell"));
         };
-        let Some(&t) = doc.table_idx.get(tname) else {
+        let Some(&t) = doc.table_idx.get(&**tname) else {
             return fail(format!("no table `{tname}`"));
         };
         let table = &doc.tables[t];

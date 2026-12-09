@@ -68,6 +68,9 @@ pub struct Evaluator<'d> {
     /// into tables and rows (for tests).
     lists_walked: StdCell<u64>,
     cells_loaded: StdCell<u64>,
+    /// The most tasks a machine held at once (for tests).
+    #[cfg(test)]
+    most_tasks: StdCell<usize>,
     extra: Vec<Source>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
@@ -135,6 +138,8 @@ impl<'d> Evaluator<'d> {
             plain_lists: RefCell::new(HashMap::new()),
             lists_walked: StdCell::new(0),
             cells_loaded: StdCell::new(0),
+            #[cfg(test)]
+            most_tasks: StdCell::new(0),
             extra: Vec::new(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
@@ -591,6 +596,9 @@ impl<'d> Evaluator<'d> {
     /// exceeded.
     fn drain<'e>(&'e self, m: &mut Machine<'e>) {
         while let Some(task) = m.tasks.pop() {
+            #[cfg(test)]
+            self.most_tasks
+                .set(self.most_tasks.get().max(m.tasks.len() + 1));
             if crate::limits::exceeded().is_some() {
                 return self.stop(m);
             }
@@ -611,6 +619,13 @@ impl<'d> Evaluator<'d> {
                 Task::Finish => self.finish(m),
                 Task::Gather(g) => self.gather(m, g),
                 Task::LoadTop(n, reads) => self.load_top(m, n as usize, reads),
+                Task::Spine(mut spine) => {
+                    let (f, id) = (spine.f, spine.ops.pop().expect("never empty"));
+                    if !spine.ops.is_empty() {
+                        m.tasks.push(Task::Spine(spine));
+                    }
+                    self.resume(m, f, id, 0);
+                }
                 Task::Load(l) => self.load(m, l),
             }
         }
@@ -1080,7 +1095,7 @@ impl<'d> Evaluator<'d> {
         let ctx = scope.ctx;
         let v = match &ast[id] {
             Node::Num(k, _) => Value::Num(ast.num(*k).clone()),
-            Node::Str(s, _) => Value::Text(s.clone()),
+            Node::Str(s, _) => Value::Text((**s).clone()),
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
             Node::Blank(_) => Value::Blank,
@@ -1100,6 +1115,26 @@ impl<'d> Evaluator<'d> {
                 }
             }
             Node::List(items, _) => return m.then_all(f, id, 0, items),
+            Node::Bin(_, a, _, _)
+            | Node::And(a, _, _)
+            | Node::Or(a, _, _)
+            | Node::Coalesce(a, _, _)
+                if chain_left(&ast[*a]).is_some() =>
+            {
+                // A left-deep chain (`1 + 2 + 3 + …`): its operators wait in
+                // one list, 4 bytes each, rather than a task each.
+                let (mut spine, mut low) = (vec![id], *a);
+                while let Some(next) = chain_left(&ast[low]) {
+                    if !crate::limits::step(1) {
+                        return self.stop(m);
+                    }
+                    spine.push(low);
+                    low = next;
+                }
+                m.tasks.push(Task::Spine(Box::new(Spine { f, ops: spine })));
+                m.tasks.push(Task::Eval(f, low));
+                return;
+            }
             Node::Neg(a, _)
             | Node::Not(a, _)
             | Node::To { e: a, .. }
@@ -1277,7 +1312,7 @@ impl<'d> Evaluator<'d> {
                     None => Value::err("ref", format!("`{name}` is not a cell reference")),
                 },
                 // A view's column reads its cells in the view's rows.
-                Value::Table(t) => match t.cols.iter().position(|c| c == name) {
+                Value::Table(t) => match t.cols.iter().position(|c| c == &**name) {
                     Some(i) => {
                         let n = t.rows.len();
                         let many = Many::Cells(t.clone(), Rc::new(vec![t.col_idx[i]]));
@@ -1285,7 +1320,7 @@ impl<'d> Evaluator<'d> {
                     }
                     None => self.no_column(&t.cols, name),
                 },
-                Value::Row(r) => match r.cols.iter().position(|c| c == name) {
+                Value::Row(r) => match r.cols.iter().position(|c| c == &**name) {
                     Some(i) => {
                         return self.read_at(m, f, id, Key::Cell(r.table, r.row, r.col_idx[i]))
                     }
@@ -1947,8 +1982,18 @@ enum Task {
     Gather(Box<Gather>),
     /// Read the cells of the tables and rows among the top `n` values.
     LoadTop(u32, Reads),
+    /// Continue the operators of a left-deep chain.
+    Spine(Box<Spine>),
     /// Continue reading cells.
     Load(Box<Load>),
+}
+
+/// The operators of a left-deep chain still to continue, in frame `f`, the
+/// lowest last; the value of the operand below the last is on the value
+/// stack.
+struct Spine {
+    f: u32,
+    ops: Vec<NodeId>,
 }
 
 /// The state of a `where` or `t[pred]` over a table.
@@ -2150,6 +2195,18 @@ impl Machine<'_> {
     fn tail(&mut self, f: u32, id: NodeId, child: NodeId) {
         self.tasks.push(Task::Locate(f, id));
         self.tasks.push(Task::Eval(f, child));
+    }
+}
+
+/// The left operand of an operator that chains to the left (`a + b`,
+/// `a and b`, `a ?? b`, …).
+fn chain_left(n: &Node) -> Option<NodeId> {
+    match n {
+        Node::Bin(_, a, _, _)
+        | Node::And(a, _, _)
+        | Node::Or(a, _, _)
+        | Node::Coalesce(a, _, _) => Some(*a),
+        _ => None,
     }
 }
 
@@ -3009,5 +3066,28 @@ mod tests {
         assert!(!runs_out_of_steps(&decls, &["l"], 3_000));
         assert!(runs_out_of_steps(&decls, &[&sums], 3_000));
         assert!(!runs_out_of_steps(&decls, &[&sums], 20_000));
+    }
+
+    #[test]
+    fn a_chain_of_operators_needs_little_work_stack() {
+        let n = 100_000;
+        let chain = |op: &str, last: &str| format!("{}{last}", op.repeat(n));
+        for (src, shown) in [
+            (chain("1 + ", "1"), "100,001"),
+            (chain("2 * 1 - ", "1"), "-199,997"),
+            (chain("true and ", "true"), "true"),
+            (chain("false or ", "true"), "true"),
+            (chain("blank ?? ", "3"), "3"),
+            (chain("\"\" & ", "\"x\""), "\"x\""),
+            (format!("1 / 0{}", chain(" + 1", "")), "!div-zero"),
+        ] {
+            let doc = parse_doc(&[]);
+            let ev = Evaluator::new(&doc);
+            let e = parse_expression(&src, &ev.reg).unwrap();
+            let v = ev.eval(&e, Ctx::top(0));
+            assert_eq!(crate::value::display(&v, &ev.reg), shown, "{}", &src[..20]);
+            let most = ev.most_tasks.get();
+            assert!(most < 100, "{}: {most} tasks", &src[..20]);
+        }
     }
 }

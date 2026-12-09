@@ -74,23 +74,27 @@ pub struct Range {
 
 /// One node of an expression. Children are indices into the same arena, so
 /// no node owns another: dropping, cloning and printing an expression never
-/// recurse, however long its operator chains are. Nodes are small (a long
-/// chain costs two per operator): rare large payloads are boxed and number
-/// literals live in the expression's literal table.
+/// recurse, however long its operator chains are. Nodes are 24 bytes (a long
+/// chain costs two per operator, and a 50 MB one must fit in the default
+/// memory limit): payloads that don't fit are behind a thin pointer and
+/// number literals live in the expression's literal table.
 #[derive(Clone, Debug)]
+// A `Box<String>` or `Box<Vec<_>>` is one pointer wide, where `String`,
+// `Vec` and `Box<str>` are two or three: that keeps every node at 24 bytes.
+#[allow(clippy::box_collection)]
 pub enum Node {
     /// Index into the expression's number literals.
     Num(u32, Sp),
-    Str(String, Sp),
+    Str(Box<String>, Sp),
     Bool(bool, Sp),
     Date(i64, Sp),
     Blank(Sp),
-    List(Vec<NodeId>, Sp),
-    Name(String, Sp),
+    List(Box<Vec<NodeId>>, Sp),
+    Name(Box<String>, Sp),
     /// `$name`
-    Top(String, Sp),
+    Top(Box<String>, Sp),
     /// `@name`
-    At(String, Sp),
+    At(Box<String>, Sp),
     Neg(NodeId, Sp),
     Not(NodeId, Sp),
     Bin(BinOp, NodeId, NodeId, Sp),
@@ -99,17 +103,17 @@ pub enum Node {
     Coalesce(NodeId, NodeId, Sp),
     To {
         e: NodeId,
-        unit: Unit,
+        unit: Box<Unit>,
         pct: bool,
         span: Sp,
     },
     Call(Box<Call>, Sp),
-    Member(NodeId, String, Sp),
+    Member(NodeId, Box<String>, Sp),
     Range(Box<Range>, Sp),
     Index(NodeId, NodeId, Sp),
     Where(NodeId, NodeId, Sp),
-    Sort(NodeId, Vec<(String, bool)>, Sp),
-    Select(NodeId, Vec<String>, Sp),
+    Sort(NodeId, Box<Vec<(String, bool)>>, Sp),
+    Select(NodeId, Box<Vec<String>>, Sp),
     Limit(NodeId, NodeId, Sp),
 }
 
@@ -154,7 +158,7 @@ impl Node {
             | Node::Name(..)
             | Node::Top(..)
             | Node::At(..) => vec![],
-            Node::List(items, _) => items.clone(),
+            Node::List(items, _) => (**items).clone(),
             Node::Call(c, _) => c.args.clone(),
             Node::Neg(a, _)
             | Node::Not(a, _)
@@ -351,7 +355,7 @@ mod tests {
     #[test]
     fn nodes_are_small() {
         // A long chain costs about two nodes per operator (design §7).
-        assert!(std::mem::size_of::<super::Node>() <= 40);
+        assert!(std::mem::size_of::<super::Node>() <= 24);
     }
 
     #[test]

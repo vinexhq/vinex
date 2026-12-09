@@ -394,7 +394,7 @@ fn literal_at(e: &Expr, id: NodeId) -> Value {
             },
             _ => Value::Blank,
         },
-        Node::Str(s, _) => Value::Text(s.clone()),
+        Node::Str(s, _) => Value::Text((**s).clone()),
         Node::Bool(b, _) => Value::Bool(*b),
         Node::Date(d, _) => Value::Date(*d),
         _ => Value::Blank,

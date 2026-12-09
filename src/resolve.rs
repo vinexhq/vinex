@@ -371,8 +371,8 @@ impl<'d> Resolver<'d> {
                 },
                 Node::Top(n, sp) => {
                     let dollars = self.dollars.entry(place.src).or_default();
-                    dollars.insert(n.clone());
-                    if !self.is_top(n) && !self.doc.fns.contains_key(n) {
+                    dollars.insert((**n).clone());
+                    if !self.is_top(n) && !self.doc.fns.contains_key(&**n) {
                         let (msg, hint) = self.not_top(n, scope, &tested, place);
                         self.error(place, sp.get(), msg, hint);
                     }
@@ -584,7 +584,7 @@ impl<'d> Resolver<'d> {
             .is_some_and(|t| self.doc.tables[t].col(a).is_some());
         while let Some(i) = outer {
             if let Shape::Known(cols) = &tested[i].shape {
-                around |= cols.iter().any(|c| c == a);
+                around |= cols.iter().any(|c| c == &**a);
             }
             outer = tested[i].outer;
         }
@@ -602,7 +602,7 @@ impl<'d> Resolver<'d> {
         let sh = Shadow {
             src: place.src,
             span,
-            name: a.clone(),
+            name: (**a).clone(),
             found: Found::Compared(op),
             param: false,
         };
@@ -694,7 +694,7 @@ impl<'d> Resolver<'d> {
                     chain.push(at);
                     at = *a;
                 }
-                Node::Select(_, cols, _) => break Shape::Known(Rc::new(cols.clone())),
+                Node::Select(_, cols, _) => break Shape::Known(Rc::new((**cols).clone())),
                 Node::Name(n, _) if self.resolve(n, scope, tested, place) == Res::Top => {
                     break self.top_shape(n)
                 }
@@ -766,12 +766,14 @@ impl<'d> Resolver<'d> {
         loop {
             match &e[at] {
                 Node::Where(a, ..) | Node::Sort(a, ..) | Node::Limit(a, ..) => at = *a,
-                Node::Select(_, cols, _) => return End::Shape(Shape::Known(Rc::new(cols.clone()))),
+                Node::Select(_, cols, _) => {
+                    return End::Shape(Shape::Known(Rc::new((**cols).clone())))
+                }
                 Node::Name(n, _) | Node::Top(n, _) => {
-                    if let Some(&w) = self.doc.value_idx.get(n) {
+                    if let Some(&w) = self.doc.value_idx.get(&**n) {
                         return End::Value(w);
                     }
-                    return End::Shape(match self.doc.table_idx.get(n) {
+                    return End::Shape(match self.doc.table_idx.get(&**n) {
                         Some(&t) => self.table_shape(t),
                         None => Shape::Unknown,
                     });

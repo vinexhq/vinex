@@ -329,9 +329,11 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                e = self
-                    .b
-                    .add(Node::Sort(e, keys, (start, self.prev_end()).into()));
+                e = self.b.add(Node::Sort(
+                    e,
+                    Box::new(keys),
+                    (start, self.prev_end()).into(),
+                ));
             } else if self.is_kw("select") {
                 self.bump();
                 let mut cols = vec![self.expect_ident("a column name")?];
@@ -347,9 +349,11 @@ impl<'a> Parser<'a> {
                     self.bump();
                     cols.push(self.expect_ident("a column name")?);
                 }
-                e = self
-                    .b
-                    .add(Node::Select(e, cols, (start, self.prev_end()).into()));
+                e = self.b.add(Node::Select(
+                    e,
+                    Box::new(cols),
+                    (start, self.prev_end()).into(),
+                ));
             } else if self.is_kw("limit") {
                 self.bump();
                 let n = self.parse_or()?;
@@ -458,7 +462,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(self.b.add(Node::To {
                 e,
-                unit,
+                unit: Box::new(unit),
                 pct,
                 span: span.into(),
             }));
@@ -689,7 +693,7 @@ impl<'a> Parser<'a> {
                     ));
                 } else {
                     let span = (self.b.span(e).0, self.prev_end());
-                    e = self.b.add(Node::Member(e, name, span.into()));
+                    e = self.b.add(Node::Member(e, Box::new(name), span.into()));
                 }
             } else if self.is_sym("[") {
                 let at = self.here();
@@ -753,10 +757,10 @@ impl<'a> Parser<'a> {
                 hint: None,
                 span,
             }),
-            Tok::Str(s) => Ok(self.b.add(Node::Str(s, span.into()))),
+            Tok::Str(s) => Ok(self.b.add(Node::Str(Box::new(s), span.into()))),
             Tok::Date(d) => Ok(self.b.add(Node::Date(d, span.into()))),
-            Tok::Dollar(n) => Ok(self.b.add(Node::Top(n, span.into()))),
-            Tok::At(n) => Ok(self.b.add(Node::At(n, span.into()))),
+            Tok::Dollar(n) => Ok(self.b.add(Node::Top(Box::new(n), span.into()))),
+            Tok::At(n) => Ok(self.b.add(Node::At(Box::new(n), span.into()))),
             Tok::Ident(name) => {
                 match name.as_str() {
                     "true" => return Ok(self.b.add(Node::Bool(true, span.into()))),
@@ -791,7 +795,7 @@ impl<'a> Parser<'a> {
                         (span.0, self.prev_end()).into(),
                     )));
                 }
-                Ok(self.b.add(Node::Name(name, span.into())))
+                Ok(self.b.add(Node::Name(Box::new(name), span.into())))
             }
             Tok::Sym("(") => self.nested(span, |p| {
                 let e = p.parse_expr()?;
@@ -800,9 +804,10 @@ impl<'a> Parser<'a> {
             }),
             Tok::Sym("[") => {
                 let items = self.nested(span, |p| p.parse_args("]"))?;
-                Ok(self
-                    .b
-                    .add(Node::List(items, (span.0, self.prev_end()).into())))
+                Ok(self.b.add(Node::List(
+                    Box::new(items),
+                    (span.0, self.prev_end()).into(),
+                )))
             }
             other => Err(perr(
                 format!("expected a value, found {}", describe(&other)),
