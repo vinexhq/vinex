@@ -24,8 +24,12 @@ pub fn unknown_name<'a>(
     name: &str,
     candidates: impl Iterator<Item = &'a String>,
 ) -> (String, Option<String>) {
+    let msg = format!("unknown name `{}`", crate::text::brief(name));
+    // A name this long has no near miss worth the work.
+    if name.chars().nth(200).is_some() {
+        return (msg, None);
+    }
     let sugg = closest(name, candidates);
-    let msg = format!("unknown name `{name}`");
     if sugg.is_empty() {
         return (msg, None);
     }

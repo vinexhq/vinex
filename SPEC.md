@@ -119,6 +119,27 @@ show up immediately as a nonsensical unit.
 ### 4.1 Files
 
 - Extension: `.vx`. Media type: `text/x-vinex`. Encoding: UTF-8, LF or CRLF.
+  A leading byte order mark (`EF BB BF`, which editors on Windows write) is
+  accepted in `.vx` files, Markdown and stdin: it is not part of the first
+  line, and a write keeps it at the start of the file, before a version line
+  `calc` inserts. Text that isn't UTF-8 is a `parse` error, and nothing else from
+  the file is printed (not even the line it is on); the file is never written
+  (`calc`, `set --write`):
+  - UTF-16 or UTF-32 — a byte order mark `FF FE` or `FE FF`, or a NUL byte
+    among the first four bytes (with no UTF-8 byte order mark) — at 1:1:
+    `this file is UTF-16 or UTF-32; vinex reads UTF-8`, hint `save it as UTF-8`;
+  - a byte that isn't UTF-8, or a NUL byte, anywhere else (Markdown prose
+    included), at the line and column of the first one: `invalid UTF-8: byte
+    0xFF`, `a NUL byte (U+0000): this isn't UTF-8 text`.
+
+  ```
+  data.vx:2:5: error[parse]: invalid UTF-8: byte 0xFF
+  ```
+- Character properties (which characters make a name, NFKC, the invisible
+  characters of [§4.2](#42-comments-headings-and-descriptions), case
+  folding, look-alike skeletons and emoji sequences) are those of
+  **Unicode 18.0**. A later Unicode version is adopted deliberately, as a
+  language change.
 - Version pragma on the first line: `# vinex 0.1`. If it is missing, tools
   assume the latest version and warn, and `vinex fmt` and `vinex calc` insert
   it. Files should always carry it, so results stay reproducible when
@@ -141,13 +162,103 @@ show up immediately as a nonsensical unit.
 - `# =>` at the end of a declaration line begins a result annotation
   ([§11](#11-result-annotations-and-display)). On a line of its own it is an
   ordinary comment.
+- **Characters that change how text displays** are refused wherever they are
+  — comments, descriptions, headings, row comments, strings, cells, code and
+  vinex fence lines ([§14.5](#145-markdown-files); Markdown prose is not
+  checked) —
+  so a file means what it looks like (Trojan Source, CVE-2021-42574). Each is
+  a `parse` error at the character, naming it, with a hint giving its `\u{…}`
+  escape; `calc` leaves a line holding one as it is (it doesn't rewrite its
+  annotation or computed cells), so the error stays until a person fixes it:
+  - **reordering controls**: the bidirectional embeddings, overrides and
+    isolates U+202A–U+202E and U+2066–U+2069;
+  - **line-structure controls**: C0 control characters except tab, DEL, C1
+    (U+0080–U+009F, among them U+0085 NEXT LINE), U+2028 LINE SEPARATOR and
+    U+2029 PARAGRAPH SEPARATOR;
+  - **tag characters** U+E0000–U+E007F, invisible copies of ASCII. The
+    subdivision flags (🏴 + tags, the flag of Scotland) are made of them:
+    write those tags escaped in text (`"🏴\u{e0067}\u{e0062}…\u{e007f}"`).
+
+  Comments may hold the other **invisible characters** (every other
+  `Default_Ignorable_Code_Point`: zero width space, ZWNJ, ZWJ, the marks
+  U+200E, U+200F and U+061C, word joiner, U+FEFF after the start of the file,
+  variation selectors, Hangul fillers…) and middle dots, because real prose
+  needs them (ZWNJ in Persian, RLM in Hebrew, emoji variation selectors).
+
+  ```
+  model.vx:2:8: error[parse]: U+202E RIGHT-TO-LEFT OVERRIDE can make code display differently than it runs
+   2 | # note \u{202e} here
+     |        ^^^^^^^^
+    hint: to keep it in text, write `\u{202e}`; otherwise delete it
+  ```
 
 ### 4.3 Identifiers and keywords
 
-- Identifiers: `[\p{XID_Start}_][\p{XID_Continue}]*`. Unicode letters are allowed
-  (`preço`, `receita_total`). Convention: `snake_case`.
-- Case-sensitive. `vinex check` warns when two names differ only by case.
+- Identifiers ([UAX #31](https://www.unicode.org/reports/tr31/)): a run of
+  letters, digits, marks, `_` and compatibility characters (`²`, `ｐ`,
+  `𝑝`) is normalised to **NFKC** first; the result must then be
+  `[\p{XID_Start}_][\p{XID_Continue}]*` with no invisible character or
+  middle dot ([§4.2](#42-comments-headings-and-descriptions); `a·b` would read
+  as `a` times `b`), otherwise it is a `parse` error. Unicode letters are
+  allowed (`preço`, `receita_total`). Convention: `snake_case`.
+- **A name is its NFKC form**, wherever it is written — declarations,
+  references, `$name` and `@name`, column headers, parameters, units, CLI
+  name arguments: `café` written precomposed or as `cafe` and a combining
+  accent is one name; fullwidth `ｐｒｉｃｅ` and math italic `𝑝𝑟𝑖𝑐𝑒` are
+  `price`; `x²` is `x2`; the micro sign `µ` is Greek `μ`; the ohm sign `Ω`
+  is the letter `Ω`, so declaring both is a `duplicate-name` error. Output
+  shows the normalised name; `calc` and `set` never rewrite how a name is
+  written. Text values are never normalised.
+
+- Case-sensitive. `vinex check` warns `case-name` when two names declared
+  in the same scope, each at least three characters long, differ only by
+  case (after NFKC, by Unicode default case folding): `Price` and `price`;
+  `straße` and `STRASSE`; two columns `Total` and `total` of one table.
+  Shorter names are notation (`T` and `t`, `m` and `M`) and don't warn. Top-level names (values, functions, tables, grids),
+  units, the parameters of one function and the columns of one table are
+  each a scope: a column `Total` and a value `total` don't warn. One warning
+  per group, at its second name.
+- **Look-alike names** warn `confusable-name`: two declared names whose
+  [UTS #39](https://www.unicode.org/reports/tr39/) skeletons are equal
+  (`price` and `prіce` with a Cyrillic `і`), compared over every name the
+  file declares — values, functions, parameters, tables, columns, grids and
+  units, with a unit's plural (`ѕeats` looks like `seats`, the plural of
+  `unit seat`) — and the built-in functions and units with their aliases
+  (`ѕ` looks like the unit `s`),
+  when at least one of them isn't ASCII (`rn` and `m`, or `I` and `l`, are
+  ordinary names). Built-in function names are case-insensitive, so they
+  are compared in lowercase and in uppercase: `fn аbs` and `fn АВЅ`
+  (Cyrillic) both look like `ABS`; declared names, functions included, are
+  compared as written. One warning per group of look-alikes, listing the
+  others (at most 20, then "and N more"). It is on the declared name that
+  mixes scripts most — the most characters outside the script most of its
+  letters are in (`größе` with a Cyrillic `е`, not `größe`), the later one
+  if several do — and its hint names the first character where it differs
+  from the name that mixes them least:
+
+  ```console
+  $ cat conf.vx
+  # vinex 0.1
+  price = 1
+  prіce = 2
+  $ vinex check conf.vx
+  conf.vx:3:1: warning[confusable-name]: `prіce` looks like `price` (line 2)
+   3 | prіce = 2
+     | ^^^^^
+    hint: `prіce` has U+0456 (Cyrillic) where `price` (line 2) has U+0069
+  conf.vx: ok, 1 warning(s)
+  ```
+
+  A few Greek letters are look-alikes of Latin ones under UTS #39 and warn
+  beside them, as they should: `ρ` and `p`, `ν` and `v`, `γ` and `y`, `υ`
+  and `u`, `ο` and `o`; `Β` or `Ι` alone looks like the unit `B` or `l`.
+  Spell one out (`rho`). Most Greek letters (`α β δ μ σ τ φ ω Δ Σ Ω`) look
+  like no Latin letter and are quiet.
 - **Reserved words** (never usable as names): `and or not true false blank`.
+- Keywords, reserved or contextual, are ASCII: a name whose NFKC form is one
+  (`𝐭𝐫𝐮𝐞`, `ｔｏ`), or whose UTS #39 skeleton is one's (`truе` or `lіmit`,
+  with a Cyrillic letter), is a `parse` error ("looks like the keyword
+  `true`"): `IF(truе, 1, 2)` would read as `IF(true, 1, 2)`.
 - **Contextual keywords** are ordinary identifiers everywhere else:
   - `table grid fn import unit rate` start a declaration only at the start of
     a line and only when the next token is not `=`. So `rate = 5%` and
@@ -156,10 +267,20 @@ show up immediately as a nonsensical unit.
     position, that is directly after a complete operand. In operand position
     they are names: `t where seats > limit limit 5` is legal, if unkind.
   - Unit names may not be contextual keywords.
-- Function names are case-insensitive (`SUM`, `sum` and `Sum` are the same);
+- Built-in function names are case-insensitive (`SUM`, `sum` and `Sum` are the
+  same; a function you declare can't take one of them, [§6.2](#62-functions));
   `vinex fmt` writes built-in functions in uppercase.
 - Names shaped like cell references (`Q1`, `FY27`, `H2`) are ordinary
-  identifiers outside grids. Inside grids see [§10](#10-grids).
+  identifiers outside grids. Inside grids see [§10](#10-grids). In 0.1 a
+  name that only looks like a cell reference (`А1`, with a Cyrillic `А`) is
+  not reported: grids are unstable in 0.1.
+
+```vinex isolated
+# vinex 0.1
+ｐｒｉｃｅ = 10
+x² = 3
+total = price * x2   # => 30
+```
 
 ### 4.4 Literals
 
@@ -169,7 +290,7 @@ show up immediately as a nonsensical unit.
 | Percent   | `7%`, `0.5%`, `4%/month`                    | `7%` ≡ `0.07`, dimensionless, shown as a percent. `%` and `‰` attach to the number with no space. |
 | Basis points | `25 bp`                                  | `bp` is an ordinary unit word: `25 bp` ≡ `0.0025`. |
 | Quantity  | `29 USD`, `5 km/h`, `9.81 m/s^2`            | A number, a space, then a unit expression ([§8.3](#83-units)). |
-| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
+| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Reordering, line-structure and tag characters written raw are `parse` errors ([§4.2](#42-comments-headings-and-descriptions)); their escapes (`\u{202e}`, `\u{2028}`) are the way to put them in text. Any other invisible character written raw in a string (after a backslash too: `\` + U+200B is U+200B) or a bare text cell is kept, with a warning (`invisible-text`, once per declaration, table column or grid), except inside an emoji (UTS #51): a zero width joiner inside a recognised emoji ZWJ sequence (`RGI_Emoji_ZWJ_Sequence` of Emoji 18.0, with VS16 and skin tones on the emoji that take them; VS15 or a skin tone elsewhere breaks it), and VS15/VS16 right after an `Extended_Pictographic` character or before the keycap mark U+20E3 (`"👨‍👩‍👧 ❤️ 🏳️‍🌈 1️⃣"`). Anywhere else a joiner or a variation selector is an invisible character like any other: `"admin"` + U+200D warns and displays as `"admin\u{200d}"`, and so does a joiner between two emoji that no recognised sequence joins (`"👍\u{200d}👍"` shows as two thumbs, unlike `"👍👍"`). Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
 | Boolean   | `true`, `false`                             | |
 | Date      | `2026-12-07`                                | `YYYY-MM-DD`, from `0001-01-01` to `9999-12-31`. Four or more digits, `-`, digits, `-`, digits with no spaces is always a date token (`2026-1-5`, `20260-01-01` too); anything but a valid `YYYY-MM-DD` date in that range is a `parse` error, never subtraction. Write `2026 - 12 - 7` for subtraction. A shorter first group is a number: `100-20-5` is `75`. |
 | Blank     | `blank`                                     | Rarely needed; empty table cells are blank. |
@@ -270,7 +391,11 @@ fn with_tax(amount, rate) = amount * (1 + rate)
 - May reference top-level names and other functions.
 - Recursion, direct or indirect, is a `cycle` error
   ([§6.6](#66-dependency-graph)).
-- User function names follow identifier rules and are case-sensitive.
+- User function names follow identifier rules and are case-sensitive. A
+  name that is a built-in function's in any case (`fn abs`, `fn Sum`) is a
+  `duplicate-name` error ("`abs` conflicts with the built-in function
+  `ABS`"): built-in names are case-insensitive, so `abs(…)` and `ABS(…)`
+  would call different functions.
 
 ### 6.3 Units and rates
 
@@ -770,7 +895,8 @@ A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
 - Output is the display form ([§11.2](#112-display-rules)), with `|` written
   `\|`, and text written the way a data cell holds it: **bare** when bare
   text reads back as the same text, otherwise **quoted** with escapes. Text
-  is quoted when it is empty, contains a control character, starts with `=`
+  is quoted when it is empty, contains a control or invisible character
+  ([§14.6](#146-limits-and-safety)), starts with `=`
   or `"`, starts with `#` followed by a space or a tab (or is just `#`), has
   leading or trailing spaces, or would read as another literal (`12`,
   `true`, `2026-01-01`, `5 USD`). So output is never mistaken for an
@@ -1072,8 +1198,11 @@ exact value.
 - Percent: up to 2 decimals, trailing zeros trimmed: `4%`, `42.31%`.
 - Other numbers: 4 decimal places, or 6 significant digits when that shows
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
-- Dates: ISO `2026-12-07`. Text: quoted. Lists: `[1, 2, 3]` (truncated after
-  10 items). Tables: `table (N rows)`.
+- Dates: ISO `2026-12-07`. Text: quoted, with the escapes of
+  [§4.4](#44-literals); control, reordering, tag and invisible characters
+  are shown as `\u{…}` escapes ([§14.6](#146-limits-and-safety)), so
+  `"admin\u{200b}"` doesn't display as `"admin"`. Lists: `[1, 2, 3]`
+  (truncated after 10 items). Tables: `table (N rows)`.
 - Rows: `row (a: 1, b: 2)`. A row of a table that is already being shown
   around it (a table whose column holds its own rows, `r = t[1]` in `t`)
   shows as `row (…)`, so a value that holds itself shows in a line; rows of
@@ -1093,9 +1222,9 @@ exact value.
 
 | Code             | Kind    | When |
 |------------------|---------|------|
-| `parse`          | static  | Syntax error. |
+| `parse`          | static  | Syntax error, a file that isn't UTF-8 text ([§4.1](#41-files)), or a character that changes how text displays ([§4.2](#42-comments-headings-and-descriptions)). |
 | `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
-| `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
+| `duplicate-name` | static  | Name, unit or rate defined twice with different definitions, or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
 | `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
@@ -1129,6 +1258,9 @@ Warnings don't change the exit code. Besides stale annotations
 |--------|------|
 | `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
+| `confusable-name` | A declared name looks like another one or a built-in function or unit: their UTS #39 skeletons are equal and one of them isn't ASCII ([§4.3](#43-identifiers-and-keywords)). Once per group of look-alikes. |
+| `case-name` | Two names declared in the same scope differ only by case ([§4.3](#43-identifiers-and-keywords)). Once per group. |
+| `invisible-text` | A string or bare text cell holds an invisible character written raw, so `role = "admin"` + U+200B is not `"admin"` though it looks it ([§4.4](#44-literals)). Once per declaration, table column or grid; the hint gives its `\u{…}` escape. |
 | `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, in a formula that doesn't write `$name` ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one, and `@name` where it keeps the column (of the current or an enclosing row), which silences the warning. Also a condition comparing a column of the row being tested with itself (`customer == customer`, `<`, `!=`, …) while an enclosing row has that column: hint `@customer` for the enclosing row's value. Found without evaluating, like `unknown-name`; a column hiding a name in a function body's condition over a table only known when the function is called is found when it is evaluated. In a function body, reported once per name and kind (a column hiding a parameter; a column hiding a top-level name; …); in a table column (its formula and the cell formulas in it), once per name and kind, with the cells it affects. |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
@@ -1312,7 +1444,8 @@ Two assignments that resolve to the same value or the same cell
 ("`churn` is assigned more than once"), as is the same `--rate` given twice,
 with or without `--write`. With `--write`, the value must be one line
 (otherwise "the value must be a single line"), and a value assignment,
-formula or rate may not contain control characters.
+formula or rate may not contain control or invisible characters
+([§14.6](#146-limits-and-safety)).
 
 `--rate "EUR=1.10 USD" --write` edits the `rate EUR = … USD` declaration of
 the evaluated namespace (the file, or a Markdown file's shared `vinex`
@@ -1386,6 +1519,15 @@ added row 4 to customers (mrr = 145 USD/month)
 - `fraction` is authoritative when present (exact values only). `value` is a
   decimal string with at most 34 significant digits and may be rounded.
 - `display_hint` is `"percent"` or `null`.
+- Every JSON string, keys included, in every command writes control,
+  reordering, tag and invisible characters as JSON escapes (`\u001b`,
+  `\u202e`, `\u200d`, a surrogate pair `\udb40\udc41` above U+FFFF), so the
+  output's bytes are safe on a terminal and decode to the exact text. Text
+  fields meant for reading (`display`, `message`, `hint`, `description`,
+  `section`, a change's `old` and `new`) also show them as `\u{…}` escapes,
+  as text output does ([§14.6](#146-limits-and-safety)); a text `value`, a
+  `file` and a `name` (and the keys of `values`) are exact, so a file or
+  name reads back as written.
 - Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
   Warnings have the same fields. In `check` and `calc`, `name` lists the
   declarations involved, comma-separated (`total, t[2].c`): those whose formula
@@ -1458,6 +1600,15 @@ Any other attribute (` ```vinex isolate `) is a `fence-attribute` error and the
 block is not evaluated, so a typo can't silently turn a block off. So is a lone
 carriage return on a ` ```vinex ` fence line: Markdown doesn't end the line
 there, so the next line would join the info string and the block would vanish.
+A first word that reads as `vinex` — in another case (` ```Vinex `), with
+invisible characters or marks in it (`vinex` + U+200B), or a look-alike of it
+(its UTS #39 skeleton after NFKC: `vіnex` with a Cyrillic `і`, `ｖｉｎｅｘ`,
+`vınex`), or followed by punctuation or braced (` ```vinex,isolated `,
+` ```{vinex} `) — is a vinex fence with an unknown attribute, the same error,
+never prose. A reordering, line-structure or tag character on a vinex fence line is
+the `parse` error of [§4.2](#42-comments-headings-and-descriptions), and the
+block is not evaluated. Markdown prose outside vinex blocks is not checked
+for these characters.
 
 Locations in messages refer to lines in the `.md` file. This spec uses
 `isolated` for complete examples and `skip` for fragments, so
@@ -1526,6 +1677,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   error[path]: vinex reads .vx and Markdown files; refusing `secrets.env`
   ```
 
+  A file that is read but isn't UTF-8 text is not a `path` error: it is
+  `error[parse]` (exit 1, [§4.1](#41-files)).
+
 - **Writing** (`calc`, `set --write`). vinex writes only files it may read,
   never `-` (stdin goes to stdout instead, [§14.1](#141-commands)). It refuses,
   with `error[path]` (exit 2) and before evaluating, even when nothing would
@@ -1560,17 +1714,25 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   and its own line ending (LF or CRLF, even when the file mixes them), and a
   new line (the version line) takes the first line's ending, or LF. `calc` on
   an empty `.vx` file writes exactly `# vinex 0.1` and a newline.
-- **Output.** Diagnostics, file paths, source lines, descriptions and
-  displayed values never contain raw control characters: C0 controls except
-  tab, DEL, C1 controls (U+0080–U+009F), the bidirectional controls that
-  reorder text (U+202A–U+202E, U+2066–U+2069) and the line and paragraph
-  separators (U+2028, U+2029) are shown as `\u{1b}`-style escapes,
-  and the caret under a source line lines up with the escaped text. A source
-  line longer than 200 characters is shown as a 200-character window around
-  the caret, with `…` where text was left out. JSON output
-  escapes them as JSON does (`\u001b`, `\u009b`), so JSON strings keep the
-  exact text. The document `calc -` and `set - --write` print is the file's
-  content and is not escaped.
+- **Output.** Diagnostics, file paths, source lines, descriptions, headings,
+  `# =>` annotations, table cells and displayed values never contain these
+  characters raw: C0 controls except tab, DEL, C1 controls (U+0080–U+009F),
+  the bidirectional controls that reorder text (U+202A–U+202E,
+  U+2066–U+2069), the line and paragraph separators (U+2028, U+2029), tag
+  characters (U+E0000–U+E007F) and the other invisible characters
+  (`Default_Ignorable_Code_Point`: U+200B, U+FEFF, U+3164, …), except a zero
+  width joiner or variation selector inside an emoji ([§4.4](#44-literals)).
+  A source line under a diagnostic shows every one of them escaped, emoji
+  joiners too, so the caret lines up. They are shown as
+  `\u{1b}`-style escapes, and the caret under a source line lines up with
+  the escaped text. A source line longer than 200 characters is shown as a
+  200-character window around the caret, with `…` where text was left out.
+  JSON text fields (`display`, `message`, `hint`, `description`, `section`,
+  a change's `old` and `new`) show the same escapes; a JSON `value` keeps the
+  exact text. In all JSON output these characters are written as JSON
+  escapes (`\u001b`, `\u202e`, `\u200b`; [§14.3](#143-json-output)), never
+  raw. The document `calc -` and `set - --write` print to stdout as text is
+  the file's content and is not escaped.
 
   ```
   esc.vx:2:5: error[type]: cannot multiply text and number

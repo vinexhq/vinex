@@ -42,12 +42,15 @@ CEILINGS = {
 BASELINES = {
     "x86_64-unknown-linux-musl": {
         "share.vx": 0.57, "balance.vx": 2.74, "grid.vx": 0.38, "decls.vx": 1.18,
+        "names.vx": 0.31,
     },
     "x86_64-pc-windows-msvc": {
         "share.vx": 1.08, "balance.vx": 5.88, "grid.vx": 0.73, "decls.vx": 2.05,
+        "names.vx": 0.67,
     },
     "aarch64-apple-darwin": {
         "share.vx": 0.45, "balance.vx": 2.52, "grid.vx": 0.26, "decls.vx": 0.81,
+        "names.vx": 0.32,
     },
 }
 BASELINE_FACTOR = 3
@@ -107,6 +110,13 @@ def nested_values(count):
     return "\n".join(out) + "\n"
 
 
+def distinct_names(count):
+    """`count` distinct names, half of them non-ASCII (M2 look-alike checks)."""
+    out = ["# vinex 0.1"]
+    out += [f"{'v' if i % 2 == 0 else 'α'}{i} = {i}" for i in range(count)]
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -128,6 +138,9 @@ CASES = [
      lambda: max_range_literals(20_000), ["check"], None, TIMEOUT_S),
     ("300,000 values nested in each other", "nested.vx",
      lambda: nested_values(300_000), ["check"], None, TIMEOUT_S),
+    # M2: look-alike and case checks over many names (design case 22).
+    ("100,000 distinct names, half non-ASCII", "names.vx",
+     lambda: distinct_names(100_000), ["check"], None, TIMEOUT_S),
     # M1b: a 50 MB chain gives its value within the default memory limit.
     ("50 MB operator chain, `get x`", "chain.vx",
      lambda: operator_chain(25_000_000), ["get", "{file}", "x"], "25,000,000", 600),

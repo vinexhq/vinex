@@ -785,10 +785,117 @@ fn text_with_control_characters_displays_escaped_and_reads_back() {
     );
 }
 
-/// No raw C0 (but tab), DEL or C1 control character anywhere in `s`.
+/// No raw control (but tab and line feed), reordering, tag or invisible
+/// character anywhere in `s` (SPEC §14.6).
 fn no_raw_controls(s: &str) -> bool {
-    !s.chars()
-        .any(|c| (c.is_control() && c != '\t' && c != '\n') || ('\u{80}'..='\u{9f}').contains(&c))
+    use vinex::text::{class, Class};
+    !s.chars().any(|c| {
+        c != '\t'
+            && c != '\n'
+            && matches!(
+                class(c),
+                Some(Class::Reordering | Class::LineStructure | Class::Tag | Class::Invisible)
+            )
+    })
+}
+
+#[test]
+fn set_write_refuses_a_joiner_outside_an_emoji() {
+    let p = temp_copy("zwj-set.vx", "# vinex 0.1\nrole = \"user\"\n");
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "role=\"admin\u{200d}\"", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: the value must not contain control or invisible characters\n"
+        )
+    );
+    let flag = "role=\"\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}\"";
+    let (code, _, err) = vinex(&["set", path, flag, "--write"]);
+    assert_eq!(code, 0, "{err}");
+    let (_, out, err) = vinex(&["check", path]);
+    assert!(!err.contains("warning"), "{out}{err}");
+}
+
+#[test]
+fn json_output_never_carries_dangerous_characters_raw() {
+    // JSON escapes them (`\u202e`, a surrogate pair for a tag character),
+    // so the decoded text is exact and the bytes on a terminal are safe.
+    let name = if cfg!(unix) {
+        "j\u{202e}son.vx"
+    } else {
+        "json.vx"
+    };
+    let p = temp_copy(
+        name,
+        "# vinex 0.1\n# The \u{200b}price\nprice = 1\ns = \"a\\u{202e}b\\u{2028}c\\u{e0041}\\u{200b}\"\ntotal = price + 1 # => 9\u{200b}\ntable tb\n| name |\n| x\\u{200b} |\n",
+    );
+    let f = p.to_str().unwrap();
+    for args in [
+        vec!["get", f, "s", "tb", "--json"],
+        vec!["get", f, "\"x\u{200b}\" & price", "--json"],
+        vec!["get", f, "price + 1 \u{202e}", "--json"],
+        vec!["eval", "\"\\u{202e}x\"", "--json"],
+        vec!["inputs", f, "--json"],
+        vec!["check", f, "--json"],
+        vec!["calc", "--check", f, "--json"],
+        vec!["calc", "-", "--json"],
+        vec!["set", f, "pr\u{202e}ice=3", "--json"],
+        vec!["set", f, "--rate", "EUR=1.20 USD\u{202e}", "--json"],
+        vec!["set", f, "s=\"\\u{200b}\"", "--json"],
+        vec!["--max-steps", "1", "check", f, "--json"],
+    ] {
+        let (_, out, err) = vinex(&args);
+        assert!(no_raw_controls(&out), "{args:?}: {out:?}");
+        assert!(no_raw_controls(&err), "{args:?}: {err:?}");
+    }
+    let (_, out, _) = vinex(&["get", f, "s", "--json"]);
+    assert!(
+        out.contains("\\u202eb\\u2028c\\udb40\\udc41\\u200b"),
+        "{out}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["values"]["s"]["value"],
+        "a\u{202e}b\u{2028}c\u{e0041}\u{200b}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn json_fields_have_one_form_each() {
+    // §14.3: a file name and a name are exact (JSON-escaped only); a
+    // message shows a dangerous character as its `\u{…}` escape.
+    let raw = |s: &str| s.contains('\u{202e}');
+    let json = |args: &[&str]| -> serde_json::Value {
+        let (_, out, err) = vinex(args);
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}{err}"))
+    };
+    let p = temp_copy(
+        "one\u{202e}form.vx",
+        "# vinex 0.1\nx = nosuch\ny = 1 + 1 # => 2\n",
+    );
+    let f = p.to_str().unwrap();
+    let missing = p.with_file_name("no\u{202e}such.vx");
+    for args in [
+        vec!["check", f, "--json"],
+        vec!["check", missing.to_str().unwrap(), "--json"],
+        vec!["--max-steps", "1", "check", f, "--json"],
+    ] {
+        let v = json(&args);
+        let file = &v["files"][0]["file"];
+        assert!(file.as_str().is_some_and(raw), "{args:?}: {v}");
+        let e = &v["files"][0]["errors"][0];
+        assert_eq!(&e["file"], file, "{args:?}: {v}");
+        assert!(!e["message"].as_str().is_some_and(raw), "{args:?}: {v}");
+    }
+    let v = json(&["set", f, "pr\u{202e}ice", "--json"]);
+    let m = v["errors"][0]["message"].as_str().unwrap();
+    assert!(m.contains("pr\\u{202e}ice"), "{v}");
+    let v = json(&["get", f, "pr\u{202e}ice", "--json"]);
+    assert_eq!(v["errors"][0]["name"], "pr\u{202e}ice", "{v}");
+    assert!(v["values"].get("pr\u{202e}ice").is_some(), "{v}");
 }
 
 #[test]
@@ -805,9 +912,11 @@ fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
 
     // A C1 character in the name is exercised where the OS allows it.
     let name = if cfg!(unix) { "e\u{9b}sc.vx" } else { "esc.vx" };
+    // Raw control characters in the file are parse errors (§4.4), shown
+    // escaped; `t` holds one written as an escape.
     let p = temp_copy(
         name,
-        "# vinex 0.1\n## Sec\u{1b}tion\n# The \u{7f}price\nprice = 1\nt = \"\u{9b}\"\n\ntable tb\n| name |\n| a\u{1b}b |\n",
+        "# vinex 0.1\n## Sec\u{1b}tion\n# The \u{7f}price\nprice = 1\nt = \"\\u{9b}\"\n\ntable tb\n| name |\n| a\u{1b}b |\n",
     );
     for args in [
         vec!["get", p.to_str().unwrap(), "tb"],
@@ -825,6 +934,65 @@ fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
     let (_, out, _) = vinex(&["get", p.to_str().unwrap(), "t", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["values"]["t"]["value"], "\u{9b}", "JSON keeps the text");
+}
+
+#[test]
+fn json_text_fields_show_invisible_characters_escaped() {
+    // Comments may hold invisible characters (§4.2); JSON text shows them
+    // escaped, as text output does (§14.3).
+    let p = temp_copy(
+        "invisible-json.vx",
+        "# vinex 0.1\n## Sec\u{200b}tion\n# The\u{2060} price\nprice = 1\ntotal = price + 1 # => 9\u{200b}\n",
+    );
+    let (_, out, _) = vinex(&["inputs", p.to_str().unwrap(), "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["inputs"][0]["description"], "The\\u{2060} price", "{out}");
+    assert_eq!(v["inputs"][0]["section"], "Sec\\u{200b}tion", "{out}");
+    let (_, out, _) = vinex(&["calc", "--check", "--json", p.to_str().unwrap()]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["files"][0]["changes"][0]["old"], "9\\u{200b}", "{out}");
+}
+
+#[test]
+fn set_finds_a_name_however_it_is_written() {
+    // A name is its NFKC form (§4.3): a fullwidth target is `price`.
+    let p = temp_copy("nfkc-set.vx", "# vinex 0.1\nprice = 1\ntotal = price * 2\n");
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", path, "\u{ff50}\u{ff52}\u{ff49}\u{ff43}\u{ff45}=5"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("price = 5 "),
+        "the name as normalised: {out}"
+    );
+    let (_, out, _) = vinex(&[
+        "get",
+        path,
+        "--json",
+        "\u{ff50}\u{ff52}\u{ff49}\u{ff43}\u{ff45}",
+        "total",
+    ]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["values"]["price"]["display"], "1", "{out}");
+    // A table cell and a rate code too.
+    let p = temp_copy(
+        "nfkc-cell.vx",
+        "# vinex 0.1\nrate EUR = 1.10 USD\ntable tb\n| price |\n| 1 |\n",
+    );
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", path, "\u{ff54}\u{ff42}[1].\u{ff50}rice=10"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("tb[1].price = 10 "), "{out}");
+    let (code, _, err) = vinex(&[
+        "set",
+        path,
+        "--rate",
+        "\u{ff25}\u{ff35}\u{ff32}=1.20 USD",
+        "--write",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(std::fs::read_to_string(&p)
+        .unwrap()
+        .contains("rate EUR = 1.20 USD\n"));
 }
 
 #[cfg(target_os = "macos")]
@@ -1067,7 +1235,10 @@ fn set_write_writes_what_was_typed_as_a_data_cell() {
     let (code, _, err) = vinex(&["set", path, "price=\"a\u{1b}\"", "--write"]);
     assert_eq!(
         (code, err.as_str()),
-        (2, "error: the value must not contain control characters\n")
+        (
+            2,
+            "error: the value must not contain control or invisible characters\n"
+        )
     );
 }
 
@@ -1256,7 +1427,10 @@ fn set_refuses_duplicate_targets_even_without_write() {
     let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.1\u{1b} USD", "--write"]);
     assert_eq!(
         (code, err.as_str()),
-        (2, "error: the value must not contain control characters\n")
+        (
+            2,
+            "error: the value must not contain control or invisible characters\n"
+        )
     );
 }
 

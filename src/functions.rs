@@ -32,7 +32,7 @@ pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
             },
         );
     }
-    let msg = format!("unknown function `{name}`");
+    let msg = format!("unknown function `{}`", crate::text::brief(name));
     if !suggest {
         return Value::err("unknown-name", msg);
     }

@@ -294,6 +294,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     out.diags = doc.diags.clone();
     out.diags.extend(sink.finish());
     out.diags.extend(warnings);
+    out.diags.extend(crate::lookalike::check(doc));
     if !doc.pragma && !markdown {
         out.diags.push(Diag {
             sev: Sev::Warning,
@@ -313,6 +314,16 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             insert: true,
         });
     }
+    // A line with a character refused anywhere (§4.2) is an error `calc`
+    // doesn't repair by rewriting the line: a person sees it and fixes it.
+    let mut refused: HashMap<usize, bool> = HashMap::new();
+    let mut blocked = |l: usize| {
+        *refused
+            .entry(l)
+            .or_insert_with(|| crate::text::refused_anywhere(text(l)).is_some())
+    };
+    out.edits.retain(|e| e.insert || !blocked(e.line));
+    out.changes.retain(|c| !blocked(c.0));
     out.diags.sort_by_key(|d| (d.line, d.col));
     out.changes.sort_by_key(|c| c.0);
     out
@@ -320,6 +331,15 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
 
 /// The most characters of a source line shown in a message.
 const SHOWN: usize = 200;
+
+/// Printable ASCII, each character as a string.
+const ASCII_SHOWN: [&str; 95] = [
+    " ", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", "0", "1", "2",
+    "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@", "A", "B", "C", "D", "E",
+    "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X",
+    "Y", "Z", "[", "\\", "]", "^", "_", "`", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k",
+    "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+];
 
 /// A source line as shown (control characters escaped) and the caret line
 /// under bytes `start..end` of it. The carets line up with the escaped text,
@@ -332,6 +352,9 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
     let end = end.min(text.len()).max(start);
     // Each character as shown: itself, or its escape.
     let unit = |c: char| -> std::borrow::Cow<'static, str> {
+        if c == ' ' || c.is_ascii_graphic() {
+            return ASCII_SHOWN[c as usize - 0x20].into();
+        }
         let mut b = [0; 4];
         match escape_controls(c.encode_utf8(&mut b)) {
             std::borrow::Cow::Borrowed(_) => String::from(c).into(),
@@ -339,6 +362,11 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
         }
     };
     let width = |c: char| -> usize {
+        // Printable ASCII is shown as itself: the common case, kept cheap
+        // for a file with many diagnostics on long lines.
+        if c == ' ' || c.is_ascii_graphic() {
+            return 1;
+        }
         let mut b = [0; 4];
         escape_controls(c.encode_utf8(&mut b)).chars().count()
     };
@@ -397,7 +425,7 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
         if c == '\t' {
             caret.push('\t');
         } else {
-            caret.push_str(&" ".repeat(width(c)));
+            caret.extend(std::iter::repeat_n(' ', width(c)));
         }
     }
     let marked: usize = chars[at.min(to)..(at + span).min(to)]
@@ -412,7 +440,7 @@ fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
     let mut caret: String = text
         .get(..start)
         .map(|p| {
-            escape_controls(p)
+            escape_each(p)
                 .chars()
                 .map(|c| if c == '\t' { '\t' } else { ' ' })
                 .collect()
@@ -420,11 +448,26 @@ fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
         .unwrap_or_default();
     let width = text
         .get(start..end)
-        .map(|t| escape_controls(t).chars().count())
+        .map(|t| escape_each(t).chars().count())
         .unwrap_or(1)
         .max(1);
     caret.push_str(&"^".repeat(width));
-    (escape_controls(text).into_owned(), caret)
+    (escape_each(text), caret)
+}
+
+/// `s` with every character [`crate::text::is_escaped`] shown as its
+/// escape, each on its own: a source line is cut and measured character by
+/// character, so an emoji's joiner is escaped too.
+fn escape_each(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if crate::text::is_escaped(c) {
+                crate::text::escaped_char(c)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// A source line for a message, escaped and cut to 200 characters.
@@ -471,7 +514,9 @@ pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
     if let Some(h) = &d.hint {
         s.push_str(&format!("  hint: {}\n", escape_controls(h)));
     }
-    if let Some(n) = &d.name {
+    // A look-alike warning's names are in its message already.
+    let lists_names = matches!(d.code.as_str(), "confusable-name" | "case-name");
+    if let Some(n) = d.name.as_ref().filter(|_| !lists_names) {
         if n.contains(", ") {
             s.push_str(&format!("  {}\n", affects(n)));
         }
@@ -512,12 +557,14 @@ pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
     diag_json_on(d, file, doc.file_col(d.line, d.col))
 }
 
-/// Like [`diag_json`], at the 1-based file column `col`.
+/// Like [`diag_json`], at the 1-based file column `col`. Text fields show
+/// control and invisible characters escaped, as text output does; the file
+/// name is exact (§14.3).
 pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
     json!({
         "code": d.code,
-        "message": d.msg,
-        "hint": d.hint,
+        "message": escape_controls(&d.msg),
+        "hint": d.hint.as_deref().map(escape_controls),
         "file": file,
         "line": d.line + 1,
         "col": col,
@@ -529,6 +576,33 @@ pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::doc::{parse_doc, SrcLine};
+
+    #[test]
+    fn a_look_alike_warning_lists_its_names_in_its_message_only() {
+        // Its `name` is for JSON; the message already lists them, and they
+        // aren't values it affects.
+        let lines = [
+            SrcLine::new(0, "price = 1"),
+            SrcLine::new(1, "pr\u{456}ce = 2"),
+        ];
+        let doc = parse_doc(&lines);
+        let a = analyze(&doc, &Evaluator::new(&doc), false);
+        let d = a
+            .diags
+            .iter()
+            .find(|d| d.code == "confusable-name")
+            .unwrap();
+        assert_eq!(d.name.as_deref(), Some("pr\u{456}ce, price"));
+        let text = render(d, "f.vx", &doc);
+        assert!(!text.contains("affects"), "{text}");
+    }
+
+    #[test]
+    fn ascii_shown_is_printable_ascii() {
+        for (i, s) in ASCII_SHOWN.iter().enumerate() {
+            assert_eq!(*s, char::from(0x20 + i as u8).to_string());
+        }
+    }
 
     fn rendered(line: &str) -> String {
         let doc = parse_doc(&[SrcLine::new(0, line)]);
@@ -690,11 +764,27 @@ mod tests {
 
     #[test]
     fn the_caret_lines_up_with_escaped_control_characters() {
-        let out = rendered("x = \"\u{1b}\u{9b}\" & nope");
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[1], " 1 | x = \"\\u{1b}\\u{9b}\" & nope", "{out}");
+        // Raw control characters are parse errors (§4.4), but a line with
+        // one is still shown, escaped.
+        let line = "x = \"\u{1b}\u{9b}\" & nope";
+        let at = line.find("nope").unwrap();
+        let (shown, caret) = underline(line, at, at + 4);
+        assert_eq!(shown, "x = \"\\u{1b}\\u{9b}\" & nope");
         // `x = "` + two 6-character escapes + `" & `: 21 columns.
-        assert_eq!(lines[2], format!("   | {}^^^^", " ".repeat(21)), "{out}");
+        assert_eq!(caret, format!("{}^^^^", " ".repeat(21)));
+    }
+
+    #[test]
+    fn a_source_line_shows_every_joiner_escaped_and_the_caret_lines_up() {
+        // A source line is shown character by character: an emoji's joiner
+        // is escaped too, so the caret can't drift.
+        let line = "x = \"\u{1f468}\u{200d}\u{1f469}\" & nope";
+        let at = line.find("nope").unwrap();
+        let (shown, caret) = underline(line, line.find('\u{200d}').unwrap() + 3, at + 4);
+        assert_eq!(shown, "x = \"\u{1f468}\\u{200d}\u{1f469}\" & nope");
+        assert_eq!(caret.find('^'), Some(6 + 8), "{caret:?}");
+        let (_, caret) = underline(line, at, at + 4);
+        assert_eq!(caret, format!("{}^^^^", " ".repeat(19)));
     }
 
     #[test]
@@ -757,6 +847,26 @@ mod tests {
     }
 
     #[test]
+    fn calc_leaves_a_line_with_a_refused_character_for_a_person_to_fix() {
+        // Rewriting the annotation or the cell would make the error go away
+        // unseen; the rest of the file is still written.
+        let src = "# vinex 0.1\nx = 1 + 1 # => 3\u{1b}\ny = 2 + 2 # => 0\ntable t\n| a | b = a * 2 |\n| 1 | 5\u{2028} |\n| 2 | 0 |\n";
+        assert_eq!(
+            calc(src),
+            "# vinex 0.1\nx = 1 + 1 # => 3\u{1b}\ny = 2 + 2 # => 4\ntable t\n| a | b = a * 2 |\n| 1 | 5\u{2028} |\n| 2 | 4 |\n"
+        );
+        let file = crate::files::from_text(std::path::Path::new("t.vx"), src, false);
+        let doc = parse_doc(&file.units[0].lines);
+        let ev = Evaluator::new(&doc);
+        let lines: Vec<usize> = analyze(&doc, &ev, false)
+            .changes
+            .iter()
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(lines, [2, 6], "only what is written is a change");
+    }
+
+    #[test]
     fn a_row_without_its_closing_pipe_is_completed_around_a_changed_cell() {
         let head = "# vinex 0.1\ntable t\n| a | b = a * 2 | c = a * 3 |\n| - | - | - |\n";
         assert_eq!(
@@ -774,5 +884,24 @@ mod tests {
         let a = analyze(&doc, &ev, false);
         let codes: Vec<(&str, usize)> = a.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
         assert!(codes.contains(&("type", 3)), "{codes:?}");
+    }
+
+    #[test]
+    fn json_messages_and_hints_show_invisible_characters_escaped() {
+        let d = Diag {
+            sev: Sev::Error,
+            code: "type".into(),
+            msg: "cannot use text \"a\u{200b}\" here".into(),
+            hint: Some("\u{2060}".into()),
+            line: 0,
+            col: 0,
+            len: 1,
+            name: Some("x".into()),
+        };
+        let j = diag_json_on(&d, "f\u{200b}.vx", 1);
+        assert_eq!(j["message"], "cannot use text \"a\\u{200b}\" here");
+        assert_eq!(j["hint"], "\\u{2060}");
+        // A file name is exact, as the report's own `file` is (§14.3).
+        assert_eq!(j["file"], "f\u{200b}.vx");
     }
 }

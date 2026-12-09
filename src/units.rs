@@ -353,6 +353,11 @@ impl Registry {
         r
     }
 
+    /// Every unit name and alias known (`m`, `meter`, `USD`, …).
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.aliases.keys().map(String::as_str)
+    }
+
     pub fn resolve(&self, name: &str) -> Option<&str> {
         self.aliases.get(name).map(|s| s.as_str())
     }

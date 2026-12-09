@@ -21,6 +21,9 @@ pub struct Unit {
 pub struct File {
     pub path: PathBuf,
     pub display: String,
+    /// Whether the text started with a byte order mark. It isn't part of
+    /// the first line; a write puts it back first.
+    pub bom: bool,
     pub lines: Vec<String>,
     /// Each line's ending as read (`"\n"`, `"\r\n"`; the last line's may be
     /// `""` or a lone `"\r"`), so untouched lines are written back as they were.
@@ -55,6 +58,14 @@ pub enum FileError {
     Path(String),
     /// Larger than [`MAX_INPUT`]: `error[limit]` at line 1, exit 1.
     TooLarge,
+    /// Not UTF-8 text: `error[parse]` at `line`:`col` (1-based, in
+    /// characters), exit 1. Nothing else from the file is printed.
+    Encoding {
+        line: usize,
+        col: usize,
+        msg: String,
+        hint: Option<&'static str>,
+    },
     /// Missing or unreadable: exit 2.
     Io(std::io::Error),
     /// Can't be written: exit 2.
@@ -75,8 +86,58 @@ fn read_bounded(r: impl std::io::Read) -> Result<String, FileError> {
     if buf.len() as u64 > MAX_INPUT {
         return Err(FileError::TooLarge);
     }
-    String::from_utf8(buf)
-        .map_err(|e| FileError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+    decode(buf)
+}
+
+/// The text of a file's bytes, which must be UTF-8 (SPEC §4.1).
+fn decode(buf: Vec<u8>) -> Result<String, FileError> {
+    let bom = buf.starts_with(b"\xEF\xBB\xBF");
+    // UTF-16 and UTF-32 start with a byte order mark (`FF FE 00 00` is
+    // UTF-32's), or have a NUL among their first four bytes unless the
+    // file is UTF-16 starting with two characters beyond U+00FF (then the
+    // first NUL, after them, is reported where it is).
+    let wide = buf.starts_with(b"\xFF\xFE")
+        || buf.starts_with(b"\xFE\xFF")
+        || (!bom && buf.iter().take(4).any(|&b| b == 0));
+    if wide {
+        return Err(FileError::Encoding {
+            line: 1,
+            col: 1,
+            msg: "this file is UTF-16 or UTF-32; vinex reads UTF-8".into(),
+            hint: Some("save it as UTF-8"),
+        });
+    }
+    // The first NUL or byte that isn't UTF-8, whichever comes first.
+    let (buf, at, bad) = match String::from_utf8(buf) {
+        Ok(text) => match text.find('\0') {
+            None => return Ok(text),
+            Some(at) => (text.into_bytes(), at, None),
+        },
+        Err(e) => {
+            let end = e.utf8_error().valid_up_to();
+            let buf = e.into_bytes();
+            match buf[..end].iter().position(|&b| b == 0) {
+                Some(at) => (buf, at, None),
+                None => {
+                    let b = buf[end];
+                    (buf, end, Some(b))
+                }
+            }
+        }
+    };
+    let msg = match bad {
+        None => "a NUL byte (U+0000): this isn't UTF-8 text".to_string(),
+        Some(b) => format!("invalid UTF-8: byte 0x{b:02X}"),
+    };
+    // Valid up to `at`; a byte order mark isn't in the first line.
+    let before = std::str::from_utf8(&buf[if bom { 3 } else { 0 }..at]).unwrap_or_default();
+    let line_start = before.rfind('\n').map_or(0, |k| k + 1);
+    Err(FileError::Encoding {
+        line: before.matches('\n').count() + 1,
+        col: before[line_start..].chars().count() + 1,
+        msg,
+        hint: None,
+    })
 }
 
 /// For a name ending in `.vx`, `.md` or `.markdown` (in any case), whether
@@ -639,6 +700,10 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
 }
 
 pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
+    let (bom, text) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
     let mut lines = Vec::new();
     let mut endings = Vec::new();
     let mut rest = text;
@@ -674,6 +739,7 @@ pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
     File {
         path: path.to_path_buf(),
         display: path.display().to_string(),
+        bom,
         lines,
         endings,
         markdown,
@@ -722,6 +788,25 @@ fn markdown_units(
                 "unclosed-fence",
                 "this vinex block has no closing fence, so it runs to the end of the document",
             ));
+        }
+        // A character that reorders, breaks or hides text on the fence line
+        // is the error it is anywhere (§4.2); the block is not evaluated. A
+        // lone CR has its own message below.
+        let fence = &lines[b.fence];
+        if let Some((col, c)) = crate::text::refused_anywhere(fence).filter(|&(_, c)| c != '\r') {
+            if let Some((msg, hint)) = crate::text::refused(c, crate::text::Place::Text) {
+                diags.push(Diag {
+                    sev: Sev::Error,
+                    code: "parse".into(),
+                    msg,
+                    hint: Some(hint),
+                    line: b.fence,
+                    col,
+                    len: c.len_utf8(),
+                    name: None,
+                });
+                continue;
+            }
         }
         let mode = match b.attr.as_str() {
             "" => Mode::Shared,
@@ -899,7 +984,10 @@ pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
         }
         lines.insert(e.line, (e.text.clone(), nl));
     }
-    Ok(lines.iter().flat_map(|(l, e)| [l.as_str(), e]).collect())
+    let bom = if file.bom { "\u{feff}" } else { "" };
+    Ok(std::iter::once(bom)
+        .chain(lines.iter().flat_map(|(l, e)| [l.as_str(), e]))
+        .collect())
 }
 
 #[cfg(test)]
@@ -955,6 +1043,78 @@ mod tests {
         assert_eq!(apply(&f, &[pragma.clone()]).unwrap(), "# vinex 0.1\n");
         let f = from_text(Path::new("x.vx"), "x = 1", false);
         assert_eq!(apply(&f, &[pragma]).unwrap(), "# vinex 0.1\nx = 1");
+    }
+
+    /// Where `bytes` fail to decode, as `line:col message`.
+    fn decode_error(bytes: &[u8]) -> String {
+        match read_bounded(bytes) {
+            Err(FileError::Encoding { line, col, msg, .. }) => format!("{line}:{col} {msg}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_is_located_at_its_first_bad_byte() {
+        assert_eq!(
+            decode_error(b"x = 1\ny = \xFF\n"),
+            "2:5 invalid UTF-8: byte 0xFF"
+        );
+    }
+
+    const WIDE: &str = "1:1 this file is UTF-16 or UTF-32; vinex reads UTF-8";
+
+    #[test]
+    fn a_nul_anywhere_else_is_located() {
+        let nul = "a NUL byte (U+0000): this isn't UTF-8 text";
+        assert_eq!(decode_error(b"x = 1\ny = \0\n"), format!("2:5 {nul}"));
+        // `中文 = 1` in UTF-16 LE: no NUL in the first four bytes, but not
+        // UTF-8 at its third.
+        let utf16: Vec<u8> = "中文 = 1"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(decode_error(&utf16), "1:3 invalid UTF-8: byte 0x87");
+        // Whichever comes first: a NUL or a byte that isn't UTF-8.
+        assert_eq!(
+            decode_error(b"x = 1 \xFF\0"),
+            "1:7 invalid UTF-8: byte 0xFF"
+        );
+        // After a byte order mark, in characters.
+        assert_eq!(decode_error(b"\xEF\xBB\xBF\0"), format!("1:1 {nul}"));
+    }
+
+    #[test]
+    fn utf16_is_named_at_the_start() {
+        assert_eq!(decode_error(b"\xFF\xFEx\0"), WIDE);
+        assert_eq!(decode_error(b"\xFE\xFF\0x"), WIDE);
+    }
+
+    #[test]
+    fn a_nul_in_the_first_four_bytes_is_utf16_or_utf32() {
+        let cases: [&[u8]; 7] = [
+            b"x\0=\0",
+            b"\0x\0=",
+            b"x\0\0\0",        // UTF-32 LE
+            b"\0\0\0x",        // UTF-32 BE
+            b"\x2D\x4E\x20\0", // `中 ` in UTF-16 LE, no byte order mark
+            b"x\0",            // shorter than four bytes
+            b"\0",
+        ];
+        for bytes in cases {
+            assert_eq!(decode_error(bytes), WIDE, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_kept_before_a_new_version_line() {
+        let mut pragma = edit(0, 0, 0, "# vinex 0.1");
+        pragma.insert = true;
+        let f = from_text(Path::new("x.vx"), "\u{feff}x = 1\n", false);
+        assert_eq!(f.lines, ["x = 1"]);
+        assert_eq!(
+            apply(&f, &[pragma]).unwrap(),
+            "\u{feff}# vinex 0.1\nx = 1\n"
+        );
     }
 
     #[test]
@@ -1038,6 +1198,51 @@ mod tests {
         }
         let f = from_text(Path::new("d.md"), "```vinex\nx = 1\n```\n", true);
         assert!(f.diags.is_empty());
+    }
+
+    #[test]
+    fn a_fence_that_only_looks_like_vinex_is_an_error_not_prose() {
+        // An invisible character in the info string must not silently turn
+        // a block off, and a reordering one is the §4.2 error.
+        for (src, code, col) in [
+            (
+                "```vinex\u{200b} isolated\nz = 1 + 1 # => 3\n```\n",
+                "fence-attribute",
+                3,
+            ),
+            ("```vi\u{200d}nex\nz = 1\n```\n", "fence-attribute", 3),
+            // So is `vinex` in another case.
+            ("```Vinex\nz = 1\n```\n", "fence-attribute", 3),
+            ("~~~VINEX isolated\nz = 1\n~~~\n", "fence-attribute", 3),
+            // And a look-alike of it (UTS #39, after NFKC and case).
+            ("```v\u{456}nex\nz = 1\n```\n", "fence-attribute", 3),
+            ("```v\u{131}nex\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vin\u{435}x\nz = 1\n```\n", "fence-attribute", 3),
+            (
+                "```\u{ff56}\u{ff49}\u{ff4e}\u{ff45}\u{ff58}\nz = 1\n```\n",
+                "fence-attribute",
+                3,
+            ),
+            ("```\u{2174}inex\nz = 1\n```\n", "fence-attribute", 3),
+            ("```V\u{130}NEX\nz = 1\n```\n", "fence-attribute", 3),
+            // And `vinex` joined to an attribute by punctuation, or braced.
+            ("```vinex,isolated\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vinex-isolated\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vinex.isolated\nz = 1\n```\n", "fence-attribute", 3),
+            ("```{vinex}\nz = 1\n```\n", "fence-attribute", 3),
+            ("```{.vinex}\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vinex \u{202e}isolated\nz = 1\n```\n", "parse", 9),
+            ("```vinex\u{202e}\nz = 1\n```\n", "parse", 8),
+        ] {
+            let f = from_text(Path::new("d.md"), src, true);
+            let found: Vec<(&str, usize, usize)> = f
+                .diags
+                .iter()
+                .map(|d| (d.code.as_str(), d.line, d.col))
+                .collect();
+            assert_eq!(found, vec![(code, 0, col)], "{src:?}");
+            assert!(f.units.is_empty(), "{src:?}");
+        }
     }
 
     #[test]

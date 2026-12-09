@@ -59,11 +59,8 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
     // Open tags around the current event: a fence is at the top level when
     // there are none.
     let mut depth = 0usize;
-    // CommonMark implementations skip a leading byte order mark (editors on
-    // Windows write one); offsets stay those of the whole file.
-    let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
-    for (event, range) in Parser::new(&src[bom..]).into_offset_iter() {
-        let range = range.start + bom..range.end + bom;
+    // A leading byte order mark is already gone (`files::from_text`).
+    for (event, range) in Parser::new(src).into_offset_iter() {
         let outer = depth;
         match &event {
             Event::Start(_) => depth += 1,
@@ -84,9 +81,25 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
                         .and_then(|h| h.split_whitespace().next())
                         == Some("vinex");
                 let mut words = info.splitn(2, char::is_whitespace);
-                if cr || words.next() == Some("vinex") {
+                let first = words.next().unwrap_or("");
+                // `vinex` in another case, with an invisible or reordering
+                // character in it, or a look-alike of it looks like a vinex fence: it is one, with a
+                // bad attribute (its whole info string), never prose (§4.2,
+                // §14.5).
+                // So is `vinex` joined to an attribute by punctuation
+                // (`vinex,isolated`) or braced (`{vinex}`): a typo.
+                let head = first
+                    .trim_start_matches(['{', '.'])
+                    .split(|c: char| c.is_ascii_punctuation())
+                    .next()
+                    .unwrap_or("");
+                let disguised =
+                    first != "vinex" && (looks_like_vinex(first) || looks_like_vinex(head));
+                if cr || first == "vinex" || disguised {
                     let attr = if cr {
                         raw.trim_start()["vinex".len()..].to_string()
+                    } else if disguised {
+                        info.trim().to_string()
                     } else {
                         words.next().unwrap_or("").trim().to_string()
                     };
@@ -135,6 +148,31 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
         }
     }
     out
+}
+
+/// Whether an info string's first word reads as `vinex`: in another
+/// case, with invisible or reordering characters or marks in it, or as a
+/// look-alike (UTS #39 skeleton after NFKC: `vіnex` with a Cyrillic `і`,
+/// `ｖｉｎｅｘ`, `vınex`).
+fn looks_like_vinex(word: &str) -> bool {
+    use unicode_normalization::char::canonical_combining_class;
+    use unicode_normalization::UnicodeNormalization;
+    // A long word can't be one: no work for it.
+    if word.chars().nth(64).is_some() {
+        return false;
+    }
+    let bare: String = word
+        .chars()
+        .filter(|&c| crate::text::class(c).is_none())
+        .nfkc()
+        .nfd()
+        .filter(|&c| canonical_combining_class(c) == 0)
+        .collect();
+    let skeleton = |s: &str| unicode_security::skeleton(s).collect::<String>();
+    let lower = bare.to_lowercase();
+    lower == "vinex"
+        || skeleton(&lower) == skeleton("vinex")
+        || skeleton(&bare.to_uppercase()) == skeleton("VINEX")
 }
 
 #[cfg(test)]

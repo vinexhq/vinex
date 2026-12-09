@@ -189,9 +189,19 @@ fn load(path: &Path, json: bool) -> Result<File, u8> {
 /// (§14.3) and its text.
 fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
     let file = path.display().to_string();
-    let (code, exit, msg, line) = match e {
+    let mut hint = None;
+    let (code, exit, msg, at) = match e {
         FileError::Path(msg) => ("path", 2, msg, None),
-        FileError::TooLarge => ("limit", 1, files::TOO_LARGE.to_string(), Some(1)),
+        FileError::TooLarge => ("limit", 1, files::TOO_LARGE.to_string(), Some((1, 1))),
+        FileError::Encoding {
+            line,
+            col,
+            msg,
+            hint: h,
+        } => {
+            hint = h;
+            ("parse", 1, msg, Some((line, col)))
+        }
         FileError::Io(e) => ("path", 2, format!("cannot read `{file}`: {e}"), None),
         FileError::Write(e) => ("path", 2, format!("cannot write `{file}`: {e}"), None),
         FileError::Internal(m) => (
@@ -201,12 +211,16 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
             None,
         ),
     };
-    let text = match line {
-        Some(_) => format!("{}:1:1: error[{code}]: {}", esc(&file), esc(&msg)),
+    let mut text = match at {
+        Some((l, c)) => format!("{}:{l}:{c}: error[{code}]: {}", esc(&file), esc(&msg)),
         None => format!("error[{code}]: {}", esc(&msg)),
     };
-    let j = json!({"code": code, "message": msg, "hint": null, "file": file,
-                   "line": line, "col": line, "name": null});
+    if let Some(h) = hint {
+        text.push_str(&format!("\n  hint: {h}"));
+    }
+    let (line, col) = at.unzip();
+    let j = json!({"code": code, "message": esc(&msg), "hint": hint.map(esc), "file": file,
+                   "line": line, "col": col, "name": null});
     (exit, j, text)
 }
 
@@ -235,8 +249,10 @@ fn esc_lines(s: &str) -> String {
     s.split('\n').map(esc).collect::<Vec<_>>().join("\n")
 }
 
-/// Prints JSON with DEL and C1 characters escaped too (`\u009b`); JSON
-/// already escapes C0. Both read back as the same text.
+/// Prints JSON with every control, reordering, tag and invisible character
+/// escaped as JSON escapes it (`\u009b`, `\u202e`, a surrogate pair above
+/// U+FFFF), so the bytes are safe on a terminal and the text reads back
+/// exactly (SPEC §14.3). Such characters only occur inside JSON strings.
 fn print_json(v: &serde_json::Value) {
     print_json_text(&v.to_string());
 }
@@ -249,10 +265,16 @@ fn print_json_text(s: &str) {
     let mut w = std::io::BufWriter::new(stdout.lock());
     let mut rest = s;
     // A write error (a closed pipe) ends the output; there's nothing to tell.
-    while let Some(at) = rest.find(|c: char| c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c)) {
+    while let Some(at) = rest.find(vinex::text::is_json_escaped) {
         let c = rest[at..].chars().next().unwrap_or_default();
-        if write!(w, "{}\\u{:04x}", &rest[..at], c as u32).is_err() {
+        if write!(w, "{}", &rest[..at]).is_err() {
             return;
+        }
+        let mut units = [0; 2];
+        for u in c.encode_utf16(&mut units) {
+            if write!(w, "\\u{:04x}", u).is_err() {
+                return;
+            }
         }
         rest = &rest[at + c.len_utf8()..];
     }
@@ -393,9 +415,8 @@ fn errors_json(errors: &[(String, Value)]) -> Vec<serde_json::Value> {
     errors
         .iter()
         .filter_map(|(name, v)| match v {
-            Value::Error(e) => {
-                Some(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}))
-            }
+            Value::Error(e) => Some(json!({"name": name, "code": e.code, "message": esc(&e.msg),
+                            "hint": e.hint.as_deref().map(esc)})),
             _ => None,
         })
         .collect()
@@ -442,7 +463,7 @@ fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
 
 /// The JSON error of a file that ran out of a resource (§14.3).
 fn resource_json(msg: &str, file: Option<&str>) -> serde_json::Value {
-    json!({"code": "resource", "message": msg, "hint": null, "file": file,
+    json!({"code": "resource", "message": esc(msg), "hint": null, "file": file,
            "line": null, "col": null, "name": null})
 }
 
@@ -508,6 +529,9 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     // What is printed, in order: (to stdout, text).
     let mut printed: Vec<(bool, String)> = Vec::new();
     for name in names {
+        // A name is shown as its NFKC form (§4.3); an expression as typed.
+        let normal = vinex::text::ident(name).map(|n| n.into_owned());
+        let name = normal.as_ref().unwrap_or(name);
         let (v, src) = match ev.value_by_name(name) {
             Some(v) => (v, None),
             None => {
@@ -620,7 +644,7 @@ fn cmd_set(
     };
     let fail_with = |code: &str, msg: String| {
         if json {
-            print_json(&json!({"ok": false, "errors": [{"code": code, "message": msg}]}));
+            print_json(&json!({"ok": false, "errors": [{"code": code, "message": esc(&msg)}]}));
         } else if code == "arg" {
             eprintln!("error: {}", esc(&msg));
         } else {
@@ -648,11 +672,12 @@ fn cmd_set(
         if write && typed.chars().any(|c| c == '\n' || c == '\r') {
             return fail("the value must be a single line".into());
         }
-        if vinex::util::is_ident(target) {
-            if write && typed.chars().any(vinex::value::is_control) {
-                return fail("the value must not contain control characters".into());
+        // A name is its NFKC form (§4.3), however it is typed.
+        if let Ok(name) = vinex::text::ident(target) {
+            if write && vinex::text::needs_escape(typed) {
+                return fail("the value must not contain control or invisible characters".into());
             }
-            let Some(&i) = doc.value_idx.get(target) else {
+            let Some(&i) = doc.value_idx.get(name.as_ref()) else {
                 return fail(format!("`{target}` is not a value in {}", file.display));
             };
             let decl = &doc.values[i];
@@ -689,7 +714,7 @@ fn cmd_set(
             if targets.iter().any(|(_, t)| *t == Target::Value(i)) {
                 return fail(format!("`{target}` is assigned more than once"));
             }
-            targets.push((target.to_string(), Target::Value(i)));
+            targets.push((name.into_owned(), Target::Value(i)));
             continue;
         }
         // table[row].column
@@ -726,6 +751,11 @@ fn cmd_set(
         if let Some((other, _)) = targets.iter().find(|(_, x)| *x == Target::Cell(t, r, c)) {
             return fail(format!("`{target}` and `{other}` are the same cell"));
         }
+        // Shown with the table and column as they are named (§4.3).
+        let shown_target = match (target.find('['), target.rfind(']')) {
+            (Some(a), Some(b)) if a < b => format!("{tname}{}.{col}", &target[a..=b]),
+            _ => target.to_string(),
+        };
         let computed = table.cols[c].formula.is_some();
         if computed && !force {
             return fail(format!(
@@ -779,8 +809,10 @@ fn cmd_set(
                 (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
             }
             (None, Some(f)) => {
-                if write && f.chars().any(vinex::value::is_control) {
-                    return fail("the value must not contain control characters".into());
+                if write && vinex::text::needs_escape(&f) {
+                    return fail(
+                        "the value must not contain control or invisible characters".into(),
+                    );
                 }
                 let parsed = parse_in_row(&f, &ev.reg);
                 match &parsed {
@@ -803,22 +835,25 @@ fn cmd_set(
         };
         ev.cell_overrides.insert((t, r, c), content);
         cell_writes.push((t, r, c, shown));
-        targets.push((target.to_string(), Target::Cell(t, r, c)));
+        targets.push((shown_target, Target::Cell(t, r, c)));
     }
-    let mut rated: Vec<&str> = Vec::new();
+    let mut rated: Vec<String> = Vec::new();
     for r in rates {
         let Some((code, value)) = split_assignment(r) else {
             return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`"));
         };
-        if rated.contains(&code) {
+        // A currency code is a name: `ＥＵＲ` is `EUR` (§4.3).
+        let code = vinex::text::ident(code).map_or_else(|_| code.to_string(), |c| c.into_owned());
+        let code = code.as_str();
+        if rated.iter().any(|c| c == code) {
             return fail(format!("--rate `{code}` is given more than once"));
         }
-        rated.push(code);
+        rated.push(code.to_string());
         if write && value.chars().any(|c| c == '\n' || c == '\r') {
             return fail("the value must be a single line".into());
         }
-        if write && value.chars().any(vinex::value::is_control) {
-            return fail("the value must not contain control characters".into());
+        if write && vinex::text::needs_escape(value) {
+            return fail("the value must not contain control or invisible characters".into());
         }
         let parsed = parse_expression(value, &ev.reg);
         // `-2 USD` reads as a negation; its sign is refused like a zero.
@@ -1231,7 +1266,8 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 n_changes += 1;
                 stale += usize::from(old.is_some());
                 if json {
-                    changes.push(json!({"line": line + 1, "old": old, "new": new}));
+                    let old = old.as_deref().map(esc);
+                    changes.push(json!({"line": line + 1, "old": old, "new": esc(new)}));
                 }
                 if calc == Some(true) || (calc.is_none() && old.is_some()) {
                     let what = match old {
@@ -1396,8 +1432,8 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
             items.push(json!({
                 "name": d.name,
                 "value": ev.json(&v),
-                "section": d.section,
-                "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(d.desc.join(" ")) },
+                "section": d.section.as_deref().map(esc),
+                "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(esc(&d.desc.join(" "))) },
                 "line": d.line + 1,
             }));
             continue;

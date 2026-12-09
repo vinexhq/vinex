@@ -4,8 +4,9 @@ use crate::ast::{Expr, Node, NodeId};
 use crate::lexer::{lex, lex_head, Tok};
 use crate::num::{check_range, mul_reduced, R};
 use crate::parser::{parse_expression, parse_from, parse_in_row, parse_unit_text, ParseError};
+use crate::text::{class, ident, refused, Place};
 use crate::units::{Registry, Unit};
-use crate::util::{bracket_depth, is_ident, split_comment};
+use crate::util::{bracket_depth, split_comment};
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -50,12 +51,9 @@ impl Source {
         }
     }
     pub fn loc(&self, off: usize) -> (usize, usize) {
-        let mut best = self.map[0];
-        for m in &self.map {
-            if m.0 <= off {
-                best = *m;
-            }
-        }
+        // The map is in offset order: the last entry at or before `off`.
+        let k = self.map.partition_point(|m| m.0 <= off);
+        let best = self.map[k.saturating_sub(1)];
         (best.1, best.2 + off.saturating_sub(best.0))
     }
     pub fn slice(&self, span: (usize, usize)) -> &str {
@@ -139,6 +137,8 @@ pub struct Column {
     pub spec: Option<ColSpec>,
     pub formula: Option<(Result<Expr, ParseError>, usize)>,
     pub right: bool,
+    /// Bytes `at.0..at.0 + at.1` of the header line write the name.
+    pub at: (usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -237,6 +237,32 @@ pub struct Doc {
     /// Every rate declaration whose currencies are valid, even if its
     /// amount is not (so `set --rate` can fix it).
     pub rates: Vec<RateDecl>,
+    /// Every name declared, where it is written (look-alike names, §4.3).
+    pub names: Vec<NameSite>,
+}
+
+/// A declared name and the bytes `col..col + len` of line `line` that
+/// write it (as written, before NFKC).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NameSite {
+    pub name: String,
+    pub kind: NameKind,
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NameKind {
+    Value,
+    Function,
+    Table,
+    Grid,
+    Unit,
+    /// A parameter of the function declared on this line.
+    Param(usize),
+    /// A column of this table (its index in [`Doc::tables`]).
+    Column(usize),
 }
 
 impl Doc {
@@ -296,6 +322,13 @@ fn diag_from(e: &ParseError, src: &Source, name: Option<&str>) -> Diag {
         len: (e.span.1.saturating_sub(e.span.0)).max(1),
         name: name.map(|s| s.to_string()),
     }
+}
+
+/// The name a `table` or `grid` line declares: the word as written, or its
+/// NFKC form when it is a name (§4.3). The line has lexed, so the word holds
+/// no character refused in code.
+fn normalised(word: &str) -> String {
+    ident(word).map_or_else(|_| word.to_string(), |n| n.into_owned())
 }
 
 fn annot_for(text: &str, line: usize) -> Annot {
@@ -597,14 +630,17 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
             .map(|l| (l.no, l.col))
             .collect(),
         rates: Vec::new(),
+        names: Vec::new(),
     };
     let mut b = Builder {
         lines,
         doc,
         max_rows,
     };
+    let refused = b.refused_characters();
     b.units_and_rates();
     b.declarations();
+    b.drop_repeated(refused);
     b.doc
 }
 
@@ -646,6 +682,75 @@ impl<'a> Builder<'a> {
     fn add_source(&mut self, s: Source) -> usize {
         self.doc.sources.push(s);
         self.doc.sources.len() - 1
+    }
+
+    /// Characters that reorder, break or hide text are errors wherever they
+    /// are (§4.2–§4.4): the first on each line is reported here, once, even
+    /// in comments and lines nothing else reads. Returns where each was
+    /// reported, by (line, column).
+    fn refused_characters(&mut self) -> HashMap<(usize, usize), usize> {
+        let mut at = HashMap::new();
+        for (k, l) in self.lines.iter().enumerate() {
+            // Reading stops once a resource limit is exceeded (§14.6).
+            if k % 1024 == 0 && !crate::limits::check() {
+                break;
+            }
+            if let Some((col, c)) = crate::text::refused_anywhere(&l.text) {
+                if let Some((msg, hint)) = crate::text::refused(c, crate::text::Place::Text) {
+                    at.insert((l.no, col), self.doc.diags.len());
+                    self.error(l.no, col, c.len_utf8(), "parse", msg, Some(hint));
+                }
+            }
+        }
+        at
+    }
+
+    /// Drops a parse error reported again at a character
+    /// [`Builder::refused_characters`] reported (the lexer refuses it too),
+    /// keeping the name of the declaration it is in.
+    fn drop_repeated(&mut self, refused: HashMap<(usize, usize), usize>) {
+        if refused.is_empty() {
+            return;
+        }
+        let diags = std::mem::take(&mut self.doc.diags);
+        let mut kept: Vec<Diag> = Vec::with_capacity(diags.len());
+        for (k, d) in diags.into_iter().enumerate() {
+            match refused.get(&(d.line, d.col)) {
+                Some(&first) if first != k && d.code == "parse" => {
+                    if kept[first].name.is_none() {
+                        kept[first].name = d.name;
+                    }
+                }
+                _ => kept.push(d),
+            }
+        }
+        self.doc.diags = kept;
+    }
+
+    /// `warning[invisible-text]` at byte `col` of line `line`, for `c`.
+    fn warn_invisible(&mut self, line: usize, col: usize, c: char, name: Option<&str>) {
+        let (msg, hint) = crate::text::invisible_warning(c);
+        self.doc.diags.push(Diag {
+            sev: Sev::Warning,
+            code: "invisible-text".into(),
+            msg,
+            hint: Some(hint),
+            line,
+            col,
+            len: c.len_utf8(),
+            name: name.map(str::to_string),
+        });
+    }
+
+    /// Warns about the first invisible character in the strings of `src`
+    /// (§4.4); returns whether there was one.
+    fn warn_invisible_in(&mut self, src: &Source, name: Option<&str>) -> bool {
+        let Some((off, c)) = crate::text::invisible_in_strings(&src.text) else {
+            return false;
+        };
+        let (line, col) = src.loc(off);
+        self.warn_invisible(line, col, c, name);
+        true
     }
 
     /// `unit` and `rate` lines are read first so that every expression in the
@@ -739,7 +844,9 @@ impl<'a> Builder<'a> {
             self.doc
                 .reg
                 .define(&name, value)
-                .map_err(|(code, msg)| DeclError::new(code, msg))
+                .map_err(|(code, msg)| DeclError::new(code, msg))?;
+            self.site(&name, NameKind::Unit, no, toks[1].start, toks[1].end);
+            Ok(())
         } else {
             if !self.doc.reg.is_currency(&name) {
                 return Err(DeclError::parse(
@@ -774,6 +881,17 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Records that `name` is declared at bytes `start..end` of line `line`.
+    fn site(&mut self, name: &str, kind: NameKind, line: usize, start: usize, end: usize) {
+        self.doc.names.push(NameSite {
+            name: name.to_string(),
+            kind,
+            line,
+            col: start,
+            len: end - start,
+        });
+    }
+
     fn claim_name(&mut self, name: &str, line: usize) -> bool {
         let taken = self.doc.value_idx.contains_key(name)
             || self.doc.table_idx.contains_key(name)
@@ -785,7 +903,7 @@ impl<'a> Builder<'a> {
                 0,
                 name.len(),
                 "duplicate-name",
-                format!("`{name}` is already defined"),
+                format!("`{}` is already defined", crate::text::brief(name)),
                 None,
             );
             return false;
@@ -996,6 +1114,8 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
+        self.site(&name, NameKind::Value, no, toks[0].start, toks[0].end);
+        self.warn_invisible_in(&src, Some(&name));
         let src_id = self.add_source(src);
         self.doc
             .value_idx
@@ -1033,6 +1153,7 @@ impl<'a> Builder<'a> {
         };
         let mut k = 2;
         let mut params = Vec::new();
+        let mut spans = Vec::new();
         let bad = |b: &mut Builder, k: usize| {
             let col = toks.get(k).map(|t| t.start).unwrap_or(src.text.len());
             b.error(
@@ -1056,7 +1177,21 @@ impl<'a> Builder<'a> {
                     break;
                 }
                 Some(Tok::Ident(p)) => {
+                    // `ｘ` and `x` are one name (§4.3).
+                    if params.contains(p) {
+                        let col = toks[k].start;
+                        self.error(
+                            no,
+                            col,
+                            toks[k].end - col,
+                            "duplicate-name",
+                            format!("parameter `{p}` appears twice in `{name}`"),
+                            None,
+                        );
+                        return next;
+                    }
                     params.push(p.clone());
+                    spans.push((toks[k].start, toks[k].end));
                     k += 1;
                     if toks.get(k).map(|t| &t.tok) == Some(&Tok::Sym(",")) {
                         k += 1;
@@ -1072,6 +1207,24 @@ impl<'a> Builder<'a> {
             bad(self, k);
             return next;
         }
+        // Built-in functions are case-insensitive (§4.3): `fn abs` would
+        // be called by `abs(…)` and the built-in by `ABS(…)`.
+        let upper = name.to_uppercase();
+        if crate::functions::BUILTINS.contains(&upper.as_str()) {
+            let (start, end) = (toks[1].start, toks[1].end);
+            self.error(
+                no,
+                start,
+                end - start,
+                "duplicate-name",
+                format!(
+                    "`{}` conflicts with the built-in function `{upper}`",
+                    crate::text::brief(&name)
+                ),
+                Some("built-in functions are case-insensitive: choose another name".into()),
+            );
+            return next;
+        }
         if !self.claim_name(&name, no) {
             return next;
         }
@@ -1079,6 +1232,12 @@ impl<'a> Builder<'a> {
         if let Err(e) = &body {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
+        self.site(&name, NameKind::Function, no, toks[1].start, toks[1].end);
+        for (p, &(start, end)) in params.iter().zip(&spans) {
+            let (line, col) = src.loc(start);
+            self.site(p, NameKind::Param(no), line, col, col + end - start);
+        }
+        self.warn_invisible_in(&src, Some(&name));
         let src_id = self.add_source(src);
         self.doc.fns.insert(
             name.clone(),
@@ -1097,7 +1256,8 @@ impl<'a> Builder<'a> {
         let no = self.lines[i].no;
         let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
         let words: Vec<&str> = head.split_whitespace().collect();
-        let name = words[1].to_string();
+        let name = normalised(words[1]);
+        let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
         let excel = match words.get(2) {
             None => false,
             Some(&"excel") if words.len() == 3 => true,
@@ -1138,6 +1298,7 @@ impl<'a> Builder<'a> {
         }
         // Header.
         let hl = &self.lines[rows[0]];
+        let hl_no = hl.no;
         let hp = pipes(&hl.text);
         let mut cols: Vec<Column> = Vec::new();
         for w in hp.windows(2) {
@@ -1178,6 +1339,7 @@ impl<'a> Builder<'a> {
         }
         let mut table_rows = Vec::new();
         let mut shapes = Vec::new();
+        let mut invisible_warned = vec![false; n];
         let too_many_rows = body.len() > self.max_rows;
         if too_many_rows {
             let first = self.lines[body[self.max_rows]].no;
@@ -1246,6 +1408,18 @@ impl<'a> Builder<'a> {
             for (k, col) in cols.iter().enumerate() {
                 let (s, e) = cells.get(k).copied().unwrap_or((shape.at, shape.at));
                 let raw = &l.text[s..e];
+                // One warning per column of invisible characters in its text.
+                if !invisible_warned[k] {
+                    let found = if raw.trim_start().starts_with('=') {
+                        crate::text::invisible_in_strings(raw)
+                    } else {
+                        crate::text::invisible_in(raw)
+                    };
+                    if let Some((off, c)) = found {
+                        invisible_warned[k] = true;
+                        self.warn_invisible(l.no, s + off, c, None);
+                    }
+                }
                 let content = self.data_cell(raw, col, l.no, s);
                 row.push(Cell {
                     content,
@@ -1257,9 +1431,13 @@ impl<'a> Builder<'a> {
             table_rows.push(row);
             shapes.push(shape);
         }
-        self.doc
-            .table_idx
-            .insert(name.clone(), self.doc.tables.len());
+        let t = self.doc.tables.len();
+        self.site(&name, NameKind::Table, no, at, at + words[1].len());
+        for c in &cols {
+            let (col, len) = c.at;
+            self.site(&c.name, NameKind::Column(t), hl_no, col, col + len);
+        }
+        self.doc.table_idx.insert(name.clone(), t);
         self.doc.tables.push(TableDecl {
             name,
             excel,
@@ -1287,17 +1465,42 @@ impl<'a> Builder<'a> {
             Some(k) => (left[..k].trim(), Some(left[k + 1..].trim())),
             None => (left.trim(), None),
         };
-        if !is_ident(name) {
-            self.error(
-                line,
-                col,
-                text.len().max(1),
-                "parse",
-                format!("`{name}` is not a valid column name"),
-                Some("column names follow identifier rules, e.g. `unit_price`".into()),
-            );
-            return Err(());
+        // A column's name is its NFKC form, as any name (§4.3).
+        let lead = left.len() - left.trim_start().len();
+        let at = (col + lead, name.len());
+        if let Some((off, c)) = name.char_indices().find(|&(_, c)| class(c).is_some()) {
+            if let Some((msg, hint)) = refused(c, Place::Code) {
+                self.error(
+                    line,
+                    col + lead + off,
+                    c.len_utf8(),
+                    "parse",
+                    msg,
+                    Some(hint),
+                );
+                return Err(());
+            }
         }
+        let name = match ident(name) {
+            Ok(n) => n,
+            Err(msg) => {
+                let msg = if name.is_ascii() {
+                    format!("`{name}` is not a valid column name")
+                } else {
+                    msg
+                };
+                self.error(
+                    line,
+                    col,
+                    text.len().max(1),
+                    "parse",
+                    msg,
+                    Some("column names follow identifier rules, e.g. `unit_price`".into()),
+                );
+                return Err(());
+            }
+        };
+        let name = name.as_ref();
         let spec = match spec_text {
             None => None,
             Some(t) if ["number", "text", "date", "bool"].contains(&t) => {
@@ -1318,6 +1521,7 @@ impl<'a> Builder<'a> {
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, Some(name)));
             }
+            self.warn_invisible_in(&src, Some(name));
             (r, self.add_source(src))
         });
         Ok(Column {
@@ -1325,6 +1529,7 @@ impl<'a> Builder<'a> {
             spec,
             formula,
             right: false,
+            at,
         })
     }
 
@@ -1349,12 +1554,13 @@ impl<'a> Builder<'a> {
         let no = self.lines[i].no;
         let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
         let words: Vec<&str> = head.split_whitespace().collect();
-        let name = words[1].to_string();
+        let name = normalised(words[1]);
         if words.len() > 2 {
             self.error(no, 0, head.len(), "parse", "expected `grid name`", None);
         }
         let mut j = i + 1;
         let mut cells = BTreeMap::new();
+        let mut invisible_warned = false;
         let block = self.lines[i].block;
         while j < self.lines.len() && self.lines[j].block == block {
             let l = &self.lines[j];
@@ -1412,6 +1618,18 @@ impl<'a> Builder<'a> {
             let rlead = rest.len() - rest.trim_start().len();
             let value = rest.trim();
             let vstart = lead + colon + 1 + rlead;
+            // One warning per grid of invisible characters in its text.
+            if !invisible_warned {
+                let found = if value.starts_with('=') {
+                    crate::text::invisible_in_strings(value)
+                } else {
+                    crate::text::invisible_in(value)
+                };
+                if let Some((off, c)) = found {
+                    invisible_warned = true;
+                    self.warn_invisible(l.no, vstart + off, c, None);
+                }
+            }
             let (content, annot) = if let Some(f) = value.strip_prefix('=') {
                 let src = Source::single(f, l.no, vstart + 1);
                 let r = parse_expression(f, &self.doc.reg);
@@ -1452,6 +1670,8 @@ impl<'a> Builder<'a> {
             j += 1;
         }
         if self.claim_name(&name, no) {
+            let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
+            self.site(&name, NameKind::Grid, no, at, at + words[1].len());
             self.doc.grid_idx.insert(name.clone(), self.doc.grids.len());
             self.doc.grids.push(GridDecl {
                 name,
@@ -1758,5 +1978,174 @@ mod tests {
         let doc = doc_of(&src);
         assert_eq!(doc.grids[0].cells.len(), 2);
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {
+        doc_of(src)
+            .diags
+            .iter()
+            .map(|d| (d.line, d.col, d.code.clone(), d.msg.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_parameter_twice_is_a_duplicate_name() {
+        let d = diags_of("fn f(\u{ff58}, x) = x");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(
+            (d[0].1, d[0].2.as_str(), d[0].3.as_str()),
+            (10, "duplicate-name", "parameter `x` appears twice in `f`")
+        );
+    }
+
+    #[test]
+    fn a_function_named_like_a_built_in_one_is_a_duplicate_name() {
+        // Built-in functions are case-insensitive: `abs` and `Sum` are ABS
+        // and SUM wherever they are called.
+        for (src, msg) in [
+            (
+                "fn abs(x) = x",
+                "`abs` conflicts with the built-in function `ABS`",
+            ),
+            (
+                "fn Sum(x) = x",
+                "`Sum` conflicts with the built-in function `SUM`",
+            ),
+        ] {
+            let d = diags_of(src);
+            assert_eq!(d.len(), 1, "{d:?}");
+            assert_eq!(
+                (d[0].1, d[0].2.as_str(), d[0].3.as_str()),
+                (3, "duplicate-name", msg)
+            );
+        }
+        assert!(diags_of("fn absolute(x) = x").is_empty());
+    }
+
+    #[test]
+    fn a_lone_carriage_return_in_a_string_is_one_error() {
+        let d = diags_of("s = \"a\rb\"");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!((d[0].1, d[0].2.as_str()), (6, "parse"));
+        assert!(d[0].3.starts_with("U+000D CARRIAGE RETURN"), "{d:?}");
+    }
+
+    #[test]
+    fn characters_that_reorder_break_or_hide_text_are_errors_anywhere() {
+        let rlo = "U+202E RIGHT-TO-LEFT OVERRIDE can make code display differently than it runs";
+        for (src, line, col) in [
+            ("# note \u{202e} here\nx = 1", 0, 7),
+            ("## Head\u{202e}\nx = 1", 0, 7),
+            ("x = 1 # \u{202e}", 0, 8),
+            ("x = \"a\u{202e}\"", 0, 6),
+            ("table t\n| a |\n|---|\n| b\u{202e} |", 3, 3),
+            ("table t\n| a |\n| 1 | # \u{202e}", 2, 8),
+            ("  \u{202e}", 0, 2),
+        ] {
+            let d = diags_of(src);
+            let want = (line, col, "parse".to_string(), rlo.to_string());
+            assert_eq!(
+                d.iter().filter(|x| **x == want).count(),
+                1,
+                "{src:?}: {d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn invisible_characters_in_text_warn_once_per_declaration_or_column() {
+        let warned = |src: &str| -> Vec<(usize, usize)> {
+            doc_of(src)
+                .diags
+                .iter()
+                .filter(|d| d.code == "invisible-text")
+                .map(|d| (d.line, d.col))
+                .collect()
+        };
+        let msg = &doc_of("s = \"admin\u{200b}\"").diags[0];
+        assert_eq!(
+            (msg.sev, msg.msg.as_str(), msg.name.as_deref()),
+            (
+                Sev::Warning,
+                "text contains U+200B ZERO WIDTH SPACE, which is invisible",
+                Some("s")
+            )
+        );
+        assert_eq!(
+            msg.hint.as_deref(),
+            Some("if it is meant to be there, write it as `\\u{200b}`")
+        );
+        assert_eq!(warned("s = \"a\u{200b}\" & \"\u{2060}\""), [(0, 6)]);
+        assert_eq!(warned("# a\u{200b}\ns = 1 # \u{200b}"), []);
+        assert_eq!(
+            warned("t = \"\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{2764}\u{fe0f}\""),
+            []
+        );
+        assert_eq!(warned("t = \"\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}\""), []);
+        // Outside an emoji a joiner or a selector is just invisible.
+        assert_eq!(warned("s = \"admin\u{200d}\""), [(0, 10)]);
+        assert_eq!(warned("s = \"admin\u{fe0f}\""), [(0, 10)]);
+        assert_eq!(warned("fn f(x) = x & \"\u{200b}\""), [(0, 15)]);
+        // `\m` reads as `m`: an invisible character after a backslash is
+        // kept, and warned about.
+        assert_eq!(warned("r = \"ad\\\u{200b}min\""), [(0, 8)]);
+        assert_eq!(
+            warned("table t\n| a | b = \"\u{200b}\" |\n|---|---|\n| x\u{200b} | |\n| \"\u{200b}\" | |\n| = \"\u{200b}\" | |"),
+            [(1, 11), (3, 3)]
+        );
+        assert_eq!(
+            warned("grid g\n  A1: x\u{200b}\n  A2: = \"\u{200b}\""),
+            [(1, 7)]
+        );
+    }
+
+    #[test]
+    fn table_grid_and_column_names_are_their_nfkc_form() {
+        let doc = doc_of("table \u{ff54}\u{ff42}\n| \u{ff50}rice | x\u{b2} = \u{ff50}rice |\n| 1 | |\ngrid \u{1d454}\n  A1: 1");
+        assert!(doc.diags.is_empty(), "{:?}", doc.diags);
+        let t = &doc.tables[doc.table_idx["tb"]];
+        let names: Vec<&str> = t.cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["price", "x2"]);
+        assert!(doc.grid_idx.contains_key("g"));
+        let d = diags_of("table t\n| a\u{200b}b |\n| 1 |");
+        assert_eq!((d[0].0, d[0].1), (1, 3), "{d:?}");
+        assert!(
+            d[0].3.starts_with("U+200B ZERO WIDTH SPACE is invisible"),
+            "{d:?}"
+        );
+        let d = diags_of("table t\n| \u{ff54}\u{ff4f} |\n| 1 |");
+        assert!(d[0].3.contains("looks like the keyword `to`"), "{d:?}");
+    }
+
+    #[test]
+    fn every_declared_name_is_recorded_where_it_is_written() {
+        use NameKind::*;
+        let doc = doc_of(
+            "unit seat\n\
+             \u{ff50}rice = 1\n\
+             fn f(a, \u{3b2}) = a\n\
+             table t\n| Total | \u{ff58}: USD |\n| 1 | 2 |\n\
+             grid g\n  A1: 1",
+        );
+        let mut sites: Vec<(&str, NameKind, usize, usize, usize)> = doc
+            .names
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind, s.line, s.col, s.len))
+            .collect();
+        sites.sort_by_key(|s| (s.2, s.3));
+        assert_eq!(
+            sites,
+            [
+                ("seat", Unit, 0, 5, 4),
+                ("price", Value, 1, 0, 7),
+                ("f", Function, 2, 3, 1),
+                ("a", Param(2), 2, 5, 1),
+                ("\u{3b2}", Param(2), 2, 8, 2),
+                ("t", Table, 3, 6, 1),
+                ("Total", Column(0), 4, 2, 5),
+                ("x", Column(0), 4, 10, 3),
+                ("g", Grid, 6, 5, 1),
+            ]
+        );
     }
 }
