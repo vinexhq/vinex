@@ -1349,3 +1349,17 @@ fn a_table_or_row_with_error_cells_fails_get_and_eval() {
     let (code, out, err) = vinex(&["eval", "-f", p, "t select a"]);
     assert_eq!(code, 0, "{out}{err}");
 }
+
+#[test]
+fn set_takes_at_names_in_a_cell_formula() {
+    let f = temp_copy(
+        "set_at.vx",
+        "# vinex 0.1\ntable t\n| a | b |\n| - | - |\n| 1 | = @a + 1 |\n| 2 | 5 |\n",
+    );
+    let p = f.to_str().unwrap();
+    for assignment in ["t[2].b= =@a * 10", "t[2].b=@a * 10"] {
+        let (code, out, err) = vinex(&["set", p, assignment]);
+        assert_eq!(code, 0, "{assignment}: {out}{err}");
+        assert!(out.contains("t[2].b = 20"), "{assignment}: {out}");
+    }
+}

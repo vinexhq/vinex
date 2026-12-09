@@ -7,7 +7,7 @@ use vinex::ast::{Expr, Node, NumLit};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
-use vinex::parser::{parse_expression, ParseError};
+use vinex::parser::{parse_expression, parse_in_row, ParseError};
 use vinex::report::{self, analyze};
 use vinex::value::{display, display_cell, escape_controls, table_markdown, to_json, Value};
 
@@ -630,7 +630,7 @@ fn cmd_set(
             None if computed || typed.starts_with('=') => {
                 Some(typed.trim_start_matches('=').trim().to_string())
             }
-            None => match parse_expression(typed, &ev.reg) {
+            None => match parse_in_row(typed, &ev.reg) {
                 Ok(e) if !typed.is_empty() && (e.is_constant() || names_known(&e)) => {
                     Some(typed.to_string())
                 }
@@ -656,7 +656,7 @@ fn cmd_set(
                 if write && f.chars().any(vinex::value::is_control) {
                     return fail("the value must not contain control characters".into());
                 }
-                let parsed = parse_expression(&f, &ev.reg);
+                let parsed = parse_in_row(&f, &ev.reg);
                 match &parsed {
                     Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
                     Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
