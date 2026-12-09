@@ -220,7 +220,9 @@ show up immediately as a nonsensical unit.
   [UTS #39](https://www.unicode.org/reports/tr39/) skeletons are equal
   (`price` and `prіce` with a Cyrillic `і`), compared over every name the
   file declares — values, functions, parameters, tables, columns, grids and
-  units — and the built-in functions and units (`ѕ` looks like the unit `s`),
+  units, with a unit's plural (`ѕeats` looks like `seats`, the plural of
+  `unit seat`) — and the built-in functions and units with their aliases
+  (`ѕ` looks like the unit `s`),
   when at least one of them isn't ASCII (`rn` and `m`, or `I` and `l`, are
   ordinary names). Built-in function names are case-insensitive, so they
   are compared in lowercase and in uppercase: `fn аbs` and `fn АВЅ`

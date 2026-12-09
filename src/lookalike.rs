@@ -146,6 +146,8 @@ struct Member<'a> {
     /// compared in lower and upper case (`аbs` and `АВЅ` both look like
     /// `ABS`). Declared names, functions included, are compared as written.
     function: bool,
+    /// A declared unit's plural (`seats` for `unit seat`), compared too.
+    plural: Option<String>,
 }
 
 impl<'a> Member<'a> {
@@ -156,14 +158,24 @@ impl<'a> Member<'a> {
                 skeletons.of(&self.name.to_uppercase()),
             ]
         } else {
-            vec![skeletons.of(self.name)]
+            let mut keys = vec![skeletons.of(self.name)];
+            keys.extend(self.plural.as_deref().map(|p| skeletons.of(p)));
+            keys
         }
     }
 
-    fn shown(&self) -> String {
-        match self.site {
-            Some(s) => format!("`{}` (line {})", brief(self.name), s.line + 1),
-            None => format!("the built-in {} `{}`", self.builtin, self.name),
+    /// How it is named in a warning about `like`, a name that looks like
+    /// it (by its plural, for a unit whose plural `like` looks like).
+    fn shown(&self, like: &str) -> String {
+        match (self.site, &self.plural) {
+            (Some(s), Some(p)) if skeleton(p) == skeleton(like) => format!(
+                "`{}` (plural of `{}`, line {})",
+                brief(p),
+                brief(self.name),
+                s.line + 1
+            ),
+            (Some(s), _) => format!("`{}` (line {})", brief(self.name), s.line + 1),
+            (None, _) => format!("the built-in {} `{}`", self.builtin, self.name),
         }
     }
 }
@@ -243,11 +255,15 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
     if doc.names.iter().all(|s| s.name.is_ascii()) {
         return Vec::new();
     }
+    // A unit's plural is its own when the registry gives it to it.
     let member = |s: &'a NameSite| Member {
         name: &s.name,
         site: Some(s),
         builtin: "",
         function: false,
+        plural: (s.kind == NameKind::Unit)
+            .then(|| format!("{}s", s.name))
+            .filter(|p| doc.reg.resolve(p) == Some(s.name.as_str())),
     };
     let mut sites: Vec<&NameSite> = doc.names.iter().collect();
     sites.sort_by_key(|s| (s.line, s.col));
@@ -280,6 +296,7 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
         site: None,
         builtin: kind,
         function: *kind == "function",
+        plural: None,
     });
     for m in ascii.chain(builtin) {
         let alike: Vec<usize> = m
@@ -344,7 +361,7 @@ fn warning(group: &[&Member]) -> Option<Diag> {
             .iter()
             .enumerate()
             .filter(|&(k, _)| k != at)
-            .map(|(_, m)| m.shown()),
+            .map(|(_, m)| m.shown(anchor.name)),
         group.len() - 1,
     );
     let c = anchor
@@ -481,6 +498,21 @@ mod tests {
             w.iter().any(|w| w.contains("the built-in function `ABS`")),
             "{w:#?}"
         );
+    }
+
+    #[test]
+    fn a_declared_unit_is_compared_by_its_plural_too() {
+        // `10 ѕeats` (Cyrillic ѕ) reads as `10 seats`, the plural of `seat`.
+        let w = warnings("unit seat\nunit \u{455}eats = 2 seat");
+        assert_eq!(w.len(), 1, "{w:#?}");
+        assert!(
+            w[0].starts_with(
+                "2:6: confusable-name: `\u{455}eats` looks like `seats` (plural of `seat`, line 1)"
+            ),
+            "{w:#?}"
+        );
+        // One warning for a unit and its plural.
+        assert_eq!(warnings("unit seat\nunit \u{455}eat").len(), 1);
     }
 
     #[test]
