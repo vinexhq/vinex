@@ -121,3 +121,12 @@ push; move cases out of `PENDING`.
 - Large inputs (debug): 20,000 `xN = IF(false, nosuchN, 1)` 2.3 s; a 100,000-row table
   with `b = IF(false, zz, a)` 1.7 s.
 - Fuzz: `document` 45,117 runs (76 s), `calc` 24,397 runs (61 s), no findings.
+
+## Sign-off
+
+2026-12-09: the human approved deviations 1, 2, 4 and 5, and the narrowing of
+`shadowed-name` proposed by the review (S1, N3): no warning when a parameter shares a name
+with a top-level value; keep column-hides-parameter; no warning when the formula itself
+writes `$name`; a new warning for a condition comparing a column with itself where an
+enclosing row has that column (a forgotten `@`, e.g. `orders where customer == customer`).
+This replaces deviation 3.

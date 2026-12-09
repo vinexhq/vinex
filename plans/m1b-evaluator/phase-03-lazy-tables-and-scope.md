@@ -154,3 +154,10 @@ push; move cases out of `PENDING`.
   20 s) → 0.00 s; `COUNT(v40)` with `v{i} = [v{i-1}, v{i-1}]`: v20 0.16 s, v40 killed at 5 s
   (doubling per level) → 0.00 s. 300,000 nested values `check` (release): 4.46 s → 2.4 s
   (shared lists remembered as holding no tables).
+
+## Sign-off
+
+2026-12-09: the human approved all of phase 3's user-visible deviations (current row and
+parameters visible in conditions, `@name`, `get t` showing cell errors in place with exit 1,
+`table (N rows)` for a value holding its own table, `…` past 256 levels, closest-column
+suggestions, and `row()`/`prev()` in a condition meaning the computed column's row).
