@@ -80,10 +80,57 @@ struct Place<'d> {
     label: Option<String>,
 }
 
+/// Where a name that hides another one was found (§9.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// A column of the row being tested.
+    Tested,
+    /// A column of an enclosing tested row.
+    Enclosing,
+    /// A column of the current row.
+    Current,
+    Param,
+}
+
+/// A name that hides a parameter or a top-level name (`shadowed-name`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shadow {
+    pub src: usize,
+    pub span: Span,
+    pub name: String,
+    pub found: Found,
+    /// It hides a parameter (else a top-level name).
+    pub param: bool,
+}
+
+impl Shadow {
+    /// The warning's message and hint.
+    pub fn text(&self) -> (String, String) {
+        let n = &self.name;
+        let what = match self.found {
+            Found::Tested => "a column of the row being tested",
+            Found::Enclosing => "a column of an enclosing row",
+            Found::Current => "a column of the current row",
+            Found::Param => "a parameter",
+        };
+        if self.param {
+            (
+                format!("`{n}` here is {what}, not the parameter `{n}`"),
+                "rename the parameter or the column".into(),
+            )
+        } else {
+            (
+                format!("`{n}` here is {what}, not the top-level `{n}`"),
+                format!("write `${n}` for the top-level `{n}`"),
+            )
+        }
+    }
+}
+
 /// What a name means at some point of a formula.
 #[derive(PartialEq)]
 enum Res {
-    Column,
+    Column(Found),
     /// Possibly a column of a row whose table isn't known statically.
     Maybe,
     Cell,
@@ -106,6 +153,8 @@ struct Resolver<'d> {
     /// The columns of each value that is a table.
     values: HashMap<usize, Shape>,
     diags: Vec<Diag>,
+    /// Names hiding another one, and what their formula is called.
+    shadows: Vec<(Shadow, Option<String>)>,
     /// Unknown names given a suggestion so far (at most [`HINTS`]).
     hints: usize,
 }
@@ -114,7 +163,8 @@ struct Resolver<'d> {
 /// over every name in the file.
 const HINTS: usize = 100;
 
-/// The `unknown-name` errors of every formula in `doc`, in file order.
+/// The `unknown-name` errors and `shadowed-name` warnings of every formula
+/// in `doc`, in file order.
 pub fn check(doc: &Doc) -> Vec<Diag> {
     let mut r = Resolver {
         doc,
@@ -125,6 +175,7 @@ pub fn check(doc: &Doc) -> Vec<Diag> {
             .collect(),
         values: HashMap::new(),
         diags: Vec::new(),
+        shadows: Vec::new(),
         hints: 0,
     };
     for v in &doc.values {
@@ -190,8 +241,48 @@ pub fn check(doc: &Doc) -> Vec<Diag> {
             r.formula(e, &place);
         }
     }
+    let shadows = std::mem::take(&mut r.shadows);
+    r.diags.extend(warnings(doc, shadows));
     r.diags.sort_by_key(|d| (d.line, d.col));
     r.diags
+}
+
+/// The `shadowed-name` warnings for `shadows`, each named after its
+/// formula: one per place, and in a function body one per name, at its
+/// first place (§9.5).
+fn warnings(doc: &Doc, shadows: Vec<(Shadow, Option<String>)>) -> Vec<Diag> {
+    let bodies: HashSet<usize> = doc.fns.values().map(|f| f.src).collect();
+    let mut first: HashMap<(usize, String, usize), (Shadow, Option<String>)> = HashMap::new();
+    for (sh, label) in shadows {
+        let key = if bodies.contains(&sh.src) {
+            (sh.src, sh.name.clone(), 0)
+        } else {
+            (sh.src, String::new(), sh.span.0)
+        };
+        match first.get(&key) {
+            Some((old, _)) if old.span.0 <= sh.span.0 => {}
+            _ => {
+                first.insert(key, (sh, label));
+            }
+        }
+    }
+    first
+        .into_values()
+        .map(|(sh, label)| {
+            let (msg, hint) = sh.text();
+            let (line, col) = doc.sources[sh.src].loc(sh.span.0);
+            Diag {
+                sev: Sev::Warning,
+                code: "shadowed-name".into(),
+                msg,
+                hint: Some(hint),
+                line,
+                col,
+                len: sh.span.1.saturating_sub(sh.span.0).max(1),
+                name: label,
+            }
+        })
+        .collect()
 }
 
 impl<'d> Resolver<'d> {
@@ -201,12 +292,15 @@ impl<'d> Resolver<'d> {
         let mut stack: Vec<(NodeId, Option<usize>)> = vec![(e.root(), None)];
         while let Some((id, scope)) = stack.pop() {
             match &e[id] {
-                Node::Name(n, sp) => {
-                    if self.resolve(n, scope, &tested, place) == Res::Unknown {
+                Node::Name(n, sp) => match self.resolve(n, scope, &tested, place) {
+                    Res::Unknown => {
                         let (msg, hint) = self.unknown(n, scope, &tested, place);
                         self.error(place, sp.get(), msg, hint);
                     }
-                }
+                    Res::Column(found) => self.hides(n, sp.get(), found, place),
+                    Res::Param => self.hides(n, sp.get(), Found::Param, place),
+                    _ => {}
+                },
                 Node::Top(n, sp) => {
                     if !self.is_top(n) && !self.doc.fns.contains_key(n) {
                         let (msg, hint) = self.not_top(n, scope, &tested, place);
@@ -270,7 +364,13 @@ impl<'d> Resolver<'d> {
         let mut s = scope;
         while let Some(i) = s {
             match &tested[i].shape {
-                Shape::Known(cols) if cols.iter().any(|c| c == name) => return Res::Column,
+                Shape::Known(cols) if cols.iter().any(|c| c == name) => {
+                    return Res::Column(if s == scope {
+                        Found::Tested
+                    } else {
+                        Found::Enclosing
+                    })
+                }
                 Shape::Unknown if self.columns.contains(name) => return Res::Maybe,
                 _ => {}
             }
@@ -280,7 +380,7 @@ impl<'d> Resolver<'d> {
             .row
             .is_some_and(|t| self.doc.tables[t].col(name).is_some())
         {
-            return Res::Column;
+            return Res::Column(Found::Current);
         }
         if place.grid && is_cell_ref(name) {
             return Res::Cell;
@@ -367,6 +467,23 @@ impl<'d> Resolver<'d> {
         self.hints += 1;
         let names = self.scope_names(scope, tested, place);
         unknown_name(name, self.top_names().chain(names.iter()))
+    }
+
+    /// Notes `name`, found as `found`, if it hides a parameter or a
+    /// top-level name.
+    fn hides(&mut self, name: &str, span: Span, found: Found, place: &Place) {
+        let param =
+            found != Found::Param && place.params.is_some_and(|p| p.iter().any(|x| x == name));
+        if param || self.is_top(name) {
+            let sh = Shadow {
+                src: place.src,
+                span,
+                name: name.to_string(),
+                found,
+                param,
+            };
+            self.shadows.push((sh, place.label.clone()));
+        }
     }
 
     fn is_top(&self, name: &str) -> bool {
@@ -540,6 +657,7 @@ mod tests {
         let doc = parse_doc(&lines);
         check(&doc)
             .iter()
+            .filter(|d| d.code == "unknown-name")
             .map(|d| format!("{}:{} {}: {}", d.line + 1, d.col + 1, d.code, d.msg))
             .collect()
     }
@@ -656,7 +774,7 @@ mod tests {
                 .iter()
                 .map(|&(src, off)| ev.source(src).loc(off))
                 .collect();
-            for d in check(&doc) {
+            for d in check(&doc).into_iter().filter(|d| d.code == "unknown-name") {
                 if found.contains(&(d.line, d.col)) {
                     out.push(format!(
                         "{}:{}:{} {}",
@@ -725,5 +843,67 @@ mod tests {
                 "2:51 unknown-name: RAND() is not available: vinex files are deterministic",
             ]
         );
+    }
+
+    /// `line:col: message (hint)` for each `shadowed-name` warning.
+    fn shadowed(src: &str) -> Vec<String> {
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        check(&doc)
+            .iter()
+            .filter(|d| d.code == "shadowed-name")
+            .map(|d| {
+                let hint = d.hint.as_deref().unwrap_or("");
+                format!("{}:{}: {} ({hint})", d.line + 1, d.col + 1, d.msg)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_column_hiding_a_top_level_value_is_a_warning() {
+        let src =
+            "n = 5\ntable t\n| n | m = n + 1 |\n| - | - |\n| 1 | |\nx = ROWS(t where n > 3)\n";
+        assert_eq!(
+            shadowed(src),
+            [
+                "3:11: `n` here is a column of the current row, not the top-level `n` \
+                 (write `$n` for the top-level `n`)",
+                "6:18: `n` here is a column of the row being tested, not the top-level `n` \
+                 (write `$n` for the top-level `n`)",
+            ]
+        );
+    }
+
+    #[test]
+    fn parameters_hiding_names_warn_once_per_function_and_name() {
+        // `n` and `seats`: once each in `f`, at the first place; `k` is a
+        // column of `c` hiding the parameter.
+        let src = "n = 1\nseats = 2\ntable c\n| seats | k |\n| - | - |\n| 1 | 2 |\n\
+                   fn f(n, k) = n + n + ROWS(c where seats > n and k > 0)\n";
+        assert_eq!(
+            shadowed(src),
+            [
+                "7:14: `n` here is a parameter, not the top-level `n` \
+                 (write `$n` for the top-level `n`)",
+                "7:35: `seats` here is a column of the row being tested, not the top-level `seats` \
+                 (write `$seats` for the top-level `seats`)",
+                "7:49: `k` here is a column of the row being tested, not the parameter `k` \
+                 (rename the parameter or the column)",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_warning_where_nothing_is_hidden_or_it_is_unknown_what_is() {
+        // A tested row's column hiding the current row's (`@` reaches it),
+        // `$n` and `@n`, and a condition over a parameter (left to
+        // evaluation).
+        let src = "n = 1\ntable o\n| customer | t = ROWS(o where customer == @customer) + $n |\n\
+                   | - | - |\n| 1 | |\nfn f(p) = ROWS(p where customer > 0)\nfn g(q) = q\n";
+        assert_eq!(shadowed(src), Vec::<String>::new());
     }
 }

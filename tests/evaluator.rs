@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M1b is done when this is empty.
-const PENDING: &[&str] = &["16", "18", "19", "20"];
+const PENDING: &[&str] = &["18", "19", "20"];
 
 /// "No hang": a delivered case's commands each finish within this (debug build).
 const NO_HANG: Duration = Duration::from_secs(30);
@@ -883,7 +883,7 @@ fn deepest_files() -> [String; 3] {
     for (name, expr, _) in deepest_values() {
         deep.push_str(&format!("{name} = {expr}\n"));
     }
-    deep.push_str(&format!("fn f(x) = {}\ny = f(1)\n", nest("(", "x", ")")));
+    deep.push_str(&format!("fn f(q) = {}\ny = f(1)\n", nest("(", "q", ")")));
     deep.push_str(&format!(
         "table t\n| a | b = {} |\n| - | - |\n| 1 | |\n",
         nest("(", "a", ")")

@@ -803,7 +803,11 @@ In a formula, a bare name means the first of:
 5. a **top-level** name.
 
 `$name` forces top-level resolution when a column or parameter has the same
-name. `check` warns about such shadowing. So in a computed column, a
+name. `check` warns about such shadowing (`shadowed-name`,
+[§12.1](#121-codes)): a column hiding a parameter or a top-level name, or a
+parameter hiding a top-level name. A column of the tested row hiding one of
+an enclosing or the current row is what `@name` is for, and is not warned
+about. So in a computed column, a
 condition that names a column of its own table means that row's column,
 even when a top-level value has the same name: write `$name` for the
 top-level one. The column names after `sort by`,
@@ -1123,6 +1127,7 @@ Warnings don't change the exit code. Besides stale annotations
 |--------|------|
 | `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
+| `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, or a parameter that hides a top-level name ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one. Found without evaluating, like `unknown-name`; in a function body's condition over a table only known when the function is called, found when it is evaluated. In a function body, reported once per name. |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |

@@ -265,11 +265,16 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             }
         }
     }
+    let mut warnings = Vec::new();
     for d in crate::resolve::check(doc) {
-        sink.found(d);
+        match d.sev {
+            Sev::Error => sink.found(d),
+            Sev::Warning => warnings.push(d),
+        }
     }
     out.diags = doc.diags.clone();
     out.diags.extend(sink.finish());
+    out.diags.extend(warnings);
     if !doc.pragma && !markdown {
         out.diags.push(Diag {
             sev: Sev::Warning,
