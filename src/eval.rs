@@ -79,6 +79,24 @@ pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
     }))
 }
 
+impl Drop for Evaluator<'_> {
+    fn drop(&mut self) {
+        drop_memo(self.memo.get_mut());
+    }
+}
+
+/// Empties the memo without recursing through values that hold each other.
+fn drop_memo(memo: &mut HashMap<Key, Slot>) {
+    let values = memo
+        .drain()
+        .filter_map(|(_, slot)| match slot {
+            Slot::Done(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    crate::value::drop_flat(values);
+}
+
 /// Errors that win at the point of reading (§12.2): a value that reads one is
 /// that error, whatever it does with it.
 fn is_taint(v: &Value) -> bool {
@@ -120,7 +138,7 @@ impl<'d> Evaluator<'d> {
     }
 
     pub fn reset(&self) {
-        self.memo.borrow_mut().clear();
+        drop_memo(&mut self.memo.borrow_mut());
     }
 
     fn key_name(&self, k: &Key) -> String {
@@ -2069,6 +2087,36 @@ mod tests {
             decls.push_str(&format!("v{i} = v{} + 1\n", i - 1));
         }
         assert_eq!(eval_in_small_stack(decls, format!("v{}", n - 1)), "50,000");
+    }
+
+    #[test]
+    fn values_holding_each_other_are_dropped_on_a_small_stack() {
+        let n = 30_000;
+        let mut decls = "v0 = 1\n".to_string();
+        for i in 1..n {
+            decls.push_str(&format!("v{i} = [v{}]\n", i - 1));
+        }
+        // However the memo happens to be ordered when it is dropped.
+        for _ in 0..3 {
+            let decls = decls.clone();
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let lines: Vec<SrcLine> = decls
+                        .lines()
+                        .enumerate()
+                        .map(|(no, text)| SrcLine::new(no, text))
+                        .collect();
+                    let doc = parse_doc(&lines);
+                    let ev = Evaluator::new(&doc);
+                    for i in 0..n {
+                        ev.value(i);
+                    }
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
     }
 
     #[test]

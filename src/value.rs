@@ -212,6 +212,34 @@ impl Value {
     }
 }
 
+/// Drops `values` without recursing as deep as they nest: values that hold
+/// each other (`v2 = [v1]`, …) nest without limit, and dropping the
+/// outermost would free them one inside the other.
+pub fn drop_flat(mut values: Vec<Value>) {
+    while let Some(v) = values.pop() {
+        // A container dropped here is the last owner of what it holds only
+        // after its contents have moved onto the stack.
+        match v {
+            Value::List(items) => {
+                if let Ok(items) = Rc::try_unwrap(items) {
+                    values.extend(items);
+                }
+            }
+            Value::Row(r) => {
+                if let Ok(r) = Rc::try_unwrap(r) {
+                    values.extend(r.vals.into_inner().into_iter().flatten());
+                }
+            }
+            Value::Table(t) => {
+                if let Ok(t) = Rc::try_unwrap(t) {
+                    values.extend(t.cells.into_inner().into_iter().flatten().flatten());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Formats a number with the display rules in §11.2.
 pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     if n.pct {
