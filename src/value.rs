@@ -2,7 +2,7 @@
 
 use crate::dates;
 use crate::num::{self, R};
-use crate::text::is_escaped;
+use crate::text::escaped_at;
 use crate::units::{Registry, Unit};
 use num_traits::{One, Signed, Zero};
 use serde_json::{json, Value as Json};
@@ -345,32 +345,22 @@ pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
 }
 
 /// `s` with control, reordering, tag and invisible characters shown as
-/// `\u{1b}`-style escapes ([`crate::text::is_escaped`]), so output never
-/// carries them raw (SPEC §11, §14.6).
+/// `\u{1b}`-style escapes, except emoji joiners and selectors inside an emoji
+/// ([`crate::text::escape`]), so output never carries them raw (SPEC §11,
+/// §14.6).
 pub fn escape_controls(s: &str) -> std::borrow::Cow<'_, str> {
-    if !s.chars().any(is_escaped) {
-        return s.into();
-    }
-    let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
-        if is_escaped(c) {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out.into()
+    crate::text::escape(s)
 }
 
 pub fn quote(s: &str) -> String {
     let mut out = String::from("\"");
-    for c in s.chars() {
+    for (i, c) in s.char_indices() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            c if is_escaped(c) => out.push_str(&escape_controls(c.encode_utf8(&mut [0; 4]))),
+            c if escaped_at(s, i, c) => out.push_str(&crate::text::escaped_char(c)),
             _ => out.push(c),
         }
     }
@@ -590,7 +580,7 @@ pub fn text_cell(s: &str, reg: &Registry) -> String {
         .strip_prefix('#')
         .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']));
     let quoted = s.is_empty()
-        || s.chars().any(is_escaped)
+        || crate::text::needs_escape(s)
         || s.starts_with(['=', '"'])
         || comment
         || s.trim() != s
@@ -1073,7 +1063,14 @@ mod tests {
         );
         let emoji = "\u{1f468}\u{200d}\u{1f469} \u{2764}\u{fe0f} a\u{b7}b";
         assert_eq!(escape_controls(emoji), emoji);
+        assert_eq!(quote(emoji), format!("\"{emoji}\""));
         assert_eq!(quote("admin\u{200b}"), "\"admin\\u{200b}\"");
+        // Outside an emoji, a joiner or a selector is just invisible.
+        assert_eq!(quote("admin\u{200d}"), "\"admin\\u{200d}\"");
+        assert_eq!(quote("admin\u{fe0f}"), "\"admin\\u{fe0f}\"");
+        let reg = Registry::new();
+        assert_eq!(text_cell("admin\u{200d}", &reg), "\"admin\\u{200d}\"");
+        assert_eq!(text_cell(emoji, &reg), emoji);
     }
 
     #[test]

@@ -800,6 +800,25 @@ fn no_raw_controls(s: &str) -> bool {
 }
 
 #[test]
+fn set_write_refuses_a_joiner_outside_an_emoji() {
+    let p = temp_copy("zwj-set.vx", "# vinex 0.1\nrole = \"user\"\n");
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "role=\"admin\u{200d}\"", "--write"]);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "error: the value must not contain control or invisible characters\n"
+        )
+    );
+    let flag = "role=\"\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}\"";
+    let (code, _, err) = vinex(&["set", path, flag, "--write"]);
+    assert_eq!(code, 0, "{err}");
+    let (_, out, err) = vinex(&["check", path]);
+    assert!(!err.contains("warning"), "{out}{err}");
+}
+
+#[test]
 fn json_output_never_carries_dangerous_characters_raw() {
     // JSON escapes them (`\u202e`, a surrogate pair for a tag character),
     // so the decoded text is exact and the bytes on a terminal are safe.

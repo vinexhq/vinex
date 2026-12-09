@@ -1951,6 +1951,10 @@ mod tests {
             warned("t = \"\u{1f468}\u{200d}\u{1f469} \u{2764}\u{fe0f}\""),
             []
         );
+        assert_eq!(warned("t = \"\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}\""), []);
+        // Outside an emoji a joiner or a selector is just invisible.
+        assert_eq!(warned("s = \"admin\u{200d}\""), [(0, 10)]);
+        assert_eq!(warned("s = \"admin\u{fe0f}\""), [(0, 10)]);
         assert_eq!(warned("fn f(x) = x & \"\u{200b}\""), [(0, 15)]);
         assert_eq!(
             warned("table t\n| a | b = \"\u{200b}\" |\n|---|---|\n| x\u{200b} | |\n| \"\u{200b}\" | |\n| = \"\u{200b}\" | |"),

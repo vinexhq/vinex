@@ -237,7 +237,7 @@ total = price * x2   # => 30
 | Percent   | `7%`, `0.5%`, `4%/month`                    | `7%` ≡ `0.07`, dimensionless, shown as a percent. `%` and `‰` attach to the number with no space. |
 | Basis points | `25 bp`                                  | `bp` is an ordinary unit word: `25 bp` ≡ `0.0025`. |
 | Quantity  | `29 USD`, `5 km/h`, `9.81 m/s^2`            | A number, a space, then a unit expression ([§8.3](#83-units)). |
-| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Reordering, line-structure and tag characters written raw are `parse` errors ([§4.2](#42-comments-headings-and-descriptions)); their escapes (`\u{202e}`, `\u{2028}`) are the way to put them in text. Any other invisible character written raw in a string or a bare text cell is kept, with a warning (`invisible-text`, once per declaration, table column or grid), except the zero width joiner and the variation selectors, which join and select visible emoji (`"👨‍👩‍👧 ❤️"`). Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
+| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Reordering, line-structure and tag characters written raw are `parse` errors ([§4.2](#42-comments-headings-and-descriptions)); their escapes (`\u{202e}`, `\u{2028}`) are the way to put them in text. Any other invisible character written raw in a string or a bare text cell is kept, with a warning (`invisible-text`, once per declaration, table column or grid), except inside an emoji (UTS #51): a zero width joiner between two `Extended_Pictographic` characters (the first may carry a skin tone or VS16), and VS15/VS16 right after an `Extended_Pictographic` character or before the keycap mark U+20E3 (`"👨‍👩‍👧 ❤️ 🏳️‍🌈 1️⃣"`). Anywhere else a joiner or a variation selector is an invisible character like any other: `"admin"` + U+200D warns and displays as `"admin\u{200d}"`. Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
 | Boolean   | `true`, `false`                             | |
 | Date      | `2026-12-07`                                | `YYYY-MM-DD`, from `0001-01-01` to `9999-12-31`. Four or more digits, `-`, digits, `-`, digits with no spaces is always a date token (`2026-1-5`, `20260-01-01` too); anything but a valid `YYYY-MM-DD` date in that range is a `parse` error, never subtraction. Write `2026 - 12 - 7` for subtraction. A shorter first group is a number: `100-20-5` is `75`. |
 | Blank     | `blank`                                     | Rarely needed; empty table cells are blank. |
@@ -1651,9 +1651,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   the bidirectional controls that reorder text (U+202A–U+202E,
   U+2066–U+2069), the line and paragraph separators (U+2028, U+2029), tag
   characters (U+E0000–U+E007F) and the other invisible characters
-  (`Default_Ignorable_Code_Point`: U+200B, U+FEFF, U+3164, …) except the zero
-  width joiner and the variation selectors, which join and select visible
-  emoji ([§4.2](#42-comments-headings-and-descriptions)). They are shown as
+  (`Default_Ignorable_Code_Point`: U+200B, U+FEFF, U+3164, …), except a zero
+  width joiner or variation selector inside an emoji ([§4.4](#44-literals)).
+  A source line under a diagnostic shows every one of them escaped, emoji
+  joiners too, so the caret lines up. They are shown as
   `\u{1b}`-style escapes, and the caret under a source line lines up with
   the escaped text. A source line longer than 200 characters is shown as a
   200-character window around the caret, with `…` where text was left out.

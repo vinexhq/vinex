@@ -676,7 +676,7 @@ fn cmd_set(
         }
         // A name is its NFKC form (§4.3), however it is typed.
         if let Ok(name) = vinex::text::ident(target) {
-            if write && typed.chars().any(vinex::text::is_escaped) {
+            if write && vinex::text::needs_escape(typed) {
                 return fail("the value must not contain control or invisible characters".into());
             }
             let Some(&i) = doc.value_idx.get(name.as_ref()) else {
@@ -806,7 +806,7 @@ fn cmd_set(
                 (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
             }
             (None, Some(f)) => {
-                if write && f.chars().any(vinex::text::is_escaped) {
+                if write && vinex::text::needs_escape(&f) {
                     return fail(
                         "the value must not contain control or invisible characters".into(),
                     );
@@ -846,7 +846,7 @@ fn cmd_set(
         if write && value.chars().any(|c| c == '\n' || c == '\r') {
             return fail("the value must be a single line".into());
         }
-        if write && value.chars().any(vinex::text::is_escaped) {
+        if write && vinex::text::needs_escape(value) {
             return fail("the value must not contain control or invisible characters".into());
         }
         let parsed = parse_expression(value, &ev.reg);

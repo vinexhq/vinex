@@ -422,7 +422,7 @@ fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
     let mut caret: String = text
         .get(..start)
         .map(|p| {
-            escape_controls(p)
+            escape_each(p)
                 .chars()
                 .map(|c| if c == '\t' { '\t' } else { ' ' })
                 .collect()
@@ -430,11 +430,26 @@ fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
         .unwrap_or_default();
     let width = text
         .get(start..end)
-        .map(|t| escape_controls(t).chars().count())
+        .map(|t| escape_each(t).chars().count())
         .unwrap_or(1)
         .max(1);
     caret.push_str(&"^".repeat(width));
-    (escape_controls(text).into_owned(), caret)
+    (escape_each(text), caret)
+}
+
+/// `s` with every character [`crate::text::is_escaped`] shown as its
+/// escape, each on its own: a source line is cut and measured character by
+/// character, so an emoji's joiner is escaped too.
+fn escape_each(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if crate::text::is_escaped(c) {
+                crate::text::escaped_char(c)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// A source line for a message, escaped and cut to 200 characters.
@@ -709,6 +724,19 @@ mod tests {
         assert_eq!(shown, "x = \"\\u{1b}\\u{9b}\" & nope");
         // `x = "` + two 6-character escapes + `" & `: 21 columns.
         assert_eq!(caret, format!("{}^^^^", " ".repeat(21)));
+    }
+
+    #[test]
+    fn a_source_line_shows_every_joiner_escaped_and_the_caret_lines_up() {
+        // A source line is shown character by character: an emoji's joiner
+        // is escaped too, so the caret can't drift.
+        let line = "x = \"\u{1f468}\u{200d}\u{1f469}\" & nope";
+        let at = line.find("nope").unwrap();
+        let (shown, caret) = underline(line, line.find('\u{200d}').unwrap() + 3, at + 4);
+        assert_eq!(shown, "x = \"\u{1f468}\\u{200d}\u{1f469}\" & nope");
+        assert_eq!(caret.find('^'), Some(6 + 8), "{caret:?}");
+        let (_, caret) = underline(line, at, at + 4);
+        assert_eq!(caret, format!("{}^^^^", " ".repeat(19)));
     }
 
     #[test]

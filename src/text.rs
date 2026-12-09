@@ -136,50 +136,87 @@ fn candidates(s: &str) -> impl Iterator<Item = (usize, char)> + '_ {
         .filter_map(|(i, _)| s[i..].chars().next().map(|c| (i, c)))
 }
 
-/// Whether output shows `c` as its `\u{…}` escape: a reordering,
-/// line-structure or tag character, or an invisible one other than the
-/// zero width joiner and variation selectors (SPEC §11, §14.6).
+/// Whether output shows `c` as its `\u{…}` escape when nothing around it
+/// is known: every control, reordering, tag and invisible character (SPEC
+/// §11, §14.6). In text, [`escaped_at`] spares emoji joiners and selectors.
 pub fn is_escaped(c: char) -> bool {
-    match class(c) {
-        Some(Class::Reordering | Class::LineStructure | Class::Tag) => true,
-        Some(Class::Invisible) => !joins_or_selects(c),
-        Some(Class::MiddleDot) | None => false,
-    }
-}
-
-/// Whether JSON output writes `c` as a `\uXXXX` escape: every control,
-/// reordering, tag and invisible character, emoji joiners included (the
-/// escape reads back as the same text).
-pub fn is_json_escaped(c: char) -> bool {
     matches!(
         class(c),
         Some(Class::Reordering | Class::LineStructure | Class::Tag | Class::Invisible)
     )
 }
 
-/// Whether `c` in text gets a warning: an invisible character other than
-/// the zero width joiner and variation selectors, which join and select
-/// visible emoji.
-pub fn warned_in_text(c: char) -> bool {
-    class(c) == Some(Class::Invisible) && !joins_or_selects(c)
+/// Whether JSON output writes `c` as a `\uXXXX` escape: the characters
+/// [`is_escaped`], emoji joiners included (the escape reads back as the
+/// same text).
+pub fn is_json_escaped(c: char) -> bool {
+    is_escaped(c)
 }
 
-/// The zero width joiner and the variation selectors.
-fn joins_or_selects(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200d}'
-            | '\u{180b}'..='\u{180d}'
-            | '\u{180f}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{e0100}'..='\u{e01ef}'
-    )
+/// Whether `c`, at byte `i` of `s`, is shown as its `\u{…}` escape: as
+/// [`is_escaped`], except a zero width joiner or an emoji variation
+/// selector inside an emoji sequence (SPEC §4.4).
+pub fn escaped_at(s: &str, i: usize, c: char) -> bool {
+    is_escaped(c) && !in_emoji(s, i, c)
 }
 
-/// The first character of `text` that [`warned_in_text`], with its byte
-/// offset.
+/// Whether `c`, at byte `i` of `s`, gets an `invisible-text` warning in
+/// text: an invisible character, except a zero width joiner or an emoji
+/// variation selector inside an emoji sequence.
+pub fn warned_at(s: &str, i: usize, c: char) -> bool {
+    class(c) == Some(Class::Invisible) && !in_emoji(s, i, c)
+}
+
+/// `s` with every character [`escaped_at`] its place shown as `\u{…}`.
+pub fn escape(s: &str) -> std::borrow::Cow<'_, str> {
+    let mut at = candidates(s)
+        .filter(|&(i, c)| escaped_at(s, i, c))
+        .peekable();
+    if at.peek().is_none() {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut from = 0;
+    for (i, c) in at {
+        out.push_str(&s[from..i]);
+        out.push_str(&escaped_char(c));
+        from = i + c.len_utf8();
+    }
+    out.push_str(&s[from..]);
+    out.into()
+}
+
+/// Whether some character of `s` is [`escaped_at`] its place.
+pub fn needs_escape(s: &str) -> bool {
+    candidates(s).any(|(i, c)| escaped_at(s, i, c))
+}
+
+/// Whether `c` at byte `i` of `s` joins or selects an emoji (UTS #51): a
+/// zero width joiner between two `Extended_Pictographic` characters (the
+/// first may carry a skin tone or a variation selector), or VS15/VS16 right
+/// after an `Extended_Pictographic` character or a keycap base (`#`, `*`,
+/// a digit) that U+20E3 follows.
+fn in_emoji(s: &str, i: usize, c: char) -> bool {
+    let next = s[i + c.len_utf8()..].chars().next();
+    let mut before = s[..i].chars().rev();
+    match c {
+        '\u{200d}' => {
+            let first =
+                before.find(|&p| !matches!(p, '\u{fe0e}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}'));
+            first.is_some_and(is_pictographic) && next.is_some_and(is_pictographic)
+        }
+        '\u{fe0e}' | '\u{fe0f}' => match before.next() {
+            Some(p) if is_pictographic(p) => true,
+            Some('#' | '*' | '0'..='9') => next == Some('\u{20e3}'),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+/// The first character of `text` that is [`warned_at`] its place, with its
+/// byte offset.
 pub fn invisible_in(text: &str) -> Option<(usize, char)> {
-    candidates(text).find(|&(_, c)| warned_in_text(c))
+    candidates(text).find(|&(i, c)| warned_at(text, i, c))
 }
 
 /// Like [`invisible_in`], in the strings of an expression only.
@@ -188,7 +225,7 @@ pub fn invisible_in_strings(code: &str) -> Option<(usize, char)> {
     // Quotes and backslashes are ASCII, never part of another character.
     for (i, b) in code.bytes().enumerate() {
         if in_str && !escape && may_be_classed(b) {
-            if let Some(c) = code[i..].chars().next().filter(|&c| warned_in_text(c)) {
+            if let Some(c) = code[i..].chars().next().filter(|&c| warned_at(code, i, c)) {
                 return Some((i, c));
             }
         }
@@ -235,6 +272,12 @@ pub fn is_name_char(c: char) -> bool {
 /// digit, which starts a number.
 pub fn is_name_start(c: char) -> bool {
     !c.is_ascii_digit() && is_name_char(c)
+}
+
+/// `Extended_Pictographic` (emoji-data.txt, Unicode 18.0): the characters emoji
+/// sequences are made of, and the code points reserved for future emoji.
+fn is_pictographic(c: char) -> bool {
+    matches!(c, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2194}'..='\u{2199}' | '\u{21a9}'..='\u{21aa}' | '\u{231a}'..='\u{231b}' | '\u{2328}' | '\u{23cf}' | '\u{23e9}'..='\u{23f3}' | '\u{23f8}'..='\u{23fa}' | '\u{24c2}' | '\u{25aa}'..='\u{25ab}' | '\u{25b6}' | '\u{25c0}' | '\u{25fb}'..='\u{25fe}' | '\u{2600}'..='\u{2604}' | '\u{260e}' | '\u{2611}' | '\u{2614}'..='\u{2615}' | '\u{2618}' | '\u{261d}' | '\u{2620}' | '\u{2622}'..='\u{2623}' | '\u{2626}' | '\u{262a}' | '\u{262e}'..='\u{262f}' | '\u{2638}'..='\u{263a}' | '\u{2640}' | '\u{2642}' | '\u{2648}'..='\u{2653}' | '\u{265f}'..='\u{2660}' | '\u{2663}' | '\u{2665}'..='\u{2666}' | '\u{2668}' | '\u{267b}' | '\u{267e}'..='\u{267f}' | '\u{2692}'..='\u{2697}' | '\u{2699}' | '\u{269b}'..='\u{269c}' | '\u{26a0}'..='\u{26a1}' | '\u{26a7}' | '\u{26aa}'..='\u{26ab}' | '\u{26b0}'..='\u{26b1}' | '\u{26bd}'..='\u{26be}' | '\u{26c4}'..='\u{26c5}' | '\u{26c8}' | '\u{26ce}'..='\u{26cf}' | '\u{26d1}' | '\u{26d3}'..='\u{26d4}' | '\u{26e9}'..='\u{26ea}' | '\u{26f0}'..='\u{26f5}' | '\u{26f7}'..='\u{26fa}' | '\u{26fd}' | '\u{2702}' | '\u{2705}' | '\u{2708}'..='\u{270d}' | '\u{270f}' | '\u{2712}' | '\u{2714}' | '\u{2716}' | '\u{271d}' | '\u{2721}' | '\u{2728}' | '\u{2733}'..='\u{2734}' | '\u{2744}' | '\u{2747}' | '\u{274c}' | '\u{274e}' | '\u{2753}'..='\u{2755}' | '\u{2757}' | '\u{2763}'..='\u{2764}' | '\u{2795}'..='\u{2797}' | '\u{27a1}' | '\u{27b0}' | '\u{27bf}' | '\u{2934}'..='\u{2935}' | '\u{2b05}'..='\u{2b07}' | '\u{2b1b}'..='\u{2b1c}' | '\u{2b50}' | '\u{2b55}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{1f004}' | '\u{1f02c}'..='\u{1f02f}' | '\u{1f094}'..='\u{1f09f}' | '\u{1f0af}'..='\u{1f0b0}' | '\u{1f0c0}' | '\u{1f0cf}'..='\u{1f0d0}' | '\u{1f0f6}'..='\u{1f0ff}' | '\u{1f170}'..='\u{1f171}' | '\u{1f17e}'..='\u{1f17f}' | '\u{1f18e}' | '\u{1f191}'..='\u{1f19a}' | '\u{1f1af}'..='\u{1f1e5}' | '\u{1f201}'..='\u{1f20f}' | '\u{1f21a}' | '\u{1f22f}' | '\u{1f232}'..='\u{1f23a}' | '\u{1f23c}'..='\u{1f23f}' | '\u{1f249}'..='\u{1f25f}' | '\u{1f266}'..='\u{1f321}' | '\u{1f324}'..='\u{1f393}' | '\u{1f396}'..='\u{1f397}' | '\u{1f399}'..='\u{1f39b}' | '\u{1f39e}'..='\u{1f3f0}' | '\u{1f3f3}'..='\u{1f3f5}' | '\u{1f3f7}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1f4fd}' | '\u{1f4ff}'..='\u{1f53d}' | '\u{1f549}'..='\u{1f54e}' | '\u{1f550}'..='\u{1f567}' | '\u{1f56f}'..='\u{1f570}' | '\u{1f573}'..='\u{1f57a}' | '\u{1f587}' | '\u{1f58a}'..='\u{1f58d}' | '\u{1f590}' | '\u{1f595}'..='\u{1f596}' | '\u{1f5a4}'..='\u{1f5a5}' | '\u{1f5a8}' | '\u{1f5b1}'..='\u{1f5b2}' | '\u{1f5bc}' | '\u{1f5c2}'..='\u{1f5c4}' | '\u{1f5d1}'..='\u{1f5d3}' | '\u{1f5dc}'..='\u{1f5de}' | '\u{1f5e1}' | '\u{1f5e3}' | '\u{1f5e8}' | '\u{1f5ef}' | '\u{1f5f3}' | '\u{1f5fa}'..='\u{1f64f}' | '\u{1f680}'..='\u{1f6c5}' | '\u{1f6cb}'..='\u{1f6d2}' | '\u{1f6d5}'..='\u{1f6e5}' | '\u{1f6e9}' | '\u{1f6eb}'..='\u{1f6f0}' | '\u{1f6f3}'..='\u{1f6ff}' | '\u{1f7dc}'..='\u{1f7f0}' | '\u{1f80c}'..='\u{1f80f}' | '\u{1f848}'..='\u{1f84f}' | '\u{1f85a}'..='\u{1f85f}' | '\u{1f888}'..='\u{1f88f}' | '\u{1f8ae}'..='\u{1f8af}' | '\u{1f8bc}'..='\u{1f8bf}' | '\u{1f8c2}'..='\u{1f8cf}' | '\u{1f8d9}'..='\u{1f8ff}' | '\u{1f90c}'..='\u{1f93a}' | '\u{1f93c}'..='\u{1f945}' | '\u{1f947}'..='\u{1f9ff}' | '\u{1fa58}'..='\u{1fa5f}' | '\u{1fa6e}'..='\u{1faff}' | '\u{1fc00}'..='\u{1fffd}')
 }
 
 /// Reserved words and contextual keywords (§4.3). They are ASCII: a name
@@ -527,5 +570,33 @@ mod tests {
                 assert!(may_be_classed(lead), "{c:?}");
             }
         }
+    }
+
+    #[test]
+    fn joiners_and_selectors_are_exempt_only_inside_emoji() {
+        for emoji in [
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "\u{2764}\u{fe0f}",
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+            "\u{1f9d1}\u{1f3fd}\u{200d}\u{1f4bb}",
+            "1\u{fe0f}\u{20e3}",
+            "a \u{2764}\u{fe0f} b",
+        ] {
+            assert_eq!(escape(emoji), emoji);
+            assert_eq!(invisible_in(emoji), None, "{emoji:?}");
+        }
+        for (text, shown) in [
+            ("admin\u{200d}", "admin\\u{200d}"),
+            ("admin\u{fe0f}", "admin\\u{fe0f}"),
+            ("a\u{200d}b", "a\\u{200d}b"),
+            ("\u{1f468}\u{200d}x", "\u{1f468}\\u{200d}x"),
+            ("1\u{fe0f}", "1\\u{fe0f}"),
+            ("\u{6f22}\u{e0100}", "\u{6f22}\\u{e0100}"),
+        ] {
+            assert_eq!(escape(text), shown, "{text:?}");
+            assert!(invisible_in(text).is_some(), "{text:?}");
+        }
+        // Alone, with nothing around it, a joiner is escaped.
+        assert!(is_escaped('\u{200d}'));
     }
 }
