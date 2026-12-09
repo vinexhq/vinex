@@ -325,6 +325,15 @@ impl Expr {
         (out, fns)
     }
 
+    /// The row conditions (of `where` and `t[pred]`) inside node `id`.
+    pub fn inner_predicates(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.reachable(id).filter_map(|n| match n {
+            Node::Where(_, p, _) => Some(*p),
+            Node::Index(_, p, _) if self.is_predicate(*p) => Some(*p),
+            _ => None,
+        })
+    }
+
     /// Predicate-shaped index expressions select rows (`t[plan == "pro"]`).
     pub fn is_predicate(&self, id: NodeId) -> bool {
         match &self[id] {

@@ -1317,15 +1317,16 @@ impl<'d> Evaluator<'d> {
     fn row_checked(&self, m: &mut Machine, f: u32, id: NodeId, mut rows: Box<RowLoop>) {
         let frame = &m.frames[f as usize];
         let (ast, src, excel) = (frame.ast, frame.scope.ctx.src, frame.scope.ctx.excel);
-        let what = match ast[id] {
-            Node::Where(..) => "the `where` condition",
-            _ => "the row condition",
+        let (what, pred) = match ast[id] {
+            Node::Where(_, pred, _) => ("the `where` condition", pred),
+            Node::Index(_, pred, _) => ("the row condition", pred),
+            _ => unreachable!("rows are tested for `where` and `t[pred]` only"),
         };
         match ops::as_bool(&m.pop(), excel, what) {
             Ok(true) => rows.found.push(rows.i),
             Ok(false) => {}
             Err(Value::Error(err)) => {
-                let v = self.row_error(err, rows.i, src);
+                let v = self.row_error(ast, pred, err, rows.i, src);
                 return self.done(m, f, id, v);
             }
             Err(other) => return self.done(m, f, id, other),
@@ -1455,11 +1456,18 @@ impl<'d> Evaluator<'d> {
         Value::Table(Rc::new(t.with_rows(Rows::Picked(Rc::new(rows)))))
     }
 
-    /// Names the row when a row condition itself fails; errors that started
-    /// elsewhere (in a table cell, say) pass through unchanged.
-    fn row_error(&self, err: Rc<VxError>, i: usize, src: usize) -> Value {
+    /// Names the row when row condition `pred` itself fails; errors that
+    /// started elsewhere (in a table cell, say, or in a nested condition,
+    /// which names its own row) pass through unchanged.
+    fn row_error(&self, ast: &Expr, pred: NodeId, err: Rc<VxError>, i: usize, src: usize) -> Value {
+        let inside = |(a, b): Span, (x, y): Span| a <= x && y <= b;
         match err.origin {
-            Some((s, _)) if s == src => {
+            Some((s, at))
+                if s == src
+                    && !ast
+                        .inner_predicates(pred)
+                        .any(|p| inside(ast[p].span(), at)) =>
+            {
                 let mut err = (*err).clone();
                 err.msg = format!("row {}: {}", i + 1, err.msg);
                 Value::Error(Rc::new(err))
@@ -2111,6 +2119,41 @@ mod tests {
             let q = in_any_order(&decls, &["p", "q"]);
             assert_eq!(q[0], shown, "{p}");
         }
+    }
+
+    #[test]
+    fn a_name_in_a_predicate_is_the_tested_row_then_outer_rows_current_row_parameters_top() {
+        let decls = "n = 1000\nk = 7\n\
+                     table c\n| id | k |\n| - | - |\n| 1 | 1 |\n| 2 | 2 |\n| 3 | 3 |\n\
+                     table o\n| customer | n |\n| - | - |\n| 1 | 5 |\n| 3 | 6 |\n\
+                     table x\n| m | hits = ROWS(c where id >= m) |\n| - | - |\n| 2 | |\n\
+                     fn big(tab, n) = ROWS(tab where id > n)\n\
+                     fn rowfn(m) = c where id > m\n";
+        assert_eq!(
+            in_any_order(
+                decls,
+                &[
+                    // `id`: the outer row; `n`: the tested row's own column.
+                    "(c where ROWS(o where customer == id and n > 5) > 0).id",
+                    // `k`: the tested row (c) before the top-level `k`.
+                    "(c where k > 1).id",
+                    // `m`: the current row of the computed column.
+                    "x.hits",
+                    // `n`, `m`: parameters before top-level names.
+                    "[big(c, 1), ROWS(rowfn(2))]",
+                ]
+            ),
+            ["[3]", "[2, 3]", "[2]", "[2, 1]"]
+        );
+    }
+
+    #[test]
+    fn a_failing_nested_predicate_names_its_row_once() {
+        let decls = "a = c where ROWS(o where customer == idd) > 0\n\
+                     table c\n| id |\n| - |\n| 1 |\n\
+                     table o\n| customer |\n| - |\n| 1 |\n";
+        let got = results_in_small_stack(decls.into(), vec!["a".into()]);
+        assert_eq!(got, ["!unknown-name: row 1: unknown name `idd` @ 0:37"]);
     }
 
     #[test]

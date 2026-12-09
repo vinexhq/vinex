@@ -333,8 +333,10 @@ Evaluation is **demand-driven**: a value, cell or column is evaluated when
 something reads it, once. Only what is actually read is a dependency: `IF`
 reads only the branch it takes ([§7.3](#73-conditionals)). Dependencies are
 per **cell**, not per table, so a computed column may read earlier rows of
-its own table ([§9.5](#95-name-resolution-inside-a-row)). Long chains, such as
-a running balance over a million rows, need no recursion.
+its own table ([§9.5](#95-name-resolution-inside-a-row)). A table value is a
+view whose cells are read only when used, so a table operator depends only on
+the columns it reads ([§9.6](#96-table-operators)). Long chains, such as a
+running balance over a million rows, need no recursion.
 
 A **cycle** is a value, cell or column that, while being evaluated, reads
 itself, directly or through what it reads. Each member of the cycle is a
@@ -790,12 +792,36 @@ table t
 
 ### 9.5 Name resolution inside a row
 
-Inside a computed column or cell formula:
+In a formula, a bare name means the first of:
 
-1. Column names of the same table refer to **the current row's value**.
-2. Otherwise names resolve at top level.
-3. `$name` forces top-level resolution when a column has the same name.
-   `check` warns about such shadowing.
+1. in a row condition (`t where condition`, `t[condition]`): a column of
+   **the row being tested**;
+2. a column of each **enclosing** tested row, innermost first (a condition
+   inside a condition, [§9.6](#96-table-operators));
+3. in a computed column or cell formula: a column of **the current row**;
+4. in a function body: a **parameter**;
+5. a **top-level** name.
+
+`$name` forces top-level resolution when a column or parameter has the same
+name. `check` warns about such shadowing. The column names after `sort by`,
+`select` and `.` belong to the table they apply to.
+
+```vinex isolated
+# vinex 0.1
+n = 1000
+
+table customers
+| id | seats |
+| -- | ----: |
+| 1  |    10 |
+| 2  |    25 |
+| 3  |    30 |
+
+fn big(tab, n) = ROWS(tab where seats > n)
+x = big(customers, 20)                          # => 2
+y = ROWS(customers where seats > n)             # => 0
+z = ROWS(customers where seats > $n / 50)       # => 2
+```
 
 Row functions:
 
@@ -832,9 +858,11 @@ top3    = customers sort by mrr desc limit 3
 summary = customers where plan != "pro" select plan, mrr
 ```
 
-- `t where predicate`: rows for which the predicate (in row context) is `true`.
+- `t where predicate`: rows for which the predicate (in row context,
+  [§9.5](#95-name-resolution-inside-a-row)) is `true`.
   If the predicate gives an error for any row, including a `blank` error,
-  the whole expression is that error, with the row number in the message.
+  the whole expression is that error, with the row number in the message
+  (the innermost condition's row, when conditions nest).
   Rows are never dropped silently. Handle blanks explicitly:
   `where not ISBLANK(since) and since > d` (`and` short-circuits) or
   `where (since ?? 1900-01-01) > d`.
@@ -845,6 +873,37 @@ summary = customers where plan != "pro" select plan, mrr
 Aggregates take columns: `SUM(customers.mrr)`,
 `AVERAGE((customers where plan == "team").seats)`.
 Excel's conditional aggregates (`SUMIFS`, `COUNTIFS`, …) are also available.
+
+A condition may hold another one, which sees the outer row's columns
+(a **correlated** condition): `customers where ROWS(orders where customer ==
+id) > 0` keeps the customers with orders; `customer` is a column of the
+orders row being tested, `id` one of the customers row.
+
+A table value is a **view** of rows and columns of a declared table: its cells
+are evaluated only when something reads them. `where` reads the columns its
+condition uses, `sort by` its key columns, `t[i].col` and `.col` one column;
+`select`, `limit` and `ROWS` read none. So a computed column may filter or
+sort its own table, as long as it doesn't read its own value for the row
+being computed:
+
+```vinex isolated
+# vinex 0.1
+table orders
+| customer | amount | top = (orders sort by amount desc)[1].amount | big = ROWS(orders where amount > 1) |
+| -------- | -----: | -------------------------------------------: | ----------------------------------: |
+| 1        |      1 |                                            4 |                                   2 |
+| 3        |      2 |                                            4 |                                   2 |
+| 3        |      4 |                                            4 |                                   2 |
+
+table customers
+| id |
+| -- |
+| 1  |
+| 2  |
+| 3  |
+
+active = (customers where ROWS(orders where customer == id) > 0).id  # => [1, 3]
+```
 
 ### 9.7 Blank handling
 
