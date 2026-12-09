@@ -1207,6 +1207,24 @@ impl<'a> Builder<'a> {
             bad(self, k);
             return next;
         }
+        // Built-in functions are case-insensitive (§4.3): `fn abs` would
+        // be called by `abs(…)` and the built-in by `ABS(…)`.
+        let upper = name.to_uppercase();
+        if crate::functions::BUILTINS.contains(&upper.as_str()) {
+            let (start, end) = (toks[1].start, toks[1].end);
+            self.error(
+                no,
+                start,
+                end - start,
+                "duplicate-name",
+                format!(
+                    "`{}` conflicts with the built-in function `{upper}`",
+                    crate::text::brief(&name)
+                ),
+                Some("built-in functions are case-insensitive: choose another name".into()),
+            );
+            return next;
+        }
         if !self.claim_name(&name, no) {
             return next;
         }
@@ -1978,6 +1996,30 @@ mod tests {
             (d[0].1, d[0].2.as_str(), d[0].3.as_str()),
             (10, "duplicate-name", "parameter `x` appears twice in `f`")
         );
+    }
+
+    #[test]
+    fn a_function_named_like_a_built_in_one_is_a_duplicate_name() {
+        // Built-in functions are case-insensitive: `abs` and `Sum` are ABS
+        // and SUM wherever they are called.
+        for (src, msg) in [
+            (
+                "fn abs(x) = x",
+                "`abs` conflicts with the built-in function `ABS`",
+            ),
+            (
+                "fn Sum(x) = x",
+                "`Sum` conflicts with the built-in function `SUM`",
+            ),
+        ] {
+            let d = diags_of(src);
+            assert_eq!(d.len(), 1, "{d:?}");
+            assert_eq!(
+                (d[0].1, d[0].2.as_str(), d[0].3.as_str()),
+                (3, "duplicate-name", msg)
+            );
+        }
+        assert!(diags_of("fn absolute(x) = x").is_empty());
     }
 
     #[test]

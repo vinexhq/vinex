@@ -224,9 +224,7 @@ show up immediately as a nonsensical unit.
   when at least one of them isn't ASCII (`rn` and `m`, or `I` and `l`, are
   ordinary names). Function names are case-insensitive, so they are
   compared in lowercase and in uppercase: `fn аbs` and `fn АВЅ` (Cyrillic)
-  both look like `ABS`. A declared name that is also a built-in one
-  (`fn abs`) takes its place: `аbs` then looks like the declared
-  `abs`, not the built-in `ABS`. One warning per group of look-alikes, at its
+  both look like `ABS`. One warning per group of look-alikes, at its
   first name that isn't ASCII, listing the others (at most 20, then "and N
   more"); the hint names the first character that isn't ASCII and its
   script:
@@ -249,7 +247,8 @@ show up immediately as a nonsensical unit.
     position, that is directly after a complete operand. In operand position
     they are names: `t where seats > limit limit 5` is legal, if unkind.
   - Unit names may not be contextual keywords.
-- Function names are case-insensitive (`SUM`, `sum` and `Sum` are the same);
+- Built-in function names are case-insensitive (`SUM`, `sum` and `Sum` are the
+  same; a function you declare can't take one of them, [§6.2](#62-functions));
   `vinex fmt` writes built-in functions in uppercase.
 - Names shaped like cell references (`Q1`, `FY27`, `H2`) are ordinary
   identifiers outside grids. Inside grids see [§10](#10-grids).
@@ -370,7 +369,11 @@ fn with_tax(amount, rate) = amount * (1 + rate)
 - May reference top-level names and other functions.
 - Recursion, direct or indirect, is a `cycle` error
   ([§6.6](#66-dependency-graph)).
-- User function names follow identifier rules and are case-sensitive.
+- User function names follow identifier rules and are case-sensitive. A
+  name that is a built-in function's in any case (`fn abs`, `fn Sum`) is a
+  `duplicate-name` error ("`abs` conflicts with the built-in function
+  `ABS`"): built-in names are case-insensitive, so `abs(…)` and `ABS(…)`
+  would call different functions.
 
 ### 6.3 Units and rates
 

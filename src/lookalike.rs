@@ -467,17 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_name_takes_the_place_of_the_built_in_one() {
-        assert_eq!(
-            warnings("fn abs(x) = x\n\u{430}bs = 1"),
-            [
-                "2:1: confusable-name: `\u{430}bs` looks like `abs` (line 1) \
-              (`\u{430}bs` contains U+0430 (Cyrillic))"
-            ]
-        );
-    }
-
-    #[test]
     fn cached_skeletons_are_skeletons() {
         // ASCII, letters, decomposable letters, combining marks (which
         // reorder), and characters whose prototype has a mark.
