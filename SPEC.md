@@ -268,7 +268,8 @@ fn with_tax(amount, rate) = amount * (1 + rate)
 
 - Pure, single-expression. Parameters shadow top-level names.
 - May reference top-level names and other functions.
-- Recursion, direct or indirect, is a `cycle` error.
+- Recursion, direct or indirect, is a `cycle` error
+  ([§6.6](#66-dependency-graph)).
 - User function names follow identifier rules and are case-sensitive.
 
 ### 6.3 Units and rates
@@ -328,17 +329,57 @@ price_eur = a.price to EUR
 
 ### 6.6 Dependency graph
 
-The evaluator builds a graph from all references and evaluates in topological
-order. Dependencies are tracked per **cell**, not per table, so a computed
-column may read earlier rows of its own table ([§9.5](#95-name-resolution-inside-a-row)).
+Evaluation is **demand-driven**: a value, cell or column is evaluated when
+something reads it, once. Only what is actually read is a dependency: `IF`
+reads only the branch it takes ([§7.3](#73-conditionals)). Dependencies are
+per **cell**, not per table, so a computed column may read earlier rows of
+its own table ([§9.5](#95-name-resolution-inside-a-row)). Long chains, such as
+a running balance over a million rows, need no recursion.
 
-A cycle is reported with its full path (`a → b → c → a`); only the
-declarations on the cycle and their dependents fail. Cycles found while
-building the graph are static errors. Some dependencies are only known at
-runtime: a table indexing its own rows with a computed index
-(`sales[row() + 1].revenue`), and `INDIRECT`/`OFFSET` in grids
-([§10.3](#103-evaluation)). A cycle found that way is a runtime `cycle` error on
-the cells involved. `prev()` only looks backwards, so it can never create one.
+A **cycle** is a value, cell or column that, while being evaluated, reads
+itself, directly or through what it reads. Each member of the cycle is a
+`cycle` error with the cycle's path (`a → b → c → a`), starting at the member
+that comes first in the file and located at its formula. A dependency in a
+branch that isn't taken doesn't count:
+
+```vinex isolated
+# vinex 0.1
+use_b = false
+a = IF(use_b, b, 1)  # => 1
+b = a + 1            # => 2
+```
+
+**A cycle wins at the point of reading.** A value that reads a member of a
+cycle is that `cycle` error too, whatever it does with what it read:
+`IFERROR`, `ISERROR` or `COUNT` can't turn a cycle into something else
+([§12.2](#122-semantics)). So a file's values never depend on which value is
+evaluated first:
+
+```vinex skip
+a = IFERROR(b, 0)   # !cycle: circular dependency: a → b → a
+b = a + 1           # !cycle, the same error
+c = ISERROR(a)      # !cycle, the same error
+```
+
+**Function recursion** is found within the evaluation of one value: a call to
+a function that is already being called while evaluating that value is a
+`cycle` error that gives the call path (`f → g → f`).
+Calling a function again while evaluating a different value it reads is not
+recursion:
+
+```vinex isolated
+# vinex 0.1
+fn f(x) = IF(x > 0, x + a, 0)
+b = f(1)  # => 1
+a = f(0)  # => 0
+```
+
+`check` reports each cycle once, at its first member. A cycle inside a
+computed column is reported once for the formula, with the number of cells it
+affects. A table indexing its own rows with a computed index
+(`sales[row() + 1].revenue`) and `INDIRECT`/`OFFSET` in grids
+([§10.3](#103-evaluation)) can make a cycle on some cells only; `prev()` only
+looks backwards, so it can never make one.
 
 ---
 
@@ -938,9 +979,9 @@ exact value.
 | Code             | Kind    | When |
 |------------------|---------|------|
 | `parse`          | static  | Syntax error. |
-| `unknown-name`   | static  | Name not defined. Hint lists the closest names. |
+| `unknown-name`   | static  | Name not defined. Hint lists the closest names. Wins at the point of reading ([§12.2](#122-semantics)). |
 | `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
-| `cycle`          | both    | Circular dependency (path reported). Runtime only through a table indexing its own rows with a computed index, or `OFFSET`/`INDIRECT` in grids ([§6.6](#66-dependency-graph)). |
+| `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
 | `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
 | `import`         | static  | Missing file, path outside the project root, or import cycle. |
@@ -983,6 +1024,16 @@ Warnings don't change the exit code. Besides stale annotations
   (the first in evaluation order). `IFERROR(x, d)` and `ISERROR(x)` handle
   them. Errors keep the location where they started, so a message on `total`
   can say "caused by `churn` at model.vx:3".
+- **`cycle` and `unknown-name` win at the point of reading.** A value, cell or
+  column whose evaluation reads a value that is one of them, or meets one
+  itself, **is** that error, whatever it does with it: `IFERROR`, `IFNA`,
+  `ISERROR`, `ISNUMBER`, `COUNT`, `&`, `XLOOKUP`, `AND`/`OR` and `??` can't
+  catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`. Reading means
+  evaluating: built-in functions evaluate all their arguments, except `IF`,
+  `IFS`, `SWITCH`, `IFERROR` and `IFNA`, which evaluate only what they return,
+  `XLOOKUP`, which evaluates its fallback only when nothing matches, and
+  `and`/`or`/`??`, which short-circuit ([§7.1](#71-operators-highest-precedence-first)).
+  A table read as a whole reads every cell.
 
 ### 12.3 Message format
 

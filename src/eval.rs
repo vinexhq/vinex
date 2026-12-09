@@ -13,7 +13,9 @@ use std::rc::Rc;
 
 pub const MAX_STEPS: u64 = 10_000_000;
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+/// Something evaluated once and memoised: a value, a table cell, a grid
+/// cell, a whole table or a column.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
     Val(usize),
     Cell(usize, usize, usize),
@@ -44,13 +46,20 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Where a key's evaluation stands.
+enum Slot {
+    Done(Value),
+    /// Being evaluated: its position on the machine's `active` stack.
+    Active(u32),
+    /// Finished as part of a cycle whose last member is still being
+    /// evaluated: its Tarjan index.
+    Pending(u32),
+}
+
 pub struct Evaluator<'d> {
     pub doc: &'d Doc,
     pub reg: Registry,
-    memo: RefCell<HashMap<Key, Value>>,
-    active: RefCell<Vec<Key>>,
-    active_set: RefCell<HashSet<Key>>,
-    fn_stack: RefCell<Vec<String>>,
+    memo: RefCell<HashMap<Key, Slot>>,
     steps: StdCell<u64>,
     warmed: RefCell<HashSet<(usize, usize)>>,
     extra: Vec<Source>,
@@ -67,15 +76,18 @@ pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
     }))
 }
 
+/// Errors that win at the point of reading (§12.2): a value that reads one is
+/// that error, whatever it does with it.
+fn is_taint(v: &Value) -> bool {
+    matches!(v, Value::Error(e) if e.code == "cycle" || e.code == "unknown-name")
+}
+
 impl<'d> Evaluator<'d> {
     pub fn new(doc: &'d Doc) -> Evaluator<'d> {
         Evaluator {
             doc,
             reg: doc.reg.clone(),
             memo: RefCell::new(HashMap::new()),
-            active: RefCell::new(Vec::new()),
-            active_set: RefCell::new(HashSet::new()),
-            fn_stack: RefCell::new(Vec::new()),
             steps: StdCell::new(0),
             warmed: RefCell::new(HashSet::new()),
             extra: Vec::new(),
@@ -118,33 +130,6 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn memo(&self, key: Key, f: impl FnOnce() -> Value) -> Value {
-        if let Some(v) = self.memo.borrow().get(&key) {
-            return v.clone();
-        }
-        let cycle = if !self.active_set.borrow().contains(&key) {
-            None
-        } else {
-            let active = self.active.borrow();
-            active.iter().position(|k| *k == key).map(|pos| {
-                let mut path: Vec<String> =
-                    active[pos..].iter().map(|k| self.key_name(k)).collect();
-                path.push(self.key_name(&key));
-                path.join(" → ")
-            })
-        };
-        if let Some(path) = cycle {
-            return Value::err("cycle", format!("circular dependency: {path}"));
-        }
-        self.active.borrow_mut().push(key.clone());
-        self.active_set.borrow_mut().insert(key.clone());
-        let v = f();
-        self.active.borrow_mut().pop();
-        self.active_set.borrow_mut().remove(&key);
-        self.memo.borrow_mut().insert(key, v.clone());
-        v
-    }
-
     /// Attaches the location to an error that doesn't have one yet.
     fn locate(&self, v: Value, src: usize, span: Span) -> Value {
         match v {
@@ -158,17 +143,7 @@ impl<'d> Evaluator<'d> {
     }
 
     pub fn value(&self, idx: usize) -> Value {
-        self.memo(Key::Val(idx), || {
-            let decl = &self.doc.values[idx];
-            let (expr, src) = match self.value_overrides.get(&idx) {
-                Some((e, s)) => (e, *s),
-                None => (&decl.expr, decl.src),
-            };
-            match expr {
-                Ok(e) => self.eval(e, Ctx::top(src)),
-                Err(pe) => parse_error_value(pe, src),
-            }
-        })
+        self.demand(Key::Val(idx))
     }
 
     pub fn value_by_name(&self, name: &str) -> Option<Value> {
@@ -188,54 +163,407 @@ impl<'d> Evaluator<'d> {
     }
 
     pub fn cell(&self, t: usize, r: usize, c: usize) -> Value {
-        // Evaluate a computed column top to bottom the first time any of its
-        // cells is needed, so `prev()` chains don't recurse once per row.
-        if r > 0
-            && self.doc.tables[t].cols[c].formula.is_some()
-            && self.warmed.borrow_mut().insert((t, c))
-        {
-            for k in 0..r {
-                self.cell(t, k, c);
+        self.demand(Key::Cell(t, r, c))
+    }
+
+    pub fn column(&self, t: usize, c: usize) -> Value {
+        self.demand(Key::Col(t, c))
+    }
+
+    pub fn table(&self, t: usize) -> Value {
+        self.demand(Key::Table(t))
+    }
+
+    pub fn grid_cell(&self, g: usize, row: usize, col: usize) -> Value {
+        self.demand(Key::GCell(g, row, col))
+    }
+
+    /// The expression a key evaluates and its source, or `None` for keys
+    /// built from other keys (tables and columns) and cells that hold no
+    /// formula.
+    fn key_expr(&self, key: Key) -> Option<(&Result<Expr, ParseError>, usize)> {
+        match key {
+            Key::Val(i) => Some(match self.value_overrides.get(&i) {
+                Some((e, s)) => (e, *s),
+                None => (&self.doc.values[i].expr, self.doc.values[i].src),
+            }),
+            Key::Cell(t, r, c) => match self.cell_content(t, r, c) {
+                CellContent::Formula(e, src) => Some((e, *src)),
+                CellContent::Output(_) => self.doc.tables[t].cols[c]
+                    .formula
+                    .as_ref()
+                    .map(|(e, src)| (e, *src)),
+                CellContent::Blank | CellContent::Lit(_) => None,
+            },
+            Key::GCell(g, row, col) => match self.doc.grids[g].cells.get(&(row, col)) {
+                Some((_, cell)) => match &cell.content {
+                    CellContent::Formula(e, src) => Some((e, *src)),
+                    _ => None,
+                },
+                None => None,
+            },
+            Key::Table(_) | Key::Col(..) => None,
+        }
+    }
+
+    /// A key's value when it needs no evaluation: data cells, empty cells
+    /// and formulas that didn't parse.
+    fn immediate(&self, key: Key) -> Option<Value> {
+        if let Some((e, src)) = self.key_expr(key) {
+            return match e {
+                Ok(_) => None,
+                Err(pe) => Some(parse_error_value(pe, src)),
+            };
+        }
+        match key {
+            Key::Val(_) | Key::Table(_) | Key::Col(..) => None,
+            Key::Cell(t, r, c) => Some(match self.cell_content(t, r, c) {
+                CellContent::Lit(v) => v.clone(),
+                _ => Value::Blank,
+            }),
+            Key::GCell(g, row, col) => Some(match self.doc.grids[g].cells.get(&(row, col)) {
+                Some((_, cell)) => match &cell.content {
+                    CellContent::Lit(v) => v.clone(),
+                    _ => Value::Blank,
+                },
+                None => Value::Blank,
+            }),
+        }
+    }
+
+    /// A key's value, evaluated on a new machine if it isn't known yet.
+    fn demand(&self, key: Key) -> Value {
+        let mut m = Machine::new();
+        match self.read(&mut m, key) {
+            Read::Now(v) => v,
+            Read::Later(k) => {
+                self.enter(&mut m, k);
+                self.run(m)
+            }
+            Read::Stop => self.run(m),
+        }
+    }
+
+    /// Reads `key` for the key being evaluated (the top of `m.active`).
+    /// `Later` means the caller must schedule what it does with the value,
+    /// then [`Evaluator::enter`] the key; `Stop` means the reader was
+    /// aborted (it read a cycle) and the caller must return.
+    fn read(&self, m: &mut Machine, key: Key) -> Read {
+        if let Some(v) = self.immediate(key) {
+            return Read::Now(v);
+        }
+        // Evaluate a computed column top to bottom the first time a cell of
+        // it is read with nothing else being evaluated, so `prev()` chains
+        // stay short. Only then: warming rows up while other keys are being
+        // evaluated could read them and see a cycle that isn't there.
+        if let Key::Cell(t, r, c) = key {
+            if r > 0
+                && m.active.len() == 1
+                && self.doc.tables[t].cols[c].formula.is_some()
+                && self.warmed.borrow_mut().insert((t, c))
+            {
+                for k in 0..r {
+                    self.cell(t, k, c);
+                }
             }
         }
-        self.memo(Key::Cell(t, r, c), || {
-            let table = &self.doc.tables[t];
-            let col = &table.cols[c];
-            let ctx = |src| Ctx {
-                src,
-                locals: None,
+        let found = match self.memo.borrow().get(&key) {
+            None => None,
+            Some(Slot::Done(v)) => return Read::Now(v.clone()),
+            Some(Slot::Active(pos)) => Some(m.active[*pos as usize].index),
+            Some(Slot::Pending(index)) => Some(*index),
+        };
+        match found {
+            None => Read::Later(key),
+            Some(index) => {
+                // A cycle: the reader is part of it.
+                let a = m.active.last_mut().expect("a reader");
+                a.low = a.low.min(index);
+                a.cyclic = true;
+                a.last = Some(key);
+                self.abort(m, Value::err("cycle", "circular dependency"));
+                Read::Stop
+            }
+        }
+    }
+
+    /// Reads `key` as the value of node `id`.
+    fn read_at<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, key: Key) {
+        match self.read(m, key) {
+            Read::Now(v) => self.done(m, f, id, v),
+            Read::Later(k) => {
+                m.tasks.push(Task::Locate(f, id));
+                self.enter(m, k);
+            }
+            Read::Stop => {}
+        }
+    }
+
+    /// Stops evaluating the key on top of `m.active`: its value is `err`.
+    fn abort(&self, m: &mut Machine, err: Value) {
+        let a = m.active.last_mut().expect("a key being evaluated");
+        m.tasks.truncate(a.tasks);
+        m.vals.truncate(a.vals);
+        m.frames.truncate(a.frames);
+        a.fns.clear();
+        m.vals.push(err);
+    }
+
+    /// Starts evaluating `key`: its [`Task::Finish`] runs once its value is
+    /// on the value stack.
+    fn enter<'e>(&'e self, m: &mut Machine<'e>, key: Key) {
+        m.tasks.push(Task::Finish);
+        if let Some(reader) = m.active.last_mut() {
+            reader.last = Some(key);
+        }
+        let index = m.next_index;
+        m.next_index += 1;
+        self.memo
+            .borrow_mut()
+            .insert(key, Slot::Active(m.active.len() as u32));
+        m.active.push(Active {
+            key: Some(key),
+            tasks: m.tasks.len(),
+            vals: m.vals.len(),
+            frames: m.frames.len(),
+            fns: Vec::new(),
+            index,
+            low: index,
+            cyclic: false,
+            last: None,
+            taint: None,
+        });
+        let many = match key {
+            Key::Col(t, c) => Many::Col(t, c),
+            Key::Table(t) => Many::Table(t),
+            _ => {
+                let (Some((Ok(ast), src)), Some(scope)) = (self.key_expr(key), self.key_scope(key))
+                else {
+                    unreachable!("keys without a formula are immediate")
+                };
+                m.frames.push(Frame {
+                    ast,
+                    scope: Scope { src, ..scope },
+                });
+                let f = (m.frames.len() - 1) as u32;
+                m.tasks.push(Task::Eval(f, ast.root()));
+                return;
+            }
+        };
+        let n = match many {
+            Many::Table(t) => self.doc.tables[t].rows.len() * self.doc.tables[t].cols.len(),
+            Many::Col(t, _) => self.doc.tables[t].rows.len(),
+            _ => unreachable!("only tables and columns are gathered keys"),
+        };
+        m.tasks.push(Task::Gather(Box::new(Gather {
+            many,
+            i: 0,
+            n,
+            out: Vec::new(),
+            at: None,
+            waiting: false,
+        })));
+    }
+
+    /// The scope a key's formula is evaluated in (its source is set apart).
+    fn key_scope(&self, key: Key) -> Option<Scope> {
+        let scope = Scope {
+            src: 0,
+            locals: None,
+            row: None,
+            grid: None,
+            excel: false,
+        };
+        match key {
+            Key::Val(_) => Some(scope),
+            Key::Cell(t, r, _) => Some(Scope {
                 row: Some((t, r)),
-                grid: None,
-                excel: table.excel,
-            };
-            let v = match self.cell_content(t, r, c) {
-                CellContent::Blank => return Value::Blank,
-                CellContent::Lit(v) => return v.clone(),
-                CellContent::Formula(Ok(e), src) => {
-                    let v = self.eval(e, ctx(*src));
-                    // In a data column with a unit, a plain number takes the
-                    // unit, as a bare number does (§9.2).
-                    match (&col.spec, &v) {
-                        (Some(ColSpec::Unit(u, false)), Value::Num(n))
-                            if col.formula.is_none()
-                                && n.unit.is_none()
-                                && !n.pct
-                                && !u.is_none() =>
-                        {
-                            crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name)
-                        }
-                        _ => v,
+                excel: self.doc.tables[t].excel,
+                ..scope
+            }),
+            Key::GCell(g, _, _) => Some(Scope {
+                grid: Some(g),
+                excel: true,
+                ..scope
+            }),
+            Key::Table(_) | Key::Col(..) => None,
+        }
+    }
+
+    /// The key on top of `m.active` is evaluated: its value is on the value
+    /// stack. Memoises it, or, when it is part of a cycle, waits for the
+    /// cycle's first-entered member and then gives every member the cycle's
+    /// error (Tarjan's algorithm, run on the evaluation itself).
+    fn finish(&self, m: &mut Machine) {
+        let a = m.active.pop().expect("a key being evaluated");
+        let key = a.key.expect("the root never finishes");
+        let v = m.pop();
+        m.frames.truncate(a.frames);
+        if a.low < a.index {
+            // Part of a cycle that continues below: the reader is in it too.
+            self.memo.borrow_mut().insert(key, Slot::Pending(a.index));
+            m.pending.push(PendingKey {
+                key,
+                index: a.index,
+                last: a.last.expect("a cycle member read the next one"),
+            });
+            let reader = m.active.last_mut().expect("a reader");
+            reader.low = reader.low.min(a.low);
+            reader.cyclic = true;
+            self.abort(m, Value::err("cycle", "circular dependency"));
+            return;
+        }
+        let v = if a.cyclic {
+            let mut members = vec![(key, a.last.expect("a cycle member read the next one"))];
+            while m.pending.last().is_some_and(|p| p.index > a.index) {
+                let p = m.pending.pop().expect("checked");
+                members.push((p.key, p.last));
+            }
+            let err = self.cycle_error(&members);
+            let mut memo = self.memo.borrow_mut();
+            for (k, _) in &members {
+                memo.insert(*k, Slot::Done(err.clone()));
+            }
+            err
+        } else {
+            let v = settle(self.post_process(key, v), a.taint);
+            self.memo.borrow_mut().insert(key, Slot::Done(v.clone()));
+            v
+        };
+        m.vals.push(v);
+    }
+
+    /// The error every member of a cycle gets: located at the formula of its
+    /// first member in file order, with the path from there.
+    fn cycle_error(&self, members: &[(Key, Key)]) -> Value {
+        let next: HashMap<Key, Key> = members.iter().copied().collect();
+        let first = members
+            .iter()
+            .filter_map(|(k, _)| Some((self.key_pos(*k)?, *k)))
+            .min_by_key(|(pos, _)| *pos)
+            .map(|(_, k)| k)
+            .unwrap_or(members[0].0);
+        let mut path = vec![first];
+        let mut k = next[&first];
+        while k != first && path.len() <= members.len() {
+            path.push(k);
+            k = next[&k];
+        }
+        const SHOWN: usize = 10;
+        let mut names: Vec<String> = path.iter().take(SHOWN).map(|k| self.key_name(k)).collect();
+        if path.len() > SHOWN {
+            names.push(format!("… ({} more)", path.len() - SHOWN));
+        }
+        names.push(self.key_name(&first));
+        let origin = self
+            .key_expr(first)
+            .and_then(|(e, src)| Some((src, e.as_ref().ok()?.span())));
+        Value::Error(Rc::new(VxError {
+            code: "cycle",
+            msg: format!("circular dependency: {}", names.join(" → ")),
+            hint: None,
+            origin,
+        }))
+    }
+
+    /// Where a key's formula is in the file, for ordering cycle members:
+    /// line, column, then row (the cells of a computed column share one
+    /// formula). `None` for tables and columns.
+    fn key_pos(&self, key: Key) -> Option<(usize, usize, usize)> {
+        let (e, src) = self.key_expr(key)?;
+        let (line, col) = self.source(src).loc(e.as_ref().ok()?.span().0);
+        let row = match key {
+            Key::Cell(_, r, _) | Key::GCell(_, r, _) => r,
+            _ => 0,
+        };
+        Some((line, col, row))
+    }
+
+    /// A key's value as stored: cells take their column's unit (§9.2).
+    fn post_process(&self, key: Key, v: Value) -> Value {
+        let Key::Cell(t, r, c) = key else { return v };
+        let col = &self.doc.tables[t].cols[c];
+        // In a data column with a unit, a plain number takes the unit, as a
+        // bare number does (§9.2).
+        let v = match (self.cell_content(t, r, c), &col.spec, &v) {
+            (CellContent::Formula(..), Some(ColSpec::Unit(u, false)), Value::Num(n))
+                if col.formula.is_none() && n.unit.is_none() && !n.pct && !u.is_none() =>
+            {
+                crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name)
+            }
+            _ => v,
+        };
+        self.apply_col_spec(v, &col.spec)
+    }
+
+    /// Runs the machine until its work stack is empty: the root's value.
+    fn run<'e>(&'e self, mut m: Machine<'e>) -> Value {
+        while let Some(task) = m.tasks.pop() {
+            match task {
+                Task::Eval(f, id) => self.start(&mut m, f, id),
+                Task::Cont(f, id, step) => self.resume(&mut m, f, id, step),
+                Task::Locate(f, id) => {
+                    let v = m.pop();
+                    self.done(&mut m, f, id, v);
+                }
+                Task::Leave { call } => {
+                    m.frames.pop();
+                    if call {
+                        m.active.last_mut().expect("a caller").fns.pop();
                     }
                 }
-                CellContent::Formula(Err(pe), src) => return parse_error_value(pe, *src),
-                CellContent::Output(_) => match &col.formula {
-                    Some((Ok(e), src)) => self.eval(e, ctx(*src)),
-                    Some((Err(pe), src)) => return parse_error_value(pe, *src),
-                    None => return Value::Blank,
-                },
-            };
-            self.apply_col_spec(v, &col.spec)
-        })
+                Task::Rows(f, id, rows) => self.row_checked(&mut m, f, id, rows),
+                Task::Finish => self.finish(&mut m),
+                Task::Gather(g) => self.gather(&mut m, g),
+            }
+        }
+        let root = m.active.pop().expect("the root");
+        let v = m.pop();
+        settle(v, root.taint)
+    }
+
+    /// Reads the keys of a column, a table, a row or a range one by one,
+    /// then builds the value.
+    fn gather<'e>(&'e self, m: &mut Machine<'e>, mut g: Box<Gather>) {
+        if g.waiting {
+            let v = m.pop();
+            self.saw(m, &v);
+            g.out.push(v);
+            g.i += 1;
+            g.waiting = false;
+        }
+        while g.i < g.n {
+            let key = g.key(self.doc, g.i);
+            match self.read(m, key) {
+                Read::Now(v) => {
+                    self.saw(m, &v);
+                    g.out.push(v);
+                    g.i += 1;
+                }
+                Read::Later(k) => {
+                    g.waiting = true;
+                    m.tasks.push(Task::Gather(g));
+                    self.enter(m, k);
+                    return;
+                }
+                Read::Stop => return,
+            }
+        }
+        let v = g.build(self.doc);
+        match g.at {
+            Some((f, id)) => self.done(m, f, id, v),
+            None => m.vals.push(v),
+        }
+    }
+
+    /// Notes a cycle or unknown-name error the current key has seen.
+    fn saw(&self, m: &mut Machine, v: &Value) {
+        if is_taint(v) {
+            let a = m.active.last_mut().expect("a key being evaluated");
+            if a.taint.is_none() {
+                a.taint = Some(v.clone());
+            }
+        }
     }
 
     /// A computed column's header unit converts within a dimension and never
@@ -265,67 +593,6 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    pub fn column(&self, t: usize, c: usize) -> Value {
-        self.memo(Key::Col(t, c), || {
-            let n = self.doc.tables[t].rows.len();
-            Value::List(Rc::new((0..n).map(|r| self.cell(t, r, c)).collect()))
-        })
-    }
-
-    pub fn table(&self, t: usize) -> Value {
-        self.memo(Key::Table(t), || {
-            let table = &self.doc.tables[t];
-            let cols = Rc::new(
-                table
-                    .cols
-                    .iter()
-                    .map(|c| c.name.clone())
-                    .collect::<Vec<_>>(),
-            );
-            let rows = (0..table.rows.len())
-                .map(|r| (0..table.cols.len()).map(|c| self.cell(t, r, c)).collect())
-                .collect();
-            Value::Table(Rc::new(TableVal { cols, rows }))
-        })
-    }
-
-    fn row_value(&self, t: usize, r: usize) -> Value {
-        let table = &self.doc.tables[t];
-        let cols = Rc::new(
-            table
-                .cols
-                .iter()
-                .map(|c| c.name.clone())
-                .collect::<Vec<_>>(),
-        );
-        let vals = (0..table.cols.len()).map(|c| self.cell(t, r, c)).collect();
-        Value::Row(Rc::new(RowVal { cols, vals }))
-    }
-
-    pub fn grid_cell(&self, g: usize, row: usize, col: usize) -> Value {
-        self.memo(Key::GCell(g, row, col), || {
-            let grid = &self.doc.grids[g];
-            match grid.cells.get(&(row, col)) {
-                None => Value::Blank,
-                Some((_, cell)) => match &cell.content {
-                    CellContent::Blank | CellContent::Output(_) => Value::Blank,
-                    CellContent::Lit(v) => v.clone(),
-                    CellContent::Formula(Ok(e), src) => self.eval(
-                        e,
-                        Ctx {
-                            src: *src,
-                            locals: None,
-                            row: None,
-                            grid: Some(g),
-                            excel: true,
-                        },
-                    ),
-                    CellContent::Formula(Err(pe), src) => parse_error_value(pe, *src),
-                },
-            }
-        })
-    }
-
     /// A declared table named `name` that isn't shadowed in this context.
     fn declared_table(&self, name: &str, ctx: Ctx) -> Option<usize> {
         if ctx.locals.map(|l| l.contains_key(name)).unwrap_or(false) {
@@ -339,36 +606,37 @@ impl<'d> Evaluator<'d> {
         self.doc.table_idx.get(name).copied()
     }
 
-    fn lookup(&self, name: &str, span: Span, ctx: Ctx) -> Value {
+    /// What a name means here: a key to read, or a value.
+    fn lookup(&self, name: &str, span: Span, ctx: Ctx) -> Result<Key, Value> {
         if let Some(v) = ctx.locals.and_then(|l| l.get(name)) {
-            return v.clone();
+            return Err(v.clone());
         }
         if let Some((t, r)) = ctx.row {
             if let Some(c) = self.doc.tables[t].col(name) {
-                return self.cell(t, r, c);
+                return Ok(Key::Cell(t, r, c));
             }
         }
         if let Some(g) = ctx.grid {
             if is_cell_ref(name) {
                 let (col, row) = parse_cell_ref(name).unwrap();
-                return self.grid_cell(g, row, col);
+                return Ok(Key::GCell(g, row, col));
             }
         }
         self.lookup_top(name, span, ctx)
     }
 
-    fn lookup_top(&self, name: &str, span: Span, ctx: Ctx) -> Value {
+    fn lookup_top(&self, name: &str, span: Span, ctx: Ctx) -> Result<Key, Value> {
         if let Some(&i) = self.doc.value_idx.get(name) {
-            return self.value(i);
+            return Ok(Key::Val(i));
         }
         if let Some(&t) = self.doc.table_idx.get(name) {
-            return self.table(t);
+            return Ok(Key::Table(t));
         }
         if let Some(&g) = self.doc.grid_idx.get(name) {
-            return Value::Grid(g);
+            return Err(Value::Grid(g));
         }
         if self.doc.fns.contains_key(name) {
-            return self.locate(
+            return Err(self.locate(
                 Value::err_hint(
                     "type",
                     format!("`{name}` is a function"),
@@ -376,7 +644,7 @@ impl<'d> Evaluator<'d> {
                 ),
                 ctx.src,
                 span,
-            );
+            ));
         }
         let mut names: Vec<&String> = self
             .doc
@@ -409,7 +677,7 @@ impl<'d> Evaluator<'d> {
                 ),
             )
         };
-        self.locate(v, ctx.src, span)
+        Err(self.locate(v, ctx.src, span))
     }
 
     /// Evaluates a whole expression.
@@ -418,54 +686,30 @@ impl<'d> Evaluator<'d> {
     }
 
     /// Evaluates the sub-expression `id` of `ast` with an explicit work stack:
-    /// operator chains, short-circuiting functions, user-function calls and
-    /// table operators never recurse on the Rust stack. Two paths still call
-    /// back into evaluation: name lookups recurse once per dependency (a value,
-    /// cell or column reading another; phase 2 moves them onto the stack), and
-    /// the arguments of the other built-ins once per nesting level (at most
-    /// 256, §4.5; about 96 KB of stack per level in a debug build).
-    pub fn eval_at(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> Value {
-        let mut m = Machine {
-            frames: vec![Frame {
-                ast,
-                scope: Scope::of(ctx),
-            }],
-            tasks: vec![Task::Eval(0, id)],
-            vals: Vec::new(),
-        };
-        while let Some(task) = m.tasks.pop() {
-            match task {
-                Task::Eval(f, id) => self.start(&mut m, f, id),
-                Task::Cont(f, id, step) => self.resume(&mut m, f, id, step),
-                Task::Locate(f, id) => {
-                    let v = m.pop();
-                    self.done(&mut m, f, id, v);
-                }
-                Task::Leave { call } => {
-                    m.frames.pop();
-                    if call {
-                        self.fn_stack.borrow_mut().pop();
-                    }
-                }
-                Task::Rows(f, id, rows) => self.row_checked(&mut m, f, id, rows),
-            }
-        }
-        m.pop()
+    /// operator chains, short-circuiting functions, user-function calls,
+    /// table operators and the values, cells and columns read along the way
+    /// never recurse on the Rust stack.
+    pub fn eval_at<'e>(&'e self, ast: &'e Expr, id: NodeId, ctx: Ctx) -> Value {
+        let mut m = Machine::new();
+        m.frames.push(Frame {
+            ast,
+            scope: Scope::of(ctx),
+        });
+        m.tasks.push(Task::Eval(0, id));
+        self.run(m)
     }
 
     /// Pushes node `id`'s value, located at the node.
     fn done(&self, m: &mut Machine, f: u32, id: NodeId, v: Value) {
         let frame = &m.frames[f as usize];
         let v = self.locate(v, frame.scope.src, frame.ast[id].span());
+        self.saw(m, &v);
         m.vals.push(v);
     }
 
     /// Starts evaluating node `id`: computes a leaf, or schedules the first
     /// child and the node's continuation.
-    fn start<'e>(&self, m: &mut Machine<'e>, f: u32, id: NodeId)
-    where
-        'd: 'e,
-    {
+    fn start<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId) {
         let s = self.steps.get() + 1;
         self.steps.set(s);
         if s > MAX_STEPS {
@@ -490,8 +734,14 @@ impl<'d> Evaluator<'d> {
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
             Node::Blank(_) => Value::Blank,
-            Node::Name(n, span) => self.lookup(n, span.get(), ctx),
-            Node::Top(n, span) => self.lookup_top(n, span.get(), ctx),
+            Node::Name(n, span) => match self.lookup(n, span.get(), ctx) {
+                Ok(key) => return self.read_at(m, f, id, key),
+                Err(v) => v,
+            },
+            Node::Top(n, span) => match self.lookup_top(n, span.get(), ctx) {
+                Ok(key) => return self.read_at(m, f, id, key),
+                Err(v) => v,
+            },
             Node::List(items, _) => return m.then_all(f, id, 0, items),
             Node::Neg(a, _)
             | Node::Not(a, _)
@@ -508,7 +758,7 @@ impl<'d> Evaluator<'d> {
                 return m.then(f, id, 0, r.grid.expect("checked"))
             }
             Node::Range(r, _) => match ctx.grid {
-                Some(g) => self.range(g, &r.from, &r.to),
+                Some(g) => return self.range(m, f, id, g, &r.from, &r.to),
                 None => Value::err_hint(
                     "ref",
                     "cell ranges only work inside grids",
@@ -519,7 +769,7 @@ impl<'d> Evaluator<'d> {
                 // table.col without materialising the whole table.
                 if let Some(t) = self.declared_name(ast, *base, ctx) {
                     match self.doc.tables[t].col(name) {
-                        Some(c) => self.column(t, c),
+                        Some(c) => return self.read_at(m, f, id, Key::Col(t, c)),
                         None => self.no_column_decl(t, name),
                     }
                 } else if let Some((t, idx)) = self.declared_row(ast, *base, ctx) {
@@ -541,12 +791,18 @@ impl<'d> Evaluator<'d> {
                     return m.then(f, id, 0, *base);
                 }
             },
-            Node::Call(call, span) => {
+            Node::Call(call, _) => {
                 let (name, args) = (&call.name, &call.args);
                 let doc: &'d Doc = self.doc;
                 if let Some(func) = doc.fns.get(name) {
-                    if self.fn_stack.borrow().iter().any(|n| n == name) {
-                        Value::err("cycle", format!("function `{name}` calls itself"))
+                    let fns = &m.active.last().expect("a key").fns;
+                    if let Some(at) = fns.iter().position(|n| n == name) {
+                        let mut path = fns[at..].to_vec();
+                        path.push(name);
+                        Value::err(
+                            "cycle",
+                            format!("function `{name}` calls itself: {}", path.join(" → ")),
+                        )
                     } else if args.len() != func.params.len() {
                         Value::err(
                             "arg",
@@ -562,19 +818,29 @@ impl<'d> Evaluator<'d> {
                 } else {
                     let upper = name.to_uppercase();
                     let arity = match upper.as_str() {
-                        "IF" => Some(self.arity(&upper, args, 2, 3)),
-                        "SWITCH" => Some(self.arity(&upper, args, 3, usize::MAX)),
-                        "IFERROR" | "IFNA" => Some(self.arity(&upper, args, 2, 2)),
+                        "IF" => Some(self.arity(&upper, args.len(), 2, 3)),
+                        "SWITCH" => Some(self.arity(&upper, args.len(), 3, usize::MAX)),
+                        "IFERROR" | "IFNA" => Some(self.arity(&upper, args.len(), 2, 2)),
                         "IFS" if args.len() < 2 || !args.len().is_multiple_of(2) => Some(Some(
                             crate::functions::arg_err("IFS takes condition, value pairs"),
                         )),
                         "IFS" => Some(None),
+                        "XLOOKUP" => match self.arity(&upper, args.len(), 3, 4) {
+                            Some(e) => Some(Some(e)),
+                            None => return m.then_all(f, id, 0, &args[..3]),
+                        },
+                        "PREV" => return self.prev(m, f, id, args),
                         _ => None,
                     };
                     match arity {
                         Some(Some(e)) => e,
                         Some(None) => return m.then(f, id, 0, args[0]),
-                        None => self.builtin(&upper, ast, args, ctx, span.get()),
+                        // Other built-ins evaluate all their arguments first;
+                        // unknown and refused ones none.
+                        None if crate::functions::BUILTINS.contains(&upper.as_str()) => {
+                            return m.then_all(f, id, 0, args)
+                        }
+                        None => self.builtin(&upper, Vec::new(), ctx),
                     }
                 }
             }
@@ -584,10 +850,7 @@ impl<'d> Evaluator<'d> {
 
     /// Continues node `id` once the child scheduled at `step` is on the value
     /// stack.
-    fn resume<'e>(&self, m: &mut Machine<'e>, f: u32, id: NodeId, step: u32)
-    where
-        'd: 'e,
-    {
+    fn resume<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, step: u32) {
         let ast = m.frames[f as usize].ast;
         let scope = m.frames[f as usize].scope.clone();
         let ctx = scope.ctx();
@@ -647,21 +910,27 @@ impl<'d> Evaluator<'d> {
                 v => v,
             },
             (Node::Range(r, _), _) => match m.pop() {
-                Value::Grid(g) => self.range(g, &r.from, &r.to),
+                Value::Grid(g) => return self.range(m, f, id, g, &r.from, &r.to),
                 Value::Error(e) => Value::Error(e),
                 other => Value::err(
                     "type",
                     format!("ranges need a grid, found {}", other.type_name()),
                 ),
             },
-            (Node::Member(_, name, _), 0) => self.member_of(m.pop(), name),
+            (Node::Member(_, name, _), 0) => match m.pop() {
+                Value::Grid(g) => match parse_cell_ref(name) {
+                    Some((c, r)) => return self.read_at(m, f, id, Key::GCell(g, r, c)),
+                    None => Value::err("ref", format!("`{name}` is not a cell reference")),
+                },
+                base => self.member_of(base, name),
+            },
             (Node::Member(base, name, _), _) => {
                 let (t, _) = self
                     .declared_row(ast, *base, ctx)
                     .expect("checked when the member started");
                 let c = self.doc.tables[t].col(name).expect("checked too");
                 match self.row_of(t, &m.pop()) {
-                    Ok(r) => self.cell(t, r, c),
+                    Ok(r) => return self.read_at(m, f, id, Key::Cell(t, r, c)),
                     Err(e) => e,
                 }
             }
@@ -670,7 +939,17 @@ impl<'d> Evaluator<'d> {
                     .declared_row(ast, id, ctx)
                     .expect("checked when the index started");
                 match self.row_of(t, &m.pop()) {
-                    Ok(r) => self.row_value(t, r),
+                    Ok(r) => {
+                        let gather = Gather {
+                            many: Many::Row(t, r),
+                            i: 0,
+                            n: self.doc.tables[t].cols.len(),
+                            out: Vec::new(),
+                            at: Some((f, id)),
+                            waiting: false,
+                        };
+                        return self.gather(m, Box::new(gather));
+                    }
                     Err(e) => e,
                 }
             }
@@ -761,17 +1040,14 @@ impl<'d> Evaluator<'d> {
     /// evaluated, or takes the next step of a short-circuiting built-in.
     /// `None` when more work was scheduled.
     fn call_step<'e>(
-        &self,
+        &'e self,
         m: &mut Machine<'e>,
         f: u32,
         id: NodeId,
-        name: &str,
+        name: &'e str,
         args: &[NodeId],
         step: u32,
-    ) -> Option<Value>
-    where
-        'd: 'e,
-    {
+    ) -> Option<Value> {
         let doc: &'d Doc = self.doc;
         let excel = m.frames[f as usize].scope.excel;
         if let Some(func) = doc.fns.get(name) {
@@ -782,7 +1058,7 @@ impl<'d> Evaluator<'d> {
                 Err(pe) => return Some(parse_error_value(pe, func.src)),
             };
             let locals: Locals = func.params.iter().cloned().zip(vals).collect();
-            self.fn_stack.borrow_mut().push(name.to_string());
+            m.active.last_mut().expect("a caller").fns.push(name);
             m.frames.push(Frame {
                 ast: body,
                 scope: Scope {
@@ -871,7 +1147,31 @@ impl<'d> Evaluator<'d> {
                 }
                 v => Some(v),
             },
-            other => unreachable!("{other} has no continuation"),
+            "PREV" => {
+                let lag = m.pop();
+                self.prev_at(m, f, id, args, &lag);
+                None
+            }
+            "XLOOKUP" => {
+                let vals = m.vals.split_off(m.vals.len() - 3);
+                match self.xlookup(&vals[0], &vals[1], &vals[2], excel) {
+                    Ok(Some(v)) => Some(v),
+                    Ok(None) if args.len() == 4 => {
+                        m.tail(f, id, args[3]);
+                        None
+                    }
+                    Ok(None) => Some(Value::err(
+                        "not-found",
+                        format!("{} not found", crate::value::display(&vals[0], &self.reg)),
+                    )),
+                    Err(e) => Some(e),
+                }
+            }
+            upper => {
+                let vals = m.vals.split_off(m.vals.len() - args.len());
+                let ctx = m.frames[f as usize].scope.ctx();
+                Some(self.builtin(upper, vals, ctx))
+            }
         }
     }
 
@@ -1090,22 +1390,89 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn range(&self, g: usize, a: &str, b: &str) -> Value {
+    /// The cells of a grid range, as a list: the value of node `id`.
+    fn range<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, g: usize, a: &str, b: &str) {
         let (Some((c1, r1)), Some((c2, r2))) = (parse_cell_ref(a), parse_cell_ref(b)) else {
-            return Value::err("ref", format!("invalid range {a}:{b}"));
+            return self.done(
+                m,
+                f,
+                id,
+                Value::err("ref", format!("invalid range {a}:{b}")),
+            );
         };
         let (r1, r2) = (r1.min(r2), r1.max(r2));
         let (c1, c2) = (c1.min(c2), c1.max(c2));
-        if (r2 - r1 + 1) * (c2 - c1 + 1) > 1_000_000 {
-            return Value::err("limit", "range too large");
+        let n = (r2 - r1 + 1) * (c2 - c1 + 1);
+        if n > 1_000_000 {
+            return self.done(m, f, id, Value::err("limit", "range too large"));
         }
-        let mut out = Vec::new();
-        for r in r1..=r2 {
-            for c in c1..=c2 {
-                out.push(self.grid_cell(g, r, c));
-            }
+        let gather = Gather {
+            many: Many::Range(g, r1, c1, c2 - c1 + 1),
+            i: 0,
+            n,
+            out: Vec::new(),
+            at: Some((f, id)),
+            waiting: false,
+        };
+        self.gather(m, Box::new(gather));
+    }
+
+    /// `prev(col)` or `prev(col, k)`: checks it, then evaluates the lag (if
+    /// any) and reads the cell.
+    fn prev<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, args: &[NodeId]) {
+        if let Some(e) = self.arity("PREV", args.len(), 1, 2) {
+            return self.done(m, f, id, e);
         }
-        Value::List(Rc::new(out))
+        let frame = &m.frames[f as usize];
+        let ast = frame.ast;
+        let Some((t, _)) = frame.scope.row else {
+            let e = crate::functions::arg_err("prev() only works inside a table's computed column");
+            return self.done(m, f, id, e);
+        };
+        let Node::Name(col, _) = &ast[args[0]] else {
+            let e = crate::functions::arg_err("prev() takes a column name, e.g. prev(balance)");
+            return self.done(m, f, id, e);
+        };
+        if self.doc.tables[t].col(col).is_none() {
+            let e = Value::err(
+                "ref",
+                format!("no column `{col}` in `{}`", self.doc.tables[t].name),
+            );
+            return self.done(m, f, id, e);
+        }
+        if args.len() == 2 {
+            return m.then(f, id, 1, args[1]);
+        }
+        self.prev_at(m, f, id, args, &Value::num(crate::num::int(1)));
+    }
+
+    /// `prev()` once its lag is known.
+    fn prev_at<'e>(
+        &'e self,
+        m: &mut Machine<'e>,
+        f: u32,
+        id: NodeId,
+        args: &[NodeId],
+        lag: &Value,
+    ) {
+        let frame = &m.frames[f as usize];
+        let (t, r) = frame.scope.row.expect("checked by prev()");
+        let Node::Name(col, _) = &frame.ast[args[0]] else {
+            unreachable!("checked by prev()")
+        };
+        let c = self.doc.tables[t].col(col).expect("checked by prev()");
+        let k = match ops::as_int(lag, "the prev() lag") {
+            Ok(k) => k,
+            Err(e) => return self.done(m, f, id, e),
+        };
+        if k < 1 {
+            let e = crate::functions::arg_err("the prev() lag must be at least 1");
+            return self.done(m, f, id, e);
+        }
+        if (r as i64) - k < 0 {
+            return self.done(m, f, id, Value::Blank);
+        }
+        self.read_at(m, f, id, Key::Cell(t, r - k as usize, c));
     }
 
     /// The declared table that node `id` names, unless shadowed here.
@@ -1140,10 +1507,6 @@ impl<'d> Evaluator<'d> {
             Value::Table(t) => match t.cols.iter().position(|c| c == name) {
                 Some(i) => Value::List(Rc::new(t.rows.iter().map(|r| r[i].clone()).collect())),
                 None => self.no_column(&t, name),
-            },
-            Value::Grid(g) => match parse_cell_ref(name) {
-                Some((c, r)) => self.grid_cell(g, r, c),
-                None => Value::err("ref", format!("`{name}` is not a cell reference")),
             },
             Value::Error(e) => Value::Error(e),
             other => Value::err(
@@ -1226,6 +1589,10 @@ enum Task {
     Leave { call: bool },
     /// A tested row's condition is on the value stack.
     Rows(u32, NodeId, Box<RowLoop>),
+    /// The key on top of the active stack has its value on the value stack.
+    Finish,
+    /// Read the next keys of a column, table, row or range.
+    Gather(Box<Gather>),
 }
 
 /// The state of a `where` or `t[pred]` over a table.
@@ -1235,13 +1602,139 @@ struct RowLoop {
     found: Vec<usize>,
 }
 
+/// What a [`Gather`] reads and builds.
+#[derive(Clone, Copy)]
+enum Many {
+    /// A declared column, as a list.
+    Col(usize, usize),
+    /// A declared table, row by row.
+    Table(usize),
+    /// A row of a declared table.
+    Row(usize, usize),
+    /// A grid range: grid, first row, first column, columns per row.
+    Range(usize, usize, usize, usize),
+}
+
+struct Gather {
+    many: Many,
+    /// The next item to read, and how many there are.
+    i: usize,
+    n: usize,
+    out: Vec<Value>,
+    /// The node whose value this is, or `None` for a key's own value.
+    at: Option<(u32, NodeId)>,
+    /// Item `i` is being evaluated; its value will be on the value stack.
+    waiting: bool,
+}
+
+impl Gather {
+    fn key(&self, doc: &Doc, i: usize) -> Key {
+        match self.many {
+            Many::Col(t, c) => Key::Cell(t, i, c),
+            Many::Table(t) => {
+                let w = doc.tables[t].cols.len();
+                Key::Cell(t, i / w, i % w)
+            }
+            Many::Row(t, r) => Key::Cell(t, r, i),
+            Many::Range(g, r1, c1, w) => Key::GCell(g, r1 + i / w, c1 + i % w),
+        }
+    }
+
+    fn build(&mut self, doc: &Doc) -> Value {
+        let out = std::mem::take(&mut self.out);
+        let cols = |t: usize| -> Rc<Vec<String>> {
+            Rc::new(doc.tables[t].cols.iter().map(|c| c.name.clone()).collect())
+        };
+        match self.many {
+            Many::Col(..) | Many::Range(..) => Value::List(Rc::new(out)),
+            Many::Row(t, _) => Value::Row(Rc::new(RowVal {
+                cols: cols(t),
+                vals: out,
+            })),
+            Many::Table(t) => {
+                let w = doc.tables[t].cols.len().max(1);
+                let mut rows = Vec::with_capacity(out.len() / w);
+                let mut it = out.into_iter();
+                for _ in 0..doc.tables[t].rows.len() {
+                    rows.push(it.by_ref().take(w).collect());
+                }
+                Value::Table(Rc::new(TableVal {
+                    cols: cols(t),
+                    rows,
+                }))
+            }
+        }
+    }
+}
+
+/// A key being evaluated (or, at the bottom, the expression a command
+/// asked for).
+struct Active<'e> {
+    key: Option<Key>,
+    /// Lengths of the machine's stacks when it started: it owns what is
+    /// above them.
+    tasks: usize,
+    vals: usize,
+    frames: usize,
+    /// User functions being called within this key's evaluation.
+    fns: Vec<&'e str>,
+    /// Tarjan's index and low link.
+    index: u32,
+    low: u32,
+    /// It read a key that was still being evaluated, directly or not.
+    cyclic: bool,
+    /// The last key it read.
+    last: Option<Key>,
+    /// The first cycle or unknown-name error it saw: its value (§12.2).
+    taint: Option<Value>,
+}
+
+/// A key that finished as part of a cycle not yet complete.
+struct PendingKey {
+    key: Key,
+    index: u32,
+    /// The member it read next.
+    last: Key,
+}
+
+enum Read {
+    Now(Value),
+    Later(Key),
+    Stop,
+}
+
 struct Machine<'e> {
     frames: Vec<Frame<'e>>,
     tasks: Vec<Task>,
     vals: Vec<Value>,
+    active: Vec<Active<'e>>,
+    pending: Vec<PendingKey>,
+    next_index: u32,
 }
 
 impl Machine<'_> {
+    fn new() -> Self {
+        Machine {
+            frames: Vec::new(),
+            tasks: Vec::new(),
+            vals: Vec::new(),
+            active: vec![Active {
+                key: None,
+                tasks: 0,
+                vals: 0,
+                frames: 0,
+                fns: Vec::new(),
+                index: 0,
+                low: 0,
+                cyclic: false,
+                last: None,
+                taint: None,
+            }],
+            pending: Vec::new(),
+            next_index: 1,
+        }
+    }
+
     fn pop(&mut self) -> Value {
         self.vals.pop().expect("a value on the value stack")
     }
@@ -1263,6 +1756,15 @@ impl Machine<'_> {
     fn tail(&mut self, f: u32, id: NodeId, child: NodeId) {
         self.tasks.push(Task::Locate(f, id));
         self.tasks.push(Task::Eval(f, child));
+    }
+}
+
+/// A key's value: the first cycle or unknown-name error it saw, if any, wins
+/// over what it computed (§12.2).
+fn settle(v: Value, taint: Option<Value>) -> Value {
+    match taint {
+        Some(t) if !is_taint(&v) => t,
+        _ => v,
     }
 }
 
@@ -1336,10 +1838,11 @@ mod tests {
     use crate::doc::{parse_doc, SrcLine};
     use crate::parser::parse_expression;
 
-    /// Evaluates `src` in a document holding `decls`, on a thread with a
-    /// 2 MB stack: far less than any chain below would need if evaluating it
-    /// recursed once per operator.
-    fn eval_in_small_stack(decls: String, src: String) -> String {
+    /// Evaluates each of `srcs`, in order, in a document holding `decls`, on
+    /// a thread with a 2 MB stack: far less than any chain below would need
+    /// if evaluating it recursed once per operator or per dependency. Errors
+    /// show as `!code: message @ line:col` (0-based file line, byte column).
+    fn results_in_small_stack(decls: String, srcs: Vec<String>) -> Vec<String> {
         std::thread::Builder::new()
             .stack_size(2 << 20)
             .spawn(move || {
@@ -1350,16 +1853,74 @@ mod tests {
                     .collect();
                 let doc = parse_doc(&lines);
                 let mut ev = Evaluator::new(&doc);
-                let id = ev.add_source(Source {
-                    text: src.clone(),
-                    map: vec![(0, usize::MAX, 0)],
-                });
-                let e = parse_expression(&src, &ev.reg).unwrap();
-                crate::value::display(&ev.eval(&e, Ctx::top(id)), &ev.reg)
+                let mut out = Vec::new();
+                for src in srcs {
+                    let id = ev.add_source(Source {
+                        text: src.clone(),
+                        map: vec![(0, usize::MAX, 0)],
+                    });
+                    let e = parse_expression(&src, &ev.reg).unwrap();
+                    out.push(match ev.eval(&e, Ctx::top(id)) {
+                        Value::Error(e) => {
+                            let (line, col) = e
+                                .origin
+                                .map(|(s, span)| ev.source(s).loc(span.0))
+                                .unwrap_or_default();
+                            format!("!{}: {} @ {line}:{col}", e.code, e.msg)
+                        }
+                        v => crate::value::display(&v, &ev.reg),
+                    });
+                }
+                out
             })
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    /// The display of `src`'s value (`!code` for an error).
+    fn eval_in_small_stack(decls: String, src: String) -> String {
+        let shown = results_in_small_stack(decls, vec![src]).remove(0);
+        match shown.split_once(':') {
+            Some((code, _)) if shown.starts_with('!') => code.to_string(),
+            _ => shown,
+        }
+    }
+
+    /// `names` evaluated in `decls` in every order (for up to four names;
+    /// rotations beyond that): each gives the same result whatever is
+    /// evaluated first. The results, in the order given.
+    fn in_any_order(decls: &str, names: &[&str]) -> Vec<String> {
+        let mut orders: Vec<Vec<usize>> = vec![(0..names.len()).collect()];
+        permutations(names.len().min(4), &mut Vec::new(), &mut orders);
+        let mut seen: Option<Vec<String>> = None;
+        for order in orders {
+            let srcs = order.iter().map(|&i| names[i].to_string()).collect();
+            let got = results_in_small_stack(decls.to_string(), srcs);
+            let mut by_name = vec![String::new(); names.len()];
+            for (k, &i) in order.iter().enumerate() {
+                by_name[i] = got[k].clone();
+            }
+            match &seen {
+                None => seen = Some(by_name),
+                Some(first) => assert_eq!(&by_name, first, "order {order:?}"),
+            }
+        }
+        seen.unwrap()
+    }
+
+    fn permutations(n: usize, prefix: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if prefix.len() == n {
+            out.push(prefix.clone());
+            return;
+        }
+        for i in 0..n {
+            if !prefix.contains(&i) {
+                prefix.push(i);
+                permutations(n, prefix, out);
+                prefix.pop();
+            }
+        }
     }
 
     fn eval_small_stack(src: String) -> String {
@@ -1391,6 +1952,146 @@ mod tests {
         ] {
             assert_eq!(eval_small_stack(src.clone()), shown, "{}", &src[..30]);
         }
+    }
+
+    #[test]
+    fn a_long_chain_of_values_evaluates_on_a_small_stack() {
+        let n = 50_000;
+        let mut decls = "v0 = 1\n".to_string();
+        for i in 1..n {
+            decls.push_str(&format!("v{i} = v{} + 1\n", i - 1));
+        }
+        assert_eq!(eval_in_small_stack(decls, format!("v{}", n - 1)), "50,000");
+    }
+
+    #[test]
+    fn a_long_grid_chain_evaluates_on_a_small_stack() {
+        let n = 50_000;
+        let mut decls = "grid g\n  B1: 1\n".to_string();
+        for i in 2..=n {
+            decls.push_str(&format!("  B{i}: = B{} + 1\n", i - 1));
+        }
+        assert_eq!(eval_in_small_stack(decls, format!("g.B{n}")), "50,000");
+    }
+
+    /// A running balance over `n` rows of 1s, and `x`, a value reading its
+    /// last row: read from a value, the column isn't warmed up first.
+    fn running_balance(n: usize) -> String {
+        let mut decls =
+            "x = t[-1].run\ntable t\n| a | run = prev(run) ?? 0 + a |\n| - | - |\n".to_string();
+        decls.push_str(&"| 1 | |\n".repeat(n));
+        decls
+    }
+
+    #[test]
+    fn a_long_prev_chain_evaluates_on_a_small_stack() {
+        assert_eq!(
+            eval_in_small_stack(running_balance(50_000), "x".into()),
+            "50,000"
+        );
+    }
+
+    #[test]
+    fn a_cycle_is_the_same_error_on_every_member_and_reader_in_any_order() {
+        let decls = "d = 1\na = IFERROR(b, 0)\nb = a + 1\nc = IFERROR(a, 5)\n";
+        let cycle = "!cycle: circular dependency: a → b → a @ 1:4";
+        assert_eq!(
+            in_any_order(decls, &["a", "b", "c", "d"]),
+            [cycle, cycle, cycle, "1"]
+        );
+    }
+
+    #[test]
+    fn recursion_is_found_within_the_evaluation_of_one_value() {
+        let decls = "fn f(x) = IF(x > 0, x + a, 0)\nb = f(1)\na = f(0)\n\
+                     fn g(n) = h(n) + 1\nfn h(n) = g(n - 1)\ny = IFERROR(g(3), 0)\n";
+        assert_eq!(
+            in_any_order(decls, &["a", "b", "y"]),
+            [
+                "0",
+                "1",
+                "!cycle: function `g` calls itself: g → h → g @ 4:10"
+            ]
+        );
+    }
+
+    #[test]
+    fn whatever_reads_a_cycle_is_the_cycle() {
+        for p in [
+            "IFERROR((1/0) & q, 7)",
+            "IF(ISNUMBER(q), 1, 2)",
+            "ISERROR(q)",
+            "COUNT([q, 1])",
+            "XLOOKUP(2, [1, 2], [q, 5])",
+            "AND(false, q)",
+            "q ?? 1",
+            "IFNA(q, 1)",
+        ] {
+            let decls = format!("p = {p}\nq = p + 1\n");
+            let cycle = "!cycle: circular dependency: p → q → p @ 0:4";
+            assert_eq!(in_any_order(&decls, &["p", "q"]), [cycle, cycle], "{p}");
+        }
+        // Not read: no cycle.
+        for (p, shown) in [
+            ("false and q", "false"),
+            ("XLOOKUP(1, [1], [3], q)", "3"),
+            ("IF(false, q, 4)", "4"),
+        ] {
+            let decls = format!("p = {p}\nq = p + 1\n");
+            let q = in_any_order(&decls, &["p", "q"]);
+            assert_eq!(q[0], shown, "{p}");
+        }
+    }
+
+    #[test]
+    fn whatever_reads_an_unknown_name_is_that_error() {
+        let decls =
+            "y = IFERROR(nosuch, 0)\nz = ISERROR(y)\nfn f(x) = IFERROR(x, 1)\nw = f(nosuch)\n\
+                     table t\n| a |\n| - |\n| 1 |\nv = t where nosuch > 1\n";
+        let unknown = |col| format!("!unknown-name: unknown name `nosuch` @ {col}");
+        assert_eq!(
+            in_any_order(decls, &["y", "z", "w", "v"]),
+            [
+                unknown("0:12"),
+                unknown("0:12"),
+                unknown("3:6"),
+                // A failing row condition still names its row.
+                "!unknown-name: row 1: unknown name `nosuch` @ 8:12".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cycle_path_starts_at_its_first_member_in_file_order() {
+        let decls = "c = a\nb = c + 1\na = b * 2\n";
+        let cycle = "!cycle: circular dependency: c → a → b → c @ 0:4";
+        assert_eq!(in_any_order(decls, &["a", "b", "c"]), [cycle; 3]);
+        // A long one shows its start.
+        let mut decls = "v0 = v199 + 1\n".to_string();
+        for i in 1..200 {
+            decls.push_str(&format!("v{i} = v{} + 1\n", i - 1));
+        }
+        let shown = results_in_small_stack(decls, vec!["v57".into()]).remove(0);
+        assert_eq!(
+            shown,
+            "!cycle: circular dependency: v0 → v199 → v198 → v197 → v196 → v195 → v194 \
+             → v193 → v192 → v191 → … (190 more) → v0 @ 0:5"
+        );
+    }
+
+    #[test]
+    fn cells_of_a_computed_column_are_cycles_on_their_own() {
+        let decls = "table t\n| k | a = IFERROR(t[3 - row()].a + row(), 0) | c = c + 1 | d = k |\n\
+                     | - | - | - | - |\n| 1 | | | |\n| 2 | | | |\n";
+        assert_eq!(
+            in_any_order(decls, &["t[1].a", "t[2].a", "t[2].c", "t.d"]),
+            [
+                "!cycle: circular dependency: t[1].a → t[2].a → t[1].a @ 1:10",
+                "!cycle: circular dependency: t[1].a → t[2].a → t[1].a @ 1:10",
+                "!cycle: circular dependency: t[2].c → t[2].c @ 1:51",
+                "[1, 2]",
+            ]
+        );
     }
 
     #[test]
