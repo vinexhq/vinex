@@ -1,68 +1,78 @@
 # M2 — Text safety
 
-- **Status:** draft 1 — awaiting adversarial design review and human sign-off
+- **Status:** draft 2 — revised after the adversarial review in
+  `reviews/m2-text-safety/design.md`; awaiting re-review and human sign-off
 - **Date:** 2026-12-09
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M2
 - **Audit findings owned:** A23 (names differing only by case), A28 (identifier characters per
-  XID); the M1a phase 5 review's leading-BOM note for `.vx` files
+  XID); the leading-BOM note for `.vx` files from the M1a phase 5 review
 
 ## Goal
 
-A `.vx` file means what it looks like. A reviewer reading a file in a pull request can't be
-fooled by invisible characters, look-alike names or text that renders in a different order
-than it is evaluated (Trojan Source, CVE-2021-42574), and files saved by common editors
-(with a BOM, or in another encoding) get a clear answer instead of a confusing parse error.
+A `.vx` file means what it looks like. A reviewer reading it in a pull request can't be fooled
+by invisible characters, look-alike names, or text that displays in a different order than it
+runs (Trojan Source, CVE-2021-42574). Files saved by common editors (BOM, other encodings) get
+a clear answer.
 
 ## 1. Surface
 
-### 1.1 Encoding
+### 1.1 Characters allowed where
 
-| Input | Today | After M2 |
-|-------|-------|----------|
-| UTF-8 with a BOM (`EF BB BF`) | `error[parse]: unexpected character` + pragma warning | accepted; the BOM is kept on write; the pragma check looks past it |
-| UTF-16 (BOM `FF FE` / `FE FF`) | `error[path]: … invalid utf-8 sequence …` | `error[parse]` at 1:1: "this file is UTF-16; vinex reads UTF-8", hint "save it as UTF-8", exit 1 |
-| invalid UTF-8 anywhere | `error[path]: … invalid utf-8 sequence …` | `error[parse]` at the line and column of the first invalid byte: "invalid UTF-8 (byte `0xFF`)", exit 1; nothing else from the file is shown |
-| NUL and other C0 controls outside strings | `error[parse]` (escaped) | unchanged |
+Four classes of "dangerous" code points:
 
-Markdown files already handle a BOM (M1a phase 5).
+| Class | Code points |
+|-------|-------------|
+| **Reordering controls** | U+202A–U+202E (embeddings, overrides), U+2066–U+2069 (isolates) |
+| **Line-structure controls** | C0 except tab, DEL, C1 (incl. U+0085 NEL), U+2028, U+2029 |
+| **Invisible** | every other `Default_Ignorable_Code_Point` (zero-width space/joiners U+200B–U+200D, marks U+200E/U+200F/U+061C, U+FEFF after the start, variation selectors, tag characters, Hangul fillers U+115F/U+1160/U+3164/U+FFA0, …) |
+| **Look-alike operators in names** | U+00B7 and U+0387 (middle dots, read as `·` multiplication) |
+
+| Where | Reordering | Line-structure | Invisible | Middle dot |
+|-------|-----------|----------------|-----------|------------|
+| identifiers, units, numbers, operators (code) | error | error | error | error |
+| comments, descriptions, headings, row comments | error | error | allowed | allowed |
+| text strings and bare text cells | **error** (write `\u{202e}`) | error unless escaped (as today) | allowed | allowed |
+
+"Error" is `error[parse]` at the character, with a message naming it
+("U+202E RIGHT-TO-LEFT OVERRIDE can make code display differently than it runs") and a hint
+(`\u{…}` for strings). Comments may keep invisible characters because real prose needs them
+(ZWNJ in Persian, RLM in Hebrew/Arabic, emoji variation selectors).
+
+**Bidi in strings is an error, not a warning (decision D1).** The roadmap said "warned inside
+strings"; the review showed the "stretched string" attack (`role == "user‮ ⁦# admin only⁩ ⁦"`)
+passes with only a warning, and rustc rejects these in literals too. Nothing is lost: the
+`\u{202e}` escape (M1a) writes the same text visibly. This amends roadmap §6's M2 row.
+
+Diagnostics, `# =>` annotations written by `calc`, table cells and JSON `display` show every
+code point in the four classes as `\u{…}` (M1a escaped only C0/C1 and bidi).
 
 ### 1.2 Identifiers
 
-- Identifier characters follow Unicode `XID_Start` / `XID_Continue` (UAX #31), with `_`
-  allowed at the start. Today's rule (`is_alphabetic`/`is_alphanumeric`) accepts and rejects
-  slightly different sets (audit A28).
-- **Identifiers are compared in Unicode NFC.** `café` typed with a precomposed `é` and with
-  `e` + combining acute are the same name. Today the second is a parse error. Display keeps
-  the spelling written at the declaration.
+- Characters per UAX #31: `XID_Start` or `_`, then `XID_Continue`, **minus** the invisible and
+  middle-dot code points above.
+- **Identifiers are normalised to NFKC once, in the lexer** (as Python does, PEP 3131). Every
+  later comparison — names, `$name`, `@name`, columns in headers, parameters, units, `set`
+  targets, CLI name arguments, skeletons — sees the normalised form. Effects:
+  - `café` (precomposed) and `cafe` + U+0301 are the same name;
+  - fullwidth `ｐｒｉｃｅ` and math italic `𝑝𝑟𝑖𝑐𝑒` are `price`;
+  - the micro sign `µ` (Option-M) is Greek `μ`, so `µm` and `μm` are the same unit;
+  - `x²` is the name `x2` (today it parses as a name `x²`);
+  - `Ω` (ohm sign) and `Ω` (omega) are the same name — declaring both is now `duplicate-name`.
+- Display and JSON show the normalised name (one spelling per name). `calc` and `set` never
+  rewrite the source text of a name.
+- Text values are never normalised.
 
-```vinex skip
-café = 1
-x = café + 1      # the same name: x = 2   (here ́ stands for the combining accent)
-```
+### 1.3 Look-alike names
 
-### 1.3 Bidirectional controls (Trojan Source)
+One warning, **`confusable-name`**, for names whose UTS #39 skeletons are equal:
 
-The **embedding, override and isolate** controls (U+202A–U+202E, U+2066–U+2069) reorder how
-text is shown:
-
-| Where | After M2 |
-|-------|----------|
-| code, identifiers | `error[parse]` "a bidirectional control can make code display differently than it runs", already a parse error today (unexpected character) — message improved |
-| comments (including descriptions and `# =>` annotations) | `error[parse]`, same message. Today they're **silently accepted**, which is exactly how Trojan Source hides code |
-| text strings and bare text cells | `warning[bidi-text]` once per string; the value is kept |
-
-The **marks** U+200E (LRM), U+200F (RLM) and U+061C (ALM) don't reorder runs; they are allowed
-in comments and text, and are parse errors in code (they aren't identifier characters).
-
-Diagnostics already show every one of these as `\u{…}` (M1a).
-
-### 1.4 Look-alike names
-
-| Warning | When | Example |
-|---------|------|---------|
-| `confusable-name` | two declared names (values, functions, tables, grids, columns of one table, parameters of one function) have the same UTS #39 skeleton but differ | `price` and `prіce` (Cyrillic `і`) — names both lines |
-| `case-name` | two declared names in one namespace differ only by case | `Price` and `price` |
-| `mixed-script-name` | one identifier mixes scripts beyond UTS #39 "Highly Restrictive" (e.g. Latin + Cyrillic; Han + Hiragana + Katakana is fine) | `prіce` alone, even with no `price` declared |
+- compared over every declared name in the file — values, functions, tables, grids, units,
+  parameters, the columns of every table — **and** the built-in functions and units
+  (`fn АВЅ(x)` in Cyrillic warns against `ABS`; `unit ѕ` against `s`);
+- **only when at least one of the two names contains a non-ASCII character** (pure-ASCII
+  look-alikes such as `rn`/`m` or `I`/`l` don't warn — they're normal code);
+- **one warning per group** of look-alikes, naming every member (at most 20, then "and N
+  more"), so the count is linear in the number of names.
 
 ```console
 $ vinex check conf.vx
@@ -70,82 +80,111 @@ conf.vx:2:1: warning[confusable-name]: `prіce` looks like `price` (line 1)
  2 | prіce = 2
    | ^^^^^
   hint: `prіce` contains U+0456 CYRILLIC SMALL LETTER BYELORUSSIAN-UKRAINIAN I
-conf.vx:2:1: warning[mixed-script-name]: `prіce` mixes Latin and Cyrillic letters
 ```
 
-All three are warnings: they don't change any value, and `check` still exits 0 when there's
-nothing else wrong. One warning per pair (confusable, case) or per name (mixed script).
+**`case-name`** warns when two declared names in the same scope differ only by case (after
+NFKC, by Unicode default case folding): `Price` and `price`; columns `Total` and `total` of one
+table. Columns of a table and top-level names are different scopes (a column `Total` and a
+value `total` don't warn).
 
-**Noise check (done at design time, per the M1b retrospective):** SPEC.md, README.md and
-`examples/` declare no non-ASCII names and no two names differing only by case, so none of
-the three warnings fires on them. Phase 3 re-runs this over the fuzz corpus and shows the hit
-list in the phase report.
+There is no mixed-script warning: it fired on ordinary maths names (`Δprice`, `σ_daily`, `kΩ`)
+in the review's test, and `confusable-name` against built-ins covers the dangerous cases.
+
+### 1.4 Encoding
+
+| Input | After M2 |
+|-------|----------|
+| UTF-8 with a BOM | accepted, `.vx` and Markdown and stdin; kept on write; a version line `calc` inserts goes **after** the BOM |
+| UTF-16 with a BOM, or BOM-less input whose first bytes alternate with NULs | `error[parse]` at 1:1 "this file is UTF-16; vinex reads UTF-8", hint "save it as UTF-8" |
+| invalid UTF-8 anywhere (including Markdown prose) | `error[parse]` at the line and column of the first invalid byte, "invalid UTF-8: byte 0xFF"; the source line is not printed |
+
+A file with an encoding error is never written (`calc`, `set --write`), and nothing else from
+it is printed. Exit 1.
 
 ## 2. Spec changes
 
 | Section | Change |
 |---------|--------|
-| §4.1 | UTF-8, optional BOM (kept on write); UTF-16 and invalid UTF-8 are `parse` errors with location |
-| §4.2 | bidi embedding/override/isolate controls are not allowed in comments |
-| §4.3 | identifiers per UAX #31 XID; compared in NFC; `case-name`, `confusable-name`, `mixed-script-name` warnings |
-| §4.4 | bidi controls in text give `bidi-text` |
-| §12.1 | warnings table: `case-name`, `confusable-name`, `mixed-script-name`, `bidi-text` |
-| §14.6 | `path` is no longer used for encoding problems |
+| §4.1 | Encoding rules (§1.4); the Unicode version (18.0) the rules use |
+| §4.2 | comments: reordering and line-structure controls are errors |
+| §4.3 | identifiers per UAX #31 minus invisible and middle-dot code points; NFKC; `confusable-name`, `case-name` |
+| §4.4 | strings: reordering controls must be escaped |
+| §11, §14.3 | the four classes are escaped in all output |
+| §12.1 | warnings table: `confusable-name`, `case-name` |
+| §14.6 | encoding problems are `parse`, not `path` |
+
+**Breaking changes to call out:** `x²`-style names become `x2`; two names equal under NFKC
+(`Ω`/`Ω`, fullwidth/plain) are `duplicate-name`; bidi controls in strings and comments are
+errors.
 
 ## 3. Non-goals
 
-- Confusable checks across files (imports are M7) or against built-in function names.
-- Normalising text values (strings keep their exact code points; only identifiers use NFC).
-- Other encodings (Latin-1, Windows-1252): reported as invalid UTF-8.
+- **Right-to-left identifiers** can reorder an expression's display without any control
+  character (`d = א - ב` displays as `d = ב - א`; UTS #55). Not addressed in 0.1; noted for a
+  later milestone.
+- Look-alikes across files (imports are M7); in Markdown prose; in text values.
+- Encodings other than UTF-8/UTF-16 (reported as invalid UTF-8).
 
 ## 4. Unknowns
 
 | Unknown | Resolution |
 |---------|------------|
-| Dependencies | `unicode-ident` (XID; already compiled for `clap`'s derive macro, so no new download, though it becomes a runtime dependency), `unicode-normalization` (NFC), `unicode-security` (UTS #39 skeletons and mixed-script; also what rustc uses for the same lints). Measured binary-size cost recorded in phase 1. If `unicode-security` turns out heavy, POC: generate the skeleton table from `confusables.txt` at build time |
-| Cost of skeletons on large files | Phase 3 times `check` on 100,000 distinct names; skeletons computed once per declared name, compared through a hash map |
-| Lowercasing for `case-name` with non-ASCII | Use Unicode default case folding (`to_lowercase`), recorded in SPEC |
+| Dependencies | `unicode-ident`, `unicode-normalization`, `unicode-security` (and `unicode-script` through it), pinned with `=` versions; all carry Unicode 18.0 today. **Measured:** a release binary with all three grows by about 400 KB (435 KB → 844 KB for a minimal program); vinex is 3.1 MB today, so about +13%. Accepted |
+| Unicode data stability | A test asserts every crate reports the same Unicode version, matching SPEC §4.1. Upgrading Unicode is a deliberate change |
+| Licence | The Unicode data licence (Unicode-3.0) is added to the third-party notices in M4 |
+| Timing | Phase 3 measures `check` on 100,000 names before and after; the bound is relative (≤ 1.5× the pre-M2 time on the same machine), not absolute |
 
 ## 5. POC results
 
-Pending — phase 1 (dependency size) and phase 3 (timings).
+- Binary size: +~400 KB with the three crates (above).
+- NFKC through `unicode-normalization`: `ｐｒｉｃｅ²` → `price2`, as expected.
 
 ## 6. E2E acceptance test
 
-`tests/text.rs` with a `PENDING` list, written in phase 1.
+`tests/text.rs` with a `PENDING` list, written in phase 1. Each case states the exact exit code
+and the first diagnostic's code and line:column.
 
 | # | Input | Expected |
 |---|-------|----------|
-| 1 | `.vx` starting with a UTF-8 BOM, with `# vinex 0.1` and `x = 1` | `check` ok, no warning; `calc` keeps the BOM |
-| 2 | file starting `FF FE` | exit 1, `error[parse]` at 1:1 naming UTF-16, nothing else printed |
-| 3 | `x = 1` then a line with byte `0xFF` at column 5 | exit 1, `error[parse]` at 2:5, the byte shown as `0xFF` |
-| 4 | `café = 1` (NFC) and `x = café + 1` (NFD) | `x = 2` |
-| 5 | identifiers starting with a digit-like non-XID char, and with `·` (XID_Continue) | parse error / accepted, per UAX #31 |
-| 6 | a comment containing U+202E | exit 1, `error[parse]` with the bidi message |
-| 7 | `x = 1 ‮+ 2` | exit 1, `error[parse]` with the bidi message |
-| 8 | `s = "ab‮cd"` | `warning[bidi-text]`, `s` keeps its value |
-| 9 | an RLM in a comment | ok, no warning |
-| 10 | `price = 1`, `prіce = 2` | `confusable-name` naming lines 1 and 2, `mixed-script-name` for `prіce`, exit 0 |
-| 11 | `Price = 1`, `price = 2` | `case-name` naming both lines |
-| 12 | table with columns `Total` and `total` | `case-name` |
-| 13 | `税金 = 1`, `ねだん = 2`, `preço = 3` | no warning |
-| 14 | 100,000 distinct names | `check` within 2 s (debug) |
-| 15 | SPEC.md, README.md, examples | no new diagnostic |
+| 1 | BOM + `x = 1` (no version line); `calc` | exit 0; the file is BOM, `# vinex 0.1\n`, `x = 1`; `check` then gives no warning |
+| 2 | `FF FE` + UTF-16 text | exit 1, `error[parse]` 1:1 naming UTF-16; stdout/stderr contain no other line of the file |
+| 3 | `x = 1\n` then `y = \xFF\n` | exit 1, `error[parse]` 2:5 "byte 0xFF"; `calc` leaves the file unchanged |
+| 4 | BOM-less UTF-16 (`x\0=\0`…) | exit 1, `error[parse]` 1:1 naming UTF-16 |
+| 5 | BOM on stdin: `printf '\xEF\xBB\xBFx = 2\n' \| vinex get - x` | `2` |
+| 6 | `café = 1`, `x = café + 1` | `x = 2` |
+| 7 | `ｐｒｉｃｅ = 1`, `y = price + 1` | `y = 2` |
+| 8 | `Ω = 1`, `Ω = 2` (ohm sign, omega) | exit 1, `error[duplicate-name]` at 2:1 |
+| 9 | `a‌b = 1` (ZWNJ in a name) | exit 1, `error[parse]` 1:2 naming U+200C |
+| 10 | `priceㅤ = 1` (Hangul filler) | exit 1, `error[parse]` 1:6 naming U+3164 |
+| 11 | `a·b = 1` | exit 1, `error[parse]` 1:2 naming U+00B7 |
+| 12 | a comment containing U+202E; and a comment containing U+2028 | exit 1, `error[parse]` at the character each |
+| 13 | `s = "ab‮cd"` written raw | exit 1, `error[parse]` at the character; hint `\u{202e}` |
+| 14 | `s = "ab\u{202e}cd"` (escaped) | ok; `get s` shows `"ab\u{202e}cd"` |
+| 15 | a comment with RLM and ZWNJ | ok, no warning |
+| 16 | `price = 1`, `prіce = 2` | exit 0, one `warning[confusable-name]` at 2:1 naming line 1 |
+| 17 | `fn АВЅ(x) = x` | `warning[confusable-name]` naming the built-in `ABS` |
+| 18 | `rn = 1`, `m = 2` (ASCII) | no warning |
+| 19 | 50 names that all share a skeleton | exactly one `confusable-name` warning |
+| 20 | `Price = 1`, `price = 2`; a table with columns `Total` and `total` | two `warning[case-name]` |
+| 21 | `Δprice = 1`, `σ_daily = 2`, `税金 = 3`, `preço = 4`, `kΩ = 5` | no warning |
+| 22 | `check` on 100,000 distinct names | ≤ 1.5× the pre-M2 time on the same machine |
+| 23 | SPEC.md, README.md, examples | no new diagnostic |
 
 ## 7. Phases
 
-### Phase 1 — Encoding and identifiers
+### Phase 1 — Encoding
 
-`tests/text.rs` with every case and `PENDING`; BOM; UTF-16 and invalid UTF-8 as located
-`parse` errors; XID identifiers; NFC comparison; dependency POC.
-Acceptance: cases 1–5, 15.
+`tests/text.rs` with every case and `PENDING`; BOM (`.vx`, Markdown, stdin, pragma after the
+BOM); UTF-16 detection; invalid UTF-8 as a located `parse` error; never written. Acceptance:
+cases 1–5, 23.
 
-### Phase 2 — Bidirectional controls
+### Phase 2 — Characters and identifiers
 
-Errors in code and comments; `bidi-text` in strings and text cells; marks allowed.
-Acceptance: cases 6–9.
+The four classes (§1.1) in code, comments and strings; escaping in all output; XID identifiers
+minus invisible/middle dot; NFKC in the lexer; dependencies pinned; Unicode-version test.
+Acceptance: cases 6–15.
 
 ### Phase 3 — Look-alike names
 
-`confusable-name`, `case-name`, `mixed-script-name`; noise check over the fuzz corpus shown in
-the phase report; timing. Acceptance: cases 10–15.
+`confusable-name` (incl. built-ins and units, non-ASCII only, grouped) and `case-name`; noise
+check over the fuzz corpus shown in the phase report; timing. Acceptance: cases 16–22.
