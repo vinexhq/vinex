@@ -503,8 +503,10 @@ fn write_display(
             // A list held in several places (`v2 = [v1, v1]`) shows the
             // same each time at the same depth: shown once, then copied, so
             // values that hold each other take time in proportion to their
-            // text, not to the number of ways through them.
-            let key = (Rc::strong_count(items) > 1 && items.iter().take(10).any(is_nested))
+            // text, not to the number of ways through them. Only a list
+            // holding two or more lists, rows or tables can make many ways.
+            let branches = items.iter().take(10).filter(|x| is_nested(x)).count();
+            let key = (Rc::strong_count(items) > 1 && branches > 1)
                 .then(|| (Rc::as_ptr(items) as usize, depth, around.clone()));
             if let Some(text) = key.as_ref().and_then(|k| out.seen.get(k)) {
                 let text = text.clone();
