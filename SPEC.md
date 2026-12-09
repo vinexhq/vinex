@@ -1127,7 +1127,7 @@ Warnings don't change the exit code. Besides stale annotations
 |--------|------|
 | `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
-| `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, or a parameter that hides a top-level name ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one. Found without evaluating, like `unknown-name`; in a function body's condition over a table only known when the function is called, found when it is evaluated. In a function body, reported once per name. |
+| `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, or a parameter that hides a top-level name ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one. Found without evaluating, like `unknown-name`; in a function body's condition over a table only known when the function is called, found when it is evaluated. In a function body, reported once per name and kind (a parameter hiding a top-level name; a column hiding a parameter; …). |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |

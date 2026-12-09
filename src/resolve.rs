@@ -81,7 +81,7 @@ struct Place<'d> {
 }
 
 /// Where a name that hides another one was found (§9.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Found {
     /// A column of the row being tested.
     Tested,
@@ -254,17 +254,25 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
     r.diags
 }
 
+/// What makes `shadowed-name` warnings the same one: in a function body,
+/// its name and kind (§9.5); elsewhere, its place.
+#[derive(PartialEq, Eq, Hash)]
+enum ShadowKey {
+    Body(usize, String, Found, bool),
+    Place(usize, usize),
+}
+
 /// The `shadowed-name` warnings for `shadows`, each named after its
 /// formula: one per place, and in a function body one per name, at its
 /// first place (§9.5).
 fn warnings(doc: &Doc, shadows: Vec<(Shadow, Option<String>)>) -> Vec<Diag> {
     let bodies: HashSet<usize> = doc.fns.values().map(|f| f.src).collect();
-    let mut first: HashMap<(usize, String, usize), (Shadow, Option<String>)> = HashMap::new();
+    let mut first: HashMap<ShadowKey, (Shadow, Option<String>)> = HashMap::new();
     for (sh, label) in shadows {
         let key = if bodies.contains(&sh.src) {
-            (sh.src, sh.name.clone(), 0)
+            ShadowKey::Body(sh.src, sh.name.clone(), sh.found, sh.param)
         } else {
-            (sh.src, String::new(), sh.span.0)
+            ShadowKey::Place(sh.src, sh.span.0)
         };
         match first.get(&key) {
             Some((old, _)) if old.span.0 <= sh.span.0 => {}
@@ -912,5 +920,22 @@ mod tests {
         let src = "n = 1\ntable o\n| customer | t = ROWS(o where customer == @customer) + $n |\n\
                    | - | - |\n| 1 | |\nfn f(p) = ROWS(p where customer > 0)\nfn g(q) = q\n";
         assert_eq!(shadowed(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_function_body_warns_once_per_name_and_kind() {
+        // The condition's `qty` is the column, not the argument: that
+        // warning must not be merged into the parameter's (review S2).
+        let src = "qty = 3\ntable items\n| qty |\n| - |\n| 2 |\n\
+                   fn f(qty) = qty + qty + ROWS(items where qty > 1) + ROWS(items where qty > 2)\n";
+        assert_eq!(
+            shadowed(src),
+            [
+                "6:13: `qty` here is a parameter, not the top-level `qty` \
+                 (write `$qty` for the top-level `qty`)",
+                "6:42: `qty` here is a column of the row being tested, not the parameter `qty` \
+                 (rename the parameter or the column)",
+            ]
+        );
     }
 }
