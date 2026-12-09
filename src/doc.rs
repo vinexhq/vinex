@@ -51,12 +51,9 @@ impl Source {
         }
     }
     pub fn loc(&self, off: usize) -> (usize, usize) {
-        let mut best = self.map[0];
-        for m in &self.map {
-            if m.0 <= off {
-                best = *m;
-            }
-        }
+        // The map is in offset order: the last entry at or before `off`.
+        let k = self.map.partition_point(|m| m.0 <= off);
+        let best = self.map[k.saturating_sub(1)];
         (best.1, best.2 + off.saturating_sub(best.0))
     }
     pub fn slice(&self, span: (usize, usize)) -> &str {
@@ -140,6 +137,8 @@ pub struct Column {
     pub spec: Option<ColSpec>,
     pub formula: Option<(Result<Expr, ParseError>, usize)>,
     pub right: bool,
+    /// Bytes `at.0..at.0 + at.1` of the header line write the name.
+    pub at: (usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +237,32 @@ pub struct Doc {
     /// Every rate declaration whose currencies are valid, even if its
     /// amount is not (so `set --rate` can fix it).
     pub rates: Vec<RateDecl>,
+    /// Every name declared, where it is written (look-alike names, §4.3).
+    pub names: Vec<NameSite>,
+}
+
+/// A declared name and the bytes `col..col + len` of line `line` that
+/// write it (as written, before NFKC).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NameSite {
+    pub name: String,
+    pub kind: NameKind,
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NameKind {
+    Value,
+    Function,
+    Table,
+    Grid,
+    Unit,
+    /// A parameter of the function declared on this line.
+    Param(usize),
+    /// A column of this table (its index in [`Doc::tables`]).
+    Column(usize),
 }
 
 impl Doc {
@@ -605,6 +630,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
             .map(|l| (l.no, l.col))
             .collect(),
         rates: Vec::new(),
+        names: Vec::new(),
     };
     let mut b = Builder {
         lines,
@@ -818,7 +844,9 @@ impl<'a> Builder<'a> {
             self.doc
                 .reg
                 .define(&name, value)
-                .map_err(|(code, msg)| DeclError::new(code, msg))
+                .map_err(|(code, msg)| DeclError::new(code, msg))?;
+            self.site(&name, NameKind::Unit, no, toks[1].start, toks[1].end);
+            Ok(())
         } else {
             if !self.doc.reg.is_currency(&name) {
                 return Err(DeclError::parse(
@@ -851,6 +879,17 @@ impl<'a> Builder<'a> {
                 .add_rate(&name, v, &target)
                 .map_err(|(code, msg)| DeclError::new(code, msg))
         }
+    }
+
+    /// Records that `name` is declared at bytes `start..end` of line `line`.
+    fn site(&mut self, name: &str, kind: NameKind, line: usize, start: usize, end: usize) {
+        self.doc.names.push(NameSite {
+            name: name.to_string(),
+            kind,
+            line,
+            col: start,
+            len: end - start,
+        });
     }
 
     fn claim_name(&mut self, name: &str, line: usize) -> bool {
@@ -1075,6 +1114,7 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
+        self.site(&name, NameKind::Value, no, toks[0].start, toks[0].end);
         self.warn_invisible_in(&src, Some(&name));
         let src_id = self.add_source(src);
         self.doc
@@ -1113,6 +1153,7 @@ impl<'a> Builder<'a> {
         };
         let mut k = 2;
         let mut params = Vec::new();
+        let mut spans = Vec::new();
         let bad = |b: &mut Builder, k: usize| {
             let col = toks.get(k).map(|t| t.start).unwrap_or(src.text.len());
             b.error(
@@ -1150,6 +1191,7 @@ impl<'a> Builder<'a> {
                         return next;
                     }
                     params.push(p.clone());
+                    spans.push((toks[k].start, toks[k].end));
                     k += 1;
                     if toks.get(k).map(|t| &t.tok) == Some(&Tok::Sym(",")) {
                         k += 1;
@@ -1172,6 +1214,11 @@ impl<'a> Builder<'a> {
         if let Err(e) = &body {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
+        self.site(&name, NameKind::Function, no, toks[1].start, toks[1].end);
+        for (p, &(start, end)) in params.iter().zip(&spans) {
+            let (line, col) = src.loc(start);
+            self.site(p, NameKind::Param(no), line, col, col + end - start);
+        }
         self.warn_invisible_in(&src, Some(&name));
         let src_id = self.add_source(src);
         self.doc.fns.insert(
@@ -1192,6 +1239,7 @@ impl<'a> Builder<'a> {
         let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
         let words: Vec<&str> = head.split_whitespace().collect();
         let name = normalised(words[1]);
+        let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
         let excel = match words.get(2) {
             None => false,
             Some(&"excel") if words.len() == 3 => true,
@@ -1232,6 +1280,7 @@ impl<'a> Builder<'a> {
         }
         // Header.
         let hl = &self.lines[rows[0]];
+        let hl_no = hl.no;
         let hp = pipes(&hl.text);
         let mut cols: Vec<Column> = Vec::new();
         for w in hp.windows(2) {
@@ -1364,9 +1413,13 @@ impl<'a> Builder<'a> {
             table_rows.push(row);
             shapes.push(shape);
         }
-        self.doc
-            .table_idx
-            .insert(name.clone(), self.doc.tables.len());
+        let t = self.doc.tables.len();
+        self.site(&name, NameKind::Table, no, at, at + words[1].len());
+        for c in &cols {
+            let (col, len) = c.at;
+            self.site(&c.name, NameKind::Column(t), hl_no, col, col + len);
+        }
+        self.doc.table_idx.insert(name.clone(), t);
         self.doc.tables.push(TableDecl {
             name,
             excel,
@@ -1396,6 +1449,7 @@ impl<'a> Builder<'a> {
         };
         // A column's name is its NFKC form, as any name (§4.3).
         let lead = left.len() - left.trim_start().len();
+        let at = (col + lead, name.len());
         if let Some((off, c)) = name.char_indices().find(|&(_, c)| class(c).is_some()) {
             if let Some((msg, hint)) = refused(c, Place::Code) {
                 self.error(
@@ -1457,6 +1511,7 @@ impl<'a> Builder<'a> {
             spec,
             formula,
             right: false,
+            at,
         })
     }
 
@@ -1597,6 +1652,8 @@ impl<'a> Builder<'a> {
             j += 1;
         }
         if self.claim_name(&name, no) {
+            let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
+            self.site(&name, NameKind::Grid, no, at, at + words[1].len());
             self.doc.grid_idx.insert(name.clone(), self.doc.grids.len());
             self.doc.grids.push(GridDecl {
                 name,
@@ -2016,5 +2073,37 @@ mod tests {
         );
         let d = diags_of("table t\n| \u{ff54}\u{ff4f} |\n| 1 |");
         assert!(d[0].3.contains("looks like the keyword `to`"), "{d:?}");
+    }
+
+    #[test]
+    fn every_declared_name_is_recorded_where_it_is_written() {
+        use NameKind::*;
+        let doc = doc_of(
+            "unit seat\n\
+             \u{ff50}rice = 1\n\
+             fn f(a, \u{3b2}) = a\n\
+             table t\n| Total | \u{ff58}: USD |\n| 1 | 2 |\n\
+             grid g\n  A1: 1",
+        );
+        let mut sites: Vec<(&str, NameKind, usize, usize, usize)> = doc
+            .names
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind, s.line, s.col, s.len))
+            .collect();
+        sites.sort_by_key(|s| (s.2, s.3));
+        assert_eq!(
+            sites,
+            [
+                ("seat", Unit, 0, 5, 4),
+                ("price", Value, 1, 0, 7),
+                ("f", Function, 2, 3, 1),
+                ("a", Param(2), 2, 5, 1),
+                ("\u{3b2}", Param(2), 2, 8, 2),
+                ("t", Table, 3, 6, 1),
+                ("Total", Column(0), 4, 2, 5),
+                ("x", Column(0), 4, 10, 3),
+                ("g", Grid, 6, 5, 1),
+            ]
+        );
     }
 }
