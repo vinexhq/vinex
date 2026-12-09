@@ -808,10 +808,17 @@ impl<'d> Evaluator<'d> {
             }
         }
         let v = if outer.is_some() || scope.ctx.row.is_some() {
-            Value::err(
-                "unknown-name",
-                format!("no enclosing row has a column `{name}`"),
-            )
+            let tested = tested_rows(outer).flat_map(|t| t.view.cols.iter());
+            let row = scope
+                .ctx
+                .row
+                .into_iter()
+                .flat_map(|(t, _)| self.doc.tables[t].cols.iter().map(|c| &c.name));
+            let msg = format!("no enclosing row has a column `{name}`");
+            match closest(name, tested.chain(row)).first() {
+                Some(c) => Value::err_hint("unknown-name", msg, format!("did you mean `@{c}`?")),
+                None => Value::err("unknown-name", msg),
+            }
         } else {
             // Found when parsing (§9.5); kept so evaluation never assumes it.
             let (msg, hint) = crate::parser::at_without_row(name);
@@ -841,6 +848,19 @@ impl<'d> Evaluator<'d> {
                 src,
                 span,
             ));
+        }
+        // `$name` where `name` is only a column or a parameter.
+        if self.scope_names(scope).any(|n| n == name) {
+            let what = match &scope.params {
+                Some(p) if p.contains_key(name) => "a parameter",
+                _ => "a column",
+            };
+            let v = Value::err_hint(
+                "unknown-name",
+                format!("no top-level name `{name}`"),
+                format!("`{name}` is {what} here: write `{name}`, without `$`"),
+            );
+            return Err(self.locate(v, src, span));
         }
         let names = self
             .doc
@@ -2334,6 +2354,45 @@ mod tests {
                 "\"row (…)[row (…)]row (…)[row (…)]\"",
                 "[row (a: 1, r: row (…), l: [row (…)]), row (a: 1, r: row (…), l: [row (…)])]",
             ]
+        );
+    }
+
+    #[test]
+    fn dollar_and_at_names_that_miss_say_what_is_there() {
+        let decls = "table s\n| v | total |\n| - | - |\n| 1 | 2 |\n\
+                     c = ROWS(s where $v > 0)\nd = ROWS(s where ROWS(s where v > @totl) > 0)\n\
+                     fn f(p) = ROWS(s where v > $p)\ne = f(1)\n";
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let err = |i| match ev.value(i) {
+            Value::Error(e) => (e.msg.clone(), e.hint.clone().unwrap_or_default()),
+            v => panic!("{v:?}"),
+        };
+        assert_eq!(
+            err(0),
+            (
+                "row 1: no top-level name `v`".into(),
+                "`v` is a column here: write `v`, without `$`".into()
+            )
+        );
+        assert_eq!(
+            err(1),
+            (
+                "row 1: no enclosing row has a column `totl`".into(),
+                "did you mean `@total`?".into()
+            )
+        );
+        assert_eq!(
+            err(2),
+            (
+                "row 1: no top-level name `p`".into(),
+                "`p` is a parameter here: write `p`, without `$`".into()
+            )
         );
     }
 
