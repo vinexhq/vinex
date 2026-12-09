@@ -430,20 +430,32 @@ pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
     s
 }
 
-/// What a diagnostic affects, from its names: values by name, cells (whose
-/// names have a `.`: `t[2].c`, `g.B3`) counted, since a computed column
-/// can have millions.
+/// What a diagnostic affects, from its names: the first 20 values by name,
+/// then how many more; cells (whose names have a `.`: `t[2].c`, `g.B3`)
+/// counted, since a computed column can have millions.
 fn affects(names: &str) -> String {
+    const SHOWN: usize = 20;
     let (cells, values): (Vec<&str>, Vec<&str>) = names.split(", ").partition(|n| n.contains('.'));
-    let count = match cells.len() {
-        1 => "1 cell".to_string(),
-        n => format!("{n} cells"),
+    let plural = |n: usize, one: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
     };
-    let values = escape_controls(&values.join(", ")).into_owned();
-    match (values.is_empty(), cells.is_empty()) {
-        (true, _) => format!("affects {count}"),
-        (false, true) => format!("affects: {values}"),
-        (false, false) => format!("affects: {values} and {count}"),
+    let mut parts =
+        vec![escape_controls(&values[..values.len().min(SHOWN)].join(", ")).into_owned()];
+    if values.len() > SHOWN {
+        parts.push(plural(values.len() - SHOWN, "more value"));
+    }
+    if !cells.is_empty() {
+        parts.push(plural(cells.len(), "cell"));
+    }
+    match (values.is_empty(), parts.len()) {
+        (true, _) => format!("affects {}", plural(cells.len(), "cell")),
+        (false, 1) => format!("affects: {}", parts[0]),
+        (false, n) => format!(
+            "affects: {} and {}",
+            parts[..n - 1].join(", "),
+            parts[n - 1]
+        ),
     }
 }
 
@@ -518,6 +530,24 @@ mod tests {
             cells[0].ends_with("  affects: x and 2 cells\n"),
             "{}",
             cells[0]
+        );
+    }
+
+    #[test]
+    fn affects_lists_at_most_20_values() {
+        let names = |n: usize| (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
+        let first20 = names(20).join(", ");
+        assert_eq!(
+            affects(&names(20).join(", ")),
+            format!("affects: {first20}")
+        );
+        assert_eq!(
+            affects(&names(100).join(", ")),
+            format!("affects: {first20} and 80 more values")
+        );
+        assert_eq!(
+            affects(&format!("{}, t[1].c, t[2].c", names(21).join(", "))),
+            format!("affects: {first20}, 1 more value and 2 cells")
         );
     }
 
