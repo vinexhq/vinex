@@ -66,8 +66,10 @@ pub struct Evaluator<'d> {
     /// kept alive so their address stays theirs: showing values that hold
     /// each other then walks each list once.
     plain_lists: RefCell<PlainLists>,
-    /// Lists walked looking for tables and rows to read (for tests).
+    /// Lists walked looking for tables and rows to read, and cells read
+    /// into tables and rows (for tests).
     lists_walked: StdCell<u64>,
+    cells_loaded: StdCell<u64>,
     extra: Vec<Source>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
@@ -117,6 +119,7 @@ impl<'d> Evaluator<'d> {
                 .collect(),
             plain_lists: RefCell::new(HashMap::new()),
             lists_walked: StdCell::new(0),
+            cells_loaded: StdCell::new(0),
             extra: Vec::new(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
@@ -222,9 +225,25 @@ impl<'d> Evaluator<'d> {
 
     /// Declared table `t`, its cells read.
     pub fn table(&self, t: usize) -> Value {
+        let v = Value::Table(Rc::new(self.view(t)));
+        self.load_cells(&v);
+        v
+    }
+
+    /// Reads the cells of every table and row in `v` that JSON or a
+    /// Markdown table shows. A value from this evaluator has only the cells
+    /// its display shows read (rows, not tables).
+    pub fn load_cells(&self, v: &Value) {
         let mut m = Machine::new();
-        m.vals.push(Value::Table(Rc::new(self.view(t))));
-        self.output(m)
+        m.vals.push(v.clone());
+        m.tasks.push(Task::LoadTop(1, Reads::All));
+        self.drain(&mut m);
+    }
+
+    /// The JSON of `v` (§14.3), its cells read.
+    pub fn json(&self, v: &Value) -> serde_json::Value {
+        self.load_cells(v);
+        crate::value::to_json(v, &self.reg)
     }
 
     pub fn grid_cell(&self, g: usize, row: usize, col: usize) -> Value {
@@ -530,7 +549,7 @@ impl<'d> Evaluator<'d> {
     /// Reads the cells of the tables and rows in the value on `m`'s value
     /// stack, for output: what they read is not a dependency of anything.
     fn output<'e>(&'e self, mut m: Machine<'e>) -> Value {
-        m.tasks.push(Task::LoadTop(1));
+        m.tasks.push(Task::LoadTop(1, Reads::Shown));
         self.drain(&mut m);
         m.pop()
     }
@@ -554,7 +573,7 @@ impl<'d> Evaluator<'d> {
                 Task::Rows(f, id, rows) => self.row_checked(m, f, id, rows),
                 Task::Finish => self.finish(m),
                 Task::Gather(g) => self.gather(m, g),
-                Task::LoadTop(n) => self.load_top(m, n as usize),
+                Task::LoadTop(n, reads) => self.load_top(m, n as usize, reads),
                 Task::Load(l) => self.load(m, l),
             }
         }
@@ -596,15 +615,20 @@ impl<'d> Evaluator<'d> {
 
     /// Reads the cells of the tables and rows among the top `n` values on
     /// the value stack (see [`Load`]), then leaves them there.
-    fn load_top<'e>(&'e self, m: &mut Machine<'e>, n: usize) {
-        let todo: Vec<(Value, usize)> = m.vals[m.vals.len() - n..]
+    fn load_top<'e>(&'e self, m: &mut Machine<'e>, n: usize, reads: Reads) {
+        let todo: Vec<Walk> = m.vals[m.vals.len() - n..]
             .iter()
             .filter(|v| is_container(v))
-            .map(|v| (v.clone(), 0))
+            .map(|v| Walk {
+                v: v.clone(),
+                depth: 0,
+                around: Rc::new(Vec::new()),
+            })
             .collect();
         if !todo.is_empty() {
             let l = Load {
                 todo,
+                reads,
                 seen: HashSet::new(),
                 filling: None,
             };
@@ -612,21 +636,23 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    /// Walks [`Load::todo`]: each list once, reading the cells of the
-    /// tables and rows it reaches (one gather at a time) and noting the
-    /// errors among them; never what those cells hold.
+    /// Walks [`Load::todo`]: reads the cells of the tables and rows that
+    /// would be shown in full (one gather at a time), notes the errors among
+    /// them, and walks what they hold.
     fn load<'e>(&'e self, m: &mut Machine<'e>, mut l: Box<Load>) {
-        if let Some(v) = l.filling.take() {
+        if let Some(w) = l.filling.take() {
             let Value::List(cells) = m.pop() else {
                 unreachable!("a view's cells are gathered as a list")
             };
             let cells = Rc::unwrap_or_clone(cells);
-            match &v {
+            let read = self.cells_loaded.get() + cells.len() as u64;
+            self.cells_loaded.set(read);
+            match &w.v {
                 Value::Table(t) => {
-                    let w = t.cols.len();
+                    let n = t.cols.len();
                     let mut it = cells.into_iter();
                     let rows = (0..t.rows.len())
-                        .map(|_| it.by_ref().take(w).collect())
+                        .map(|_| it.by_ref().take(n).collect())
                         .collect();
                     let _ = t.cells.set(rows);
                 }
@@ -635,46 +661,91 @@ impl<'d> Evaluator<'d> {
                 }
                 _ => unreachable!("only tables and rows are read"),
             }
-            // Its cells were noted as they were read.
+            self.expand(m, &mut l, &w);
         }
-        while let Some((v, depth)) = l.todo.pop() {
-            let ptr = match &v {
-                Value::List(items) => Rc::as_ptr(items) as *const (),
-                Value::Table(t) => Rc::as_ptr(t) as *const (),
-                Value::Row(r) => Rc::as_ptr(r) as *const (),
+        while let Some(w) = l.todo.pop() {
+            let (ptr, held) = match &w.v {
+                Value::List(items) => (Rc::as_ptr(items) as *const (), None),
+                Value::Table(t) => (Rc::as_ptr(t) as *const (), Some(t.table)),
+                Value::Row(r) => (Rc::as_ptr(r) as *const (), Some(r.table)),
                 _ => unreachable!("only containers are walked"),
             };
-            if !l.seen.insert(ptr) {
+            // Shown short inside its own table (§11.2), or a table whose
+            // cells aren't needed: nothing to read.
+            let table_needed = match l.reads {
+                Reads::Shown => false,
+                Reads::Args => w.depth == 0,
+                Reads::All => true,
+            };
+            if held.is_some_and(|t| w.around.contains(&t))
+                || (matches!(w.v, Value::Table(_)) && !table_needed)
+                || !l.seen.insert((ptr, w.around.clone()))
+            {
                 continue;
             }
-            match &v {
+            let (loaded, many) = match &w.v {
                 Value::List(items) => {
                     self.lists_walked.set(self.lists_walked.get() + 1);
-                    if depth < SHOWN_DEPTH && self.holds_views(items, SHOWN_DEPTH - depth) {
+                    let d = w.depth;
+                    if d < SHOWN_DEPTH && self.holds_views(items, SHOWN_DEPTH - d) {
                         let inner = items.iter().filter(|x| is_container(x));
-                        l.todo.extend(inner.map(|x| (x.clone(), depth + 1)));
+                        l.todo.extend(inner.map(|x| Walk {
+                            v: x.clone(),
+                            depth: d + 1,
+                            around: w.around.clone(),
+                        }));
                     }
+                    continue;
                 }
-                Value::Table(t) => match t.cells.get() {
-                    Some(rows) => rows.iter().flatten().for_each(|c| self.saw(m, c)),
-                    None => {
-                        let many = Many::Cells(t.clone(), t.col_idx.clone());
-                        l.filling = Some(v.clone());
-                        m.tasks.push(Task::Load(l));
-                        let n = t.rows.len() * t.cols.len();
-                        return self.gather(m, Box::new(Gather::new(many, n, None)));
-                    }
-                },
-                Value::Row(r) => match r.vals.get() {
-                    Some(vals) => vals.iter().for_each(|c| self.saw(m, c)),
-                    None => {
-                        let many = Many::RowCells(r.clone());
-                        l.filling = Some(v.clone());
-                        m.tasks.push(Task::Load(l));
-                        return self.gather(m, Box::new(Gather::new(many, r.cols.len(), None)));
-                    }
-                },
+                Value::Table(t) => (
+                    t.cells.get().is_some(),
+                    (
+                        Many::Cells(t.clone(), t.col_idx.clone()),
+                        t.rows.len() * t.cols.len(),
+                    ),
+                ),
+                Value::Row(r) => (
+                    r.vals.get().is_some(),
+                    (Many::RowCells(r.clone()), r.cols.len()),
+                ),
                 _ => unreachable!("only containers are walked"),
+            };
+            if loaded {
+                self.expand(m, &mut l, &w);
+            } else {
+                let (many, n) = many;
+                l.filling = Some(w);
+                m.tasks.push(Task::Load(l));
+                return self.gather(m, Box::new(Gather::new(many, n, None)));
+            }
+        }
+    }
+
+    /// The cells of a table or row read: notes their errors and walks what
+    /// they hold, inside that table.
+    fn expand(&self, m: &mut Machine, l: &mut Load, w: &Walk) {
+        let (table, cells): (usize, Vec<&Value>) = match &w.v {
+            Value::Table(t) => (t.table, t.loaded().iter().flatten().collect()),
+            Value::Row(r) => (r.table, r.loaded().iter().collect()),
+            _ => unreachable!("only tables and rows are expanded"),
+        };
+        let mut around: Option<Rc<Vec<usize>>> = None;
+        for c in cells {
+            self.saw(m, c);
+            if is_container(c) && w.depth < SHOWN_DEPTH {
+                let around = around
+                    .get_or_insert_with(|| {
+                        let mut a = (*w.around).clone();
+                        a.push(table);
+                        a.sort_unstable();
+                        Rc::new(a)
+                    })
+                    .clone();
+                l.todo.push(Walk {
+                    v: c.clone(),
+                    depth: w.depth + 1,
+                    around,
+                });
             }
         }
     }
@@ -1084,7 +1155,7 @@ impl<'d> Evaluator<'d> {
                 // others stop at the left.
                 if *op == BinOp::Cat {
                     m.tasks.push(Task::Cont(f, id, 1));
-                    m.tasks.push(Task::LoadTop(2));
+                    m.tasks.push(Task::LoadTop(2, Reads::Shown));
                     m.tasks.push(Task::Eval(f, *b));
                     return;
                 }
@@ -1774,7 +1845,7 @@ enum Task {
     /// Read the next keys of a column, a range or a view.
     Gather(Box<Gather>),
     /// Read the cells of the tables and rows among the top `n` values.
-    LoadTop(u32),
+    LoadTop(u32, Reads),
     /// Continue reading cells.
     Load(Box<Load>),
 }
@@ -1840,18 +1911,39 @@ impl Gather {
     }
 }
 
-/// Reads the cells of the tables and rows in some values, and in the lists
-/// they hold (to [`SHOWN_DEPTH`]), so that what shows or computes with them
-/// sees their cells; notes the cycles and unknown names among the cells, as
-/// any read does. Tables and rows inside cells are shown short
-/// ([`crate::value::Shown::InCell`]): their cells are never read here.
+/// Reads the cells of the tables and rows in some values, and in the lists,
+/// tables and rows they hold (to [`SHOWN_DEPTH`]), so that what shows or
+/// computes with them sees their cells; notes the cycles and unknown names
+/// among the cells, as any read does. A table or row inside a row or table
+/// of its own table shows short (§11.2): its cells are not read.
 struct Load {
-    /// Lists, tables and rows still to walk, with their depth.
-    todo: Vec<(Value, usize)>,
-    /// Those already walked (values share what they hold).
-    seen: HashSet<*const ()>,
+    /// Lists, tables and rows still to walk.
+    todo: Vec<Walk>,
+    reads: Reads,
+    /// Those already walked, with the tables around them (values share
+    /// what they hold).
+    seen: HashSet<(*const (), Rc<Vec<usize>>)>,
     /// The table or row whose cells are being gathered.
-    filling: Option<Value>,
+    filling: Option<Walk>,
+}
+
+/// Which tables' cells a [`Load`] reads (rows always show their cells).
+#[derive(Clone, Copy)]
+enum Reads {
+    /// None: a table shows as `table (N rows)` (display, `&`).
+    Shown,
+    /// The tables given to a built-in, which may compute with their cells.
+    Args,
+    /// Every table, as JSON and Markdown show them.
+    All,
+}
+
+/// A list, table or row to walk: how deep it is, and the declared tables
+/// whose rows or tables are shown around it (sorted).
+struct Walk {
+    v: Value,
+    depth: usize,
+    around: Rc<Vec<usize>>,
 }
 
 fn is_container(v: &Value) -> bool {
@@ -1947,7 +2039,8 @@ impl Machine<'_> {
     /// among the children's values before continuing.
     fn then_all_loaded(&mut self, f: u32, id: NodeId, step: u32, children: &[NodeId]) {
         self.tasks.push(Task::Cont(f, id, step));
-        self.tasks.push(Task::LoadTop(children.len() as u32));
+        self.tasks
+            .push(Task::LoadTop(children.len() as u32, Reads::Args));
         self.tasks
             .extend(children.iter().rev().map(|&c| Task::Eval(f, c)));
     }
@@ -2335,6 +2428,64 @@ mod tests {
                 "!unknown-name: row 1: no enclosing row has a column `nosuch` @ 12:37"
             ]
         );
+    }
+
+    #[test]
+    fn showing_each_cell_of_a_table_holding_itself_reads_it_once() {
+        let n = 300;
+        let mut decls = "table t\n| a | c = t |\n| - | - |\n".to_string();
+        decls.push_str(&"| 1 | |\n".repeat(n));
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        for r in 0..n {
+            for c in 0..2 {
+                ev.cell(0, r, c);
+            }
+        }
+        // Showing a table needs none of its cells (review S4).
+        let read = ev.cells_loaded.get();
+        assert!(read < 10 * n as u64, "{read} cells read");
+    }
+
+    #[test]
+    fn rows_of_other_tables_inside_cells_show_in_full() {
+        let decls = "table s\n| k |\n| - |\n| 5 |\n\
+                     table t\n| a | r = FIRST(s) | l = [s] |\n| - | - | - |\n| 1 | | |\n| 2 | | |\n";
+        let got = results_in_small_stack(
+            decls.into(),
+            [
+                "t[1]",
+                "TEXTJOIN(\",\", true, t)",
+                "LEN(t[1] & \"\")",
+                "t.r",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(
+            got,
+            [
+                "row (a: 1, r: row (k: 5), l: [table (1 row)])",
+                "\"1,row (k: 5),[table (1 row)],2,row (k: 5),[table (1 row)]\"",
+                "45",
+                "[row (k: 5), row (k: 5)]",
+            ]
+        );
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let json = ev.json(&ev.table(1));
+        assert_eq!(json["rows"][0][1]["values"][0]["display"], "5", "{json}");
+        assert_eq!(json["rows"][0][2]["items"][0]["rows"][0][0]["display"], "5");
     }
 
     #[test]

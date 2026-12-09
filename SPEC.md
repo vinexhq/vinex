@@ -1069,9 +1069,10 @@ exact value.
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
 - Dates: ISO `2026-12-07`. Text: quoted. Lists: `[1, 2, 3]` (truncated after
   10 items). Tables: `table (N rows)`.
-- Rows: `row (a: 1, b: 2)`. Inside a table's or a row's cells, a row shows as
-  `row (…)` (a table always shows as `table (N rows)`), so a table whose
-  column holds the table itself shows in a line.
+- Rows: `row (a: 1, b: 2)`. A row of a table that is already being shown
+  around it (a table whose column holds its own rows, `r = t[1]` in `t`)
+  shows as `row (…)`, so a value that holds itself shows in a line; rows of
+  other tables show in full.
 - Lists, rows and tables nested more than 256 levels deep (the nesting limit
   of an expression, [§4.5](#45-lines-and-continuation); only values that hold
   each other, such as `v2 = [v1]`, go deeper) show as `…`.
@@ -1382,9 +1383,9 @@ added row 4 to customers (mrr = 145 USD/month)
   `{ "ok": false, "errors": [ … ] }`. `line` and `col` are `null` for `path`.
 - Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
   cell encoded like a value.
-- A row or table inside a table's or row's cells, and a list, row or table
-  nested more than 256 levels deep, is shown short, as in its display
-  ([§11.2](#112-display-rules)), and marked:
+- A row or table of a table already being shown around it (`c = t` in
+  table `t`), and a list, row or table nested more than 256 levels deep, is
+  shown short, as in its display ([§11.2](#112-display-rules)), and marked:
   `{ "type": "row", "columns": [...], "display": "row (…)", "truncated": true }`,
   `{ "type": "list", "display": "…", "truncated": true }`.
 

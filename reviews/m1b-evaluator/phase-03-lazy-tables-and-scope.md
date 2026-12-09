@@ -206,3 +206,49 @@
 - **N2, N3** fixed in `18421f4`: `$v` says it is a column/parameter here; `@zz` suggests the closest enclosing column.
 - **N4** fixed in `9029348`: `"truncated": true` on capped JSON; §11.2 says text made from such values shows `…`.
 - **N5, N6** moved to phase 5's acceptance (with the quadratic `to_json` display found while measuring).
+
+## Fix re-review (2026-12-09)
+
+Scoped to `git diff 5bb2230..c921f17` (debug build at c921f17; base 4d67fc6 rebuilt for
+comparison). `cargo test` re-run: all suites pass. Clippy, fmt and fuzz were not re-run.
+
+| Finding | Status | Evidence |
+|---------|--------|----------|
+| B1 | **Fixed** | `| a | c = t |` + `x = ROWS(t)`: `check`, `get x`, `get t`, `get --json t` all 0.00–0.33 s (were hung). `v{i} = [v{i-1}, v{i-1}]`: `COUNT/SUM/MAX/ROWS(v40)`, `XLOOKUP(1, [1], [1, v40])` 0.00 s (were exponential). Remaining: `get v40`, `get --json v40` and `check` on that file still time out. That is **pre-existing** (4d67fc6 on v22: `check` 17.6 s, `get` 25.8 s, `get --json` >60 s; HEAD 13.1 s / 19.7 s / >60 s). Display and JSON of shared lists are exponential, not a regression. Track it with N5/N6 in phase 5. |
+| S1 | **Fixed** | `get a.vx t` → table printed, 4 `t[r].c: error[cycle]` lines, exit 1; `--json` `ok: false`, `errors` named `t[1].b`…; `eval -f a.vx "t[1]"` exit 1, `eval --json` has `errors`; div-zero / unknown-name cells also exit 1. A list `[1, 1/0]` still exits 0 (unchanged, consistent with the new §14.4 text). |
+| S2 | **Fixed** | `set st.vx "t[2].b= =@a * 10"` and `"t[2].b=@a * 10"` → `t[2].b = 20`. |
+| S3 | **Fixed** | §9.6 lists the operations that read no cells, and `ISERROR(t)` is `false`; §9.5 states `row()`/`prev()` in a condition, with an `isolated` example. |
+| N1 | **Fixed** | §9.5 sentence + deviation 1 rewritten; `shadowed-name` assigned to phase 4. |
+| N2 | **Fixed** | `$v` → "no top-level name `v`", hint "`v` is a column here: write `v`, without `$`". |
+| N3 | **Fixed** | `@kk` → hint "did you mean `@k`?" (no hint when nothing is close, as for other names). |
+| N4 | **Fixed** | Capped JSON has `"truncated": true`; §11.2 says text made from such values shows `…`. |
+| N5, N6 | Deferred to phase 5 | Accepted. |
+
+**`row()`/`prev()` in a condition = the computed column's row:** a fair call. It follows level 3 of
+the resolution order. A tested row of a filtered or sorted view has no well-defined
+"previous row". The meaning is now specified and guarded by a checked example. The one rough
+edge: `prev(v)` with `v` only in the tested table gives `error[ref]: no column v in u`.
+That error is correct, but it could hint that `prev` reads the computed column's table.
+
+### New finding from the fix
+
+**S4 — should-fix: a row inside a row or table cell now shows as `row (…)` in display, text and JSON, so values are lost in ordinary files that had no cycle**
+
+- **Where:** `9029348` (`src/value.rs` display/JSON of nested rows, `src/eval.rs` load
+  not reading cells of rows held in cells); SPEC §11.2/§14.3; deviation 8.
+- **Scenario:** `table s | k |` with one row `5`, `table t | a | r = FIRST(s) | l = [s] |` with rows 1, 2.
+  - 4d67fc6: `eval "t[1]"` → `row (a: 1, r: row (k: 5), l: [table (1 row)])`.
+  - c921f17: `row (a: 1, r: row (…), l: [table (1 row)])`.
+  - **Computed values change:** `TEXTJOIN(",", true, t)` goes from `"1,row (k: 5),…"` to `"1,row (…),…"`, and `LEN(t[1] & "")` from 45 to 42.
+  - `get --json t` gives `{"type":"row","columns":["k"],"display":"row (…)","truncated":true}` instead of the row's values.
+  - It is also inconsistent: `t.r` (a list of the same rows) still shows `[row (k: 5), row (k: 5)]`.
+  - Deviation 8 says "Before, such files were cycles". That is true only for a table that holds itself. A row-valued column such as `FIRST(s)`, `s[1]` or `XLOOKUP(…)` returning a row was never a cycle.
+- **Fix (preferred):** show nested rows and tables in full except where the value is already on the path being shown (identity check), or past a size or depth budget. Only the self-referencing case needs shortening.
+- **Fix (at minimum):** correct deviation 8 so it says that every row inside a cell loses its values in display, text and JSON, and get human sign-off.
+
+**Verdict:** B1, S1–S3, N1–N4 resolved; **CHANGES REQUESTED** for S4 (should-fix, no blocker).
+A scoped re-review of the S4 fix suffices.
+
+### Resolution (fix re-review)
+
+- **S4** fixed: a row or table shows short only inside a row or table of its own declared table (true self-reference, `c = t`, `r = t[1]` in `t`); rows of other tables show in full in display, text and JSON (`t[1]` → `row (a: 1, r: row (k: 5), l: [table (1 row)])`, `LEN(t[1] & "")` 45, JSON has the row's values), test `rows_of_other_tables_inside_cells_show_in_full` seen failing first. Reads follow the same rule; showing a value reads tables' cells only for JSON and Markdown (`Evaluator::load_cells`/`json`), so `check` on a 20,000-row `c = t` table takes 0.5 s (it was quadratic once the rule changed; test `showing_each_cell_of_a_table_holding_itself_reads_it_once`, 180,000 → under 3,000 cells). SPEC §11.2, §14.3 and deviation 8 reworded; the shared-nested-values display (`v{i} = [v{i-1}, v{i-1}]`) is in phase 5's acceptance. Fuzz `document`, `calc`, `expr` 60 s each: no findings.

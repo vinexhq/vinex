@@ -64,7 +64,7 @@ push; move cases out of `PENDING`.
 | 3. `@name` | `9c8a7c7` (evaluation), `ca9afd3` (static check, SPEC) |
 | 4. Stack | `e892a21` (display depth, N4), `336ad01` (32 MB, test), `8d051d8` (flat drop), `c7eceb8` (fuzz) |
 | Fix | `c38fdc1` (row column suggestion) |
-| Review fixes | `9029348` (B1), `a0b9a0f` (S1), `92b1128` (S2), `168381a` (S3, N1), `18421f4` (N2, N3) |
+| Review fixes | `9029348` (B1), `a0b9a0f` (S1), `92b1128` (S2), `168381a` (S3, N1), `18421f4` (N2, N3), S4 (see the review file) |
 
 `tests/evaluator.rs` after phase 3: delivered 1–10 (incl. 7b), 12–15, 17, 21, 22; pending
 11, 16, 18, 19, 20.
@@ -128,10 +128,12 @@ push; move cases out of `PENDING`.
 5. Lists, rows and tables nested more than 256 levels deep (only through declarations that
    hold each other) display as `…` and are `{"type": "list", "display": "…", "truncated":
    true}` in JSON; text made from them (`&`, `CONCAT`) has the `…` too.
-8. Inside a table's or row's cells, a row shows as `row (…)` and a table as `table (N rows)`;
-   in JSON they are `{"type", "columns", "display", "truncated": true}` (review B1: a column
-   holding its own table, `| a | c = t |`, is a table in each cell, no cycle, and shows in a
-   line). Before, such files were cycles.
+8. A row or table of a table already being shown around it shows short: `row (…)` (a
+   table displays as `table (N rows)` anyway); in JSON `{"type", "columns", "display",
+   "truncated": true}`. Only values that hold their own table are affected: a column
+   holding its own table (`| a | c = t |`) or its own rows (`r = t[1]` in `t`), which were
+   cycles before and are now values. Rows and tables of other tables in cells
+   (`r = FIRST(s)`) show in full, as before (review S4).
 9. `$v` where `v` is only a column or parameter: "no top-level name `v`", hint "`v` is a
    column here: write `v`, without `$`"; `@zz` with enclosing rows suggests `@`-names.
 6. A missing column of any row value suggests the closest name (`did you mean `seats`?`),

@@ -205,7 +205,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                 let name = format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
                 sink.report(&v, &name, cell.line);
                 if let CellContent::Output(old) = &cell.content {
-                    let new = display_cell(&v, &ev.reg);
+                    let new = display_cell(&v, &ev.reg, t);
                     if c >= present {
                         if !new.is_empty() {
                             out.changes.push((cell.line, None, new.clone()));

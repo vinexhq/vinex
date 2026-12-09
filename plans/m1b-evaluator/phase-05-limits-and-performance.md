@@ -55,5 +55,8 @@ push.
       `??`, `&` and `not` 256 deep (phase 3 review N6)
 - [ ] `to_json` of a 256-deep value doesn't rebuild the display at every level (quadratic
       in depth; slow for 50,000 such values in `set` and the calc fuzz target; phase 3)
+- [ ] `get` and `check` on `v0 = 1`, `v{i} = [v{i-1}, v{i-1}]` (40 levels) finish: display
+      and JSON of shared nested values are exponential today (pre-existing; phase 3 fix
+      re-review)
 - [ ] gates green; SPEC §14.1, §14.6, §12.1 updated
 - [ ] user-visible deviations listed for the human at the end of the phase

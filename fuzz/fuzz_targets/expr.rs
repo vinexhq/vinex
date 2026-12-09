@@ -40,7 +40,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(e) = vinex::parser::parse_expression(&src, &ev.reg) {
             let v = ev.eval(&e, Ctx::top(id));
             let _ = vinex::value::display(&v, &ev.reg);
-            let _ = vinex::value::to_json(&v, &ev.reg);
+            let _ = ev.json(&v);
         }
     });
 });

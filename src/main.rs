@@ -9,7 +9,7 @@ use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
 use vinex::parser::{parse_expression, parse_in_row, ParseError};
 use vinex::report::{self, analyze};
-use vinex::value::{display, display_cell, escape_controls, table_markdown, to_json, Value};
+use vinex::value::{display, display_cell, escape_controls, table_markdown, Value};
 
 #[derive(Parser)]
 #[command(
@@ -295,6 +295,7 @@ fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize) {
 }
 
 fn print_value(v: &Value, ev: &Evaluator, label: Option<&str>) {
+    ev.load_cells(v);
     match (v, label) {
         (Value::Table(t), Some(l)) => println!(
             "{} =\n{}",
@@ -329,6 +330,7 @@ fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
 /// The errors a requested value shows (§14.4): the value itself, or the
 /// cells of a table or row that are errors, each with its name.
 fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
+    ev.load_cells(v);
     let cell =
         |t: usize, r: usize, col: &str| format!("{}[{}].{col}", ev.doc.tables[t].name, r + 1);
     match v {
@@ -397,7 +399,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     if json {
         print_json(&json!({
             "ok": errors.is_empty(),
-            "value": to_json(&v, &ev.reg),
+            "value": ev.json(&v),
             "errors": errors_json(&errors),
         }));
     } else if v.is_error() {
@@ -436,7 +438,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         }
         if json {
             errors.extend(errors_json(&shown));
-            values.insert(name.clone(), to_json(&v, &ev.reg));
+            values.insert(name.clone(), ev.json(&v));
         } else if v.is_error() {
             eprint!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
         } else {
@@ -794,7 +796,7 @@ fn cmd_set(
                 match here.iter().find(|w| w.2 == c) {
                     Some(w) => w.3.clone(),
                     None if table.cols[c].formula.is_some() => {
-                        display_cell(&ev.cell(t, r, c), &ev.reg)
+                        display_cell(&ev.cell(t, r, c), &ev.reg, t)
                     }
                     None => String::new(),
                 }
@@ -862,7 +864,7 @@ fn cmd_set(
         if json {
             out.insert(
                 name.clone(),
-                json!({"value": to_json(&new, &ev.reg), "was": to_json(&old, &ev.reg)}),
+                json!({"value": ev.json(&new), "was": base.json(&old)}),
             );
         } else {
             let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
@@ -943,7 +945,7 @@ fn read_back(
     let same = |a: &Value, b: &Value| match (a, b) {
         // Messages may cite positions in the command line; the code is enough.
         (Value::Error(x), Value::Error(y)) => x.code == y.code,
-        _ => to_json(a, &new_ev.reg) == to_json(b, &ev.reg),
+        _ => new_ev.json(a) == ev.json(b),
     };
     for (name, t) in targets {
         let ok = same_shape && {
@@ -1225,7 +1227,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         if json {
             items.push(json!({
                 "name": d.name,
-                "value": to_json(&v, &ev.reg),
+                "value": ev.json(&v),
                 "section": d.section,
                 "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(d.desc.join(" ")) },
                 "line": d.line + 1,

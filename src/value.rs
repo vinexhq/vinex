@@ -355,29 +355,19 @@ pub fn quote(s: &str) -> String {
     out
 }
 
-/// Display text for annotations and CLI output. A row shows its cells;
-/// rows and tables inside cells show short (see [`Shown::InCell`]). Lists,
-/// rows and tables nested more than [`SHOWN_DEPTH`] levels deep show as `…`.
+/// Display text for annotations and CLI output. A row shows its cells, but
+/// a row of a table already being shown around it (a table holding itself)
+/// shows as `row (…)`. Lists, rows and tables nested more than
+/// [`SHOWN_DEPTH`] levels deep show as `…`.
 pub fn display(v: &Value, reg: &Registry) -> String {
-    display_as(v, reg, Shown::Full)
+    display_around(v, reg, &[])
 }
 
-/// How a row inside a value is shown.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Shown {
-    /// With its cells.
-    Full,
-    /// Inside a table's or row's cells: rows show as `row (…)` (and tables
-    /// as `table (N rows)`, as everywhere), so showing a value never walks
-    /// tables nested in tables, and only the rows reached through lists
-    /// need their cells read.
-    InCell,
-}
-
-/// [`display`], with rows shown as `how` says.
-pub fn display_as(v: &Value, reg: &Registry, how: Shown) -> String {
+/// [`display`] of a value shown inside rows or tables of the declared
+/// tables `around` (a cell of table `t`: `&[t]`).
+pub fn display_around(v: &Value, reg: &Registry, around: &[usize]) -> String {
     let mut out = String::new();
-    write_display(&mut out, v, reg, 0, how);
+    write_display(&mut out, v, reg, 0, &mut around.to_vec());
     out
 }
 
@@ -386,8 +376,15 @@ fn is_nested(v: &Value) -> bool {
 }
 
 /// Appends `v`'s display at `depth` levels of nesting to `out` (one buffer,
-/// so deep values take time in proportion to what is shown).
-fn write_display(out: &mut String, v: &Value, reg: &Registry, depth: usize, how: Shown) {
+/// so deep values take time in proportion to what is shown), inside rows
+/// of the tables `around`.
+fn write_display(
+    out: &mut String,
+    v: &Value,
+    reg: &Registry,
+    depth: usize,
+    around: &mut Vec<usize>,
+) {
     if depth >= SHOWN_DEPTH && is_nested(v) {
         out.push('…');
         return;
@@ -408,15 +405,16 @@ fn write_display(out: &mut String, v: &Value, reg: &Registry, depth: usize, how:
                 if i > 0 {
                     out.push_str(", ");
                 }
-                write_display(out, x, reg, depth + 1, how);
+                write_display(out, x, reg, depth + 1, around);
             }
             if items.len() > 10 {
                 out.push_str(&format!(", … ({} items)", items.len()));
             }
             out.push(']');
         }
-        Value::Row(_) if how == Shown::InCell => out.push_str("row (…)"),
+        Value::Row(r) if around.contains(&r.table) => out.push_str("row (…)"),
         Value::Row(r) => {
+            around.push(r.table);
             out.push_str("row (");
             for (i, (c, x)) in r.cols.iter().zip(r.loaded()).enumerate() {
                 if i > 0 {
@@ -424,9 +422,10 @@ fn write_display(out: &mut String, v: &Value, reg: &Registry, depth: usize, how:
                 }
                 out.push_str(c);
                 out.push_str(": ");
-                write_display(out, x, reg, depth + 1, Shown::InCell);
+                write_display(out, x, reg, depth + 1, around);
             }
             out.push(')');
+            around.pop();
         }
         Value::Table(t) => out.push_str(&format!(
             "table ({} {})",
@@ -437,14 +436,14 @@ fn write_display(out: &mut String, v: &Value, reg: &Registry, depth: usize, how:
     }
 }
 
-/// Display text inside a table cell: like `display` with `|` written `\|`,
-/// but text is bare when it reads back as the same text (§9.3), and rows
-/// short ([`Shown::InCell`]).
-pub fn display_cell(v: &Value, reg: &Registry) -> String {
+/// Display text inside a cell of declared table `table`: like `display`
+/// with `|` written `\|`, but text is bare when it reads back as the same
+/// text (§9.3).
+pub fn display_cell(v: &Value, reg: &Registry, table: usize) -> String {
     match v {
         Value::Text(s) => text_cell(s, reg),
         Value::Blank => String::new(),
-        _ => display_as(v, reg, Shown::InCell).replace('|', "\\|"),
+        _ => display_around(v, reg, &[table]).replace('|', "\\|"),
     }
 }
 
@@ -474,65 +473,57 @@ pub fn text_cell(s: &str, reg: &Registry) -> String {
 
 /// Text for `&` concatenation: numbers use display rules, text is raw.
 pub fn to_text(v: &Value, reg: &Registry) -> String {
-    to_text_as(v, reg, Shown::Full)
+    to_text_around(v, reg, &[])
 }
 
-/// [`to_text`], with rows shown as `how` says.
-pub fn to_text_as(v: &Value, reg: &Registry, how: Shown) -> String {
+/// [`to_text`] of a value inside rows or tables of the tables `around`.
+pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> String {
     match v {
         Value::Text(s) => s.clone(),
         Value::Blank => String::new(),
-        _ => display_as(v, reg, how),
+        _ => display_around(v, reg, around),
     }
 }
 
-/// The JSON encoding of a value (§14.3). Rows and tables inside cells, and
-/// lists, rows and tables nested more than [`SHOWN_DEPTH`] levels deep, are
-/// short: `{"type", "columns", "display", "truncated": true}` (as displayed).
+/// The JSON encoding of a value (§14.3). A row or table of a table already
+/// being shown around it, and a list, row or table nested more than
+/// [`SHOWN_DEPTH`] levels deep, are short: `{"type", "columns", "display",
+/// "truncated": true}` (as displayed).
 pub fn to_json(v: &Value, reg: &Registry) -> Json {
-    json_at(v, reg, 0, Shown::Full)
+    json_at(v, reg, 0, &mut Vec::new())
 }
 
-fn json_at(v: &Value, reg: &Registry, depth: usize, how: Shown) -> Json {
+fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> Json {
     let deep = depth >= SHOWN_DEPTH && is_nested(v);
-    let short = how == Shown::InCell && matches!(v, Value::Row(_) | Value::Table(_));
-    if deep || short {
-        return truncated_json(v, reg, deep);
+    let held = match v {
+        Value::Row(r) => Some(r.table),
+        Value::Table(t) => Some(t.table),
+        _ => None,
+    };
+    if deep || held.is_some_and(|t| around.contains(&t)) {
+        return truncated_json(v, reg, deep, around);
     }
+    around.extend(held);
     // Nested values recurse here, with a small frame; the rest is built
     // apart (`json!` needs a lot of stack in a debug build).
+    let mut inner = |x: &Value| json_at(x, reg, depth + 1, around);
     let (kind, key, items): (_, _, Json) = match v {
-        Value::List(items) => (
-            "list",
-            "items",
-            items
-                .iter()
-                .map(|x| json_at(x, reg, depth + 1, how))
-                .collect(),
-        ),
-        Value::Row(r) => (
-            "row",
-            "values",
-            r.loaded()
-                .iter()
-                .map(|x| json_at(x, reg, depth + 1, Shown::InCell))
-                .collect(),
-        ),
+        Value::List(items) => ("list", "items", items.iter().map(&mut inner).collect()),
+        Value::Row(r) => ("row", "values", r.loaded().iter().map(&mut inner).collect()),
         Value::Table(t) => (
             "table",
             "rows",
             t.loaded()
                 .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|x| json_at(x, reg, depth + 1, Shown::InCell))
-                        .collect::<Json>()
-                })
+                .map(|row| row.iter().map(&mut inner).collect::<Json>())
                 .collect(),
         ),
         _ => return scalar_json(v, reg),
     };
-    nested_json(v, reg, kind, key, items, how)
+    if held.is_some() {
+        around.pop();
+    }
+    nested_json(v, reg, kind, key, items, around)
 }
 
 #[inline(never)]
@@ -549,14 +540,14 @@ fn columns_into(o: &mut serde_json::Map<String, Json>, v: &Value) {
 }
 
 #[inline(never)]
-fn truncated_json(v: &Value, reg: &Registry, deep: bool) -> Json {
+fn truncated_json(v: &Value, reg: &Registry, deep: bool, around: &[usize]) -> Json {
     let mut o = serde_json::Map::new();
     o.insert("type".into(), v.type_name().into());
     columns_into(&mut o, v);
     let shown = if deep {
         "…".to_string()
     } else {
-        display_as(v, reg, Shown::InCell)
+        display_around(v, reg, around)
     };
     o.insert("display".into(), shown.into());
     o.insert("truncated".into(), true.into());
@@ -564,12 +555,19 @@ fn truncated_json(v: &Value, reg: &Registry, deep: bool) -> Json {
 }
 
 #[inline(never)]
-fn nested_json(v: &Value, reg: &Registry, kind: &str, key: &str, items: Json, how: Shown) -> Json {
+fn nested_json(
+    v: &Value,
+    reg: &Registry,
+    kind: &str,
+    key: &str,
+    items: Json,
+    around: &[usize],
+) -> Json {
     let mut o = serde_json::Map::new();
     o.insert("type".into(), kind.into());
     columns_into(&mut o, v);
     o.insert(key.into(), items);
-    o.insert("display".into(), display_as(v, reg, how).into());
+    o.insert("display".into(), display_around(v, reg, around).into());
     Json::Object(o)
 }
 
@@ -604,7 +602,7 @@ pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
     let rows = t.loaded();
     let cells: Vec<Vec<String>> = rows
         .iter()
-        .map(|r| r.iter().map(|v| display_cell(v, reg)).collect())
+        .map(|r| r.iter().map(|v| display_cell(v, reg, t.table)).collect())
         .collect();
     let numeric: Vec<bool> = (0..t.cols.len())
         .map(|i| {
@@ -749,7 +747,7 @@ mod tests {
     #[test]
     fn text_in_a_cell_is_bare_only_when_it_reads_back_as_the_same_text() {
         let reg = Registry::new();
-        let cell = |s: &str| display_cell(&Value::Text(s.into()), &reg);
+        let cell = |s: &str| display_cell(&Value::Text(s.into()), &reg, 0);
         for (text, written) in [
             ("startup", "startup"),
             ("São Paulo", "São Paulo"),
@@ -793,6 +791,6 @@ mod tests {
         }
         // Other values: `|` is escaped too.
         let list = Value::List(Rc::new(vec![Value::Text("a|b".into())]));
-        assert_eq!(display_cell(&list, &reg), r#"["a\|b"]"#);
+        assert_eq!(display_cell(&list, &reg, 0), r#"["a\|b"]"#);
     }
 }

@@ -10,7 +10,6 @@ use vinex::doc::{parse_doc, Doc, Sev};
 use vinex::eval::Evaluator;
 use vinex::files::{apply, from_text, Edit, Place};
 use vinex::report::analyze;
-use vinex::value::to_json;
 
 /// Stack of the fuzzing thread. Sanitizer builds have their own frame sizes,
 /// so this is measured here rather than taken from the CLI: the deepest
@@ -46,11 +45,11 @@ fn observe(src: &str, markdown: bool) -> (Vec<String>, Errors, Vec<Edit>) {
         let doc: Doc = parse_doc(&unit.lines);
         let ev = Evaluator::new(&doc);
         let a = analyze(&doc, &ev, markdown);
-        values.extend((0..doc.values.len()).map(|i| to_json(&ev.value(i), &ev.reg).to_string()));
+        values.extend((0..doc.values.len()).map(|i| ev.json(&ev.value(i)).to_string()));
         for (t, table) in doc.tables.iter().enumerate() {
             for r in 0..table.rows.len() {
                 for c in 0..table.cols.len() {
-                    values.push(to_json(&ev.cell(t, r, c), &ev.reg).to_string());
+                    values.push(ev.json(&ev.cell(t, r, c)).to_string());
                 }
             }
         }

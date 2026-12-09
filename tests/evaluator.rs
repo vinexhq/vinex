@@ -907,11 +907,11 @@ fn deepest_work() {
             let analysis = vinex::report::analyze(&doc, &ev, false);
             assert!(analysis.diags.is_empty(), "{:?}", analysis.diags);
             for i in doc.values.len().saturating_sub(10)..doc.values.len() {
-                let json = vinex::value::to_json(&ev.value(i), &ev.reg);
+                let json = ev.json(&ev.value(i));
                 assert!(serde_json::to_string(&json).is_ok());
             }
             for t in 0..doc.tables.len() {
-                let json = vinex::value::to_json(&ev.table(t), &ev.reg);
+                let json = ev.json(&ev.table(t));
                 assert!(serde_json::to_string(&json).is_ok());
             }
         }
