@@ -38,8 +38,11 @@ evaluated, needs itself. Dependencies in branches that aren't taken don't count,
 `!cycle` too — whatever the operation does with what it read. `IFERROR`, `ISERROR`, `IFNA`,
 `ISNUMBER`, `COUNT`, `&` reporting an earlier error, `XLOOKUP` skipping a list element: none
 of them can turn a cycle into something else. The same rule applies to `unknown-name`
-(§2.3). This is what makes results order-independent: the values that read the cycle are
-the same whichever value starts the evaluation, and each of them is `!cycle` (B6, B9).
+(§2.3). What makes results order-independent is that a value reading a value still being
+evaluated stops there (its evaluation is aborted and it becomes part of the cycle), so the
+reads each value makes never depend on where evaluation started (B6, B9); the "wins at the
+point of reading" rule is the specified result for everything that reads a cycle, and it
+is what keeps `IFERROR` from hiding one.
 
 **Function recursion is detected per value.** The set of functions being called is reset
 whenever evaluation of a value, cell or column starts; a call that re-enters a function
@@ -329,15 +332,20 @@ order-independent?
   cycle (B8).
 
 **Learned.**
-- Property test (`tests/order.rs`): 500 random files (five values, a function reading a
-  value, a 3-row table with two computed columns; `IF`, `IFERROR`, `ISERROR`, `ISNUMBER`,
-  `COUNT`, `&`, `XLOOKUP`, `AND`, `and`, `or`, `??`, `IFNA`, `SUM` over columns, `where`
-  over the table, `prev`, computed row indexes, `1/0`, text and unknown names), each with
-  its 14 targets (values, cells, columns, the table) evaluated in 12 orders: every order
-  gives the same values, errors, messages and locations. About 58% of the files have a
-  cycle; of the results, 52% are values and the rest `cycle`, `unknown-name`, `type`,
-  `div-zero` and `blank` errors. It fails on the pre-phase-2 evaluator (seed 1), and on
-  this one if the warm-up is allowed while a key is being evaluated.
+- Property test (`tests/order.rs`): 500 random files (five values each with a reader
+  `rK = IFERROR(vK, 0)`, a function reading a value, a function calling itself, a 3-row
+  table with two computed columns, a 4-cell grid with ranges; `IF`, `IFS`, `SWITCH`,
+  `IFERROR`, `ISERROR`, `ISNUMBER`, `COUNT`, `&`, `XLOOKUP`, `AND`, `and`, `or`, `??`,
+  `IFNA`, `SUM` over columns and ranges, `where` over the table, `prev`, computed row
+  indexes, `1/0`, text and unknown names), each with its 22 targets (values, readers,
+  cells, columns, the table, grid cells) evaluated in 12 orders: every order gives the
+  same values, errors, messages and locations, and every reader of a `!cycle` value is
+  that cycle. Most files have a cycle somewhere; about half of the results are values,
+  the rest `cycle`, `unknown-name`, `type`, `div-zero` and `blank` errors. It fails on
+  the pre-phase-2 evaluator (seed 1), on this one if the warm-up is allowed while a key
+  is being evaluated, and if `cycle` stops winning at the point of reading (review N1:
+  the abort alone already gives order independence, so the reader check is what guards
+  the rule).
 - Every SPEC example and the existing suites are unchanged (case 22).
 - A table read as a whole reads every cell, so until phase 3 makes tables lazy a cycle or
   unknown name in one cell makes `ROWS(t)` and `t where …` that error too.
