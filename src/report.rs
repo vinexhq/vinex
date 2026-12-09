@@ -35,8 +35,11 @@ struct ErrorSink<'a> {
 }
 
 impl<'a> ErrorSink<'a> {
-    fn report(&mut self, v: &Value, name: &str, fallback_line: usize) {
+    /// Notes `v` if it is an error; `name` names what holds it (built only
+    /// then: most values aren't errors).
+    fn report(&mut self, v: &Value, name: impl FnOnce() -> String, fallback_line: usize) {
         let Value::Error(e) = v else { return };
+        let name = &name();
         let (line, col, len) = match e.origin {
             Some((src, span)) => {
                 let s = self.ev.source(src);
@@ -207,7 +210,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
 
     for (i, decl) in doc.values.iter().enumerate() {
         let v = ev.value(i);
-        sink.report(&v, &decl.name, decl.line);
+        sink.report(&v, || decl.name.clone(), decl.line);
         if !decl.is_literal() && decl.expr.is_ok() {
             annotate(
                 &decl.annot,
@@ -224,8 +227,8 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             let mut missing = vec![String::new(); row.len()];
             for (c, cell) in row.iter().enumerate() {
                 let v = ev.cell(t, r, c);
-                let name = format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
-                sink.report(&v, &name, cell.line);
+                let name = || format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
+                sink.report(&v, name, cell.line);
                 if let CellContent::Output(old) = &cell.content {
                     let new = display_cell(&v, &ev.reg, t);
                     if c >= present {
@@ -259,7 +262,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     for (g, grid) in doc.grids.iter().enumerate() {
         for ((row, col), (r, cell)) in &grid.cells {
             let v = ev.grid_cell(g, *row, *col);
-            sink.report(&v, &format!("{}.{r}", grid.name), grid.line);
+            sink.report(&v, || format!("{}.{r}", grid.name), grid.line);
             if let (Some(a), CellContent::Formula(Ok(_), _)) = (&cell.annot, &cell.content) {
                 annotate(a, &display(&v, &ev.reg), text(a.line), &mut out);
             }

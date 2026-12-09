@@ -362,6 +362,17 @@ pub fn strip_grouping(s: &str) -> String {
 /// literal limits (§4.4) is a `limit` error.
 pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
     let s = strip_grouping(s.trim());
+    // Plain digits, the commonest cell, read without the expression parser.
+    let plain = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let simple = match s.split_once('.') {
+        Some((a, b)) => plain(a) && plain(b),
+        None => plain(&s),
+    };
+    if simple {
+        if let Ok(v) = crate::num::parse_decimal(&s) {
+            return Some(Value::num(v));
+        }
+    }
     match parse_expression(&s, reg) {
         Ok(e) if e.is_literal() => Some(literal_value(&e)),
         Ok(_) => None,
@@ -1455,6 +1466,34 @@ mod tests {
         assert_eq!(strip_grouping("-1,204,000.5"), "-1204000.5");
         assert_eq!(strip_grouping("12,34"), "12,34");
         assert_eq!(strip_grouping("pro"), "pro");
+    }
+
+    #[test]
+    fn a_plain_number_in_a_cell_reads_as_the_expression_parser_reads_it() {
+        let reg = Registry::new();
+        let long = "9".repeat(1001);
+        for s in [
+            "1",
+            "007",
+            "1.50",
+            "1,000",
+            "0.0",
+            "1.",
+            ".5",
+            "1.2.3",
+            "12345678901234567890.25",
+            &long,
+        ] {
+            let slow = match parse_expression(&strip_grouping(s), &reg) {
+                Ok(e) if e.is_literal() => Some(literal_value(&e)),
+                Ok(_) => None,
+                Err(e) if e.code == "limit" => Some(Value::err("limit", e.msg)),
+                Err(_) => None,
+            };
+            let fast = parse_data_literal(s, &reg);
+            let shown = |v: &Option<Value>| v.as_ref().map(|v| crate::value::to_json(v, &reg));
+            assert_eq!(shown(&fast), shown(&slow), "{s}");
+        }
     }
 
     fn error_code(v: Option<Value>) -> Option<&'static str> {

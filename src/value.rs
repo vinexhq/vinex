@@ -3,7 +3,7 @@
 use crate::dates;
 use crate::num::{self, R};
 use crate::units::{Registry, Unit};
-use num_traits::{Signed, Zero};
+use num_traits::{One, Signed, Zero};
 use serde_json::{json, Value as Json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -269,6 +269,13 @@ pub fn drop_flat(mut values: Vec<Value>) {
 
 /// Formats a number with the display rules in §11.2.
 pub fn fmt_num(n: &Num, reg: &Registry) -> String {
+    // A plain whole number, the commonest kind: its digits, grouped.
+    if !n.pct && n.unit.is_none() && n.v.denom().is_one() {
+        if let Some(i) = num_traits::ToPrimitive::to_i64(n.v.numer()) {
+            let digits = num::group_thousands(&i.unsigned_abs().to_string());
+            return if i < 0 { format!("-{digits}") } else { digits };
+        }
+    }
     if n.pct {
         let v = &n.v * num::int(100);
         let s = fmt_decimal(&v, 2, true);
@@ -908,6 +915,24 @@ mod tests {
             panic!("a list")
         };
         items[0].clone()
+    }
+
+    #[test]
+    fn whole_numbers_show_as_any_number_does() {
+        let reg = Registry::new();
+        let mut ints: Vec<i64> = (-2_000..2_000).collect();
+        ints.extend([
+            i64::MIN,
+            i64::MAX,
+            -1_000_000,
+            999_999,
+            1_000_000,
+            1234567890123,
+        ]);
+        for i in ints {
+            let n = Num::plain(num::int(i));
+            assert_eq!(fmt_num(&n, &reg), fmt_decimal(&n.v, 4, true), "{i}");
+        }
     }
 
     #[test]

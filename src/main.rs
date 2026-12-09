@@ -1148,7 +1148,9 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let mut edits = Vec::new();
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
+        // The changes as JSON (only for --json), how many, and how many stale.
         let mut changes = Vec::new();
+        let (mut n_changes, mut stale) = (0, 0);
         let mut text_out = String::new();
         let mut n_errors = 0;
         let mut n_warnings = 0;
@@ -1192,7 +1194,11 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 .iter()
                 .filter(|c| calc != Some(false) || !unmapped(c.0));
             for (line, old, new) in shown {
-                changes.push(json!({"line": line + 1, "old": old, "new": new}));
+                n_changes += 1;
+                stale += usize::from(old.is_some());
+                if json {
+                    changes.push(json!({"line": line + 1, "old": old, "new": new}));
+                }
                 if calc == Some(true) || (calc.is_none() && old.is_some()) {
                     let what = match old {
                         Some(o) => format!("`{}` → `{}`", esc(o), esc(new)),
@@ -1232,7 +1238,6 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             code = combine(code, 2);
             continue;
         }
-        let stale = changes.iter().filter(|c| !c["old"].is_null()).count();
         let mut file_code = if n_errors > 0 { 1 } else { 0 };
         // `written`: saved to disk; `changed`: the document changed (on disk
         // or on stdout).
@@ -1241,7 +1246,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         // `calc -` writes the document to stdout instead of a file.
         let mut document = None;
         match calc {
-            Some(true) if !changes.is_empty() || edits.iter().any(|e| e.insert) => {
+            Some(true) if n_changes > 0 || edits.iter().any(|e| e.insert) => {
                 file_code = combine(file_code, 3)
             }
             Some(false) if file.path.as_os_str() == "-" => match files::apply(&file, &edits) {
@@ -1305,15 +1310,15 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             match calc {
                 Some(false) if changed => {
-                    if !changes.is_empty() {
-                        summary.push(format!("updated {} result(s)", changes.len()));
+                    if n_changes > 0 {
+                        summary.push(format!("updated {n_changes} result(s)"));
                     }
                     if edits.iter().any(|e| e.insert) {
                         summary.push("added the version line".into());
                     }
                 }
-                Some(true) if !changes.is_empty() => {
-                    summary.push(format!("{} result(s) out of date", changes.len()))
+                Some(true) if n_changes > 0 => {
+                    summary.push(format!("{n_changes} result(s) out of date"))
                 }
                 None if stale > 0 => {}
                 _ => {}
