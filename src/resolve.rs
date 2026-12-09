@@ -212,6 +212,9 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
         hints: 0,
     };
     for v in &doc.values {
+        if !crate::limits::check() {
+            return Vec::new();
+        }
         if let Ok(e) = &v.expr {
             let place = Place {
                 src: v.src,
@@ -241,6 +244,9 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
             }
         }
         for (i, cells) in table.rows.iter().enumerate() {
+            if i.is_multiple_of(1024) && !crate::limits::check() {
+                return Vec::new();
+            }
             for (c, x) in cells.iter().enumerate() {
                 if let CellContent::Formula(Ok(e), src) = &x.content {
                     r.formula(e, &row(*src, Some(cell(i, c)), c));
@@ -359,7 +365,14 @@ impl<'d> Resolver<'d> {
         let mut tested: Vec<Tested> = Vec::new();
         let mut shapes: HashMap<usize, Shape> = HashMap::new();
         let mut stack: Vec<(NodeId, Option<usize>)> = vec![(e.root(), None)];
+        let mut walked = 0u32;
         while let Some((id, scope)) = stack.pop() {
+            // Within the time and memory limits (§14.6); the file fails once
+            // one is exceeded, whatever is found here.
+            walked = walked.wrapping_add(1);
+            if walked.is_multiple_of(4096) && !crate::limits::check() {
+                return;
+            }
             match &e[id] {
                 Node::Name(n, sp) => match self.resolve(n, scope, &tested, place) {
                     Res::Unknown => {

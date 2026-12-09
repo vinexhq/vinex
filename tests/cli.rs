@@ -1468,29 +1468,43 @@ fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
 }
 
 #[test]
-fn a_command_that_takes_longer_than_its_timeout_fails_with_a_resource_error() {
-    // About 4 million rows tested: seconds of work in a debug build.
-    let rows: String = (0..2000)
-        .map(|i| format!("| c{} | {} |  |\n", i % 7, i % 13))
-        .collect();
-    let text = format!(
-        "# vinex 0.1\ntable orders\n\
-         | customer | amount | customer_total = SUM((orders where customer == @customer).amount) |\n\
-         | - | - | - |\n{rows}"
-    );
-    let f = temp_copy("timeout.vx", &text);
-    let p = f.to_str().unwrap();
+fn a_command_that_takes_longer_than_its_timeout_stops_and_every_file_left_fails() {
+    // A 200,000-row running balance: seconds of work in a debug build.
+    let mut text =
+        "# vinex 0.1\ntable t\n| value | balance = (prev(balance) ?? 0) + value |\n| - | - |\n"
+            .to_string();
+    for i in 0..200_000 {
+        text.push_str(&format!("| {} |  |\n", i % 97 + 1));
+    }
+    let slow = temp_copy("timeout.vx", &text);
+    let tiny = temp_copy("timeout_tiny.vx", "y = 1 + 1  # => 5\n");
+    let (slow_p, tiny_p) = (slow.to_str().unwrap(), tiny.to_str().unwrap());
     let start = std::time::Instant::now();
-    let (code, out, err) = vinex(&["calc", p, "--timeout", "300ms"]);
-    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    let (code, _, err) = vinex(&["check", slow_p]);
+    let whole = start.elapsed();
+    assert_eq!(code, 0, "{err}");
+    let start = std::time::Instant::now();
+    let (code, out, err) = vinex(&["calc", slow_p, tiny_p, "--timeout", "300ms"]);
+    let stopped = start.elapsed();
+    // It stops when the time is up, not after the work it would have done.
+    assert!(
+        stopped < whole / 2,
+        "{stopped:?} with the timeout, {whole:?} without"
+    );
     assert_eq!(code, 2, "{out}{err}");
-    assert!(err.contains("error[resource]"), "{err}");
+    assert_eq!(err.matches("error[").count(), 2, "{err}");
     assert!(
         err.contains("took longer than 300ms; raise the limit with --timeout"),
         "{err}"
     );
-    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
-    let (code, _, err) = vinex(&["check", p, "--timeout", "soon"]);
+    assert!(err.contains("timeout_tiny.vx"), "{err}");
+    // Nothing is written once the time is up, not even a file not yet begun.
+    assert_eq!(std::fs::read_to_string(&slow).unwrap(), text);
+    assert_eq!(
+        std::fs::read_to_string(&tiny).unwrap(),
+        "y = 1 + 1  # => 5\n"
+    );
+    let (code, _, err) = vinex(&["check", slow_p, "--timeout", "soon"]);
     assert_eq!(code, 2, "{err}");
     assert!(
         err.contains("`soon` is not a duration such as 30s or 500ms"),

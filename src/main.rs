@@ -416,6 +416,8 @@ fn cell_errors_text(errors: &[(String, Value)], ev: &Evaluator) -> String {
 /// out of a resource (§14.6), if it did: exit 2, and nothing else is
 /// printed.
 fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
+    // Memory and time once more at the end, for work that took no step.
+    vinex::limits::check();
     let what = match file {
         Some(f) => format!("`{f}`"),
         None => "the expression".to_string(),
@@ -1073,11 +1075,18 @@ fn read_back(
         return Err("writing would change the file's declarations; nothing was written".into());
     }
     let mut all: Vec<(String, Value, Value)> = Vec::new();
+    let out_of = || vinex::limits::exceeded().is_some();
     for (i, d) in doc.values.iter().enumerate() {
+        if out_of() {
+            return Ok(());
+        }
         all.push((d.name.clone(), ev.value(i), new_ev.value(i)));
     }
     for (t, table) in doc.tables.iter().enumerate() {
         for r in 0..table.rows.len() {
+            if out_of() {
+                return Ok(());
+            }
             for (c, col) in table.cols.iter().enumerate() {
                 let name = format!("{}[{}].{}", table.name, r + 1, col.name);
                 all.push((name, ev.cell(t, r, c), new_ev.cell(t, r, c)));
@@ -1222,6 +1231,8 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             edits.extend(a.edits.into_iter().filter(|e| !unmapped(e.line)));
         }
         // Out of a resource: the file fails with that one error, unwritten.
+        // Memory and time are checked once more for work that took no step.
+        vinex::limits::check();
         if let Some(x) = vinex::limits::exceeded() {
             let msg = x.message(&format!("`{}`", file.display));
             if json {

@@ -811,6 +811,10 @@ impl<'a> Builder<'a> {
         let mut section: Option<String> = None;
         let mut first = true;
         while i < n {
+            // Reading stops once a resource limit is exceeded (§14.6).
+            if !crate::limits::check() {
+                return;
+            }
             let text = self.lines[i].text.clone();
             let no = self.lines[i].no;
             let trimmed = text.trim();
@@ -1184,7 +1188,10 @@ impl<'a> Builder<'a> {
             self.error(first, 0, 1, "limit", msg, None);
             body = &[];
         }
-        for &r in body {
+        for (k, &r) in body.iter().enumerate() {
+            if k.is_multiple_of(1024) && !crate::limits::check() {
+                break;
+            }
             let l = &self.lines[r];
             let (p, comment) = row_pipes(&l.text);
             let code_end = comment.unwrap_or(l.text.len());

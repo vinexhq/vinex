@@ -75,6 +75,9 @@ pub fn lex_head(src: &str) -> Result<Vec<Token>, LexError> {
     }
 }
 
+/// How many tokens are lexed between two checks of the resource limits.
+const CHECK_EVERY: u32 = 4096;
+
 /// Yields an expression's tokens one at a time, so a parser never holds them
 /// all (a long expression's tokens would outweigh its syntax tree). Stops
 /// after the first error.
@@ -85,6 +88,8 @@ pub struct Lexer<'s> {
     /// The last token can end an operand (`-` after it subtracts, `.` reads a member).
     prev_operand: bool,
     failed: bool,
+    /// Tokens until the resource limits are checked again.
+    until_check: u32,
 }
 
 impl<'s> Lexer<'s> {
@@ -99,6 +104,7 @@ impl<'s> Lexer<'s> {
             pos,
             prev_operand: false,
             failed: false,
+            until_check: CHECK_EVERY,
         }
     }
 
@@ -317,6 +323,16 @@ impl Iterator for Lexer<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         if self.failed {
             return None;
+        }
+        // A long text is lexed within the time and memory limits (§14.6):
+        // once one is exceeded it ends here, and the command fails.
+        self.until_check -= 1;
+        if self.until_check == 0 {
+            self.until_check = CHECK_EVERY;
+            if !crate::limits::check() {
+                self.failed = true;
+                return None;
+            }
         }
         let t = self.token();
         if matches!(t, Some(Err(_))) {

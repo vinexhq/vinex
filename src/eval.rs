@@ -285,6 +285,9 @@ impl<'d> Evaluator<'d> {
     /// Markdown table shows. A value from this evaluator has only the cells
     /// its display shows read (rows, not tables).
     pub fn load_cells(&self, v: &Value) {
+        if crate::limits::exceeded().is_some() {
+            return;
+        }
         let mut m = Machine::new();
         m.vals.push(v.clone());
         m.tasks.push(Task::LoadTop(1, Reads::All));
@@ -355,6 +358,10 @@ impl<'d> Evaluator<'d> {
 
     /// A key's value, evaluated on a new machine if it isn't known yet.
     fn demand(&self, key: Key) -> Value {
+        // Out of a resource: the work on the file is over (§14.6).
+        if crate::limits::exceeded().is_some() {
+            return resource_error();
+        }
         // Known already, and with no cells to read for output.
         let known = match self.immediate(key) {
             Some(v) => Some(v),
@@ -666,7 +673,7 @@ impl<'d> Evaluator<'d> {
     /// keys it was evaluating and its result are `resource` errors. Nothing
     /// evaluated after that is a result: the command fails.
     fn stop(&self, m: &mut Machine) {
-        let err = Value::err("resource", "a resource limit was exceeded");
+        let err = resource_error();
         let mut memo = self.memo.borrow_mut();
         let keys = m.active.iter().filter_map(|a| a.key);
         for k in keys.chain(m.pending.iter().map(|p| p.key)) {
@@ -1101,7 +1108,7 @@ impl<'d> Evaluator<'d> {
         let to = top.partition_point(|(n, _)| *n <= len + 2);
         let near = &top[from..to];
         if !crate::limits::step(near.len() as u64) {
-            return Err(Value::err("resource", "a resource limit was exceeded"));
+            return Err(resource_error());
         }
         let names = near.iter().map(|(_, n)| n).chain(self.scope_names(scope));
         let (msg, hint) = crate::resolve::unknown_name(name, names);
@@ -1122,6 +1129,9 @@ impl<'d> Evaluator<'d> {
     }
 
     fn eval_in<'e>(&'e self, ast: &'e Expr, id: NodeId, scope: Scope) -> Value {
+        if crate::limits::exceeded().is_some() {
+            return resource_error();
+        }
         let mut m = Machine::new();
         m.frames.push(Frame { ast, scope });
         m.tasks.push(Task::Eval(0, id));
@@ -2307,6 +2317,12 @@ impl Machine<'_> {
         self.tasks.push(Task::Locate(f, id));
         self.tasks.push(Task::Eval(f, child));
     }
+}
+
+/// What anything evaluated once a resource limit is exceeded is: never
+/// shown, since the command fails (§14.6).
+fn resource_error() -> Value {
+    Value::err("resource", "a resource limit was exceeded")
 }
 
 /// How long a left-deep chain must be to wait in a [`Spine`]: shorter ones

@@ -1063,3 +1063,45 @@ fn m1b_acceptance() {
     let failures: Vec<String> = results.into_iter().filter_map(|r| r.err()).collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
 }
+
+/// Running out of a resource stops the work on the file (phase 5 review
+/// B1): a lower memory limit uses less memory than none, and a step limit
+/// takes less time than the whole work.
+#[test]
+fn running_out_of_a_resource_stops_the_work_at_once() {
+    let cx = Cx {
+        dir: case_dir("stop"),
+        limit: NO_HANG,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    };
+    let rows = (0..200_000).map(|i| format!("| {} |  |", i % 97 + 1));
+    let t = table("| value | balance = (prev(balance) ?? 0) + value |", rows);
+    cx.write("b.vx", &format!("{PRAGMA}table t\n{t}"));
+    let timed = |args: &[&str]| {
+        let start = Instant::now();
+        let out = peak_rss_mb(&cx, args);
+        (out, start.elapsed())
+    };
+    let (Some((all, all_mb)), all_time) = timed(&["check", "b.vx"]) else {
+        return; // memory can't be measured here
+    };
+    assert_eq!(all.code, Some(0), "{}", all.stderr);
+    let (Some((mem, mem_mb)), _) = timed(&["check", "b.vx", "--max-memory", "48M"]) else {
+        return;
+    };
+    assert_eq!(mem.code, Some(2), "{}", mem.stderr);
+    assert!(
+        mem_mb * 2 < all_mb,
+        "{mem_mb} MB with --max-memory 48M, {all_mb} MB without"
+    );
+    let (Some((steps, _)), steps_time) = timed(&["check", "b.vx", "--max-steps", "1000"]) else {
+        return;
+    };
+    assert_eq!(steps.code, Some(2), "{}", steps.stderr);
+    assert!(
+        steps_time * 2 < all_time,
+        "{steps_time:?} with --max-steps 1000, {all_time:?} without"
+    );
+    let _ = std::fs::remove_dir_all(&cx.dir);
+}

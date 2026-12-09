@@ -208,7 +208,13 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     };
     let text = |l: usize| doc.line_text.get(&l).map(|s| s.as_str()).unwrap_or("");
 
+    // Out of a resource (§14.6), the analysis stops where it is: the file
+    // fails with that one error.
+    let out_of = || crate::limits::exceeded().is_some();
     for (i, decl) in doc.values.iter().enumerate() {
+        if out_of() {
+            return out;
+        }
         let v = ev.value(i);
         sink.report(&v, || decl.name.clone(), decl.line);
         if !decl.is_literal() && decl.expr.is_ok() {
@@ -222,6 +228,9 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     }
     for (t, table) in doc.tables.iter().enumerate() {
         for (r, row) in table.rows.iter().enumerate() {
+            if out_of() {
+                return out;
+            }
             let present = table.shapes[r].present;
             let mut written = false;
             let mut missing = vec![String::new(); row.len()];
@@ -261,6 +270,9 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     }
     for (g, grid) in doc.grids.iter().enumerate() {
         for ((row, col), (r, cell)) in &grid.cells {
+            if out_of() {
+                return out;
+            }
             let v = ev.grid_cell(g, *row, *col);
             sink.report(&v, || format!("{}.{r}", grid.name), grid.line);
             if let (Some(a), CellContent::Formula(Ok(_), _)) = (&cell.annot, &cell.content) {
@@ -269,7 +281,11 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         }
     }
     let mut warnings = Vec::new();
-    for d in crate::resolve::check_with(doc, ev.shadowed()) {
+    let found = crate::resolve::check_with(doc, ev.shadowed());
+    if out_of() {
+        return out;
+    }
+    for d in found {
         match d.sev {
             Sev::Error => sink.found(d),
             Sev::Warning => warnings.push(d),
