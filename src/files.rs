@@ -1225,6 +1225,12 @@ mod tests {
             ),
             ("```\u{2174}inex\nz = 1\n```\n", "fence-attribute", 3),
             ("```V\u{130}NEX\nz = 1\n```\n", "fence-attribute", 3),
+            // And `vinex` joined to an attribute by punctuation, or braced.
+            ("```vinex,isolated\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vinex-isolated\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vinex.isolated\nz = 1\n```\n", "fence-attribute", 3),
+            ("```{vinex}\nz = 1\n```\n", "fence-attribute", 3),
+            ("```{.vinex}\nz = 1\n```\n", "fence-attribute", 3),
             ("```vinex \u{202e}isolated\nz = 1\n```\n", "parse", 9),
             ("```vinex\u{202e}\nz = 1\n```\n", "parse", 8),
         ] {

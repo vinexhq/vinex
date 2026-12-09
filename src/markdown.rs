@@ -86,7 +86,15 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
                 // character in it, or a look-alike of it looks like a vinex fence: it is one, with a
                 // bad attribute (its whole info string), never prose (§4.2,
                 // §14.5).
-                let disguised = first != "vinex" && looks_like_vinex(first);
+                // So is `vinex` joined to an attribute by punctuation
+                // (`vinex,isolated`) or braced (`{vinex}`): a typo.
+                let head = first
+                    .trim_start_matches(['{', '.'])
+                    .split(|c: char| c.is_ascii_punctuation())
+                    .next()
+                    .unwrap_or("");
+                let disguised =
+                    first != "vinex" && (looks_like_vinex(first) || looks_like_vinex(head));
                 if cr || first == "vinex" || disguised {
                     let attr = if cr {
                         raw.trim_start()["vinex".len()..].to_string()
