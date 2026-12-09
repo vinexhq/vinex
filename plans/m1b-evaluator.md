@@ -291,7 +291,62 @@ measurements on a 1,000,000-term `1+1+…+1` (2 MB file) and on chains of `and`,
 - `&` chains are quadratic in the text length (each step copies the text so far), as before;
   phase 5's text-length limit bounds it.
 
-### Phases 2 and 5
+### Phase 2: dependencies on the stack, order-independent cycles
+
+**Question.** Can reads of values, cells and columns share the expression machine's work
+stack, and are uncatchable runtime cycles ("a cycle wins at the point of reading")
+order-independent?
+
+**Design chosen.**
+- **Keys on the stack.** Reading a value, table cell, grid cell, column or whole table that
+  isn't memoised pushes a `Finish` task, an entry on an `active` stack (the key, the lengths
+  of the machine's stacks when it started, its user functions being called, its Tarjan
+  index and low link, the last key it read and the first `cycle`/`unknown-name` error it
+  saw) and the key's formula frame. Columns, tables, rows (`t[i]`) and grid ranges are
+  `Gather` tasks that read their cells one by one. Built-ins other than the short-circuiting
+  ones get their arguments evaluated on the stack first; `PREV` and `XLOOKUP`'s fallback are
+  continuations. Memo slots are `Done(value)`, `Active(position)` or `Pending(index)`.
+- **Cycles: online Tarjan.** The evaluation is a depth-first search over keys, so Tarjan's
+  algorithm runs on it directly (iteratively, no separate pass). Reading a key that is
+  `Active` (or `Pending`) lowers the reader's low link and **aborts** the reader: its
+  stacks are cut back to where it started and its value becomes a placeholder. A key that
+  finishes with a low link below its index is `Pending`, and aborts its reader in turn.
+  When the cycle's first-entered member finishes, the pending keys above it are the
+  strongly connected component. Because each member stops at the read that made it part
+  of the cycle, each has exactly one successor in the component: the component is one
+  simple cycle, and the path is that successor chain from the first member in file order.
+  Every member gets one error (located at that member's formula, path shown up to 10
+  names); readers outside the cycle read it as a finished value.
+- **Taints.** A key that sees a `cycle` or `unknown-name` error (read from another key, or
+  made by its own lookups or a recursive call) keeps evaluating, then its value is that
+  error unless what it computed is already one (so `row 1: unknown name …` keeps its row).
+  Only reading a key still being evaluated aborts, since there is no value to continue
+  with.
+- **Recursion** uses the `fns` list of the key on top of the active stack, so it resets per
+  value, cell and column.
+- **Warm-up** of computed columns (kept until phase 3) runs only when nothing else is being
+  evaluated: warming rows up while a key is being evaluated could read it and make a false
+  cycle (B8).
+
+**Learned.**
+- Property test (`tests/order.rs`): 500 random files (five values, a function reading a
+  value, a 3-row table with two computed columns; `IF`, `IFERROR`, `ISERROR`, `ISNUMBER`,
+  `COUNT`, `&`, `XLOOKUP`, `AND`, `and`, `or`, `??`, `IFNA`, `SUM` over columns, `where`
+  over the table, `prev`, computed row indexes, `1/0`, text and unknown names), each with
+  its 14 targets (values, cells, columns, the table) evaluated in 12 orders: every order
+  gives the same values, errors, messages and locations. About 58% of the files have a
+  cycle; of the results, 52% are values and the rest `cycle`, `unknown-name`, `type`,
+  `div-zero` and `blank` errors. It fails on the pre-phase-2 evaluator (seed 1), and on
+  this one if the warm-up is allowed while a key is being evaluated.
+- Every SPEC example and the existing suites are unchanged (case 22).
+- A table read as a whole reads every cell, so until phase 3 makes tables lazy a cycle or
+  unknown name in one cell makes `ROWS(t)` and `t where …` that error too.
+- Performance (release, `scripts/perf.py`, macOS arm64) is unchanged: 1,000,000-row
+  `prev()` balance 4.87 s → 4.43 s, 100,000-cell grid chain 0.35 s → 0.35 s, 100,000
+  declarations 0.88 s → 0.89 s, 20,000 `1e10000` 0.13 s → 0.13 s; the 100,000-row
+  share-of-total case times out before and after (phase 5's row-invariant caching).
+
+### Phase 5
 
 Pending.
 
