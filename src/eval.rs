@@ -443,11 +443,13 @@ impl<'d> Evaluator<'d> {
             .min_by_key(|(pos, _)| *pos)
             .map(|(_, k)| k)
             .unwrap_or(members[0].0);
+        // Each member read exactly one other member last: following those
+        // reads from `first` goes round the cycle once.
         let mut path = vec![first];
-        let mut k = next[&first];
-        while k != first && path.len() <= members.len() {
-            path.push(k);
-            k = next[&k];
+        let mut k = next.get(&first).copied();
+        while let Some(n) = k.filter(|n| *n != first && path.len() < members.len()) {
+            path.push(n);
+            k = next.get(&n).copied();
         }
         const SHOWN: usize = 10;
         let mut names: Vec<String> = path.iter().take(SHOWN).map(|k| self.key_name(k)).collect();
