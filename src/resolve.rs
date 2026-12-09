@@ -113,17 +113,30 @@ impl Shadow {
             Found::Current => "a column of the current row",
             Found::Param => "a parameter",
         };
-        if self.param {
+        // `@name` keeps a column of the current or an enclosing row, and
+        // says so; the tested row's column has no such form.
+        let at = match self.found {
+            Found::Current => Some("this row's column"),
+            Found::Enclosing => Some("the enclosing row's column"),
+            Found::Tested | Found::Param => None,
+        };
+        let (msg, other) = if self.param {
             (
                 format!("`{n}` here is {what}, not the parameter `{n}`"),
-                "rename the parameter or the column".into(),
+                "rename the parameter".to_string(),
             )
         } else {
             (
                 format!("`{n}` here is {what}, not the top-level `{n}`"),
-                format!("write `${n}` for the top-level `{n}`"),
+                format!("`${n}` for the top-level `{n}`"),
             )
-        }
+        };
+        let hint = match (at, self.param) {
+            (Some(col), _) => format!("write `@{n}` for {col}, or {other}"),
+            (None, true) => "rename the parameter or the column".into(),
+            (None, false) => format!("write {other}"),
+        };
+        (msg, hint)
     }
 }
 
@@ -886,7 +899,7 @@ mod tests {
             shadowed(src),
             [
                 "3:11: `n` here is a column of the current row, not the top-level `n` \
-                 (write `$n` for the top-level `n`)",
+                 (write `@n` for this row's column, or `$n` for the top-level `n`)",
                 "6:18: `n` here is a column of the row being tested, not the top-level `n` \
                  (write `$n` for the top-level `n`)",
             ]
@@ -937,5 +950,29 @@ mod tests {
                  (rename the parameter or the column)",
             ]
         );
+    }
+
+    #[test]
+    fn the_hint_offers_at_name_where_it_keeps_the_column() {
+        // `@n` means the same column and says so (review S3).
+        let src = "n = 5\ntable t\n| n | m = n + 1 |\n| - | - |\n| 1 | |\n\
+                   x = ROWS(t where ROWS(o where n > 3) > 0)\ntable o\n| k |\n| - |\n| 1 |\n\
+                   fn f(n) = ROWS(t where ROWS(o where n > 3) > 0)\n";
+        assert_eq!(
+            shadowed(src),
+            [
+                "3:11: `n` here is a column of the current row, not the top-level `n` \
+                 (write `@n` for this row's column, or `$n` for the top-level `n`)",
+                "6:31: `n` here is a column of an enclosing row, not the top-level `n` \
+                 (write `@n` for the enclosing row's column, or `$n` for the top-level `n`)",
+                "11:37: `n` here is a column of an enclosing row, not the parameter `n` \
+                 (write `@n` for the enclosing row's column, or rename the parameter)",
+            ]
+        );
+        // Taking the hint silences the warning.
+        let silenced = src
+            .replace("m = n", "m = @n")
+            .replace("o where n", "o where @n");
+        assert_eq!(shadowed(&silenced), Vec::<String>::new());
     }
 }
