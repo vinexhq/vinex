@@ -812,7 +812,7 @@ fn cases() -> Vec<Case> {
             unsafe_while_pending: false,
             run: |cx| {
                 let body = deepest_values();
-                cx.write("deep.vx", &deepest_files()[0]);
+                cx.write("deep.vx", &deepest_files()[0].0);
                 let names: Vec<&str> = body.iter().map(|(n, _, _)| *n).collect();
                 let values = cx.get("deep.vx", &names)?;
                 for (name, _, shown) in &body {
@@ -820,15 +820,24 @@ fn cases() -> Vec<Case> {
                     check(v["type"] != "error", || format!("`{name}` failed: {v}"))?;
                     check(v["display"] == *shown, || format!("`{name}`: {v}"))?;
                 }
-                cx.displays("deep.vx", &[("y", "1")])?;
+                cx.displays("deep.vx", &[("y", "1"), ("t[1].c", "true")])?;
+                cx.write("deep.md", &deepest_files()[3].0);
+                cx.displays("deep.md", &[("y", "1"), ("t[1].c", "true")])?;
+                // `calc` writes the results; `set` reads the file back.
+                cx.vinex(&["calc", "deep.md"]).exit(0)?;
+                cx.vinex(&["calc", "--check", "deep.md"]).exit(0)?;
+                cx.vinex(&["set", "deep.md", "l1=[2]", "--get", "o"])
+                    .exit(1)?;
+                cx.vinex(&["set", "deep.md", "t[1].a=1", "--write"])
+                    .exit(0)?;
                 // Too deep for JSON readers: read the text output.
-                cx.write("list.vx", &deepest_files()[1]);
+                cx.write("list.vx", &deepest_files()[1].0);
                 cx.vinex(&["get", "list.vx", "l"])
                     .exit(0)?
                     .all_has(&nest("[", "1", "]"))?;
                 // Values nested across declarations go deeper than any
                 // expression: they show 256 levels (phase 2 review N4).
-                cx.write("nest.vx", &deepest_files()[2]);
+                cx.write("nest.vx", &deepest_files()[2].0);
                 cx.vinex(&["get", "nest.vx", "v49999"])
                     .exit(0)?
                     .all_has(&nest("[", "…", "]"))?;
@@ -874,49 +883,82 @@ fn deepest_values() -> Vec<(&'static str, String, &'static str)> {
         ("w", format!("{}1", "1^".repeat(255)), "1"),
         ("x", nest("[1][", "1", "]"), "1"),
         ("r", nest("ROWS(t where ", "true", ") > 0"), "true"),
+        ("o", nest("XLOOKUP(", "1", ", l1, l1)"), "1"),
+        ("s", nest("(", "t", " sort by a)"), "table (1 row)"),
+        ("q", nest("(blank ?? ", "1", ")"), "1"),
+        ("k", nest("(\"\" & ", "\"x\"", ")"), "\"x\""),
+        ("n", format!("{}true", "not ".repeat(256)), "true"),
     ]
 }
 
 /// The deepest files the CLI must handle: [`deepest_values`] with a
-/// function and a table; a list literal nested 256 deep; 50,000 values
-/// each holding the one before.
-fn deepest_files() -> [String; 3] {
+/// function and a table whose columns nest parentheses and `where` with
+/// `@` 256 deep; a list literal nested 256 deep; 50,000 values each
+/// holding the one before; and the first again as a Markdown file.
+fn deepest_files() -> [(String, bool); 4] {
     let mut deep = PRAGMA.to_string();
+    deep.push_str("l1 = [1]\n");
     for (name, expr, _) in deepest_values() {
         deep.push_str(&format!("{name} = {expr}\n"));
     }
     deep.push_str(&format!("fn f(q) = {}\ny = f(1)\n", nest("(", "q", ")")));
     deep.push_str(&format!(
-        "table t\n| a | b = {} |\n| - | - |\n| 1 | |\n",
-        nest("(", "a", ")")
+        "table t\n| a | b = {} | c = {} |\n| - | - | - |\n| 1 | | |\n",
+        nest("(", "a", ")"),
+        nest("ROWS(t where a == @a and ", "true", ") > 0")
     ));
     let mut values = format!("{PRAGMA}v0 = 1\n");
     for i in 1..50_000 {
         values.push_str(&format!("v{i} = [v{}]\n", i - 1));
     }
     let list = format!("{PRAGMA}l = {}\n", nest("[", "1", "]"));
-    [deep, list, values]
+    let markdown = format!("# Deep\n\n```vinex\n{}```\n", &deep[PRAGMA.len()..]);
+    [
+        (deep, false),
+        (list, false),
+        (values, false),
+        (markdown, true),
+    ]
 }
 
-/// What `check` and `get --json` do with the deepest files, in this
+/// What `check`, `get --json`, `calc` (writing its results) and `set`
+/// (reading the written file back) do with the deepest files, in this
 /// process.
 fn deepest_work() {
-    for text in deepest_files() {
-        let file = vinex::files::from_text(Path::new("deep.vx"), &text, false);
+    for (text, markdown) in deepest_files() {
+        let file = vinex::files::from_text(Path::new("deep"), &text, markdown);
+        let mut edits = Vec::new();
+        let mut before = Vec::new();
         for unit in &file.units {
             let doc = vinex::doc::parse_doc(&unit.lines);
             let ev = vinex::eval::Evaluator::new(&doc);
-            let analysis = vinex::report::analyze(&doc, &ev, false);
+            let analysis = vinex::report::analyze(&doc, &ev, markdown);
             assert!(analysis.diags.is_empty(), "{:?}", analysis.diags);
+            edits.extend(analysis.edits);
             for i in doc.values.len().saturating_sub(10)..doc.values.len() {
                 let json = ev.json(&ev.value(i));
-                assert!(serde_json::to_string(&json).is_ok());
+                before.push(serde_json::to_string(&json).expect("JSON"));
             }
             for t in 0..doc.tables.len() {
                 let json = ev.json(&ev.table(t));
-                assert!(serde_json::to_string(&json).is_ok());
+                before.push(serde_json::to_string(&json).expect("JSON"));
             }
         }
+        // The written file reads back as the same values.
+        let written = vinex::files::apply(&file, &edits).expect("calc's edits apply");
+        let file = vinex::files::from_text(Path::new("deep"), &written, markdown);
+        let mut after = Vec::new();
+        for unit in &file.units {
+            let doc = vinex::doc::parse_doc(&unit.lines);
+            let ev = vinex::eval::Evaluator::new(&doc);
+            for i in doc.values.len().saturating_sub(10)..doc.values.len() {
+                after.push(serde_json::to_string(&ev.json(&ev.value(i))).expect("JSON"));
+            }
+            for t in 0..doc.tables.len() {
+                after.push(serde_json::to_string(&ev.json(&ev.table(t))).expect("JSON"));
+            }
+        }
+        assert!(before == after, "the written file reads back differently");
     }
 }
 
