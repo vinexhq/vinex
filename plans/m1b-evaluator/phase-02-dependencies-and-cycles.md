@@ -83,3 +83,10 @@ Commits: `f03579a` (tasks 1–3), `6127b80` (task 4), `e862714` (task 5), then f
 5. Messages: recursion is `function `f` calls itself: f → g → f`; a cycle longer than 10
    members shows `… (N more)` in its path; a cycle error is located at the formula of its
    first member in file order (the whole formula underlined).
+
+## Sign-off
+
+2026-12-09: the human approved all five user-visible deviations above (affects lists readers
+and counts cells, eager evaluation of built-in arguments, `unknown-name` for
+TODAY/NOW/RAND/RANDBETWEEN and unknown functions winning at the point of reading, the new
+messages, and the temporary whole-table read until phase 3).
