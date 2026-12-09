@@ -125,3 +125,12 @@ invisible characters in it is `fence-attribute`, a refused character on a vinex 
 duplicate parameter is `duplicate-name`; `--rate` codes are normalised. `unicode-security
 =0.1.3` is a dev-dependency (Unicode 18.0 data for the ignorable-table test).
 
+
+## Sign-off
+
+2026-12-09: the human approved phase 2's user-visible deviations (calc leaves lines with a
+refused character unwritten; one hint everywhere; `invisible-text` once per declaration,
+column or grid; JSON escapes the dangerous classes everywhere; `set --write` refuses
+invisible characters; names shown normalised; the identifier message for non-ASCII
+columns; an invisible character after `\` warns; `unicode-security` as a test dependency),
+with deviation 2 replaced by the emoji-only ZWJ/variation-selector rule.
