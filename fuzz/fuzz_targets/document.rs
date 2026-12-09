@@ -5,6 +5,19 @@
 use libfuzzer_sys::fuzz_target;
 use vinex::doc::{parse_doc, SrcLine};
 use vinex::eval::Evaluator;
+use vinex::limits::{self, Counting, Limits};
+
+/// Memory in use is counted, as in the CLI, for the memory limit.
+#[global_allocator]
+static ALLOC: Counting<std::alloc::System> = Counting(std::alloc::System);
+
+/// Small resource limits (design §3.3): a run is seconds at most, and far
+/// below libFuzzer's `-rss_limit_mb`, sanitizer overhead included.
+const LIMITS: Limits = Limits {
+    steps: 10_000_000,
+    memory: 256 << 20,
+    timeout: None,
+};
 
 /// Stack of the fuzzing thread. Sanitizer builds have their own frame sizes,
 /// so this is measured here rather than taken from the CLI: the deepest
@@ -13,12 +26,15 @@ use vinex::eval::Evaluator;
 /// (ASan, macOS arm64); 8 MB leaves a 3x margin.
 const STACK: usize = 8 << 20;
 
-/// Runs `work` on a thread with [`STACK`], and re-raises its panic so
-/// libFuzzer reports the crash.
+/// Runs `work` on a thread with [`STACK`] and the [`LIMITS`], and re-raises
+/// its panic so libFuzzer reports the crash.
 fn on_stack(work: impl FnOnce() + Send + 'static) {
     let worker = std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(work)
+        .spawn(move || {
+            limits::set(LIMITS);
+            work()
+        })
         .expect("start worker thread");
     if let Err(panic) = worker.join() {
         std::panic::resume_unwind(panic);

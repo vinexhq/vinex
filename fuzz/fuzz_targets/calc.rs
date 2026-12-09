@@ -1,7 +1,8 @@
 //! Fuzz target: `vinex calc` round trip on an arbitrary `.vx` or Markdown
 //! document. Applying calc's edits must not change any value (exactly) or
 //! error, and a second calc must make no edits. `set --write` is not fuzzed
-//! (fuzz/KNOWN.md).
+//! (fuzz/KNOWN.md). Inputs that run out of the small resource limits are
+//! skipped, as `calc` writes nothing for them.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -9,7 +10,20 @@ use std::path::Path;
 use vinex::doc::{parse_doc, Doc, Sev};
 use vinex::eval::Evaluator;
 use vinex::files::{apply, from_text, Edit, Place};
+use vinex::limits::{self, Counting, Limits};
 use vinex::report::analyze;
+
+/// Memory in use is counted, as in the CLI, for the memory limit.
+#[global_allocator]
+static ALLOC: Counting<std::alloc::System> = Counting(std::alloc::System);
+
+/// Small resource limits (design §3.3): a run is seconds at most, and far
+/// below libFuzzer's `-rss_limit_mb`, sanitizer overhead included.
+const LIMITS: Limits = Limits {
+    steps: 10_000_000,
+    memory: 256 << 20,
+    timeout: None,
+};
 
 /// Stack of the fuzzing thread. Sanitizer builds have their own frame sizes,
 /// so this is measured here rather than taken from the CLI: the deepest
@@ -18,12 +32,15 @@ use vinex::report::analyze;
 /// (ASan, macOS arm64); 8 MB leaves a 3x margin.
 const STACK: usize = 8 << 20;
 
-/// Runs `work` on a thread with [`STACK`], and re-raises its panic so
-/// libFuzzer reports the crash.
+/// Runs `work` on a thread with [`STACK`] and the [`LIMITS`], and re-raises
+/// its panic so libFuzzer reports the crash.
 fn on_stack(work: impl FnOnce() + Send + 'static) {
     let worker = std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(work)
+        .spawn(move || {
+            limits::set(LIMITS);
+            work()
+        })
         .expect("start worker thread");
     if let Err(panic) = worker.join() {
         std::panic::resume_unwind(panic);
@@ -83,6 +100,10 @@ fuzz_target!(|data: &[u8]| {
     on_stack(move || {
         let file = from_text(Path::new("f"), &src, markdown);
         let (values, errors, edits) = observe(&src, markdown);
+        // Out of a resource: `calc` would write nothing.
+        if limits::exceeded().is_some() {
+            return;
+        }
         let text = apply(&file, &edits).expect("calc's edits apply");
         // The version line, when added, moves every line down one.
         let shift = usize::from(edits.iter().any(|e| e.insert));
@@ -90,7 +111,11 @@ fuzz_target!(|data: &[u8]| {
             .into_iter()
             .map(|(code, line, msg)| (code, line + shift, msg))
             .collect();
+        limits::start_file();
         let (values2, errors2, edits2) = observe(&text, markdown);
+        if limits::exceeded().is_some() {
+            return;
+        }
         assert_eq!(values, values2, "calc changed a value:\n{src}\n---\n{text}");
         assert_eq!(
             errors, errors2,
