@@ -57,7 +57,7 @@ enum Slot {
 pub struct Evaluator<'d> {
     pub doc: &'d Doc,
     pub reg: Registry,
-    memo: RefCell<HashMap<Key, Slot>>,
+    memo: RefCell<crate::util::FastMap<Key, Slot>>,
     /// Each declared table's column names and indexes, shared by its views.
     columns: Vec<Columns>,
     /// Shared lists known to hold no table or row within so many levels,
@@ -71,7 +71,7 @@ pub struct Evaluator<'d> {
     /// Parts of computed columns' formulas that are the same in every row
     /// (formula, node), once computed, and for each formula which parts
     /// those are.
-    invariant: RefCell<HashMap<(usize, usize), Value>>,
+    invariant: RefCell<crate::util::FastMap<(usize, usize), Value>>,
     invariant_parts: RefCell<HashMap<usize, Rc<Vec<bool>>>>,
     /// The most tasks a machine held at once (for tests).
     #[cfg(test)]
@@ -131,7 +131,7 @@ impl<'d> Evaluator<'d> {
         Evaluator {
             doc,
             reg: doc.reg.clone(),
-            memo: RefCell::new(HashMap::new()),
+            memo: RefCell::new(Default::default()),
             columns: doc
                 .tables
                 .iter()
@@ -143,7 +143,7 @@ impl<'d> Evaluator<'d> {
             plain_lists: RefCell::new(HashMap::new()),
             lists_walked: StdCell::new(0),
             cells_loaded: StdCell::new(0),
-            invariant: RefCell::new(HashMap::new()),
+            invariant: RefCell::new(Default::default()),
             invariant_parts: RefCell::new(HashMap::new()),
             #[cfg(test)]
             most_tasks: StdCell::new(0),
@@ -352,6 +352,17 @@ impl<'d> Evaluator<'d> {
 
     /// A key's value, evaluated on a new machine if it isn't known yet.
     fn demand(&self, key: Key) -> Value {
+        // Known already, and with no cells to read for output.
+        let known = match self.immediate(key) {
+            Some(v) => Some(v),
+            None => match self.memo.borrow().get(&key) {
+                Some(Slot::Done(v)) => Some(v.clone()),
+                _ => None,
+            },
+        };
+        if let Some(v) = known.filter(|v| !is_container(v)) {
+            return v;
+        }
         let mut m = Machine::new();
         match self.read(&mut m, key) {
             Read::Now(v) => m.vals.push(v),
@@ -1148,7 +1159,7 @@ impl<'d> Evaluator<'d> {
             | Node::And(a, _, _)
             | Node::Or(a, _, _)
             | Node::Coalesce(a, _, _)
-                if chain_left(&ast[*a]).is_some() =>
+                if chain_depth(ast, *a, SPINE) == SPINE =>
             {
                 // A left-deep chain (`1 + 2 + 3 + …`): its operators wait in
                 // one list, 4 bytes each, rather than a task each.
@@ -2217,10 +2228,12 @@ struct Machine<'e> {
 
 impl Machine<'_> {
     fn new() -> Self {
+        // Room for a typical formula: a machine per value or cell read from
+        // outside would otherwise grow its stacks a few times.
         Machine {
-            frames: Vec::new(),
-            tasks: Vec::new(),
-            vals: Vec::new(),
+            frames: Vec::with_capacity(4),
+            tasks: Vec::with_capacity(32),
+            vals: Vec::with_capacity(16),
             active: vec![Active {
                 key: None,
                 tasks: 0,
@@ -2270,6 +2283,20 @@ impl Machine<'_> {
         self.tasks.push(Task::Locate(f, id));
         self.tasks.push(Task::Eval(f, child));
     }
+}
+
+/// How long a left-deep chain must be to wait in a [`Spine`]: shorter ones
+/// take a task per operator, which costs no allocation.
+const SPINE: usize = 16;
+
+/// How many operators chain to the left from `id`, counting up to `most`.
+fn chain_depth(ast: &Expr, mut id: NodeId, most: usize) -> usize {
+    let mut n = 0;
+    while let (Some(next), true) = (chain_left(&ast[id]), n < most) {
+        n += 1;
+        id = next;
+    }
+    n
 }
 
 /// The left operand of an operator that chains to the left (`a + b`,
