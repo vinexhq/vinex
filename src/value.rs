@@ -327,39 +327,66 @@ pub fn quote(s: &str) -> String {
     out
 }
 
-/// Display text for annotations and CLI output.
+/// Display text for annotations and CLI output. Lists, rows and tables
+/// nested more than [`SHOWN_DEPTH`] levels deep show as `…`.
 pub fn display(v: &Value, reg: &Registry) -> String {
+    let mut out = String::new();
+    write_display(&mut out, v, reg, 0);
+    out
+}
+
+fn is_nested(v: &Value) -> bool {
+    matches!(v, Value::List(_) | Value::Row(_) | Value::Table(_))
+}
+
+/// Appends `v`'s display at `depth` levels of nesting to `out` (one buffer,
+/// so deep values take time in proportion to what is shown).
+fn write_display(out: &mut String, v: &Value, reg: &Registry, depth: usize) {
+    if depth >= SHOWN_DEPTH && is_nested(v) {
+        out.push('…');
+        return;
+    }
     match v {
-        Value::Num(n) => fmt_num(n, reg),
-        Value::Text(s) => quote(s),
-        Value::Bool(b) => b.to_string(),
-        Value::Date(d) => dates::fmt_iso(*d),
-        Value::Blank => "blank".into(),
-        Value::Error(e) => format!("!{}", e.code),
+        Value::Num(n) => out.push_str(&fmt_num(n, reg)),
+        Value::Text(s) => out.push_str(&quote(s)),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Date(d) => out.push_str(&dates::fmt_iso(*d)),
+        Value::Blank => out.push_str("blank"),
+        Value::Error(e) => {
+            out.push('!');
+            out.push_str(e.code);
+        }
         Value::List(items) => {
-            let mut parts: Vec<String> = items.iter().take(10).map(|x| display(x, reg)).collect();
-            if items.len() > 10 {
-                parts.push(format!("… ({} items)", items.len()));
+            out.push('[');
+            for (i, x) in items.iter().take(10).enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_display(out, x, reg, depth + 1);
             }
-            format!("[{}]", parts.join(", "))
+            if items.len() > 10 {
+                out.push_str(&format!(", … ({} items)", items.len()));
+            }
+            out.push(']');
         }
         Value::Row(r) => {
-            let parts: Vec<String> = r
-                .cols
-                .iter()
-                .zip(r.loaded())
-                .map(|(c, v)| format!("{c}: {}", display(v, reg)))
-                .collect();
-            format!("row ({})", parts.join(", "))
+            out.push_str("row (");
+            for (i, (c, x)) in r.cols.iter().zip(r.loaded()).enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(c);
+                out.push_str(": ");
+                write_display(out, x, reg, depth + 1);
+            }
+            out.push(')');
         }
-        Value::Table(t) => {
-            format!(
-                "table ({} {})",
-                t.rows.len(),
-                if t.rows.len() == 1 { "row" } else { "rows" }
-            )
-        }
-        Value::Grid(_) => "grid".into(),
+        Value::Table(t) => out.push_str(&format!(
+            "table ({} {})",
+            t.rows.len(),
+            if t.rows.len() == 1 { "row" } else { "rows" }
+        )),
+        Value::Grid(_) => out.push_str("grid"),
     }
 }
 
@@ -406,7 +433,55 @@ pub fn to_text(v: &Value, reg: &Registry) -> String {
     }
 }
 
+/// The JSON encoding of a value (§14.3). Lists, rows and tables nested more
+/// than [`SHOWN_DEPTH`] levels deep are `{"type": …, "display": "…"}`.
 pub fn to_json(v: &Value, reg: &Registry) -> Json {
+    json_at(v, reg, 0)
+}
+
+fn json_at(v: &Value, reg: &Registry, depth: usize) -> Json {
+    if depth >= SHOWN_DEPTH && is_nested(v) {
+        return json!({"type": v.type_name(), "display": "…"});
+    }
+    // Nested values recurse here, with a small frame; the rest is built
+    // apart (`json!` needs a lot of stack in a debug build).
+    let inner = |x: &Value| json_at(x, reg, depth + 1);
+    let (kind, key, items): (_, _, Json) = match v {
+        Value::List(items) => ("list", "items", items.iter().map(inner).collect()),
+        Value::Row(r) => ("row", "values", r.loaded().iter().map(inner).collect()),
+        Value::Table(t) => (
+            "table",
+            "rows",
+            t.loaded()
+                .iter()
+                .map(|row| row.iter().map(inner).collect::<Json>())
+                .collect(),
+        ),
+        _ => return scalar_json(v, reg),
+    };
+    nested_json(v, reg, kind, key, items)
+}
+
+#[inline(never)]
+fn nested_json(v: &Value, reg: &Registry, kind: &str, key: &str, items: Json) -> Json {
+    let mut o = serde_json::Map::new();
+    o.insert("type".into(), kind.into());
+    match v {
+        Value::Row(r) => {
+            o.insert("columns".into(), json!(*r.cols));
+        }
+        Value::Table(t) => {
+            o.insert("columns".into(), json!(*t.cols));
+        }
+        _ => {}
+    }
+    o.insert(key.into(), items);
+    o.insert("display".into(), display(v, reg).into());
+    Json::Object(o)
+}
+
+#[inline(never)]
+fn scalar_json(v: &Value, reg: &Registry) -> Json {
     match v {
         Value::Num(n) => json!({
             "type": "number",
@@ -426,22 +501,8 @@ pub fn to_json(v: &Value, reg: &Registry) -> Json {
         Value::Error(e) => json!({
             "type": "error", "code": e.code, "message": e.msg, "hint": e.hint, "display": format!("!{}", e.code)
         }),
-        Value::List(items) => json!({
-            "type": "list", "items": items.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>(), "display": display(v, reg)
-        }),
-        Value::Row(r) => json!({
-            "type": "row",
-            "columns": *r.cols,
-            "values": r.loaded().iter().map(|x| to_json(x, reg)).collect::<Vec<_>>(),
-            "display": display(v, reg),
-        }),
-        Value::Table(t) => json!({
-            "type": "table",
-            "columns": *t.cols,
-            "rows": t.loaded().iter().map(|row| row.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>()).collect::<Vec<_>>(),
-            "display": display(v, reg),
-        }),
         Value::Grid(_) => json!({"type": "grid", "display": "grid"}),
+        Value::List(_) | Value::Row(_) | Value::Table(_) => unreachable!("nested values recurse"),
     }
 }
 
@@ -534,6 +595,29 @@ mod tests {
             escape_controls("\u{2028}\u{2029}\u{202f}\u{2065}"),
             "\\u{2028}\\u{2029}\u{202f}\u{2065}"
         );
+    }
+
+    #[test]
+    fn values_nested_deeper_than_the_nesting_limit_show_as_an_ellipsis() {
+        let reg = Registry::new();
+        let nest = |depth: usize| {
+            let mut v = Value::num(num::int(1));
+            for _ in 0..depth {
+                v = Value::List(Rc::new(vec![v]));
+            }
+            v
+        };
+        // 256 levels show in full, as an expression can write them (§4.5).
+        let full = format!("{}1{}", "[".repeat(256), "]".repeat(256));
+        assert_eq!(display(&nest(256), &reg), full);
+        let deep = display(&nest(1000), &reg);
+        assert_eq!(deep, format!("{}…{}", "[".repeat(256), "]".repeat(256)));
+        // JSON stops at the same depth.
+        let mut j = &to_json(&nest(1000), &reg);
+        for _ in 0..256 {
+            j = &j["items"][0];
+        }
+        assert_eq!(j, &json!({"type": "list", "display": "…"}));
     }
 
     #[test]

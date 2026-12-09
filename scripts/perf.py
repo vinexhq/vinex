@@ -64,6 +64,13 @@ def max_range_literals(count):
     return "\n".join(out) + "\n"
 
 
+def nested_values(count):
+    """`count` values, each a list holding the one before (deeply nested)."""
+    out = ["# vinex 0.1", "v0 = 1"]
+    out += [f"v{i} = [v{i - 1}]" for i in range(1, count)]
+    return "\n".join(out) + "\n"
+
+
 CASES = [
     ("100,000-row table, prev() balance + share of total", "share.vx",
      lambda: table_with_share(100_000)),
@@ -74,6 +81,8 @@ CASES = [
      lambda: many_declarations(100_000)),
     ("20,000 max-range literals (1e10000)", "maxrange.vx",
      lambda: max_range_literals(20_000)),
+    ("300,000 values nested in each other", "nested.vx",
+     lambda: nested_values(300_000)),
 ]
 
 

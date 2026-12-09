@@ -770,6 +770,19 @@ fn cases() -> Vec<Case> {
                 cx.vinex(&["get", "list.vx", "l"])
                     .exit(0)?
                     .all_has(&nest("[", "1", "]"))?;
+                // Values nested across declarations go deeper than any
+                // expression: they show 256 levels (phase 2 review N4).
+                let mut s = format!("{PRAGMA}v0 = 1\n");
+                for i in 1..50_000 {
+                    s.push_str(&format!("v{i} = [v{}]\n", i - 1));
+                }
+                cx.write("nest.vx", &s);
+                cx.vinex(&["get", "nest.vx", "v49999"])
+                    .exit(0)?
+                    .all_has(&nest("[", "…", "]"))?;
+                let json = cx.vinex(&["get", "nest.vx", "v49999", "--json"]);
+                json.exit(0)?.all_has(r#""display":"…","type":"list""#)?;
+                cx.vinex(&["check", "nest.vx"]).exit(0)?;
                 Ok(Done::Passed)
             },
         },
