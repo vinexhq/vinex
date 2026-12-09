@@ -72,10 +72,32 @@ impl<'a> ErrorSink<'a> {
         });
     }
 
+    /// An error found without evaluating (`unknown-name`, §12.1), unless
+    /// evaluation reported it already: it is in the formula `d.name` names
+    /// (none for a function body).
+    fn found(&mut self, d: Diag) {
+        let key = (d.line, d.col, "unknown-name");
+        let i = match self.seen.get(&key) {
+            Some(&i) => i,
+            None => {
+                self.seen.insert(key, self.diags.len());
+                self.names.push((Vec::new(), HashSet::new()));
+                self.diags.push(d.clone());
+                self.diags.len() - 1
+            }
+        };
+        if let Some(name) = d.name {
+            let (list, set) = &mut self.names[i];
+            if set.insert(name.clone()) {
+                list.push(name);
+            }
+        }
+    }
+
     /// The diagnostics, each naming everything it affects.
     fn finish(mut self) -> Vec<Diag> {
         for (d, (names, _)) in self.diags.iter_mut().zip(self.names) {
-            d.name = Some(names.join(", "));
+            d.name = (!names.is_empty()).then(|| names.join(", "));
         }
         self.diags
     }
@@ -242,6 +264,9 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                 annotate(a, &display(&v, &ev.reg), text(a.line), &mut out);
             }
         }
+    }
+    for d in crate::resolve::check(doc) {
+        sink.found(d);
     }
     out.diags = doc.diags.clone();
     out.diags.extend(sink.finish());
@@ -530,6 +555,23 @@ mod tests {
             cells[0].ends_with("  affects: x and 2 cells\n"),
             "{}",
             cells[0]
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_is_reported_wherever_it_is_and_once() {
+        assert_eq!(
+            errors(&[
+                "x = IF(false, nosuch, 1)",
+                "y = IFERROR(nosuch, 0)",
+                "z = y"
+            ]),
+            [
+                "f.vx:1:15: error[unknown-name]: unknown name `nosuch`\n \
+                 1 | x = IF(false, nosuch, 1)\n   |               ^^^^^^\n",
+                "f.vx:2:13: error[unknown-name]: unknown name `nosuch`\n \
+                 2 | y = IFERROR(nosuch, 0)\n   |             ^^^^^^\n  affects: y, z\n",
+            ]
         );
     }
 
