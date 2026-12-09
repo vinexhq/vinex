@@ -1,10 +1,11 @@
 //! Expression parser (§7.1 precedence, Appendix A).
 
 use crate::ast::{BinOp, Builder, Call, Expr, Node, NodeId, NumLit, Range, Span};
-use crate::lexer::{lex, LexError, Tok, Token};
+use crate::lexer::{LexError, Lexer, Tok, Token};
 use crate::num::{int, parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
 use crate::util::is_cell_ref;
+use std::collections::VecDeque;
 
 #[derive(Clone, Debug)]
 pub struct ParseError {
@@ -17,8 +18,15 @@ pub struct ParseError {
 type PResult<T> = Result<T, ParseError>;
 
 pub struct Parser<'a> {
-    toks: &'a [Token],
-    pos: usize,
+    /// Tokens are lexed as the parser goes: a long expression's tokens would
+    /// outweigh its syntax tree.
+    lx: Lexer<'a>,
+    /// The next two tokens (fewer at the end, or before a lex error).
+    ahead: VecDeque<Token>,
+    /// The first lex error, met as the end of the tokens.
+    lex_err: Option<LexError>,
+    /// End of the last token taken.
+    prev_end: usize,
     reg: &'a Registry,
     end: usize,
     /// Brackets, calls and unary operators currently open (§4.5).
@@ -63,52 +71,34 @@ impl From<LexError> for ParseError {
 
 /// Lexes and parses a complete expression.
 pub fn parse_expression(src: &str, reg: &Registry) -> PResult<Expr> {
-    let toks = lex(src)?;
-    parse_tokens(&toks, reg, src.len())
+    parse_from(src, 0, reg)
 }
 
-pub fn parse_tokens(toks: &[Token], reg: &Registry, end: usize) -> PResult<Expr> {
-    let mut p = Parser {
-        toks,
-        pos: 0,
-        reg,
-        end,
-        depth: 0,
-        b: Builder::default(),
-    };
-    if toks.is_empty() {
-        return Err(perr("expected an expression", (end, end)));
+/// Parses `src` from byte `from` (just after a declaration's `=`) to its end.
+/// A lex error anywhere in that text wins over a parse error.
+pub fn parse_from(src: &str, from: usize, reg: &Registry) -> PResult<Expr> {
+    let mut p = Parser::new(src, from, reg);
+    let r = p.whole_expression();
+    match p.lex_err.take().or_else(|| p.lx.first_error()) {
+        Some(e) => Err(e.into()),
+        None => r,
     }
-    let e = p.parse_expr()?;
-    if let Some(t) = p.peek() {
-        let mut err = perr(format!("unexpected {}", describe(&t.tok)), (t.start, t.end));
-        if t.tok == Tok::Sym("=") {
-            err.hint = Some("use `==` for comparison".into());
-        }
-        return Err(err);
-    }
-    Ok(p.b.finish(e))
 }
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
 pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
-    let toks = lex(src)?;
-    let mut p = Parser {
-        toks: &toks,
-        pos: 0,
-        reg,
-        end: src.len(),
-        depth: 0,
-        b: Builder::default(),
-    };
-    let r = p.parse_unit_target()?;
-    if let Some(t) = p.peek() {
-        return Err(perr(
+    let mut p = Parser::new(src, 0, reg);
+    let r = p.parse_unit_target().and_then(|r| match p.peek() {
+        Some(t) => Err(perr(
             format!("unexpected {}", describe(&t.tok)),
             (t.start, t.end),
-        ));
+        )),
+        None => Ok(r),
+    });
+    match p.lex_err.take().or_else(|| p.lx.first_error()) {
+        Some(e) => Err(e.into()),
+        None => r,
     }
-    Ok(r)
 }
 
 fn describe(t: &Tok) -> String {
@@ -123,15 +113,56 @@ fn describe(t: &Tok) -> String {
 }
 
 impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<&'a Token> {
-        self.toks.get(self.pos)
+    fn new(src: &'a str, from: usize, reg: &'a Registry) -> Parser<'a> {
+        let mut p = Parser {
+            lx: Lexer::at(src, from),
+            ahead: VecDeque::with_capacity(2),
+            lex_err: None,
+            prev_end: from,
+            reg,
+            end: src.len(),
+            depth: 0,
+            b: Builder::default(),
+        };
+        p.fill();
+        p
     }
-    fn peek_at(&self, k: usize) -> Option<&'a Token> {
-        self.toks.get(self.pos + k)
+
+    fn whole_expression(&mut self) -> PResult<Expr> {
+        if self.peek().is_none() {
+            return Err(perr("expected an expression", (self.end, self.end)));
+        }
+        let e = self.parse_expr()?;
+        if let Some(t) = self.peek() {
+            let mut err = perr(format!("unexpected {}", describe(&t.tok)), (t.start, t.end));
+            if t.tok == Tok::Sym("=") {
+                err.hint = Some("use `==` for comparison".into());
+            }
+            return Err(err);
+        }
+        Ok(std::mem::take(&mut self.b).finish(e))
     }
-    fn bump(&mut self) -> &'a Token {
-        let t = &self.toks[self.pos];
-        self.pos += 1;
+
+    fn fill(&mut self) {
+        while self.ahead.len() < 2 && self.lex_err.is_none() {
+            match self.lx.next() {
+                Some(Ok(t)) => self.ahead.push_back(t),
+                Some(Err(e)) => self.lex_err = Some(e),
+                None => break,
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<&Token> {
+        self.ahead.front()
+    }
+    fn peek_at(&self, k: usize) -> Option<&Token> {
+        self.ahead.get(k)
+    }
+    fn bump(&mut self) -> Token {
+        let t = self.ahead.pop_front().expect("bump after peek");
+        self.prev_end = t.end;
+        self.fill();
         t
     }
     fn is_sym(&self, s: &str) -> bool {
@@ -149,11 +180,7 @@ impl<'a> Parser<'a> {
             .unwrap_or((self.end, self.end))
     }
     fn prev_end(&self) -> usize {
-        if self.pos == 0 {
-            0
-        } else {
-            self.toks[self.pos - 1].end
-        }
+        self.prev_end
     }
     fn expect_sym(&mut self, s: &str) -> PResult<()> {
         if self.is_sym(s) {
@@ -398,7 +425,7 @@ impl<'a> Parser<'a> {
         first_may_space: bool,
     ) -> PResult<()> {
         let mut first = true;
-        let start_pos = self.pos;
+        let start = self.here().0;
         loop {
             let t = match self.peek() {
                 Some(t) => t,
@@ -464,7 +491,6 @@ impl<'a> Parser<'a> {
                 self.bump();
             } else {
                 // `m^60*m^60` is m^120: the merged exponents count.
-                let start = self.toks[start_pos].start;
                 let mut merged: Vec<(&str, i64)> = Vec::new();
                 for (name, e) in out.iter() {
                     match merged.iter_mut().find(|(n, _)| n == name) {
@@ -634,31 +660,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_primary(&mut self) -> PResult<NodeId> {
-        let t = match self.peek() {
-            Some(t) => t,
-            None => return Err(perr("expected a value", (self.end, self.end))),
-        };
+        if self.peek().is_none() {
+            return Err(perr("expected a value", (self.end, self.end)));
+        }
+        let t = self.bump();
         let span = (t.start, t.end);
-        match &t.tok {
-            Tok::Num(text) => {
-                self.bump();
-                self.parse_number(text, span)
-            }
-            Tok::Str(s) => {
-                self.bump();
-                Ok(self.b.add(Node::Str(s.clone(), span.into())))
-            }
-            Tok::Date(d) => {
-                self.bump();
-                Ok(self.b.add(Node::Date(*d, span.into())))
-            }
-            Tok::Dollar(n) => {
-                self.bump();
-                Ok(self.b.add(Node::Top(n.clone(), span.into())))
-            }
+        match t.tok {
+            Tok::Num(text) => self.parse_number(&text, span),
+            Tok::Str(s) => Ok(self.b.add(Node::Str(s, span.into()))),
+            Tok::Date(d) => Ok(self.b.add(Node::Date(d, span.into()))),
+            Tok::Dollar(n) => Ok(self.b.add(Node::Top(n, span.into()))),
             Tok::Ident(name) => {
-                let name = name.clone();
-                self.bump();
                 match name.as_str() {
                     "true" => return Ok(self.b.add(Node::Bool(true, span.into()))),
                     "false" => return Ok(self.b.add(Node::Bool(false, span.into()))),
@@ -694,23 +706,19 @@ impl<'a> Parser<'a> {
                 }
                 Ok(self.b.add(Node::Name(name, span.into())))
             }
-            Tok::Sym("(") => {
-                self.bump();
-                self.nested(span, |p| {
-                    let e = p.parse_expr()?;
-                    p.expect_sym(")")?;
-                    Ok(e)
-                })
-            }
+            Tok::Sym("(") => self.nested(span, |p| {
+                let e = p.parse_expr()?;
+                p.expect_sym(")")?;
+                Ok(e)
+            }),
             Tok::Sym("[") => {
-                self.bump();
                 let items = self.nested(span, |p| p.parse_args("]"))?;
                 Ok(self
                     .b
                     .add(Node::List(items, (span.0, self.prev_end()).into())))
             }
             other => Err(perr(
-                format!("expected a value, found {}", describe(other)),
+                format!("expected a value, found {}", describe(&other)),
                 span,
             )),
         }
@@ -848,6 +856,29 @@ mod tests {
 
     fn perr_of(s: &str) -> ParseError {
         parse_expression(s, &Registry::new()).expect_err(s)
+    }
+
+    #[test]
+    fn a_lex_error_anywhere_wins_over_a_parse_error() {
+        // Tokens are lexed as the parser goes; the reported error is still
+        // the text's first lex error, as if it had been lexed up front.
+        for (src, msg, span) in [
+            ("1 + ) 2 3 4 \"abc", "unterminated string", (12, 13)),
+            (") 1 2 3 # 2", "unexpected character `#`", (8, 9)),
+            (
+                "1 2 3 4 2026-02-30",
+                "2026-02-30 is not a valid date",
+                (8, 18),
+            ),
+        ] {
+            let e = perr_of(src);
+            assert!(e.msg.starts_with(msg), "{src}: {}", e.msg);
+            assert_eq!(e.span, span, "{src}");
+        }
+        assert_eq!(
+            parse_from("x = 1 +", 3, &Registry::new()).unwrap_err().msg,
+            "expected a value"
+        );
     }
 
     #[test]

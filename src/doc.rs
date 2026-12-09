@@ -1,9 +1,9 @@
 //! File structure: declarations, tables, grids, comments and annotations.
 
 use crate::ast::{Expr, Node, NodeId};
-use crate::lexer::{lex, Tok};
+use crate::lexer::{lex, lex_head, Tok};
 use crate::num::{check_range, mul_reduced, R};
-use crate::parser::{parse_expression, parse_tokens, parse_unit_text, ParseError};
+use crate::parser::{parse_expression, parse_from, parse_unit_text, ParseError};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, is_ident, split_comment};
 use crate::value::{Num, Value};
@@ -621,7 +621,7 @@ impl<'a> Builder<'a> {
             let (code, _) = split_comment(&l.text);
             let t = code.trim_end();
             if (t.starts_with("unit ") || t.starts_with("rate ")) && !t.starts_with(' ') {
-                let Ok(toks) = lex(t) else { continue };
+                let Ok(toks) = lex_head(t) else { continue };
                 if toks.len() >= 2 && toks[1].tok != Tok::Sym("=") {
                     pending.push((l.no, t.to_string()));
                 }
@@ -655,7 +655,7 @@ impl<'a> Builder<'a> {
     }
 
     fn unit_or_rate(&mut self, no: usize, text: &str) -> Result<(), DeclError> {
-        let toks = lex(text).map_err(|e| DeclError::parse(e.msg, e.hint))?;
+        let toks = lex_head(text).map_err(|e| DeclError::parse(e.msg, e.hint))?;
         let kw = match &toks[0].tok {
             Tok::Ident(s) => s.clone(),
             _ => unreachable!(),
@@ -676,7 +676,7 @@ impl<'a> Builder<'a> {
                     None,
                 ));
             }
-            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len()).map_err(|e| DeclError {
+            let e = parse_from(text, toks[2].end, &self.doc.reg).map_err(|e| DeclError {
                 code: e.code,
                 msg: e.msg,
                 hint: e.hint,
@@ -827,7 +827,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let (code, _) = split_comment(&text);
-            let toks = lex(code).unwrap_or_default();
+            let toks = lex_head(code).unwrap_or_default();
             let kw = match toks.first().map(|t| &t.tok) {
                 Some(Tok::Ident(s)) => s.as_str(),
                 _ => "",
@@ -903,7 +903,7 @@ impl<'a> Builder<'a> {
         let last = &self.lines[*idx.last().unwrap()];
         let annot = annot_for(&last.text, last.no);
         let no = self.lines[i].no;
-        let toks = match lex(&src.text) {
+        let toks = match lex_head(&src.text) {
             Ok(t) => t,
             Err(e) => {
                 self.doc
@@ -944,7 +944,7 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let expr = parse_tokens(&toks[2..], &self.doc.reg, src.text.len());
+        let expr = parse_from(&src.text, toks[1].end, &self.doc.reg);
         if let Err(e) = &expr {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
@@ -979,7 +979,7 @@ impl<'a> Builder<'a> {
         let next = idx.last().unwrap() + 1;
         let src = self.source_of(&idx);
         let no = self.lines[i].no;
-        let toks = match lex(&src.text) {
+        let toks = match lex_head(&src.text) {
             Ok(t) => t,
             Err(e) => {
                 self.doc
@@ -1036,7 +1036,7 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let body = parse_tokens(&toks[k + 1..], &self.doc.reg, src.text.len());
+        let body = parse_from(&src.text, toks[k].end, &self.doc.reg);
         if let Err(e) = &body {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
