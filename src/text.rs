@@ -553,6 +553,7 @@ mod tests {
         // a deliberate change, made in SPEC §4.1 and here together.
         assert_eq!(unicode_ident::UNICODE_VERSION, (18, 0, 0));
         assert_eq!(unicode_normalization::UNICODE_VERSION, (18, 0, 0));
+        assert_eq!(unicode_security::UNICODE_VERSION, (18, 0, 0));
         let spec = include_str!("../SPEC.md");
         assert!(
             spec.contains("Unicode 18.0"),
