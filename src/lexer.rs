@@ -247,7 +247,9 @@ impl<'s> Lexer<'s> {
                         .get(raw)
                         .filter(|&&b| may_be_classed(b))
                         .and_then(|_| at(raw))
-                        .filter(|c| !matches!(c, '\n' | '\r'))
+                        // A line break ends the string (an error of its
+                        // own); a lone CR is refused like any control.
+                        .filter(|&c| c != '\n' && !(c == '\r' && at(raw + 1) == Some('\n')))
                     {
                         if let Some((msg, hint)) = refused(c, Place::Text) {
                             return Some(Err(LexError {

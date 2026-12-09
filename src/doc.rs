@@ -1901,6 +1901,14 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_carriage_return_in_a_string_is_one_error() {
+        let d = diags_of("s = \"a\rb\"");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!((d[0].1, d[0].2.as_str()), (6, "parse"));
+        assert!(d[0].3.starts_with("U+000D CARRIAGE RETURN"), "{d:?}");
+    }
+
+    #[test]
     fn characters_that_reorder_break_or_hide_text_are_errors_anywhere() {
         let rlo = "U+202E RIGHT-TO-LEFT OVERRIDE can make code display differently than it runs";
         for (src, line, col) in [

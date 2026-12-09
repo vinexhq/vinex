@@ -933,7 +933,10 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
         code: "unknown-unit",
         msg: format!("unknown unit `{}`", crate::text::brief(name)),
         hint: if power {
-            Some(format!("for a power, write `{base}^{}`", &name[base.len()..]))
+            Some(format!(
+                "for a power, write `{base}^{}`",
+                &name[base.len()..]
+            ))
         } else if sugg.is_empty() {
             Some(format!(
                 "declare it with `unit {name}`, or check the spelling"
