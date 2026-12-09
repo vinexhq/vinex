@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M2 is done when this is empty.
-const PENDING: &[&str] = &["16", "17", "19", "20"];
+const PENDING: &[&str] = &["17", "20"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(30);

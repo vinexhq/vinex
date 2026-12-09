@@ -294,6 +294,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     out.diags = doc.diags.clone();
     out.diags.extend(sink.finish());
     out.diags.extend(warnings);
+    out.diags.extend(crate::lookalike::check(doc));
     if !doc.pragma && !markdown {
         out.diags.push(Diag {
             sev: Sev::Warning,

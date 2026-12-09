@@ -8,6 +8,7 @@ pub mod files;
 pub mod functions;
 pub mod lexer;
 pub mod limits;
+pub mod lookalike;
 pub mod markdown;
 pub mod num;
 pub mod ops;

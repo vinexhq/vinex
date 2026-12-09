@@ -25,6 +25,8 @@ serde_json = "1"
 # language, and changes only deliberately (`unicode_versions_match_the_spec`).
 unicode-ident = "=1.0.27"
 unicode-normalization = "=0.1.26"
+# Look-alike names: UTS #39 skeletons (SPEC §4.3), same pinning.
+unicode-security = "=0.1.3"
 
 # Unix: open without following symlinks or blocking (O_NOFOLLOW, O_NONBLOCK)
 # and keep extended attributes and ACLs when replacing a file.
@@ -39,7 +41,3 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storag
 # Allocator POC (M1a phase 1): CI builds musl with and without it to compare.
 mimalloc = ["dep:mimalloc"]
 
-[dev-dependencies]
-# Unicode 18.0 data to check the hand-written Default_Ignorable_Code_Point
-# table against (`text::tests`). Phase 3 uses it for look-alike names.
-unicode-security = "=0.1.3"
