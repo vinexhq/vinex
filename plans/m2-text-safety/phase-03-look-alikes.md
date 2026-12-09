@@ -75,13 +75,22 @@ User-visible:
    "the built-in unit `s`"; "`price` differs only by case from `Price` (line 1)", hint "names
    are case-sensitive: these are different names", at the group's **second** name. Units are a
    `case-name` scope of their own, and each function's parameters.
-4. A declared name with a built-in's name replaces the built-in in its group (`fn abs` then
-   `аbs` → "looks like `abs` (line 1)").
+4. ~~A declared name with a built-in's name replaces the built-in in its group~~ — withdrawn
+   after review S2: `fn abs` / `fn Sum` is now `error[duplicate-name]` ("conflicts with the
+   built-in function `ABS`").
 5. JSON: an error's `file` and a `get` error's `name` are now exact (phase 2 deviation 5 had
    made `file` escaped); `set`/`get` argument and `resource` messages are now `\u{…}`-escaped.
 6. A ZWJ is exempt only inside an RGI emoji ZWJ sequence: `"👍‍👍"` and `"👨‍👩"` (not a
    sequence) now warn `invisible-text` and display `\u{200d}`.
 7. ```` ```Vinex ```` (any case) is now a `fence-attribute` error (exit 1) instead of prose.
+
+8. After the review (`reviews/m2-text-safety/phase-03-look-alikes.md`, Resolution): a name
+   that looks like a keyword is `error[parse]` (B2); a unit's plural is compared (B3); the
+   warning is on the name that mixes scripts, hint "`x` has U+… (Script) where `y` (line n)
+   has U+…" (S1, replaces deviation 1's hint text); look-alike, punctuated and braced `vinex`
+   fence words are `fence-attribute` (S3, N5); `case-name` only for names of 3+ characters
+   (S5); VS15 and misplaced skin tones break an emoji ZWJ sequence (N1); look-alike warnings
+   carry `name` in JSON (N4). Cell-reference look-alikes deferred with grids (S4).
 
 Internal: none beyond the notes above.
 
@@ -126,4 +135,6 @@ or examples:
 ### Fuzz (end of phase)
 
 `lexer` 76 s (1,678,794 runs) and `document` 76 s (33,002 runs), CI flags
-(`-timeout=10 -rss_limit_mb=2048 -max_len=4096`, dictionaries): no finding.
+(`-timeout=10 -rss_limit_mb=2048 -max_len=4096`, dictionaries): no finding. After the review
+fixes: `calc` 66 s (22,347), `markdown` 66 s (25,979), `lexer` 66 s (1,604,166), `document`
+66 s (31,736): no finding.

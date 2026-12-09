@@ -243,4 +243,23 @@ The skeleton cache matched the full `unicode_security::skeleton` on 3,000,000 ra
 7. ```` ```Vinex ```` in any case is `fence-attribute`: fine. Extend it to look-alike spellings (S3).
 
 ## Resolution
-Pending author response.
+"Rule" marks a change to a user-visible rule (S2, S5 on the coordinator's recommended option; the human confirms them with the PR).
+
+- **B1** — fixed in `9970384`: declared names, functions included, are compared as written (exact id); only built-in functions get lower- and uppercase keys; a value `ABS` no longer hides the built-in. Test: decoy as value, parameter and column.
+- **B2** — fixed in `9e2d1bf` (**rule**): a name whose UTS #39 skeleton is a keyword's (reserved or contextual) is `error[parse]` "looks like the keyword `true`; keywords are ASCII", wherever a name is read. Case 22 stays at 3.74–3.86 (cheap prefilter).
+- **B3** — fixed in `acda2b3` (**rule**): a declared unit is compared by its name and its registered plural, as one member; message "looks like `seats` (plural of `seat`, line 1)".
+- **S1** — fixed in `0396866` (**rule**): the warning is on the declared name that mixes scripts most (later on a tie); the hint names the first character where it differs from the name that mixes them least: "`größе` has U+0435 (Cyrillic) where `größe` (line 2) has U+0065".
+- **S2** — fixed in `e8ff211` (**rule**): `fn abs`, `fn Sum` are `error[duplicate-name]` "`abs` conflicts with the built-in function `ABS`" (SPEC §4.3, §6.2); the "declared name takes the built-in's place" rule is removed; phase deviation 4 withdrawn.
+- **S3** — fixed in `02cc86e` (**rule**): a fence word that reads as `vinex` after removing invisibles and marks, NFKC and case, or whose skeleton is `vinex`'s (`vіnex`, `vınex`, `vinеx`, `ｖｉｎｅｘ`, `ⅴinex`, `VİNEX`) is `fence-attribute`.
+- **S4** — deferred in `19c6802`: grids are unstable in 0.1; SPEC §4.3 says a name that only looks like a cell reference isn't reported in 0.1, and the roadmap's "not covered" grid item carries it.
+- **S5** — fixed in `e92cf76` (**rule**): `case-name` only when both names are at least three characters (`T`/`t`, `m`/`M` are quiet); SPEC §4.3.
+- **N1** — fixed in `0735463` (**rule**): inside a ZWJ sequence only VS16 and a skin tone on an `Emoji_Modifier_Base` are kept; VS15 or a misplaced tone breaks it. All 1,614 RGI ZWJ sequences checked quiet.
+- **N2** — fixed in `2e4e56d`: `char::UNICODE_VERSION == (18, 0, 0)` asserted; SPEC §4.1 lists case folding, skeletons and emoji data under Unicode 18.0.
+- **N3** — accepted, documented in `22c6ce7`: SPEC §4.3 names the Greek letters that warn (`ρ`/`p`, `ν`/`v`, `γ`/`y`, `υ`/`u`, `ο`/`o`; `Β`, `Ι` alone) and says to spell one out.
+- **N4** — fixed in `4cdbd16` (**rule**, JSON): `name` is the warned name, then the group's other declared names (at most 20); text output doesn't add an "affects" line for them.
+- **N5** — fixed in `0a8cb05` (**rule**): `vinex` followed by punctuation (`vinex,isolated`, `vinex-isolated`, `vinex.isolated`) or braced (`{vinex}`, `{.vinex}`) is `fence-attribute`.
+- **N6** — fixed in `0396866`: the SPEC example shows the file with its version line and the full output (checked against the binary).
+- **N7** — done: `calc` 66 s (22,347 runs), `markdown` 66 s (25,979), `lexer` 66 s (1,604,166), `document` 66 s (31,736), CI flags, after all fixes: no finding.
+- Performance (combining-mark-heavy names): recorded, not changed (linear; case 22 defines the bound).
+
+Noise re-run after the fixes (58,858 files): `confusable-name` 0, `case-name` the same 11 corpus true positives; no keyword look-alike error in SPEC, README or examples.
