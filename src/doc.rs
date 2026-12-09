@@ -6,7 +6,7 @@ use crate::num::{check_range, mul_reduced, R};
 use crate::parser::{parse_expression, parse_from, parse_in_row, parse_unit_text, ParseError};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, is_ident, split_comment};
-use crate::value::{Num, Value};
+use crate::value::Value;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug)]
@@ -382,17 +382,13 @@ pub fn literal_value(e: &Expr) -> Value {
 
 fn literal_at(e: &Expr, id: NodeId) -> Value {
     match &e[id] {
-        Node::Num(k, _) => Value::Num(Num {
-            v: e.num(*k).v.clone(),
-            unit: e.num(*k).unit.clone(),
-            pct: e.num(*k).pct,
-            exact: true,
-        }),
+        Node::Num(k, _) => Value::Num(e.num(*k).clone()),
         Node::Neg(inner, _) => match &e[*inner] {
             Node::Num(..) => match literal_at(e, *inner) {
-                Value::Num(mut n) => {
+                Value::Num(n) => {
+                    let mut n = std::rc::Rc::unwrap_or_clone(n);
                     n.v = -n.v;
-                    Value::Num(n)
+                    Value::from(n)
                 }
                 v => v,
             },
@@ -476,8 +472,9 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
     match (spec, v) {
         (_, Value::Blank) => Value::Blank,
         (_, e @ Value::Error(_)) => e,
-        (ColSpec::Unit(u, pct), Value::Num(mut n)) => {
+        (ColSpec::Unit(u, pct), Value::Num(n)) => {
             if n.unit.is_none() && !n.pct {
+                let mut n = std::rc::Rc::unwrap_or_clone(n);
                 if *pct {
                     n.v = mul_reduced(&n.v, &R::new(1.into(), 100.into()));
                     n.pct = true;
@@ -493,7 +490,7 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                 };
                 n.v = v;
                 n.unit = unit;
-                Value::Num(n)
+                Value::from(n)
             } else if reg.dims(&n.unit) == reg.dims(u) {
                 Value::Num(n)
             } else {

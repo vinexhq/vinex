@@ -182,7 +182,7 @@ impl RowVal {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
-    Num(Num),
+    Num(Rc<Num>),
     Text(String),
     Bool(bool),
     Date(i64),
@@ -194,9 +194,15 @@ pub enum Value {
     Grid(usize),
 }
 
+impl From<Num> for Value {
+    fn from(n: Num) -> Value {
+        Value::Num(Rc::new(n))
+    }
+}
+
 impl Value {
     pub fn num(v: R) -> Value {
-        Value::Num(Num::plain(v))
+        Value::from(Num::plain(v))
     }
     pub fn err(code: &'static str, msg: impl Into<String>) -> Value {
         Value::Error(Rc::new(VxError {

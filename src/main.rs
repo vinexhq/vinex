@@ -3,7 +3,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vinex::ast::{Expr, Node, NumLit};
+use vinex::ast::{Expr, Node};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
@@ -27,6 +27,9 @@ struct Cli {
     /// Most evaluation steps per file [default: 10,000,000,000]
     #[arg(long, global = true, value_name = "N")]
     max_steps: Option<u64>,
+    /// Most memory in use, e.g. 512M or 4G [default: 2G]
+    #[arg(long, global = true, value_name = "SIZE", value_parser = vinex::limits::parse_size)]
+    max_memory: Option<usize>,
 }
 
 /// `--markdown`: stdin is read as Markdown.
@@ -111,11 +114,17 @@ fn combine(a: u8, b: u8) -> u8 {
     }
 }
 
-// musl's allocator is slow under heavy allocation; the `mimalloc` feature
-// lets CI measure the alternative (M1a allocator POC).
+// Memory in use is counted for --max-memory (§14.6). musl's allocator is
+// slow under heavy allocation; the `mimalloc` feature lets CI measure the
+// alternative (M1a allocator POC).
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: vinex::limits::Counting<mimalloc::MiMalloc> =
+    vinex::limits::Counting(mimalloc::MiMalloc);
+#[cfg(not(feature = "mimalloc"))]
+#[global_allocator]
+static GLOBAL: vinex::limits::Counting<std::alloc::System> =
+    vinex::limits::Counting(std::alloc::System);
 
 fn main() -> ExitCode {
     // A fixed stack, sized by a test for the deepest nesting allowed.
@@ -146,6 +155,7 @@ fn run() -> u8 {
     STDIN_MARKDOWN.store(cli.markdown, Ordering::Relaxed);
     vinex::limits::set(Limits {
         steps: cli.max_steps.unwrap_or(vinex::limits::DEFAULT_STEPS),
+        memory: cli.max_memory.unwrap_or(vinex::limits::DEFAULT_MEMORY),
     });
     let code = match cli.cmd {
         Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),
@@ -778,20 +788,20 @@ fn cmd_set(
             _ => None,
         });
         match lit {
-            Ok(Some(NumLit { v, .. })) if !num_traits::Signed::is_positive(v) => {
+            Ok(Some(n)) if !num_traits::Signed::is_positive(&n.v) => {
                 return fail_with("domain", vinex::units::RATE_ERROR.into())
             }
             _ if negative => return fail_with("domain", vinex::units::RATE_ERROR.into()),
-            Ok(Some(NumLit { v, unit, .. }))
-                if unit.0.len() == 1
-                    && ev.reg.is_currency(&unit.0[0].0)
+            Ok(Some(n))
+                if n.unit.0.len() == 1
+                    && ev.reg.is_currency(&n.unit.0[0].0)
                     && ev.reg.is_currency(code) =>
             {
-                let to = unit.0[0].0.clone();
+                let to = n.unit.0[0].0.clone();
                 if to == code {
                     return fail("a rate converts one currency to another".into());
                 }
-                ev.reg.set_rate(code, v.clone(), &to);
+                ev.reg.set_rate(code, n.v.clone(), &to);
                 if write {
                     // The declaration the parser read, in the evaluated
                     // namespace: never prose, a skip block or another file.

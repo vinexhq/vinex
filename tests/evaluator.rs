@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M1b is done when this is empty.
-const PENDING: &[&str] = &["20"];
+const PENDING: &[&str] = &[];
 
 /// "No hang": a delivered case's commands each finish within this (debug build).
 const NO_HANG: Duration = Duration::from_secs(30);
@@ -786,7 +786,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             id: "20",
-            // Today: the process grows to ~240 MB (more in a debug build).
+            // Identical large literals are kept once: the file needs about
+            // 21 MB, so 10M is exceeded (design §8 said 50M, for one copy
+            // per declaration).
             unsafe_while_pending: true,
             run: |cx| {
                 let mut s = PRAGMA.to_string();
@@ -794,7 +796,7 @@ fn cases() -> Vec<Case> {
                     s.push_str(&format!("v{i} = 1e10000\n"));
                 }
                 cx.write("m.vx", &s);
-                cx.vinex(&["check", "m.vx", "--max-memory", "50M"])
+                cx.vinex(&["check", "m.vx", "--max-memory", "10M"])
                     .exit(2)?
                     .stderr_has("error[resource]")?;
                 let Some((out, mb)) = peak_rss_mb(cx, &["check", "m.vx"]) else {

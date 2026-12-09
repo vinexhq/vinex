@@ -134,7 +134,7 @@ pub(crate) fn arg_err(msg: impl Into<String>) -> Value {
 
 fn num_arg(v: &Value, what: &str) -> Result<Num, Value> {
     match v {
-        Value::Num(n) => Ok(n.clone()),
+        Value::Num(n) => Ok((**n).clone()),
         Value::Error(_) => Err(v.clone()),
         Value::Blank => Err(Value::err_hint(
             "blank",
@@ -252,7 +252,7 @@ fn round_mode(name: &str) -> RoundMode {
 
 fn float_result(f: f64) -> Value {
     match num::from_f64(f) {
-        Some(v) => Value::Num(Num {
+        Some(v) => Value::from(Num {
             v,
             unit: Unit::none(),
             pct: false,
@@ -264,7 +264,7 @@ fn float_result(f: f64) -> Value {
 
 impl<'d> Evaluator<'d> {
     /// Numbers from aggregate arguments, skipping blanks.
-    fn numbers(&self, args: &[Value], ctx: Ctx, fname: &str) -> Result<Vec<Num>, Value> {
+    fn numbers(&self, args: &[Value], ctx: Ctx, fname: &str) -> Result<Vec<Rc<Num>>, Value> {
         let mut out = Vec::new();
         for (v, coll) in flatten(args.to_vec()) {
             match v {
@@ -288,9 +288,10 @@ impl<'d> Evaluator<'d> {
         Ok(out)
     }
 
-    fn sum(&self, nums: &[Num]) -> Result<Num, Value> {
+    fn sum<N: std::borrow::Borrow<Num>>(&self, nums: &[N]) -> Result<Num, Value> {
         let mut acc: Option<Num> = None;
         for n in nums {
+            let n = n.borrow();
             acc = Some(match acc {
                 None => n.clone(),
                 Some(a) => ops::add(&a, n, &self.reg, false)?,
@@ -378,7 +379,7 @@ impl<'d> Evaluator<'d> {
             // ---- aggregates ---------------------------------------------
             "SUM" => {
                 ar(1, usize::MAX)?;
-                Value::Num(self.sum(&self.numbers(args, ctx, name)?)?)
+                Value::from(self.sum(&self.numbers(args, ctx, name)?)?)
             }
             "PRODUCT" => {
                 ar(1, usize::MAX)?;
@@ -386,7 +387,7 @@ impl<'d> Evaluator<'d> {
                 for n in self.numbers(args, ctx, name)? {
                     acc = ops::mul(&acc, &n, reg, false)?;
                 }
-                Value::Num(acc)
+                Value::from(acc)
             }
             "AVERAGE" => {
                 ar(1, usize::MAX)?;
@@ -395,7 +396,7 @@ impl<'d> Evaluator<'d> {
                     return Err(Value::err("div-zero", "AVERAGE of no values"));
                 }
                 let s = self.sum(&nums)?;
-                Value::Num(ops::mul(
+                Value::from(ops::mul(
                     &s,
                     &Num::plain(int(nums.len() as i64)),
                     reg,
@@ -414,13 +415,13 @@ impl<'d> Evaluator<'d> {
                 let keys = ops::sort_keys(&values.iter().collect::<Vec<_>>(), reg, false)?;
                 let mut order: Vec<usize> = (0..nums.len()).collect();
                 order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
-                let nums: Vec<Num> = order.into_iter().map(|i| nums[i].clone()).collect();
+                let nums: Vec<Rc<Num>> = order.into_iter().map(|i| nums[i].clone()).collect();
                 let m = nums.len() / 2;
                 if nums.len() % 2 == 1 {
                     Value::Num(nums[m].clone())
                 } else {
                     let s = ops::add(&nums[m - 1], &nums[m], reg, false)?;
-                    Value::Num(ops::mul(&s, &Num::plain(int(2)), reg, true)?)
+                    Value::from(ops::mul(&s, &Num::plain(int(2)), reg, true)?)
                 }
             }
             "MIN" | "MAX" => {
@@ -482,13 +483,13 @@ impl<'d> Evaluator<'d> {
                     .map_err(|_| ops::range_error(true))?;
                 n.v = v;
                 n.exact &= exact;
-                Value::Num(n)
+                Value::from(n)
             }
             "ABS" => {
                 ar(1, 1)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 n.v = n.v.abs();
-                Value::Num(n)
+                Value::from(n)
             }
             "SIGN" => {
                 ar(1, 1)?;
@@ -505,7 +506,7 @@ impl<'d> Evaluator<'d> {
                 ar(1, 1)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 n.v = n.v.floor();
-                Value::Num(n)
+                Value::from(n)
             }
             "MOD" => {
                 ar(2, 2)?;
@@ -519,11 +520,11 @@ impl<'d> Evaluator<'d> {
                     exact: q.exact,
                 };
                 let prod = ops::mul(&b, &fl, reg, false)?;
-                Value::Num(ops::add(&a, &prod, reg, true)?)
+                Value::from(ops::add(&a, &prod, reg, true)?)
             }
             "POWER" => {
                 ar(2, 2)?;
-                Value::Num(ops::pow(
+                Value::from(ops::pow(
                     &num_arg(&ev(0), "the base")?,
                     &num_arg(&ev(1), "the exponent")?,
                     reg,
@@ -543,7 +544,7 @@ impl<'d> Evaluator<'d> {
                 }
                 let unit = Unit(n.unit.0.iter().map(|(u, e)| (u.clone(), e / 2)).collect());
                 match num::exact_sqrt(&n.v) {
-                    Some(v) => Value::Num(Num {
+                    Some(v) => Value::from(Num {
                         v,
                         unit,
                         pct: false,
@@ -558,7 +559,7 @@ impl<'d> Evaluator<'d> {
                         } else {
                             num::sqrt_inexact(&n.v)
                         };
-                        Value::Num(Num {
+                        Value::from(Num {
                             v,
                             unit,
                             pct: false,
@@ -600,7 +601,7 @@ impl<'d> Evaluator<'d> {
                         }
                     }
                 };
-                Value::Num(Num {
+                Value::from(Num {
                     v,
                     unit: Unit::none(),
                     pct: false,
@@ -781,7 +782,7 @@ impl<'d> Evaluator<'d> {
                 if ctx.excel {
                     Value::num(days)
                 } else {
-                    Value::Num(Num::with_unit(days, Unit::single("day")))
+                    Value::from(Num::with_unit(days, Unit::single("day")))
                 }
             }
             // ---- finance -----------------------------------------------
@@ -810,7 +811,7 @@ impl<'d> Evaluator<'d> {
                     };
                     terms.push(ops::mul(&v, &q, reg, true)?);
                 }
-                Value::Num(self.sum(&terms)?)
+                Value::from(self.sum(&terms)?)
             }
             // ---- tables, lists, units ------------------------------------
             "ROWS" => {
@@ -973,7 +974,7 @@ impl<'d> Evaluator<'d> {
             }
         };
         let finish = |v: R, unit: Unit| -> Result<Value, Value> {
-            Ok(Value::Num(ops::fit(Num {
+            Ok(Value::from(ops::fit(Num {
                 v,
                 unit,
                 pct: false,

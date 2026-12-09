@@ -1,11 +1,14 @@
 //! Expression parser (§7.1 precedence, Appendix A).
 
-use crate::ast::{BinOp, Builder, Call, Expr, Node, NodeId, NumLit, Range, Span};
+use crate::ast::{BinOp, Builder, Call, Expr, Node, NodeId, Range, Span};
 use crate::lexer::{LexError, Lexer, Tok, Token};
 use crate::num::{int, parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
 use crate::util::is_cell_ref;
-use std::collections::VecDeque;
+use crate::value::Num;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::rc::{Rc, Weak};
 
 #[derive(Clone, Debug)]
 pub struct ParseError {
@@ -850,16 +853,70 @@ impl<'a> Parser<'a> {
         let span = (span.0, self.prev_end());
         let key = format!("{text} {shift} {unit:?}");
         let reg = self.reg;
-        self.b.num(&key, span, || {
+        // Units mean what the file declares: only plain numbers are shared
+        // beyond the expression.
+        let key = unit.is_empty().then_some(key);
+        let key_here = key
+            .clone()
+            .unwrap_or_else(|| format!("{text} {shift} {unit:?}"));
+        self.b.num(&key_here, span, || {
+            if let Some(n) = key.as_deref().and_then(shared_literal) {
+                return Ok(n);
+            }
             let (factor, unit, _) = reg
                 .normalize(int(1), Unit(unit))
                 .map_err(|e| number_error(e, text, span))?;
             let v = digits
                 .build(shift, &factor)
                 .map_err(|e| number_error(e, text, span))?;
-            Ok(NumLit { v, unit, pct })
+            let n = crate::value::Num {
+                v,
+                unit,
+                pct,
+                exact: true,
+            };
+            Ok(match &key {
+                Some(key) => share_literal(key, n),
+                None => Rc::new(n),
+            })
         })
     }
+}
+
+thread_local! {
+    /// Large number literals by how they were written (number, then units),
+    /// while something holds them.
+    static LARGE: RefCell<HashMap<String, Weak<Num>>> = RefCell::new(HashMap::new());
+}
+
+/// Numbers with more bits than this are kept once, however many
+/// expressions write them (§14.6: shared, not copied).
+const LARGE_BITS: u64 = 4096;
+
+/// The large number literal written as `key`, if one is held.
+fn shared_literal(key: &str) -> Option<Rc<Num>> {
+    LARGE.with(|l| l.borrow().get(key).and_then(Weak::upgrade))
+}
+
+/// `n`, written as `key`: a large one is kept, without spare capacity, for
+/// the next expression that writes it.
+fn share_literal(key: &str, n: Num) -> Rc<Num> {
+    if n.v.numer().bits().max(n.v.denom().bits()) <= LARGE_BITS {
+        return Rc::new(n);
+    }
+    let n = Rc::new(Num {
+        v: crate::num::R::new_raw(n.v.numer().clone(), n.v.denom().clone()),
+        ..n
+    });
+    LARGE.with(|l| {
+        let mut l = l.borrow_mut();
+        // Forget the ones nothing holds any more, now and then.
+        if l.len() >= 64 && l.len().is_power_of_two() {
+            l.retain(|_, w| w.strong_count() > 0);
+        }
+        l.insert(key.to_string(), Rc::downgrade(&n));
+    });
+    n
 }
 
 fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
@@ -1011,6 +1068,26 @@ mod tests {
             assert_eq!(e.msg, "more than 3 items");
             assert_eq!(&src[e.span.0..e.span.1], "4 + 4");
         }
+    }
+
+    #[test]
+    fn a_large_number_literal_is_shared_by_every_expression_that_writes_it() {
+        let reg = Registry::new();
+        let lit = |src: &str| {
+            let e = parse_expression(src, &reg).unwrap();
+            let Node::Num(k, _) = e.root_node() else {
+                panic!("{src} is a number")
+            };
+            e.num(*k).clone()
+        };
+        let (a, b) = (lit("1e10000"), lit("1e10000"));
+        assert!(Rc::ptr_eq(&a, &b));
+        assert!(!Rc::ptr_eq(&a, &lit("1e9999")));
+        assert!(!Rc::ptr_eq(&lit("1e10000%"), &a));
+        // A unit means what the file declares: not shared beyond it.
+        assert!(!Rc::ptr_eq(&lit("1e10000 m"), &lit("1e10000 m")));
+        // Small ones are cheap to make again.
+        assert!(!Rc::ptr_eq(&lit("12"), &lit("12")));
     }
 
     #[test]

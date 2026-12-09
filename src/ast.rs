@@ -1,5 +1,6 @@
-use crate::num::R;
 use crate::units::Unit;
+use crate::value::Num;
+use std::rc::Rc;
 
 /// Byte span within a declaration's source text.
 pub type Span = (usize, usize);
@@ -54,14 +55,6 @@ impl Sp {
     pub fn get(self) -> Span {
         (self.0 as usize, self.1 as usize)
     }
-}
-
-/// A number literal, stored once per expression however often it appears.
-#[derive(Clone, Debug)]
-pub struct NumLit {
-    pub v: R,
-    pub unit: Unit,
-    pub pct: bool,
 }
 
 /// A function call's name and arguments.
@@ -186,7 +179,9 @@ impl Node {
 #[derive(Clone, Debug)]
 pub struct Expr {
     nodes: Vec<Node>,
-    nums: Vec<NumLit>,
+    /// Number literals, each stored once per expression however often it
+    /// appears, and shared with the values evaluating it makes.
+    nums: Vec<Rc<Num>>,
     root: NodeId,
 }
 
@@ -201,7 +196,7 @@ impl std::ops::Index<NodeId> for Expr {
 #[derive(Default)]
 pub struct Builder {
     nodes: Vec<Node>,
-    nums: Vec<NumLit>,
+    nums: Vec<Rc<Num>>,
     /// Literal by the text it was written as (number, then units).
     num_idx: std::collections::HashMap<String, u32>,
 }
@@ -218,7 +213,7 @@ impl Builder {
         &mut self,
         key: &str,
         span: Span,
-        make: impl FnOnce() -> Result<NumLit, E>,
+        make: impl FnOnce() -> Result<Rc<Num>, E>,
     ) -> Result<NodeId, E> {
         let k = match self.num_idx.get(key) {
             Some(&k) => k,
@@ -248,7 +243,7 @@ impl Builder {
 
 impl Expr {
     /// The number literal of a `Num` node.
-    pub fn num(&self, k: u32) -> &NumLit {
+    pub fn num(&self, k: u32) -> &Rc<Num> {
         &self.nums[k as usize]
     }
 

@@ -872,7 +872,7 @@ impl<'d> Evaluator<'d> {
                     );
                 }
                 match ops::convert(n, u, *pct || (u.is_none() && n.pct), &self.reg) {
-                    Ok(n) => Value::Num(n),
+                    Ok(n) => Value::from(n),
                     Err(e) => e,
                 }
             }
@@ -1079,15 +1079,7 @@ impl<'d> Evaluator<'d> {
         let scope = m.frames[f as usize].scope.clone();
         let ctx = scope.ctx;
         let v = match &ast[id] {
-            Node::Num(k, _) => {
-                let n = ast.num(*k);
-                Value::Num(crate::value::Num {
-                    v: n.v.clone(),
-                    unit: n.unit.clone(),
-                    pct: n.pct,
-                    exact: true,
-                })
-            }
+            Node::Num(k, _) => Value::Num(ast.num(*k).clone()),
             Node::Str(s, _) => Value::Text(s.clone()),
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
@@ -1222,7 +1214,7 @@ impl<'d> Evaluator<'d> {
             },
             (Node::To { unit, pct, .. }, _) => match m.pop() {
                 Value::Num(n) => match ops::convert(&n, unit, *pct, reg) {
-                    Ok(n) => Value::Num(n),
+                    Ok(n) => Value::from(n),
                     Err(e) => e,
                 },
                 Value::Error(err) => Value::Error(err),
@@ -2996,7 +2988,10 @@ mod tests {
                 .collect();
             let doc = parse_doc(&lines);
             let ev = Evaluator::new(&doc);
-            crate::limits::set(crate::limits::Limits { steps });
+            crate::limits::set(crate::limits::Limits {
+                steps,
+                ..Default::default()
+            });
             for src in srcs {
                 let e = parse_expression(&src, &ev.reg).unwrap();
                 ev.eval(&e, Ctx::top(0));
