@@ -35,11 +35,21 @@ CEILINGS = {
 # Recorded baselines, in seconds, by target and case file, from a run of
 # this script on the CI runner of that target (the perf job prints them as
 # "baselines measured"). A case may take at most 3x its baseline (and
-# never more than its ceiling). None is recorded yet: every target is held
-# to the roadmap ceilings only until the first CI run of M1b phase 5 is
-# recorded here (before the M1b PR is merged). A laptop's times are not
-# used: CI runners differ from it by 1.3-2x.
-BASELINES = {}
+# never more than its ceiling). Recorded from CI run 48299787561 (commit
+# 23cdfb0, 2026-12-09). The musl entry is the mimalloc build, the one that
+# is enforced; musl with its own allocator is report-only. A laptop's
+# times are not used: CI runners differ from it by 1.3-2x.
+BASELINES = {
+    "x86_64-unknown-linux-musl": {
+        "share.vx": 0.57, "balance.vx": 2.74, "grid.vx": 0.38, "decls.vx": 1.18,
+    },
+    "x86_64-pc-windows-msvc": {
+        "share.vx": 1.08, "balance.vx": 5.88, "grid.vx": 0.73, "decls.vx": 2.05,
+    },
+    "aarch64-apple-darwin": {
+        "share.vx": 0.45, "balance.vx": 2.52, "grid.vx": 0.26, "decls.vx": 0.81,
+    },
+}
 BASELINE_FACTOR = 3
 
 
