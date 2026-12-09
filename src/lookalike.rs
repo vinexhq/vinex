@@ -142,8 +142,9 @@ struct Member<'a> {
     site: Option<&'a NameSite>,
     /// "function" or "unit" for a built-in name.
     builtin: &'static str,
-    /// Function names are case-insensitive: compared in lower and upper
-    /// case (`аbs` and `АВЅ` both look like `ABS`).
+    /// A built-in function: those names are case-insensitive, so it is
+    /// compared in lower and upper case (`аbs` and `АВЅ` both look like
+    /// `ABS`). Declared names, functions included, are compared as written.
     function: bool,
 }
 
@@ -156,15 +157,6 @@ impl<'a> Member<'a> {
             ]
         } else {
             vec![skeletons.of(self.name)]
-        }
-    }
-
-    /// Its identity: function names are case-insensitive.
-    fn id(&self) -> Cow<'a, str> {
-        if self.function {
-            self.name.to_uppercase().into()
-        } else {
-            self.name.into()
         }
     }
 
@@ -255,22 +247,21 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
         name: &s.name,
         site: Some(s),
         builtin: "",
-        function: s.kind == NameKind::Function,
+        function: false,
     };
     let mut sites: Vec<&NameSite> = doc.names.iter().collect();
     sites.sort_by_key(|s| (s.line, s.col));
-    // Each name once, at its first place in the file: those that aren't
-    // ASCII (only a group with one of them warns), then the ASCII names
-    // that look like one of them, then the built-in names that do, unless
-    // a declared one has their name (`fn abs`: it has their skeletons too).
+    // Each declared name once, at its first place in the file: those that
+    // aren't ASCII (only a group with one of them warns), then the ASCII
+    // names that look like one of them; then the built-in names that do.
     let mut skeletons = Skeletons::default();
-    let mut seen: HashSet<Cow<str>> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut members: Vec<Member> = Vec::new();
     let mut parent: Vec<usize> = Vec::new();
     let mut owner: HashMap<String, usize> = HashMap::new();
     for s in sites.iter().filter(|s| !s.name.is_ascii()) {
         let m = member(s);
-        if seen.insert(m.id()) {
+        if seen.insert(m.name) {
             let i = members.len();
             parent.push(i);
             for k in m.keys(&mut skeletons) {
@@ -296,7 +287,7 @@ fn confusables<'a>(doc: &'a Doc) -> Vec<Diag> {
             .iter()
             .filter_map(|k| owner.get(k).copied())
             .collect();
-        if alike.is_empty() || !seen.insert(m.id()) {
+        if alike.is_empty() || m.site.is_some() && !seen.insert(m.name) {
             continue;
         }
         let i = members.len();
@@ -463,6 +454,32 @@ mod tests {
         assert_eq!(
             warnings("fn abs(x) = x\nfn sum(x) = x\nrn = 1\nm = 2"),
             [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_decoy_with_a_functions_name_in_uppercase_silences_nothing() {
+        // `РRICE` (Cyrillic Р) as a value, a parameter or a column, then
+        // `fn рrice` (Cyrillic р): the function still looks like `price`.
+        for decoy in [
+            "\u{420}RICE = 1\n",
+            "fn f(\u{420}RICE) = 1\n",
+            "table t\n| \u{420}RICE |\n| 1 |\n\n",
+        ] {
+            let src = format!("price = 1\n{decoy}fn \u{440}rice(x) = x");
+            let w = warnings(&src);
+            assert!(
+                w.iter()
+                    .any(|w| w.contains("`\u{440}rice` looks like `price` (line 1)")
+                        || w.contains("`price` (line 1)") && w.contains("`\u{440}rice`")),
+                "{decoy:?}: {w:#?}"
+            );
+        }
+        // A value named like a built-in function doesn't hide it.
+        let w = warnings("ABS = 1\n\u{430}bs = 3");
+        assert!(
+            w.iter().any(|w| w.contains("the built-in function `ABS`")),
+            "{w:#?}"
         );
     }
 

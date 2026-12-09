@@ -222,9 +222,10 @@ show up immediately as a nonsensical unit.
   file declares — values, functions, parameters, tables, columns, grids and
   units — and the built-in functions and units (`ѕ` looks like the unit `s`),
   when at least one of them isn't ASCII (`rn` and `m`, or `I` and `l`, are
-  ordinary names). Function names are case-insensitive, so they are
-  compared in lowercase and in uppercase: `fn аbs` and `fn АВЅ` (Cyrillic)
-  both look like `ABS`. One warning per group of look-alikes, at its
+  ordinary names). Built-in function names are case-insensitive, so they
+  are compared in lowercase and in uppercase: `fn аbs` and `fn АВЅ`
+  (Cyrillic) both look like `ABS`; declared names, functions included, are
+  compared as written. One warning per group of look-alikes, at its
   first name that isn't ASCII, listing the others (at most 20, then "and N
   more"); the hint names the first character that isn't ASCII and its
   script:
