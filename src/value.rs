@@ -6,6 +6,7 @@ use crate::units::{Registry, Unit};
 use num_traits::{Signed, Zero};
 use serde_json::{json, Value as Json};
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +60,26 @@ pub struct VxError {
 /// output: the nesting limit of an expression (§4.5). Deeper values come
 /// only from declarations that nest each other.
 pub const SHOWN_DEPTH: usize = 256;
+
+/// The longest text a value may hold, in characters (§14.6): a structural
+/// limit, checked before the text is built.
+pub const MAX_TEXT: usize = 10_000_000;
+
+/// The `limit` error of a text longer than [`MAX_TEXT`].
+pub fn text_limit_error() -> Value {
+    Value::err("limit", TEXT_TOO_LONG)
+}
+
+pub const TEXT_TOO_LONG: &str = "text longer than 10,000,000 characters";
+
+/// Whether `parts` together hold more than [`MAX_TEXT`] characters.
+pub fn too_long(parts: &[&str]) -> bool {
+    let bytes: usize = parts.iter().map(|p| p.len()).sum();
+    // A character takes 1 to 4 bytes.
+    bytes > MAX_TEXT
+        && (bytes > 4 * MAX_TEXT
+            || parts.iter().map(|p| p.chars().count()).sum::<usize>() > MAX_TEXT)
+}
 
 /// The rows of a declared table a table value shows, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -366,9 +387,79 @@ pub fn display(v: &Value, reg: &Registry) -> String {
 /// [`display`] of a value shown inside rows or tables of the declared
 /// tables `around` (a cell of table `t`: `&[t]`).
 pub fn display_around(v: &Value, reg: &Registry, around: &[usize]) -> String {
-    let mut out = String::new();
+    let mut out = Shown {
+        text: String::new(),
+        cap: usize::MAX,
+        seen: HashMap::new(),
+    };
     write_display(&mut out, v, reg, 0, &mut around.to_vec());
-    out
+    out.text
+}
+
+/// The display of `v` in a message: cut with `…` after about 1,000 bytes.
+pub fn display_brief(v: &Value, reg: &Registry) -> String {
+    const BRIEF: usize = 1000;
+    let mut out = Shown {
+        text: String::new(),
+        cap: BRIEF,
+        seen: HashMap::new(),
+    };
+    write_display(&mut out, v, reg, 0, &mut Vec::new());
+    if out.cut() {
+        let mut at = BRIEF;
+        while !out.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        out.text.truncate(at);
+        out.text.push('…');
+    }
+    out.text
+}
+
+/// [`display_around`] as text (§11.2), or a `limit` error when it would be
+/// longer than [`MAX_TEXT`] characters: found before it is built in full.
+fn display_text(v: &Value, reg: &Registry, around: &[usize]) -> Result<String, Value> {
+    let mut out = Shown {
+        text: String::new(),
+        cap: 4 * MAX_TEXT,
+        seen: HashMap::new(),
+    };
+    write_display(&mut out, v, reg, 0, &mut around.to_vec());
+    if out.cut() || too_long(&[&out.text]) {
+        return Err(text_limit_error());
+    }
+    Ok(out.text)
+}
+
+/// Display text being written, the bytes it may hold, and the text of the
+/// shared lists already shown (by address, depth and the tables around).
+struct Shown {
+    text: String,
+    cap: usize,
+    seen: HashMap<(usize, usize, Vec<usize>), Rc<str>>,
+}
+
+impl Shown {
+    /// Whether the text went past its cap (and stopped).
+    fn cut(&self) -> bool {
+        self.text.len() > self.cap
+    }
+    fn push(&mut self, c: char) {
+        self.text.push(c);
+    }
+    fn push_str(&mut self, s: &str) {
+        // A long piece adds no more than takes the text past its cap.
+        let room = self.cap.saturating_sub(self.text.len()).saturating_add(1);
+        if s.len() <= room {
+            self.text.push_str(s);
+        } else {
+            let mut at = room;
+            while !s.is_char_boundary(at) {
+                at += 1;
+            }
+            self.text.push_str(&s[..at]);
+        }
+    }
 }
 
 fn is_nested(v: &Value) -> bool {
@@ -379,12 +470,15 @@ fn is_nested(v: &Value) -> bool {
 /// so deep values take time in proportion to what is shown), inside rows
 /// of the tables `around`.
 fn write_display(
-    out: &mut String,
+    out: &mut Shown,
     v: &Value,
     reg: &Registry,
     depth: usize,
     around: &mut Vec<usize>,
 ) {
+    if out.cut() {
+        return;
+    }
     if depth >= SHOWN_DEPTH && is_nested(v) {
         out.push('…');
         return;
@@ -400,6 +494,18 @@ fn write_display(
             out.push_str(e.code);
         }
         Value::List(items) => {
+            // A list held in several places (`v2 = [v1, v1]`) shows the
+            // same each time at the same depth: shown once, then copied, so
+            // values that hold each other take time in proportion to their
+            // text, not to the number of ways through them.
+            let key = (Rc::strong_count(items) > 1 && items.iter().take(10).any(is_nested))
+                .then(|| (Rc::as_ptr(items) as usize, depth, around.clone()));
+            if let Some(text) = key.as_ref().and_then(|k| out.seen.get(k)) {
+                let text = text.clone();
+                out.push_str(&text);
+                return;
+            }
+            let start = out.text.len();
             out.push('[');
             for (i, x) in items.iter().take(10).enumerate() {
                 if i > 0 {
@@ -411,6 +517,10 @@ fn write_display(
                 out.push_str(&format!(", … ({} items)", items.len()));
             }
             out.push(']');
+            if let (Some(k), false) = (key, out.cut()) {
+                let text: Rc<str> = out.text[start..].into();
+                out.seen.insert(k, text);
+            }
         }
         Value::Row(r) if around.contains(&r.table) => out.push_str("row (…)"),
         Value::Row(r) => {
@@ -471,17 +581,18 @@ pub fn text_cell(s: &str, reg: &Registry) -> String {
     }
 }
 
-/// Text for `&` concatenation: numbers use display rules, text is raw.
-pub fn to_text(v: &Value, reg: &Registry) -> String {
+/// Text for `&` concatenation: numbers use display rules, text is raw; a
+/// `limit` error when it would be longer than [`MAX_TEXT`] characters.
+pub fn to_text(v: &Value, reg: &Registry) -> Result<String, Value> {
     to_text_around(v, reg, &[])
 }
 
 /// [`to_text`] of a value inside rows or tables of the tables `around`.
-pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> String {
+pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> Result<String, Value> {
     match v {
-        Value::Text(s) => s.clone(),
-        Value::Blank => String::new(),
-        _ => display_around(v, reg, around),
+        Value::Text(s) => Ok(s.clone()),
+        Value::Blank => Ok(String::new()),
+        _ => display_text(v, reg, around),
     }
 }
 

@@ -231,6 +231,18 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// The `limit` error of a declared table with too many rows (§14.6).
+    fn too_many_rows(&self, t: usize) -> Option<Value> {
+        let table = &self.doc.tables[t];
+        table.too_many_rows.then(|| {
+            let max = crate::num::group_thousands(&crate::doc::MAX_ROWS.to_string());
+            Value::err(
+                "limit",
+                format!("table `{}` has more than {max} rows", table.name),
+            )
+        })
+    }
+
     fn cell_content(&self, t: usize, r: usize, c: usize) -> &CellContent {
         self.cell_overrides
             .get(&(t, r, c))
@@ -247,6 +259,9 @@ impl<'d> Evaluator<'d> {
 
     /// Declared table `t`, its cells read.
     pub fn table(&self, t: usize) -> Value {
+        if let Some(e) = self.too_many_rows(t) {
+            return e;
+        }
         let v = Value::Table(Rc::new(self.view(t)));
         self.load_cells(&v);
         v
@@ -861,7 +876,8 @@ impl<'d> Evaluator<'d> {
         if self.scope_names(scope).any(|n| n == name) {
             return None;
         }
-        self.doc.table_idx.get(name).copied()
+        let t = self.doc.table_idx.get(name).copied()?;
+        (!self.doc.tables[t].too_many_rows).then_some(t)
     }
 
     /// What a name means here (§9.5): a key to read, or a value. In order:
@@ -965,6 +981,9 @@ impl<'d> Evaluator<'d> {
             return Ok(Key::Val(i));
         }
         if let Some(&t) = self.doc.table_idx.get(name) {
+            if let Some(e) = self.too_many_rows(t) {
+                return Err(self.locate(e, src, span));
+            }
             return Err(Value::Table(Rc::new(self.view(t))));
         }
         if let Some(&g) = self.doc.grid_idx.get(name) {
@@ -1505,7 +1524,10 @@ impl<'d> Evaluator<'d> {
                     }
                     Ok(None) => Some(Value::err(
                         "not-found",
-                        format!("{} not found", crate::value::display(&vals[0], &self.reg)),
+                        format!(
+                            "{} not found",
+                            crate::value::display_brief(&vals[0], &self.reg)
+                        ),
                     )),
                     Err(e) => Some(e),
                 }
@@ -1604,11 +1626,27 @@ impl<'d> Evaluator<'d> {
                 );
             }
         }
-        Value::Text(format!(
-            "{}{}",
-            to_text(&a, &self.reg),
-            to_text(&b, &self.reg)
-        ))
+        // The left side's text grows in place: a long `&` chain copies each
+        // part once.
+        let mut left = match a {
+            Value::Text(s) => s,
+            other => match to_text(&other, &self.reg) {
+                Ok(s) => s,
+                Err(e) => return e,
+            },
+        };
+        let right = match &b {
+            Value::Text(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            other => match to_text(other, &self.reg) {
+                Ok(s) => std::borrow::Cow::Owned(s),
+                Err(e) => return e,
+            },
+        };
+        if crate::value::too_long(&[&left, &right]) {
+            return crate::value::text_limit_error();
+        }
+        left.push_str(&right);
+        Value::Text(left)
     }
 
     fn binary(&self, ast: &Expr, a: NodeId, op: BinOp, av: Value, bv: Value, ctx: Ctx) -> Value {
@@ -2789,5 +2827,122 @@ mod tests {
                 &src[..30]
             );
         }
+    }
+
+    /// Values doubling a text: `t{k}` holds `10 × 2^k` characters.
+    fn doubling_texts(levels: usize) -> String {
+        let mut decls = "t0 = \"aaaaaaaaaa\"\n".to_string();
+        for i in 1..=levels {
+            decls.push_str(&format!("t{i} = t{} & t{}\n", i - 1, i - 1));
+        }
+        decls
+    }
+
+    #[test]
+    fn text_longer_than_ten_million_characters_is_a_limit_error() {
+        let got = results_in_small_stack(
+            doubling_texts(20),
+            vec!["LEN(t19)".into(), "LEN(t20)".into()],
+        );
+        assert_eq!(got[0], "5,242,880");
+        assert!(
+            got[1].starts_with("!limit: text longer than 10,000,000 characters"),
+            "{}",
+            got[1]
+        );
+    }
+
+    #[test]
+    fn text_made_from_a_value_whose_display_is_too_long_is_a_limit_error() {
+        let mut decls = "v0 = 1\n".to_string();
+        for i in 1..=40 {
+            decls.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
+        }
+        let got = results_in_small_stack(
+            decls,
+            vec![
+                "LEN(v3 & \"\")".into(),
+                "LEN(v40 & \"\")".into(),
+                "LEN(CONCAT(v40))".into(),
+                "XLOOKUP(v40, [1], [1])".into(),
+            ],
+        );
+        assert_eq!(got[0], "36");
+        for g in &got[1..3] {
+            assert!(g.starts_with("!limit: text longer than"), "{g}");
+        }
+        // Messages show a long value cut short.
+        assert!(got[3].starts_with("!not-found: [[[[["), "{}", &got[3][..50]);
+        assert!(got[3].len() < 1100, "{}", got[3].len());
+    }
+
+    #[test]
+    fn built_ins_that_make_text_longer_than_ten_million_characters_give_a_limit_error() {
+        let mut decls = doubling_texts(19);
+        decls.push_str("s0 = \"ßßßßßßßßßß\"\n");
+        for i in 1..=19 {
+            decls.push_str(&format!("s{i} = s{} & s{}\n", i - 1, i - 1));
+        }
+        let srcs = [
+            "LEN(CONCAT(t19, t19))",
+            "LEN(CONCAT([t19, t19]))",
+            "LEN(TEXTJOIN(\"\", true, t19, t19))",
+            "LEN(TEXTJOIN(t19, true, \"a\", \"b\", \"c\"))",
+            "LEN(SUBSTITUTE(t19, \"a\", \"aa\"))",
+            "LEN(UPPER(s19))",
+            "LEN(SUBSTITUTE(t19, \"\", \"a\"))",
+        ];
+        let got = results_in_small_stack(decls, srcs.iter().map(|s| s.to_string()).collect());
+        for (src, g) in srcs.iter().zip(&got) {
+            assert!(g.starts_with("!limit: text longer than"), "{src}: {g}");
+        }
+    }
+
+    #[test]
+    fn a_data_cell_with_text_longer_than_ten_million_characters_is_a_limit_error() {
+        let long = "a".repeat(10_000_001);
+        let decls = format!(
+            "table t\n| a |\n| - |\n| {long} |\n| \"{long}\" |\n| ok |\ngrid g\n  A1: {long}\n"
+        );
+        let got = results_in_small_stack(
+            decls,
+            vec![
+                "t[1].a".into(),
+                "t[2].a".into(),
+                "t[3].a".into(),
+                "g.A1".into(),
+            ],
+        );
+        for g in [&got[0], &got[1], &got[3]] {
+            assert!(g.starts_with("!limit: text longer than"), "{}", &g[..50]);
+        }
+        assert_eq!(got[2], "\"ok\"");
+    }
+
+    #[test]
+    fn a_table_of_more_than_ten_million_rows_is_a_limit_error() {
+        assert_eq!(crate::doc::MAX_ROWS, 10_000_000);
+        let text = "table t\n| a | b = a * 2 |\n| - | - |\n| 1 | |\n| 2 | |\n| 3 | |\n\
+                    table u\n| a |\n| - |\n| 1 |\n| 2 |\n\
+                    x = SUM(t.a)\ny = ROWS(t)\nz = IFERROR(t[1].a, 0)\nw = SUM(u.a)\n";
+        let lines: Vec<SrcLine> = text
+            .lines()
+            .enumerate()
+            .map(|(no, t)| SrcLine::new(no, t))
+            .collect();
+        let doc = crate::doc::parse_doc_with_max_rows(&lines, 2);
+        let limits: Vec<_> = doc.diags.iter().filter(|d| d.code == "limit").collect();
+        assert_eq!(limits.len(), 1, "{:?}", doc.diags);
+        assert_eq!(
+            (limits[0].line, limits[0].msg.as_str()),
+            (5, "table `t` has more than 2 rows")
+        );
+        let ev = Evaluator::new(&doc);
+        let shown = |name: &str| crate::value::display(&ev.value_by_name(name).unwrap(), &ev.reg);
+        assert_eq!(shown("x"), "!limit");
+        assert_eq!(shown("y"), "!limit");
+        assert_eq!(shown("z"), "0");
+        assert_eq!(shown("t"), "!limit");
+        assert_eq!(shown("w"), "3");
     }
 }

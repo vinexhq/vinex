@@ -5,7 +5,7 @@ use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
-use crate::value::{to_text_around, Num, Value};
+use crate::value::{text_limit_error, to_text_around, too_long, Num, Value, MAX_TEXT};
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -170,7 +170,7 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
 fn text_arg_around(v: &Value, ev: &Evaluator, around: &[usize]) -> Result<String, Value> {
     match v {
         Value::Error(_) => Err(v.clone()),
-        other => Ok(to_text_around(other, &ev.reg, around)),
+        other => to_text_around(other, &ev.reg, around),
     }
 }
 
@@ -615,7 +615,11 @@ impl<'d> Evaluator<'d> {
             "CONCAT" => {
                 let mut s = String::new();
                 for (v, around) in flatten_text(args) {
-                    s.push_str(&text_arg_around(&v, self, &around)?);
+                    let part = text_arg_around(&v, self, &around)?;
+                    if too_long(&[&s, &part]) {
+                        return Err(text_limit_error());
+                    }
+                    s.push_str(&part);
                 }
                 Value::Text(s)
             }
@@ -630,6 +634,14 @@ impl<'d> Evaluator<'d> {
                         parts.push(t);
                     }
                 }
+                let mut pieces: Vec<&str> = parts.iter().map(String::as_str).collect();
+                pieces.extend(std::iter::repeat_n(
+                    sep.as_str(),
+                    parts.len().saturating_sub(1),
+                ));
+                if too_long(&pieces) {
+                    return Err(text_limit_error());
+                }
                 Value::Text(parts.join(&sep))
             }
             "LEN" => {
@@ -639,7 +651,8 @@ impl<'d> Evaluator<'d> {
             "UPPER" | "LOWER" | "TRIM" | "PROPER" => {
                 ar(1, 1)?;
                 let t = text_arg(&ev(0), self)?;
-                Value::Text(match name {
+                // At most three characters for one: checked once built.
+                let t = match name {
                     "UPPER" => t.to_uppercase(),
                     "LOWER" => t.to_lowercase(),
                     "TRIM" => t.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -657,7 +670,11 @@ impl<'d> Evaluator<'d> {
                         })
                         .collect::<Vec<_>>()
                         .join(" "),
-                })
+                };
+                if too_long(&[&t]) {
+                    return Err(text_limit_error());
+                }
+                Value::Text(t)
             }
             "LEFT" | "RIGHT" => {
                 ar(1, 2)?;
@@ -684,7 +701,16 @@ impl<'d> Evaluator<'d> {
             "SUBSTITUTE" => {
                 ar(3, 3)?;
                 let t = text_arg(&ev(0), self)?;
-                Value::Text(t.replace(&text_arg(&ev(1), self)?, &text_arg(&ev(2), self)?))
+                let (from, to) = (text_arg(&ev(1), self)?, text_arg(&ev(2), self)?);
+                // Its length is known before the text is built.
+                if to.len() > from.len() {
+                    let k = t.matches(from.as_str()).count();
+                    let (n, a, b) = (t.chars().count(), from.chars().count(), to.chars().count());
+                    if (n - k * a).saturating_add(k.saturating_mul(b)) > MAX_TEXT {
+                        return Err(text_limit_error());
+                    }
+                }
+                Value::Text(t.replace(&from, &to))
             }
             "FIND" => {
                 ar(2, 2)?;

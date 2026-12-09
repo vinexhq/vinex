@@ -31,11 +31,16 @@ pub struct Parser<'a> {
     end: usize,
     /// Brackets, calls and unary operators currently open (§4.5).
     depth: usize,
+    /// Most items in a list or arguments in a call ([`MAX_ITEMS`]).
+    max_items: usize,
     b: Builder,
 }
 
 /// Deepest nesting of brackets, calls and unary chains (§4.5).
 pub const MAX_NESTING: usize = 256;
+
+/// Most items in a list, or arguments in a call (§14.6).
+pub const MAX_ITEMS: usize = 10_000_000;
 
 fn perr(msg: impl Into<String>, span: Span) -> ParseError {
     ParseError {
@@ -178,6 +183,7 @@ impl<'a> Parser<'a> {
             reg,
             end: src.len(),
             depth: 0,
+            max_items: MAX_ITEMS,
             b: Builder::default(),
         };
         p.fill();
@@ -705,7 +711,22 @@ impl<'a> Parser<'a> {
             return Ok(args);
         }
         loop {
-            args.push(self.parse_expr()?);
+            let at = self
+                .peek()
+                .map_or((self.end, self.end), |t| (t.start, t.end));
+            let item = self.parse_expr()?;
+            if args.len() == self.max_items {
+                return Err(ParseError {
+                    code: "limit",
+                    msg: format!(
+                        "more than {} items",
+                        crate::num::group_thousands(&self.max_items.to_string())
+                    ),
+                    hint: None,
+                    span: (at.0, self.prev_end),
+                });
+            }
+            args.push(item);
             if self.is_sym(",") {
                 self.bump();
             } else {
@@ -723,6 +744,12 @@ impl<'a> Parser<'a> {
         let span = (t.start, t.end);
         match t.tok {
             Tok::Num(text) => self.parse_number(&text, span),
+            Tok::Str(s) if crate::value::too_long(&[&s]) => Err(ParseError {
+                code: "limit",
+                msg: crate::value::TEXT_TOO_LONG.into(),
+                hint: None,
+                span,
+            }),
             Tok::Str(s) => Ok(self.b.add(Node::Str(s, span.into()))),
             Tok::Date(d) => Ok(self.b.add(Node::Date(d, span.into()))),
             Tok::Dollar(n) => Ok(self.b.add(Node::Top(n, span.into()))),
@@ -951,6 +978,39 @@ mod tests {
         assert_eq!(e.code, "limit");
         assert_eq!(e.msg, "number has more than 1,000 digits");
         assert_eq!(e.span, (0, 1001));
+    }
+
+    #[test]
+    fn text_literals_longer_than_ten_million_characters_are_limit_errors() {
+        let ok = format!("\"{}\"", "é".repeat(10_000_000));
+        assert!(parse_expression(&ok, &Registry::new()).is_ok());
+        let long = format!("1 & \"{}\"", "a".repeat(10_000_001));
+        let Err(e) = parse_expression(&long, &Registry::new()) else {
+            panic!("a text of 10,000,001 characters parses")
+        };
+        assert_eq!(e.code, "limit");
+        assert_eq!(e.msg, "text longer than 10,000,000 characters");
+        assert_eq!(e.span, (4, long.len()));
+    }
+
+    /// Parses `src` allowing at most `n` items in a list or a call.
+    fn parse_with_max_items(src: &str, n: usize) -> PResult<Expr> {
+        let reg = Registry::new();
+        let mut p = Parser::new(src, 0, &reg);
+        p.max_items = n;
+        p.whole_expression()
+    }
+
+    #[test]
+    fn lists_and_calls_of_more_than_ten_million_items_are_limit_errors() {
+        assert_eq!(MAX_ITEMS, 10_000_000);
+        assert!(parse_with_max_items("[1, 2, 3]", 3).is_ok());
+        for src in ["[1, 2, 3, 4 + 4]", "SUM(1, 2, 3, 4 + 4)"] {
+            let e = parse_with_max_items(src, 3).expect_err(src);
+            assert_eq!(e.code, "limit");
+            assert_eq!(e.msg, "more than 3 items");
+            assert_eq!(&src[e.span.0..e.span.1], "4 + 4");
+        }
     }
 
     #[test]

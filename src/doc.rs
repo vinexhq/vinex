@@ -178,6 +178,9 @@ pub struct RowShape {
 pub struct TableDecl {
     pub name: String,
     pub excel: bool,
+    /// More rows than [`MAX_ROWS`]: the table is a `limit` error and holds
+    /// none of them.
+    pub too_many_rows: bool,
     pub cols: Vec<Column>,
     pub rows: Vec<Vec<Cell>>,
     pub shapes: Vec<RowShape>,
@@ -416,10 +419,20 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
             } else {
                 t.replace("\\|", "|")
             };
-            Value::Text(text)
+            bare_text(text)
         }
     };
     CellContent::Lit(apply_spec(v, &col.spec, reg, &col.name))
+}
+
+/// A data cell's text, or a `limit` error when it is longer than
+/// [`crate::value::MAX_TEXT`] characters.
+fn bare_text(text: String) -> Value {
+    if crate::value::too_long(&[&text]) {
+        crate::value::text_limit_error()
+    } else {
+        Value::Text(text)
+    }
 }
 
 /// Positions of unescaped `|` in a table row.
@@ -544,9 +557,19 @@ fn bad_date(column_type: &str, v: &Value) -> Option<String> {
 struct Builder<'a> {
     lines: &'a [SrcLine],
     doc: Doc,
+    /// Most rows a table may have ([`MAX_ROWS`]).
+    max_rows: usize,
 }
 
+/// Most rows a declared table may have (§14.6).
+pub const MAX_ROWS: usize = 10_000_000;
+
 pub fn parse_doc(lines: &[SrcLine]) -> Doc {
+    parse_doc_with_max_rows(lines, MAX_ROWS)
+}
+
+/// [`parse_doc`] allowing tables of at most `max_rows` rows (for tests).
+pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc {
     let doc = Doc {
         reg: Registry::new(),
         sources: Vec::new(),
@@ -567,7 +590,11 @@ pub fn parse_doc(lines: &[SrcLine]) -> Doc {
             .collect(),
         rates: Vec::new(),
     };
-    let mut b = Builder { lines, doc };
+    let mut b = Builder {
+        lines,
+        doc,
+        max_rows,
+    };
     b.units_and_rates();
     b.declarations();
     b.doc
@@ -1139,6 +1166,16 @@ impl<'a> Builder<'a> {
         }
         let mut table_rows = Vec::new();
         let mut shapes = Vec::new();
+        let too_many_rows = body.len() > self.max_rows;
+        if too_many_rows {
+            let first = self.lines[body[self.max_rows]].no;
+            let msg = format!(
+                "table `{name}` has more than {} rows",
+                crate::num::group_thousands(&self.max_rows.to_string())
+            );
+            self.error(first, 0, 1, "limit", msg, None);
+            body = &[];
+        }
         for &r in body {
             let l = &self.lines[r];
             let (p, comment) = row_pipes(&l.text);
@@ -1211,6 +1248,7 @@ impl<'a> Builder<'a> {
         self.doc.tables.push(TableDecl {
             name,
             excel,
+            too_many_rows,
             cols,
             rows: table_rows,
             shapes,
@@ -1373,7 +1411,7 @@ impl<'a> Builder<'a> {
                 (CellContent::Blank, None)
             } else {
                 let v = parse_data_literal(value, &self.doc.reg).unwrap_or_else(|| {
-                    Value::Text(
+                    bare_text(
                         if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
                             value[1..value.len() - 1].to_string()
                         } else {
