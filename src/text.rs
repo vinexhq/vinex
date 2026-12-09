@@ -379,12 +379,61 @@ pub fn ident(raw: &str) -> Result<std::borrow::Cow<'_, str>, String> {
         }
         name.push(c);
     }
-    if KEYWORDS.contains(&name.as_str()) {
+    if let Some(kw) = KEYWORDS
+        .iter()
+        .find(|&&k| k == name)
+        .or_else(|| keyword_like(&name))
+    {
         return Err(format!(
-            "`{raw}` looks like the keyword `{name}`; keywords are ASCII"
+            "`{raw}` looks like the keyword `{kw}`; keywords are ASCII"
         ));
     }
     Ok(name.into())
+}
+
+/// The keyword whose UTS #39 skeleton `name`'s is (`truе`, with a Cyrillic
+/// `е`, looks like `true`), for a name that isn't ASCII.
+fn keyword_like(name: &str) -> Option<&'static &'static str> {
+    use std::sync::OnceLock;
+    static SKELETONS: OnceLock<Vec<String>> = OnceLock::new();
+    let skeletons = SKELETONS.get_or_init(|| KEYWORDS.iter().map(|k| skeleton(k)).collect());
+    // A skeleton is never shorter than its name (no character of a name is
+    // ignorable): a long name can't look like a keyword, and most names are
+    // only measured.
+    let most = skeletons
+        .iter()
+        .map(|k| k.chars().count())
+        .max()
+        .unwrap_or(0);
+    if name.is_ascii() || name.chars().nth(most).is_some() {
+        return None;
+    }
+    // Nor can a name with an ASCII character whose skeleton is in none of
+    // theirs (a digit, `_`, an uppercase letter): cheap, and it is most
+    // names that get this far (`α2`).
+    static ASCII: OnceLock<[bool; 128]> = OnceLock::new();
+    let ascii = ASCII.get_or_init(|| {
+        let mut ok = [false; 128];
+        for (b, ok) in ok.iter_mut().enumerate() {
+            let k = skeleton(&char::from(b as u8).to_string());
+            *ok = k.chars().all(|c| skeletons.iter().any(|s| s.contains(c)));
+        }
+        ok
+    });
+    if name.bytes().any(|b| b < 128 && !ascii[b as usize]) {
+        return None;
+    }
+    let s = skeleton(name);
+    KEYWORDS
+        .iter()
+        .zip(skeletons)
+        .find(|(_, k)| **k == s)
+        .map(|(kw, _)| kw)
+}
+
+/// The UTS #39 skeleton of `s`.
+fn skeleton(s: &str) -> String {
+    unicode_security::skeleton(s).collect()
 }
 
 /// The most characters of a name or text a message quotes.
@@ -629,6 +678,31 @@ mod tests {
         assert!(ident("\u{ff54}\u{ff4f}")
             .unwrap_err()
             .contains("keyword `to`"));
+        // A look-alike of a keyword (UTS #39 skeleton) is the same error:
+        // `truе` (Cyrillic е) reads as `true`.
+        for (raw, kw) in [
+            ("tru\u{435}", "true"),
+            ("bl\u{430}nk", "blank"),
+            ("\u{43e}r", "or"),
+            ("l\u{456}mit", "limit"),
+            ("t\u{430}ble", "table"),
+            ("\u{455}ort", "sort"),
+        ] {
+            let e = ident(raw).unwrap_err();
+            assert_eq!(
+                e,
+                format!("`{raw}` looks like the keyword `{kw}`; keywords are ASCII")
+            );
+        }
+        for raw in [
+            "\u{394}price",
+            "\u{3c3}",
+            "pre\u{e7}o",
+            "tru\u{435}x",
+            "T\u{3a1}UE",
+        ] {
+            assert!(ident(raw).is_ok(), "{raw:?}");
+        }
         assert!(ident("1x").is_err());
     }
 

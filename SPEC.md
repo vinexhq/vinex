@@ -241,7 +241,9 @@ show up immediately as a nonsensical unit.
   ```
 - **Reserved words** (never usable as names): `and or not true false blank`.
 - Keywords, reserved or contextual, are ASCII: a name whose NFKC form is one
-  (`𝐭𝐫𝐮𝐞`, `ｔｏ`) is a `parse` error ("looks like the keyword `true`").
+  (`𝐭𝐫𝐮𝐞`, `ｔｏ`), or whose UTS #39 skeleton is one's (`truе` or `lіmit`,
+  with a Cyrillic letter), is a `parse` error ("looks like the keyword
+  `true`"): `IF(truе, 1, 2)` would read as `IF(true, 1, 2)`.
 - **Contextual keywords** are ordinary identifiers everywhere else:
   - `table grid fn import unit rate` start a declaration only at the start of
     a line and only when the next token is not `=`. So `rate = 5%` and
