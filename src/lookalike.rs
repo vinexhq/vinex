@@ -11,6 +11,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use unicode_normalization::{IsNormalized, UnicodeNormalization};
+use unicode_security::mixed_script::AugmentedScriptSet;
 
 /// The look-alike warnings of `doc`.
 pub fn check(doc: &Doc) -> Vec<Diag> {
@@ -162,6 +163,24 @@ impl<'a> Member<'a> {
             keys.extend(self.plural.as_deref().map(|p| skeletons.of(p)));
             keys
         }
+    }
+
+    /// The form of it that `like` looks like: its plural, or a built-in
+    /// function's lowercase or uppercase.
+    fn form(&self, like: &str) -> Cow<'a, str> {
+        let k = skeleton(like);
+        let plural = self.plural.as_deref().filter(|p| skeleton(p) == k);
+        if let Some(p) = plural {
+            return p.to_string().into();
+        }
+        if self.function {
+            let lower = self.name.to_lowercase();
+            if skeleton(&lower) == k {
+                return lower.into();
+            }
+            return self.name.to_uppercase().into();
+        }
+        self.name.into()
     }
 
     /// How it is named in a warning about `like`, a name that looks like
@@ -351,11 +370,34 @@ fn listed(items: impl Iterator<Item = String>, n: usize) -> String {
     out
 }
 
-/// The warning for one group of look-alikes, if it is one.
+/// How many characters of `name` are not in its main script: those of a
+/// script other than the one most of its letters are in (`größе`, with a
+/// Cyrillic `е`, has 1; `größe` and `Δ` alone have 0).
+fn mixed(name: &str) -> usize {
+    let mut counts = HashMap::new();
+    let mut total = 0;
+    for c in name.chars() {
+        let script = AugmentedScriptSet::for_char(c).base;
+        if !script.is_common() && !script.is_inherited() {
+            total += 1;
+            *counts.entry(script).or_insert(0) += 1;
+        }
+    }
+    total - counts.values().max().copied().unwrap_or(0)
+}
+
+/// The warning for one group of look-alikes, if it is one: on the declared
+/// name that mixes scripts most (the later one if several do), compared
+/// with the name that mixes them least (the first one if several do).
 fn warning(group: &[&Member]) -> Option<Diag> {
     // Built-in names are ASCII: a name that isn't is declared.
-    let at = group.iter().position(|m| !m.name.is_ascii())?;
+    let at = (0..group.len())
+        .filter(|&k| !group[k].name.is_ascii())
+        .max_by_key(|&k| mixed(group[k].name))?;
     let (anchor, site) = (group[at], group[at].site?);
+    let like = (0..group.len())
+        .filter(|&k| k != at)
+        .min_by_key(|&k| mixed(group[k].name))?;
     let others = listed(
         group
             .iter()
@@ -364,21 +406,42 @@ fn warning(group: &[&Member]) -> Option<Diag> {
             .map(|(_, m)| m.shown(anchor.name)),
         group.len() - 1,
     );
-    let c = anchor
+    // The first character where the two differ.
+    let form = group[like].form(anchor.name);
+    let same = anchor
         .name
         .chars()
-        .find(|c| !c.is_ascii())
-        .unwrap_or_default();
-    let script = unicode_security::mixed_script::AugmentedScriptSet::for_char(c).base;
+        .zip(form.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let differs = anchor.name.chars().nth(same);
+    let hint = match (differs, form.chars().nth(same)) {
+        (Some(a), Some(b)) => format!(
+            "`{}` has U+{:04X} ({}) where {} has U+{:04X}",
+            brief(anchor.name),
+            a as u32,
+            AugmentedScriptSet::for_char(a).base,
+            group[like].shown(anchor.name),
+            b as u32
+        ),
+        _ => {
+            let c = differs
+                .filter(|c| !c.is_ascii())
+                .or_else(|| anchor.name.chars().find(|c| !c.is_ascii()))
+                .unwrap_or_default();
+            format!(
+                "`{}` contains U+{:04X} ({})",
+                brief(anchor.name),
+                c as u32,
+                AugmentedScriptSet::for_char(c).base
+            )
+        }
+    };
     Some(Diag {
         sev: Sev::Warning,
         code: "confusable-name".into(),
         msg: format!("`{}` looks like {others}", brief(anchor.name)),
-        hint: Some(format!(
-            "`{}` contains U+{:04X} ({script})",
-            brief(anchor.name),
-            c as u32
-        )),
+        hint: Some(hint),
         line: site.line,
         col: site.col,
         len: site.len,
@@ -420,9 +483,43 @@ mod tests {
             warnings("price = 1\npr\u{456}ce = 2"),
             [
                 "2:1: confusable-name: `pr\u{456}ce` looks like `price` (line 1) \
-              (`pr\u{456}ce` contains U+0456 (Cyrillic))"
+              (`pr\u{456}ce` has U+0456 (Cyrillic) where `price` (line 1) has U+0069)"
             ]
         );
+    }
+
+    #[test]
+    fn the_warning_is_on_the_name_that_mixes_scripts_and_names_what_differs() {
+        // The honest name may come second, and have letters that aren't
+        // ASCII: the warning is on the one that mixes scripts, at the
+        // character that differs.
+        for (src, at, hint) in [
+            (
+                "gr\u{f6}\u{df}\u{435} = 2\ngr\u{f6}\u{df}e = 1",
+                "1:1",
+                "`gr\u{f6}\u{df}\u{435}` has U+0435 (Cyrillic) where `gr\u{f6}\u{df}e` (line 2) has U+0065",
+            ),
+            (
+                "pre\u{e7}o = 1\npre\u{e7}\u{43e} = 2",
+                "2:1",
+                "`pre\u{e7}\u{43e}` has U+043E (Cyrillic) where `pre\u{e7}o` (line 1) has U+006F",
+            ),
+            (
+                "\u{394}pr\u{456}ce = 1\n\u{394}price = 2",
+                "1:1",
+                "`\u{394}pr\u{456}ce` has U+0456 (Cyrillic) where `\u{394}price` (line 2) has U+0069",
+            ),
+            (
+                "fn \u{430}bs(x) = x",
+                "1:4",
+                "`\u{430}bs` has U+0430 (Cyrillic) where the built-in function `ABS` has U+0061",
+            ),
+        ] {
+            let w = warnings(src);
+            assert_eq!(w.len(), 1, "{w:#?}");
+            assert!(w[0].starts_with(&format!("{at}: confusable-name: ")), "{w:#?}");
+            assert!(w[0].ends_with(&format!("({hint})")), "{w:#?}");
+        }
     }
 
     #[test]
@@ -447,9 +544,11 @@ mod tests {
             .collect();
         let w = warnings(&src);
         assert_eq!(w.len(), 1, "{w:#?}");
-        assert!(w[0].starts_with("2:1: confusable-name: "), "{}", w[0]);
-        assert_eq!(w[0].matches("(line ").count(), 20, "{}", w[0]);
-        assert!(w[0].contains("(line 21) and 4 more ("), "{}", w[0]);
+        // On the last of those that mix scripts most (two Cyrillic letters
+        // of five), compared with the all-Latin `aoepc`.
+        assert!(w[0].starts_with("25:1: confusable-name: "), "{}", w[0]);
+        assert_eq!(w[0].matches("(line ").count(), 20 + 1, "{}", w[0]);
+        assert!(w[0].contains("(line 20) and 4 more ("), "{}", w[0]);
     }
 
     #[test]

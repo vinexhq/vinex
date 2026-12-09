@@ -227,17 +227,24 @@ show up immediately as a nonsensical unit.
   ordinary names). Built-in function names are case-insensitive, so they
   are compared in lowercase and in uppercase: `fn аbs` and `fn АВЅ`
   (Cyrillic) both look like `ABS`; declared names, functions included, are
-  compared as written. One warning per group of look-alikes, at its
-  first name that isn't ASCII, listing the others (at most 20, then "and N
-  more"); the hint names the first character that isn't ASCII and its
-  script:
+  compared as written. One warning per group of look-alikes, listing the
+  others (at most 20, then "and N more"). It is on the declared name that
+  mixes scripts most — the most characters outside the script most of its
+  letters are in (`größе` with a Cyrillic `е`, not `größe`), the later one
+  if several do — and its hint names the first character where it differs
+  from the name that mixes them least:
 
   ```console
+  $ cat conf.vx
+  # vinex 0.1
+  price = 1
+  prіce = 2
   $ vinex check conf.vx
-  conf.vx:2:1: warning[confusable-name]: `prіce` looks like `price` (line 1)
-   2 | prіce = 2
+  conf.vx:3:1: warning[confusable-name]: `prіce` looks like `price` (line 2)
+   3 | prіce = 2
      | ^^^^^
-    hint: `prіce` contains U+0456 (Cyrillic)
+    hint: `prіce` has U+0456 (Cyrillic) where `price` (line 2) has U+0069
+  conf.vx: ok, 1 warning(s)
   ```
 - **Reserved words** (never usable as names): `and or not true false blank`.
 - Keywords, reserved or contextual, are ASCII: a name whose NFKC form is one
