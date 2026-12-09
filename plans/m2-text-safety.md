@@ -209,3 +209,13 @@ Acceptance: cases 6–15d.
 
 `confusable-name` (incl. built-ins and units, non-ASCII only, grouped) and `case-name`; noise
 check over the fuzz corpus shown in the phase report; timing. Acceptance: cases 16–22.
+
+## Deviation at PR time (2026-12-09)
+
+Case 22's relative bound (≤ 1.5× the pre-M2 ratio) was met on macOS (3.74–3.86 against
+2.96, i.e. 1.28×), but a debug-build timing ratio isn't comparable across operating systems:
+Windows CI measured 5.29 with no pre-M2 Windows figure to compare against. The timing moved
+to the release perf job (`scripts/perf.py`, `names.vx`, per-target baselines from CI);
+`tests/text.rs` case 22 keeps the functional checks (exit 0, no warning, no hang) and prints
+the ratio. Internal test-method change; no behaviour change.
+

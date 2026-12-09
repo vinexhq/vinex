@@ -107,6 +107,13 @@ def nested_values(count):
     return "\n".join(out) + "\n"
 
 
+def distinct_names(count):
+    """`count` distinct names, half of them non-ASCII (M2 look-alike checks)."""
+    out = ["# vinex 0.1"]
+    out += [f"{'v' if i % 2 == 0 else 'α'}{i} = {i}" for i in range(count)]
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -128,6 +135,9 @@ CASES = [
      lambda: max_range_literals(20_000), ["check"], None, TIMEOUT_S),
     ("300,000 values nested in each other", "nested.vx",
      lambda: nested_values(300_000), ["check"], None, TIMEOUT_S),
+    # M2: look-alike and case checks over many names (design case 22).
+    ("100,000 distinct names, half non-ASCII", "names.vx",
+     lambda: distinct_names(100_000), ["check"], None, TIMEOUT_S),
     # M1b: a 50 MB chain gives its value within the default memory limit.
     ("50 MB operator chain, `get x`", "chain.vx",
      lambda: operator_chain(25_000_000), ["get", "{file}", "x"], "25,000,000", 600),
