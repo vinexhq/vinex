@@ -21,7 +21,95 @@ escapes invisible characters in all output. Rules: `CLAUDE.md`, `.claude/rules/`
    `src/lexer.rs`, `src/util.rs`, `Cargo.toml`, `SPEC.md` §4.3.
 
 ## Phase acceptance
-- [ ] cases 6–15d delivered
-- [ ] no change on SPEC, README, examples; differential run vs the pre-phase commit over
+- [x] cases 6–15d delivered
+- [x] no change on SPEC, README, examples; differential run vs the pre-phase commit over
       the fuzz corpus shows only the documented breaking changes
-- [ ] gates green; deviations listed
+- [x] gates green; deviations listed
+
+## Notes (implementation)
+
+- **Task 1** (`02ac0df`): new `src/text.rs` holds the classes (`Default_Ignorable_Code_Point`
+  of Unicode 18.0 written out as a `match`), character names and messages. Reordering,
+  line-structure and tag characters are refused **everywhere** by one pass over every line
+  in `parse_doc` (first per line; the lexer refuses the same characters in code and strings,
+  and the repeated report at the same place is dropped, keeping the declaration's name). The
+  lexer refuses all five classes in code (`\n` between the lines of a declaration and CRLF
+  excepted). `invisible-text` is reported **once per declaration, table column or grid**
+  (design didn't say how often). Files beyond the five: `src/lib.rs` (module), and
+  `src/report.rs`/`tests/cli.rs` whose tests wrote raw controls that are now errors.
+- **Task 2** (`e3c6d64`): `value::is_control` is replaced by `text::is_escaped`. Besides the
+  planned files, `src/main.rs` (JSON descriptions, sections, `old`/`new` of changes, error
+  JSON) and `tests/cli.rs`.
+- **Task 3** split in two (more than five files): `6ddbab9` lexer + dependencies + SPEC
+  §4.1/§4.3 (`unicode-ident =1.0.27`, `unicode-normalization =0.1.26`, both Unicode 18.0;
+  `text::tests::unicode_versions_match_the_spec`), and `c360e22` names read outside the lexer
+  (column headers, `table`/`grid` names, `set`/`get` name arguments) in `src/doc.rs`,
+  `src/main.rs`, `src/util.rs` (`is_ident` removed). Case 8 (`Ω`/`Ω`) needed nothing more
+  than NFKC in the lexer.
+- **Perf** (`194efa8`): classes as a `match`, scans skip characters by lead byte, an allowed
+  invisible character no longer builds its name.
+- **Fuzz finding** (`bd7be0f`): the `calc` target found that calc rewrote an annotation
+  holding a raw ESC, so the error vanished. A line with a refused character is now neither
+  edited nor reported as a change by `calc` (SPEC §4.2).
+
+### Deviations
+
+User-visible:
+1. `calc` leaves a line holding a reordering, line-structure or tag character unwritten
+   (annotation and computed cells), and doesn't list it as a change (fuzz finding above).
+2. The ZWJ and variation selectors are never escaped in output, also outside text (design:
+   "except … inside text"); they can only appear raw in comments and text anyway (in code they
+   are errors, named in the message).
+3. The hint of a refused character is the same everywhere: "to keep it in text, write
+   `\u{202e}`; otherwise delete it" (also in comments).
+4. `invisible-text` once per declaration, table column or grid; message "text contains U+200B
+   ZERO WIDTH SPACE, which is invisible", hint "if it is meant to be there, write it as
+   `\u{200b}`".
+5. JSON text fields escaped also include `file`, `section`, and a change's `old`/`new`.
+6. `set --write` refuses invisible characters too: "the value must not contain control or
+   invisible characters" (was "control characters").
+7. `get`/`set` print a name argument in its normalised form (`ｐｒｉｃｅ` → `price`).
+8. A column name that isn't a name: non-ASCII ones get the identifier message ("`½` is not a
+   name: as NFKC it is `1⁄2`, …"); ASCII ones keep "is not a valid column name".
+
+Internal: a `table`/`grid` word that isn't a name (`table foo-bar`, accepted before M2 as the
+name `foo-bar`) is still accepted unnormalised; worth fixing later (it can't be referenced).
+
+### Differential check (pre-phase `7575997` vs phase end, `calc --check --json`, debug)
+
+50,684 inputs (fuzz corpora calc/document/eval/expr/lexer/markdown, SPEC.md, README.md,
+examples): SPEC, README and examples identical. Differences only in inputs holding raw
+reordering/line-structure/tag characters (new `parse` errors; exit 3→1 in 34, 0→1 in 1),
+in JSON text fields now escaped (`fence-attribute` messages, `old`), and in the messages of
+inputs that were already errors because of non-ASCII identifier runs (`۶g91`, a mark after
+`SUM`, `·`/U+FEFF now named): same exit code, same values.
+
+### Timing (release, Apple M1 Pro; before → after M2 phase 2, `check`)
+
+| Input (≈45 MB unless said) | before | after |
+|---|---|---|
+| 1.45 M declarations `ｐｒｉｃｅ_N = N` (NFKC) | 3.92 s | 4.65 s |
+| one 15.7 M-character fullwidth name | 0.79 s | 1.40 s |
+| 1.98 M declarations `café_N` decomposed (error before) | 5.37 s | 5.93 s |
+| one string of 15.7 M × U+200B (text limit error + warning) | 0.46 s | 0.68 s |
+| 3 M × U+200B in one string (3 MB) | 0.09 s | 0.13 s |
+| one string of 23.6 M × `é` | 0.46 s | 0.62 s |
+| table, 100,000 rows of cells with U+200B (2 MB) | 0.14 s | 0.18 s |
+| 2.5 M declarations each warning `invisible-text` | 3.21 s, resource (2G) | 3.50 s, resource (2G) |
+| 2.5 M comment lines each with U+202E | 0.79 s | 10.4 s, resource (2G) |
+| 200,000 comment lines with U+202E (5 MB) | 0.05 s | 0.66 s, 200,000 errors |
+
+Millions of diagnostics run out of the 2G memory limit as before M2 (4.4 M `x y` parse
+errors: resource error after 3.7 s); each refused-character error costs about what any
+parse error does (rendering dominates).
+
+
+### Fuzz and the ACL flake
+
+- Fuzz (`-max_len=4096 -timeout=10 -rss_limit_mb=2048`, CI's flags): lexer 91 s (1.6 M runs),
+  document 91 s, expr 91 s, markdown 91 s, eval 61 s: no finding; calc found the annotation
+  case above, then 121 s clean after the fix.
+- `calc_keeps_acls_and_extended_attributes` was not reproduced: 480 runs of the whole CLI
+  suite (12 at once, alongside the 50,000-file differential run) and 1,920 runs of the test
+  alone (32 at once), all passed. No change made; the test already prints the file's ACL
+  and extended attributes when it fails, which is what's needed to find the cause.
