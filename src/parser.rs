@@ -928,7 +928,7 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
     let sugg = reg.suggest(name);
     ParseError {
         code: "unknown-unit",
-        msg: format!("unknown unit `{name}`"),
+        msg: format!("unknown unit `{}`", crate::text::brief(name)),
         hint: if sugg.is_empty() {
             Some(format!(
                 "declare it with `unit {name}`, or check the spelling"

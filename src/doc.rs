@@ -864,7 +864,7 @@ impl<'a> Builder<'a> {
                 0,
                 name.len(),
                 "duplicate-name",
-                format!("`{name}` is already defined"),
+                format!("`{}` is already defined", crate::text::brief(name)),
                 None,
             );
             return false;

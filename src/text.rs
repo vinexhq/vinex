@@ -303,24 +303,40 @@ pub fn ident(raw: &str) -> Result<std::borrow::Cow<'_, str>, String> {
             Ok(raw.into())
         } else {
             Err(format!(
-                "`{raw}` is not a name: a name starts with a letter or `_`"
+                "`{}` is not a name: a name starts with a letter or `_`",
+                brief(raw)
             ))
         };
     }
     use unicode_normalization::UnicodeNormalization;
-    let name: String = raw.nfkc().collect();
-    let mut chars = name.chars();
-    let ok = chars
-        .next()
-        .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
-        && chars.all(unicode_ident::is_xid_continue)
-        && name.chars().all(|c| class(c).is_none());
-    if !ok {
-        return Err(if name == raw {
-            format!("`{raw}` is not a name: a name starts with a letter or `_`")
+    // Checked as it is normalised, so a name that fails stops there, and
+    // within the resource limits: NFKC can make a name many times longer.
+    let mut name = String::new();
+    for (k, c) in raw.nfkc().enumerate() {
+        let ok = if k == 0 {
+            c == '_' || unicode_ident::is_xid_start(c)
         } else {
-            format!("`{raw}` is not a name: as NFKC it is `{name}`, which isn't an identifier")
-        });
+            unicode_ident::is_xid_continue(c)
+        };
+        if !ok || class(c).is_some() {
+            let shown: String = raw.nfkc().take(SHOWN_NAME + 1).collect();
+            return Err(if shown == raw {
+                format!(
+                    "`{}` is not a name: a name starts with a letter or `_`",
+                    brief(raw)
+                )
+            } else {
+                format!(
+                    "`{}` is not a name: as NFKC it is `{}`, which isn't an identifier",
+                    brief(raw),
+                    brief(&shown)
+                )
+            });
+        }
+        if k % 65_536 == 65_535 && !crate::limits::check() {
+            return Err("the name is too long for the resource limits".into());
+        }
+        name.push(c);
     }
     if KEYWORDS.contains(&name.as_str()) {
         return Err(format!(
@@ -328,6 +344,18 @@ pub fn ident(raw: &str) -> Result<std::borrow::Cow<'_, str>, String> {
         ));
     }
     Ok(name.into())
+}
+
+/// The most characters of a name or text a message quotes.
+const SHOWN_NAME: usize = 200;
+
+/// `s` cut to [`SHOWN_NAME`] characters, with `…` where it was cut: a
+/// message quotes a name, not a megabyte.
+pub fn brief(s: &str) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(SHOWN_NAME) {
+        Some((at, _)) => format!("{}…", &s[..at]).into(),
+        None => s.into(),
+    }
 }
 
 /// `\u{202e}`: how `c` is written escaped.
@@ -599,5 +627,18 @@ mod tests {
         }
         // Alone, with nothing around it, a joiner is escaped.
         assert!(is_escaped('\u{200d}'));
+    }
+
+    #[test]
+    fn a_long_name_is_cut_in_messages() {
+        let raw = "\u{fdfa}".repeat(100_000);
+        let e = ident(&raw).unwrap_err();
+        assert!(e.chars().count() < 600, "{} characters", e.chars().count());
+        assert!(e.contains('…'), "{e}");
+        let long = "x".repeat(300);
+        let (msg, hint) = crate::resolve::unknown_name(&long, [long[1..].to_string()].iter());
+        assert!(msg.chars().count() < 300, "{msg}");
+        assert_eq!(hint, None, "no suggestions for a name this long");
+        assert_eq!(brief("abc"), "abc");
     }
 }
