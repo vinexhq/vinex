@@ -3,13 +3,14 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vinex::ast::Expr;
+use vinex::ast::{Expr, Node};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
-use vinex::parser::{parse_expression, ParseError};
+use vinex::limits::Limits;
+use vinex::parser::{parse_expression, parse_in_row, ParseError};
 use vinex::report::{self, analyze};
-use vinex::value::{display, display_cell, escape_controls, table_markdown, to_json, Value};
+use vinex::value::{display, display_cell, escape_controls, table_markdown, Value};
 
 #[derive(Parser)]
 #[command(
@@ -23,6 +24,15 @@ struct Cli {
     /// Read stdin (`-`) as Markdown instead of .vx
     #[arg(long, global = true)]
     markdown: bool,
+    /// Most evaluation steps per file [default: 10,000,000,000]
+    #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    max_steps: Option<u64>,
+    /// Most memory in use, e.g. 512M or 4G [default: 2G]
+    #[arg(long, global = true, value_name = "SIZE", value_parser = vinex::limits::parse_size)]
+    max_memory: Option<usize>,
+    /// Most time for the whole command, e.g. 30s or 500ms [default: none]
+    #[arg(long, global = true, value_name = "DURATION", value_parser = vinex::limits::parse_duration)]
+    timeout: Option<std::time::Duration>,
 }
 
 /// `--markdown`: stdin is read as Markdown.
@@ -107,17 +117,22 @@ fn combine(a: u8, b: u8) -> u8 {
     }
 }
 
-// musl's allocator is slow under heavy allocation; the `mimalloc` feature
-// lets CI measure the alternative (M1a allocator POC).
+// Memory in use is counted for --max-memory (§14.6). musl's allocator is
+// slow under heavy allocation; the `mimalloc` feature lets CI measure the
+// alternative (M1a allocator POC).
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: vinex::limits::Counting<mimalloc::MiMalloc> =
+    vinex::limits::Counting(mimalloc::MiMalloc);
+#[cfg(not(feature = "mimalloc"))]
+#[global_allocator]
+static GLOBAL: vinex::limits::Counting<std::alloc::System> =
+    vinex::limits::Counting(std::alloc::System);
 
 fn main() -> ExitCode {
-    // Long dependency chains (e.g. a grid column where each cell reads the
-    // one above) recurse deeply; give evaluation a large stack.
+    // A fixed stack, sized by a test for the deepest nesting allowed.
     let worker = std::thread::Builder::new()
-        .stack_size(1 << 30)
+        .stack_size(vinex::STACK_SIZE)
         .spawn(run)
         .expect("start worker thread");
     ExitCode::from(worker.join().unwrap_or(2))
@@ -141,6 +156,11 @@ fn run() -> u8 {
         }
     }
     STDIN_MARKDOWN.store(cli.markdown, Ordering::Relaxed);
+    vinex::limits::set(Limits {
+        steps: cli.max_steps.unwrap_or(vinex::limits::DEFAULT_STEPS),
+        memory: cli.max_memory.unwrap_or(vinex::limits::DEFAULT_MEMORY),
+        timeout: cli.timeout,
+    });
     let code = match cli.cmd {
         Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),
         Cmd::Get { file, names, json } => cmd_get(&file, &names, json),
@@ -218,16 +238,25 @@ fn esc_lines(s: &str) -> String {
 /// Prints JSON with DEL and C1 characters escaped too (`\u009b`); JSON
 /// already escapes C0. Both read back as the same text.
 fn print_json(v: &serde_json::Value) {
-    let s = v.to_string();
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) {
-            out.push_str(&format!("\\u{:04x}", c as u32));
-        } else {
-            out.push(c);
+    print_json_text(&v.to_string());
+}
+
+/// Prints JSON text as [`print_json`] does, as it goes: a large value's
+/// text isn't copied.
+fn print_json_text(s: &str) {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut w = std::io::BufWriter::new(stdout.lock());
+    let mut rest = s;
+    // A write error (a closed pipe) ends the output; there's nothing to tell.
+    while let Some(at) = rest.find(|c: char| c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c)) {
+        let c = rest[at..].chars().next().unwrap_or_default();
+        if write!(w, "{}\\u{:04x}", &rest[..at], c as u32).is_err() {
+            return;
         }
+        rest = &rest[at + c.len_utf8()..];
     }
-    println!("{out}");
+    let _ = writeln!(w, "{rest}");
 }
 
 /// The namespace commands like `get` operate on.
@@ -295,16 +324,18 @@ fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize) {
     (v, src)
 }
 
-fn print_value(v: &Value, ev: &Evaluator, label: Option<&str>) {
+/// A value as `get` and `eval` print it, with a line break.
+fn show_value(v: &Value, ev: &Evaluator, label: Option<&str>) -> String {
+    ev.load_cells(v);
     match (v, label) {
-        (Value::Table(t), Some(l)) => println!(
-            "{} =\n{}",
+        (Value::Table(t), Some(l)) => format!(
+            "{} =\n{}\n",
             esc(l),
             esc_lines(table_markdown(t, &ev.reg).trim_end())
         ),
-        (Value::Table(t), None) => print!("{}", esc_lines(&table_markdown(t, &ev.reg))),
-        (_, Some(l)) => println!("{} = {}", esc(l), display(v, &ev.reg)),
-        (_, None) => println!("{}", display(v, &ev.reg)),
+        (Value::Table(t), None) => esc_lines(&table_markdown(t, &ev.reg)),
+        (_, Some(l)) => format!("{} = {}\n", esc(l), display(v, &ev.reg)),
+        (_, None) => format!("{}\n", display(v, &ev.reg)),
     }
 }
 
@@ -327,6 +358,94 @@ fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
     ))
 }
 
+/// The errors a requested value shows (§14.4): the value itself, or the
+/// cells of a table or row that are errors, each with its name.
+fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
+    ev.load_cells(v);
+    let cell =
+        |t: usize, r: usize, col: &str| format!("{}[{}].{col}", ev.doc.tables[t].name, r + 1);
+    match v {
+        Value::Error(_) => vec![(name.to_string(), v.clone())],
+        Value::Table(t) => t
+            .loaded()
+            .iter()
+            .enumerate()
+            .flat_map(|(i, row)| {
+                row.iter()
+                    .zip(t.cols.iter())
+                    .filter(|(c, _)| c.is_error())
+                    .map(move |(c, col)| (cell(t.table, t.rows.get(i), col), c.clone()))
+            })
+            .collect(),
+        Value::Row(r) => r
+            .loaded()
+            .iter()
+            .zip(r.cols.iter())
+            .filter(|(c, _)| c.is_error())
+            .map(|(c, col)| (cell(r.table, r.row, col), c.clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The errors as JSON objects.
+fn errors_json(errors: &[(String, Value)]) -> Vec<serde_json::Value> {
+    errors
+        .iter()
+        .filter_map(|(name, v)| match v {
+            Value::Error(e) => {
+                Some(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The errors of a table's or row's cells (at most 20), for stderr.
+fn cell_errors_text(errors: &[(String, Value)], ev: &Evaluator) -> String {
+    const SHOWN: usize = 20;
+    let mut s = String::new();
+    for (name, v) in errors.iter().take(SHOWN) {
+        s.push_str(&format!(
+            "{}: {}",
+            esc(name),
+            render_expr_error(v, ev, None)
+        ));
+    }
+    if errors.len() > SHOWN {
+        s.push_str(&format!(
+            "… and {} more cells with errors\n",
+            errors.len() - SHOWN
+        ));
+    }
+    s
+}
+
+/// Reports that the work on `file` (or, for `None`, the expression) ran
+/// out of a resource (§14.6), if it did: exit 2, and nothing else is
+/// printed.
+fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
+    // Memory and time once more at the end, for work that took no step.
+    vinex::limits::check();
+    let what = match file {
+        Some(f) => format!("`{f}`"),
+        None => "the expression".to_string(),
+    };
+    let msg = vinex::limits::exceeded()?.message(&what);
+    if json {
+        print_json(&json!({"ok": false, "errors": [resource_json(&msg, file)]}));
+    } else {
+        eprintln!("error[resource]: {}", esc(&msg));
+    }
+    Some(2)
+}
+
+/// The JSON error of a file that ran out of a resource (§14.3).
+fn resource_json(msg: &str, file: Option<&str>) -> serde_json::Value {
+    json!({"code": "resource", "message": msg, "hint": null, "file": file,
+           "line": null, "col": null, "name": null})
+}
+
 fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let loaded = match file.map(|f| load(f, json)).transpose() {
         Ok(f) => f,
@@ -341,18 +460,35 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     };
     let mut ev = Evaluator::new(&doc);
     let (v, src) = eval_text(&mut ev, expr);
-    if json {
-        print_json(&json!({"ok": !v.is_error(), "value": to_json(&v, &ev.reg)}));
+    let errors = shown_errors(expr, &v, &ev);
+    let (mut out, mut err) = (String::new(), String::new());
+    // JSON is written as text: a large table's tree wouldn't fit.
+    let report = if json {
+        Some(format!(
+            "{{\"errors\":{},\"ok\":{},\"value\":{}}}",
+            json!(errors_json(&errors)),
+            errors.is_empty(),
+            ev.json_text(&v)
+        ))
     } else if v.is_error() {
-        eprint!("{}", render_expr_error(&v, &ev, Some(src)));
+        err = render_expr_error(&v, &ev, Some(src));
+        None
     } else {
-        print_value(&v, &ev, None);
+        out = show_value(&v, &ev, None);
+        err = cell_errors_text(&errors, &ev);
+        None
+    };
+    if let Some(code) = ran_out(loaded.as_ref().map(|f| f.display.as_str()), json) {
+        return code;
     }
-    if v.is_error() {
-        1
-    } else {
-        0
+    match report {
+        Some(r) => print_json_text(&r),
+        None => {
+            print!("{out}");
+            eprint!("{err}");
+        }
     }
+    u8::from(!errors.is_empty())
 }
 
 fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
@@ -366,8 +502,11 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     };
     let mut ev = Evaluator::new(&doc);
     let mut code = 0;
-    let mut values = serde_json::Map::new();
+    // Each value's JSON text, by name (sorted, as serde_json's maps are).
+    let mut values = std::collections::BTreeMap::new();
     let mut errors = Vec::new();
+    // What is printed, in order: (to stdout, text).
+    let mut printed: Vec<(bool, String)> = Vec::new();
     for name in names {
         let (v, src) = match ev.value_by_name(name) {
             Some(v) => (v, None),
@@ -376,28 +515,67 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
                 (v, Some(s))
             }
         };
-        if v.is_error() {
+        let shown = shown_errors(name, &v, &ev);
+        if !shown.is_empty() {
             code = 1;
-            if !json {
-                eprint!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
-            }
         }
         if json {
-            if let Value::Error(e) = &v {
-                errors
-                    .push(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}));
-            }
-            values.insert(name.clone(), to_json(&v, &ev.reg));
-        } else if !v.is_error() {
-            print_value(&v, &ev, if names.len() > 1 { Some(name) } else { None });
+            errors.extend(errors_json(&shown));
+            values.insert(name.clone(), ev.json_text(&v));
+        } else if v.is_error() {
+            let e = format!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
+            printed.push((false, e));
+        } else {
+            let label = if names.len() > 1 {
+                Some(name.as_str())
+            } else {
+                None
+            };
+            printed.push((true, show_value(&v, &ev, label)));
+            printed.push((false, cell_errors_text(&shown, &ev)));
         }
     }
+    if let Some(code) = ran_out(Some(&file.display), json) {
+        return code;
+    }
+    // Checking the file's annotations evaluates all of it: if that runs out
+    // of a resource, the values asked for are still right; say what wasn't
+    // checked instead.
     let warning = stale_warning(&doc, &ev, &file);
+    let warning = match vinex::limits::forgive() {
+        Some(x) => Some(format!(
+            "annotations not checked: {}",
+            x.message(&format!("`{}`", esc(&file.display)))
+        )),
+        None => warning,
+    };
     if json {
-        print_json(
-            &json!({"ok": code == 0, "values": values, "errors": errors, "warnings": warning.iter().collect::<Vec<_>>()}),
+        let mut out = format!(
+            "{{\"errors\":{},\"ok\":{},\"values\":{{",
+            json!(errors),
+            code == 0
         );
-    } else if let Some(w) = warning {
+        for (i, (name, v)) in std::mem::take(&mut values).into_iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&json!(name).to_string());
+            out.push(':');
+            out.push_str(&v);
+        }
+        let warnings = json!(warning.iter().collect::<Vec<_>>());
+        out.push_str(&format!("}},\"warnings\":{warnings}}}"));
+        print_json_text(&out);
+        return code;
+    }
+    for (to_stdout, text) in printed {
+        if to_stdout {
+            print!("{text}");
+        } else {
+            eprint!("{text}");
+        }
+    }
+    if let Some(w) = warning {
         eprintln!("warning: {w}");
     }
     code
@@ -519,18 +697,18 @@ fn cmd_set(
             Ok(e) => e,
             Err(pe) => return fail(format!("cannot parse target `{target}`: {}", pe.msg)),
         };
-        let Expr::Member(inner, col, _) = &e else {
+        let Node::Member(inner, col, _) = e.root_node() else {
             return fail(format!(
                 "`{target}` is not a name or a table cell like `t[2].col`"
             ));
         };
-        let Expr::Index(tname, sel, _) = &**inner else {
+        let Node::Index(tname, sel, _) = &e[*inner] else {
             return fail(format!("`{target}` is not a table cell like `t[2].col`"));
         };
-        let Expr::Name(tname, _) = &**tname else {
+        let Node::Name(tname, _) = &e[*tname] else {
             return fail(format!("`{target}` is not a table cell"));
         };
-        let Some(&t) = doc.table_idx.get(tname) else {
+        let Some(&t) = doc.table_idx.get(&**tname) else {
             return fail(format!("no table `{tname}`"));
         };
         let table = &doc.tables[t];
@@ -541,7 +719,7 @@ fn cmd_set(
             text: target.to_string(),
             map: vec![(0, usize::MAX, 0)],
         });
-        let r = match ev.select_row(t, sel, sel_src) {
+        let r = match ev.select_row(t, &e, *sel, sel_src) {
             Ok(r) => r,
             Err(v) => return fail(format!("{target}: {}", display_err(&v))),
         };
@@ -578,7 +756,7 @@ fn cmd_set(
             None if computed || typed.starts_with('=') => {
                 Some(typed.trim_start_matches('=').trim().to_string())
             }
-            None => match parse_expression(typed, &ev.reg) {
+            None => match parse_in_row(typed, &ev.reg) {
                 Ok(e) if !typed.is_empty() && (e.is_constant() || names_known(&e)) => {
                     Some(typed.to_string())
                 }
@@ -604,7 +782,7 @@ fn cmd_set(
                 if write && f.chars().any(vinex::value::is_control) {
                     return fail("the value must not contain control characters".into());
                 }
-                let parsed = parse_expression(&f, &ev.reg);
+                let parsed = parse_in_row(&f, &ev.reg);
                 match &parsed {
                     Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
                     Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
@@ -645,22 +823,26 @@ fn cmd_set(
         let parsed = parse_expression(value, &ev.reg);
         // `-2 USD` reads as a negation; its sign is refused like a zero.
         let negative =
-            matches!(&parsed, Ok(Expr::Neg(inner, _)) if matches!(**inner, Expr::Num { .. }));
-        match parsed {
-            Ok(Expr::Num { ref v, .. }) if !num_traits::Signed::is_positive(v) => {
+            matches!(&parsed, Ok(e) if e.is_literal() && matches!(e.root_node(), Node::Neg(..)));
+        let lit = parsed.as_ref().map(|e| match e.root_node() {
+            Node::Num(k, _) => Some(e.num(*k)),
+            _ => None,
+        });
+        match lit {
+            Ok(Some(n)) if !num_traits::Signed::is_positive(&n.v) => {
                 return fail_with("domain", vinex::units::RATE_ERROR.into())
             }
             _ if negative => return fail_with("domain", vinex::units::RATE_ERROR.into()),
-            Ok(Expr::Num { v, unit, .. })
-                if unit.0.len() == 1
-                    && ev.reg.is_currency(&unit.0[0].0)
+            Ok(Some(n))
+                if n.unit.0.len() == 1
+                    && ev.reg.is_currency(&n.unit.0[0].0)
                     && ev.reg.is_currency(code) =>
             {
-                let to = unit.0[0].0.clone();
+                let to = n.unit.0[0].0.clone();
                 if to == code {
                     return fail("a rate converts one currency to another".into());
                 }
-                ev.reg.set_rate(code, v, &to);
+                ev.reg.set_rate(code, n.v.clone(), &to);
                 if write {
                     // The declaration the parser read, in the evaluated
                     // namespace: never prose, a skip block or another file.
@@ -708,7 +890,7 @@ fn cmd_set(
                     }
                 }
             }
-            Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg),
+            Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
             _ => return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`")),
         }
     }
@@ -738,7 +920,7 @@ fn cmd_set(
                 match here.iter().find(|w| w.2 == c) {
                     Some(w) => w.3.clone(),
                     None if table.cols[c].formula.is_some() => {
-                        display_cell(&ev.cell(t, r, c), &ev.reg)
+                        display_cell(&ev.cell(t, r, c), &ev.reg, t)
                     }
                     None => String::new(),
                 }
@@ -764,7 +946,11 @@ fn cmd_set(
             Err(c) => return c,
         };
         let new_ev = Evaluator::new(&new_doc);
-        if let Err(m) = read_back(&doc, &ev, &new_doc, &new_ev, &targets) {
+        let back = read_back(&doc, &ev, &new_doc, &new_ev, &targets);
+        if let Some(code) = ran_out(Some(&file.display), json) {
+            return code;
+        }
+        if let Err(m) = back {
             return fail(m);
         }
         Some(text)
@@ -778,13 +964,8 @@ fn cmd_set(
     };
     // `set - --write` prints the document to stdout; the values go to stderr.
     let to_stdout = write && path.as_os_str() == "-";
-    let say = |line: String| {
-        if to_stdout {
-            eprintln!("{line}");
-        } else {
-            println!("{line}");
-        }
-    };
+    // What is printed, in order: (to stdout, text).
+    let mut printed: Vec<(bool, String)> = Vec::new();
     let mut code = 0;
     let mut out = serde_json::Map::new();
     for name in &shown {
@@ -799,25 +980,40 @@ fn cmd_set(
                 .unwrap_or_else(|| Value::err("unknown-name", format!("unknown name `{name}`")))
         };
         let (old, new) = (lookup(&base), lookup(&ev));
-        if new.is_error() {
+        let shown_errs = shown_errors(name, &new, &ev);
+        if !shown_errs.is_empty() {
             code = 1;
         }
         if json {
             out.insert(
                 name.clone(),
-                json!({"value": to_json(&new, &ev.reg), "was": to_json(&old, &ev.reg)}),
+                json!({"value": ev.json(&new), "was": base.json(&old)}),
             );
         } else {
             let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
             let name = esc(name);
-            if o == n {
-                say(format!("{name} = {n}"));
+            let line = if o == n {
+                format!("{name} = {n}\n")
             } else {
-                say(format!("{name} = {n}    (was {o})"));
-            }
-            if new.is_error() {
-                eprint!("{}", render_expr_error(&new, &ev, None));
-            }
+                format!("{name} = {n}    (was {o})\n")
+            };
+            printed.push((!to_stdout, line));
+            let errs = if new.is_error() {
+                render_expr_error(&new, &ev, None)
+            } else {
+                cell_errors_text(&shown_errs, &ev)
+            };
+            printed.push((false, errs));
+        }
+    }
+    if let Some(code) = ran_out(Some(&file.display), json) {
+        return code;
+    }
+    for (to_stdout, text) in printed {
+        if to_stdout {
+            print!("{text}");
+        } else {
+            eprint!("{text}");
         }
     }
     let mut report = json!({"ok": code == 0, "values": out, "written": write && !to_stdout});
@@ -884,7 +1080,7 @@ fn read_back(
     let same = |a: &Value, b: &Value| match (a, b) {
         // Messages may cite positions in the command line; the code is enough.
         (Value::Error(x), Value::Error(y)) => x.code == y.code,
-        _ => to_json(a, &new_ev.reg) == to_json(b, &ev.reg),
+        _ => new_ev.json(a) == ev.json(b),
     };
     for (name, t) in targets {
         let ok = same_shape && {
@@ -904,11 +1100,18 @@ fn read_back(
         return Err("writing would change the file's declarations; nothing was written".into());
     }
     let mut all: Vec<(String, Value, Value)> = Vec::new();
+    let out_of = || vinex::limits::exceeded().is_some();
     for (i, d) in doc.values.iter().enumerate() {
+        if out_of() {
+            return Ok(());
+        }
         all.push((d.name.clone(), ev.value(i), new_ev.value(i)));
     }
     for (t, table) in doc.tables.iter().enumerate() {
         for r in 0..table.rows.len() {
+            if out_of() {
+                return Ok(());
+            }
             for (c, col) in table.cols.iter().enumerate() {
                 let name = format!("{}[{}].{}", table.name, r + 1, col.name);
                 all.push((name, ev.cell(t, r, c), new_ev.cell(t, r, c)));
@@ -962,6 +1165,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             exit
         };
+        vinex::limits::start_file();
         let file = match files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)) {
             Ok(f) => f,
             Err(e) => {
@@ -978,7 +1182,9 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let mut edits = Vec::new();
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
+        // The changes as JSON (only for --json), how many, and how many stale.
         let mut changes = Vec::new();
+        let (mut n_changes, mut stale) = (0, 0);
         let mut text_out = String::new();
         let mut n_errors = 0;
         let mut n_warnings = 0;
@@ -1022,7 +1228,11 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 .iter()
                 .filter(|c| calc != Some(false) || !unmapped(c.0));
             for (line, old, new) in shown {
-                changes.push(json!({"line": line + 1, "old": old, "new": new}));
+                n_changes += 1;
+                stale += usize::from(old.is_some());
+                if json {
+                    changes.push(json!({"line": line + 1, "old": old, "new": new}));
+                }
                 if calc == Some(true) || (calc.is_none() && old.is_some()) {
                     let what = match old {
                         Some(o) => format!("`{}` → `{}`", esc(o), esc(new)),
@@ -1045,7 +1255,25 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             edits.extend(a.edits.into_iter().filter(|e| !unmapped(e.line)));
         }
-        let stale = changes.iter().filter(|c| !c["old"].is_null()).count();
+        // Out of a resource: the file fails with that one error, unwritten.
+        // Memory and time are checked once more for work that took no step.
+        vinex::limits::check();
+        if let Some(x) = vinex::limits::exceeded() {
+            let msg = x.message(&format!("`{}`", file.display));
+            if json {
+                reports.push(json!({
+                    "file": file.display,
+                    "errors": [resource_json(&msg, Some(&file.display))],
+                    "warnings": [],
+                    "changes": [],
+                    "written": false,
+                }));
+            } else {
+                eprintln!("error[resource]: {}", esc(&msg));
+            }
+            code = combine(code, 2);
+            continue;
+        }
         let mut file_code = if n_errors > 0 { 1 } else { 0 };
         // `written`: saved to disk; `changed`: the document changed (on disk
         // or on stdout).
@@ -1054,7 +1282,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         // `calc -` writes the document to stdout instead of a file.
         let mut document = None;
         match calc {
-            Some(true) if !changes.is_empty() || edits.iter().any(|e| e.insert) => {
+            Some(true) if n_changes > 0 || edits.iter().any(|e| e.insert) => {
                 file_code = combine(file_code, 3)
             }
             Some(false) if file.path.as_os_str() == "-" => match files::apply(&file, &edits) {
@@ -1118,15 +1346,15 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             match calc {
                 Some(false) if changed => {
-                    if !changes.is_empty() {
-                        summary.push(format!("updated {} result(s)", changes.len()));
+                    if n_changes > 0 {
+                        summary.push(format!("updated {n_changes} result(s)"));
                     }
                     if edits.iter().any(|e| e.insert) {
                         summary.push("added the version line".into());
                     }
                 }
-                Some(true) if !changes.is_empty() => {
-                    summary.push(format!("{} result(s) out of date", changes.len()))
+                Some(true) if n_changes > 0 => {
+                    summary.push(format!("{n_changes} result(s) out of date"))
                 }
                 None if stale > 0 => {}
                 _ => {}
@@ -1157,6 +1385,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     print_static_errors(&doc, &file.display);
     let ev = Evaluator::new(&doc);
     let mut items = Vec::new();
+    let mut out = String::new();
     let mut section: Option<&String> = None;
     for (i, d) in doc.values.iter().enumerate() {
         if !d.is_input() {
@@ -1166,7 +1395,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         if json {
             items.push(json!({
                 "name": d.name,
-                "value": to_json(&v, &ev.reg),
+                "value": ev.json(&v),
                 "section": d.section,
                 "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(d.desc.join(" ")) },
                 "line": d.line + 1,
@@ -1175,7 +1404,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         }
         if d.section.as_ref() != section {
             if let Some(s) = &d.section {
-                println!("## {}", esc(s));
+                out.push_str(&format!("## {}\n", esc(s)));
             }
             section = d.section.as_ref();
         }
@@ -1184,10 +1413,15 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         } else {
             format!("  # {}", esc(&d.desc.join(" ")))
         };
-        println!("{} = {}{desc}", d.name, display(&v, &ev.reg));
+        out.push_str(&format!("{} = {}{desc}\n", d.name, display(&v, &ev.reg)));
+    }
+    if let Some(code) = ran_out(Some(&file.display), json) {
+        return code;
     }
     if json {
         print_json(&json!({"ok": true, "inputs": items}));
+    } else {
+        print!("{out}");
     }
     0
 }

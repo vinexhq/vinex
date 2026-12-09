@@ -1,42 +1,42 @@
 //! Lazy, memoised evaluation over the dependency graph (§6.6).
 
-use crate::ast::{BinOp, Expr, Span};
+use crate::ast::{BinOp, Expr, Node, NodeId, Span};
 use crate::doc::{CellContent, ColSpec, Doc, Source};
 use crate::ops;
 use crate::parser::ParseError;
+use crate::resolve::{Found, Shadow};
 use crate::units::Registry;
 use crate::util::{cell_name, closest, is_cell_ref, parse_cell_ref};
-use crate::value::{to_text, RowVal, TableVal, Value, VxError};
-use std::cell::{Cell as StdCell, RefCell};
+use crate::value::{to_text, RowVal, Rows, TableVal, Value, VxError, SHOWN_DEPTH};
+use std::cell::{Cell as StdCell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-pub const MAX_STEPS: u64 = 10_000_000;
-
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+/// Something evaluated once and memoised: a value, a table cell, a grid
+/// cell or a column. (A whole table is a view, read cell by cell.)
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
     Val(usize),
     Cell(usize, usize, usize),
     GCell(usize, usize, usize),
-    Table(usize),
     Col(usize, usize),
 }
 
+/// Where a formula is evaluated: its source, the row of a computed column
+/// or cell formula, its grid, and whether Excel rules apply.
 #[derive(Clone, Copy)]
-pub struct Ctx<'a> {
+pub struct Ctx {
     pub src: usize,
-    pub locals: Option<&'a HashMap<String, Value>>,
     /// Declared table and row being computed.
     pub row: Option<(usize, usize)>,
     pub grid: Option<usize>,
     pub excel: bool,
 }
 
-impl<'a> Ctx<'a> {
-    pub fn top(src: usize) -> Ctx<'static> {
+impl Ctx {
+    pub fn top(src: usize) -> Ctx {
         Ctx {
             src,
-            locals: None,
             row: None,
             grid: None,
             excel: false,
@@ -44,19 +44,60 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Where a key's evaluation stands.
+enum Slot {
+    Done(Value),
+    /// Being evaluated: its position on the machine's `active` stack.
+    Active(u32),
+    /// Finished as part of a cycle whose last member is still being
+    /// evaluated: its Tarjan index.
+    Pending(u32),
+}
+
 pub struct Evaluator<'d> {
     pub doc: &'d Doc,
     pub reg: Registry,
-    memo: RefCell<HashMap<Key, Value>>,
-    active: RefCell<Vec<Key>>,
-    active_set: RefCell<HashSet<Key>>,
-    fn_stack: RefCell<Vec<String>>,
-    steps: StdCell<u64>,
-    warmed: RefCell<HashSet<(usize, usize)>>,
+    memo: RefCell<crate::util::FastMap<Key, Slot>>,
+    /// Each declared table's column names and indexes, shared by its views.
+    columns: Vec<Columns>,
+    /// Shared lists known to hold no table or row within so many levels,
+    /// kept alive so their address stays theirs: showing values that hold
+    /// each other then walks each list once.
+    plain_lists: RefCell<PlainLists>,
+    /// Lists walked looking for tables and rows to read, and cells read
+    /// into tables and rows (for tests).
+    lists_walked: StdCell<u64>,
+    cells_loaded: StdCell<u64>,
+    /// Parts of computed columns' formulas that are the same in every row
+    /// (formula, node), once computed, and for each formula which parts
+    /// those are.
+    invariant: RefCell<crate::util::FastMap<(usize, usize), Value>>,
+    invariant_parts: RefCell<HashMap<usize, Rc<Vec<bool>>>>,
+    /// Top-level names by length, once a suggestion needs them.
+    top_names: OnceCell<Vec<(usize, String)>>,
+    /// The most tasks a machine held at once (for tests).
+    #[cfg(test)]
+    most_tasks: StdCell<usize>,
     extra: Vec<Source>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
+    /// Names in conditions in function bodies found hiding another one
+    /// (`shadowed-name`), and where, so each is noted once.
+    shadows: RefCell<Shadows>,
+    /// The names that meant something when evaluated, by source and
+    /// offset (for the static resolution's tests).
+    #[cfg(test)]
+    pub(crate) resolved: RefCell<std::collections::HashSet<(usize, usize)>>,
 }
+
+/// Names found hiding another one, and their places (source, offset).
+type Shadows = (Vec<Shadow>, HashSet<(usize, usize)>);
+
+/// Lists known to hold no table or row within so many levels, by address.
+type PlainLists = HashMap<*const Vec<Value>, (usize, Rc<Vec<Value>>)>;
+
+/// Column names, and each one's column in a declared table.
+type Columns = (Rc<Vec<String>>, Rc<Vec<usize>>);
 
 pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
     Value::Error(Rc::new(VxError {
@@ -67,20 +108,54 @@ pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
     }))
 }
 
+impl Drop for Evaluator<'_> {
+    fn drop(&mut self) {
+        self.reset();
+    }
+}
+
+/// An error with a hint, if there is one.
+fn err_with(code: &'static str, msg: String, hint: Option<String>) -> Value {
+    match hint {
+        Some(h) => Value::err_hint(code, msg, h),
+        None => Value::err(code, msg),
+    }
+}
+
+/// Errors that win at the point of reading (§12.2): a value that reads one is
+/// that error, whatever it does with it.
+fn is_taint(v: &Value) -> bool {
+    matches!(v, Value::Error(e) if e.code == "cycle" || e.code == "unknown-name")
+}
+
 impl<'d> Evaluator<'d> {
     pub fn new(doc: &'d Doc) -> Evaluator<'d> {
         Evaluator {
             doc,
             reg: doc.reg.clone(),
-            memo: RefCell::new(HashMap::new()),
-            active: RefCell::new(Vec::new()),
-            active_set: RefCell::new(HashSet::new()),
-            fn_stack: RefCell::new(Vec::new()),
-            steps: StdCell::new(0),
-            warmed: RefCell::new(HashSet::new()),
+            memo: RefCell::new(Default::default()),
+            columns: doc
+                .tables
+                .iter()
+                .map(|t| {
+                    let names = t.cols.iter().map(|c| c.name.clone()).collect();
+                    (Rc::new(names), Rc::new((0..t.cols.len()).collect()))
+                })
+                .collect(),
+            plain_lists: RefCell::new(HashMap::new()),
+            lists_walked: StdCell::new(0),
+            cells_loaded: StdCell::new(0),
+            invariant: RefCell::new(Default::default()),
+            invariant_parts: RefCell::new(HashMap::new()),
+            top_names: OnceCell::new(),
+            #[cfg(test)]
+            most_tasks: StdCell::new(0),
             extra: Vec::new(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
+            shadows: RefCell::new(Default::default()),
+            #[cfg(test)]
+            resolved: RefCell::new(Default::default()),
         }
     }
 
@@ -97,9 +172,24 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// Forgets every value, without recursing through values that hold
+    /// each other.
     pub fn reset(&self) {
-        self.memo.borrow_mut().clear();
-        self.warmed.borrow_mut().clear();
+        let mut values: Vec<Value> = self
+            .memo
+            .borrow_mut()
+            .drain()
+            .filter_map(|(_, slot)| match slot {
+                Slot::Done(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        let plain = self.plain_lists.borrow_mut().drain().collect::<Vec<_>>();
+        values.extend(plain.into_iter().map(|(_, (_, l))| Value::List(l)));
+        values.extend(self.invariant.borrow_mut().drain().map(|(_, v)| v));
+        // Formulas are known by address: overrides added later may reuse one.
+        self.invariant_parts.borrow_mut().clear();
+        crate::value::drop_flat(values);
     }
 
     fn key_name(&self, k: &Key) -> String {
@@ -110,7 +200,6 @@ impl<'d> Evaluator<'d> {
                 format!("{}[{}].{}", t.name, r + 1, t.cols[*c].name)
             }
             Key::GCell(g, r, c) => format!("{}.{}", self.doc.grids[*g].name, cell_name(*c, *r)),
-            Key::Table(t) => self.doc.tables[*t].name.clone(),
             Key::Col(t, c) => format!(
                 "{}.{}",
                 self.doc.tables[*t].name, self.doc.tables[*t].cols[*c].name
@@ -118,39 +207,12 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn memo(&self, key: Key, f: impl FnOnce() -> Value) -> Value {
-        if let Some(v) = self.memo.borrow().get(&key) {
-            return v.clone();
-        }
-        let cycle = if !self.active_set.borrow().contains(&key) {
-            None
-        } else {
-            let active = self.active.borrow();
-            active.iter().position(|k| *k == key).map(|pos| {
-                let mut path: Vec<String> =
-                    active[pos..].iter().map(|k| self.key_name(k)).collect();
-                path.push(self.key_name(&key));
-                path.join(" → ")
-            })
-        };
-        if let Some(path) = cycle {
-            return Value::err("cycle", format!("circular dependency: {path}"));
-        }
-        self.active.borrow_mut().push(key.clone());
-        self.active_set.borrow_mut().insert(key.clone());
-        let v = f();
-        self.active.borrow_mut().pop();
-        self.active_set.borrow_mut().remove(&key);
-        self.memo.borrow_mut().insert(key, v.clone());
-        v
-    }
-
     /// Attaches the location to an error that doesn't have one yet.
-    fn locate(&self, v: Value, ctx: Ctx, span: Span) -> Value {
+    fn locate(&self, v: Value, src: usize, span: Span) -> Value {
         match v {
             Value::Error(e) if e.origin.is_none() => {
                 let mut e = (*e).clone();
-                e.origin = Some((ctx.src, span));
+                e.origin = Some((src, span));
                 Value::Error(Rc::new(e))
             }
             v => v,
@@ -158,17 +220,7 @@ impl<'d> Evaluator<'d> {
     }
 
     pub fn value(&self, idx: usize) -> Value {
-        self.memo(Key::Val(idx), || {
-            let decl = &self.doc.values[idx];
-            let (expr, src) = match self.value_overrides.get(&idx) {
-                Some((e, s)) => (e, *s),
-                None => (&decl.expr, decl.src),
-            };
-            match expr {
-                Ok(e) => self.eval(e, Ctx::top(src)),
-                Err(pe) => parse_error_value(pe, src),
-            }
-        })
+        self.demand(Key::Val(idx))
     }
 
     pub fn value_by_name(&self, name: &str) -> Option<Value> {
@@ -181,6 +233,30 @@ impl<'d> Evaluator<'d> {
         None
     }
 
+    /// A view of all of declared table `t`.
+    fn view(&self, t: usize) -> TableVal {
+        let (cols, col_idx) = &self.columns[t];
+        TableVal {
+            table: t,
+            cols: cols.clone(),
+            col_idx: col_idx.clone(),
+            rows: Rows::First(self.doc.tables[t].rows.len()),
+            cells: OnceCell::new(),
+        }
+    }
+
+    /// The `limit` error of a declared table with too many rows (§14.6).
+    fn too_many_rows(&self, t: usize) -> Option<Value> {
+        let table = &self.doc.tables[t];
+        table.too_many_rows.then(|| {
+            let max = crate::num::group_thousands(&crate::doc::MAX_ROWS.to_string());
+            Value::err(
+                "limit",
+                format!("table `{}` has more than {max} rows", table.name),
+            )
+        })
+    }
+
     fn cell_content(&self, t: usize, r: usize, c: usize) -> &CellContent {
         self.cell_overrides
             .get(&(t, r, c))
@@ -188,54 +264,652 @@ impl<'d> Evaluator<'d> {
     }
 
     pub fn cell(&self, t: usize, r: usize, c: usize) -> Value {
-        // Evaluate a computed column top to bottom the first time any of its
-        // cells is needed, so `prev()` chains don't recurse once per row.
-        if r > 0
-            && self.doc.tables[t].cols[c].formula.is_some()
-            && self.warmed.borrow_mut().insert((t, c))
-        {
-            for k in 0..r {
-                self.cell(t, k, c);
+        self.demand(Key::Cell(t, r, c))
+    }
+
+    pub fn column(&self, t: usize, c: usize) -> Value {
+        self.demand(Key::Col(t, c))
+    }
+
+    /// Declared table `t`, its cells read.
+    pub fn table(&self, t: usize) -> Value {
+        if let Some(e) = self.too_many_rows(t) {
+            return e;
+        }
+        let v = Value::Table(Rc::new(self.view(t)));
+        self.load_cells(&v);
+        v
+    }
+
+    /// Reads the cells of every table and row in `v` that JSON or a
+    /// Markdown table shows. A value from this evaluator has only the cells
+    /// its display shows read (rows, not tables).
+    pub fn load_cells(&self, v: &Value) {
+        if crate::limits::exceeded().is_some() {
+            return;
+        }
+        let mut m = Machine::new();
+        m.vals.push(v.clone());
+        m.tasks.push(Task::LoadTop(1, Reads::All));
+        self.drain(&mut m);
+    }
+
+    /// The JSON of `v` (§14.3), its cells read.
+    pub fn json(&self, v: &Value) -> serde_json::Value {
+        self.load_cells(v);
+        crate::value::to_json(v, &self.reg)
+    }
+
+    /// [`Evaluator::json`] as text, written without building the tree.
+    pub fn json_text(&self, v: &Value) -> String {
+        self.load_cells(v);
+        crate::value::json_text(v, &self.reg)
+    }
+
+    pub fn grid_cell(&self, g: usize, row: usize, col: usize) -> Value {
+        self.demand(Key::GCell(g, row, col))
+    }
+
+    /// The expression a key evaluates and its source, or `None` for keys
+    /// built from other keys (columns) and cells that hold no formula.
+    fn key_expr(&self, key: Key) -> Option<(&Result<Expr, ParseError>, usize)> {
+        match key {
+            Key::Val(i) => Some(match self.value_overrides.get(&i) {
+                Some((e, s)) => (e, *s),
+                None => (&self.doc.values[i].expr, self.doc.values[i].src),
+            }),
+            Key::Cell(t, r, c) => match self.cell_content(t, r, c) {
+                CellContent::Formula(e, src) => Some((e, *src)),
+                CellContent::Output(_) => self.doc.tables[t].cols[c]
+                    .formula
+                    .as_ref()
+                    .map(|(e, src)| (e, *src)),
+                CellContent::Blank | CellContent::Lit(_) => None,
+            },
+            Key::GCell(g, row, col) => match self.doc.grids[g].cells.get(&(row, col)) {
+                Some((_, cell)) => match &cell.content {
+                    CellContent::Formula(e, src) => Some((e, *src)),
+                    _ => None,
+                },
+                None => None,
+            },
+            Key::Col(..) => None,
+        }
+    }
+
+    /// A key's value when it needs no evaluation: data cells, empty cells
+    /// and formulas that didn't parse.
+    fn immediate(&self, key: Key) -> Option<Value> {
+        if let Some((e, src)) = self.key_expr(key) {
+            return match e {
+                Ok(_) => None,
+                Err(pe) => Some(parse_error_value(pe, src)),
+            };
+        }
+        match key {
+            Key::Val(_) | Key::Col(..) => None,
+            Key::Cell(t, r, c) => Some(match self.cell_content(t, r, c) {
+                CellContent::Lit(v) => v.clone(),
+                _ => Value::Blank,
+            }),
+            Key::GCell(g, row, col) => Some(match self.doc.grids[g].cells.get(&(row, col)) {
+                Some((_, cell)) => match &cell.content {
+                    CellContent::Lit(v) => v.clone(),
+                    _ => Value::Blank,
+                },
+                None => Value::Blank,
+            }),
+        }
+    }
+
+    /// A key's value, evaluated on a new machine if it isn't known yet.
+    fn demand(&self, key: Key) -> Value {
+        // Out of a resource: the work on the file is over (§14.6).
+        if crate::limits::exceeded().is_some() {
+            return resource_error();
+        }
+        // Known already, and with no cells to read for output.
+        let known = match self.immediate(key) {
+            Some(v) => Some(v),
+            None => match self.memo.borrow().get(&key) {
+                Some(Slot::Done(v)) => Some(v.clone()),
+                _ => None,
+            },
+        };
+        if let Some(v) = known.filter(|v| !is_container(v)) {
+            return v;
+        }
+        let mut m = Machine::new();
+        match self.read(&mut m, key) {
+            Read::Now(v) => m.vals.push(v),
+            Read::Later(k) => self.enter(&mut m, k),
+            Read::Stop => {}
+        }
+        self.run(m)
+    }
+
+    /// Reads `key` for the key being evaluated (the top of `m.active`).
+    /// `Later` means the caller must schedule what it does with the value,
+    /// then [`Evaluator::enter`] the key; `Stop` means the reader was
+    /// aborted (it read a cycle) and the caller must return.
+    fn read(&self, m: &mut Machine, key: Key) -> Read {
+        if let Some(v) = self.immediate(key) {
+            return Read::Now(v);
+        }
+        let found = match self.memo.borrow().get(&key) {
+            None => None,
+            Some(Slot::Done(v)) => return Read::Now(v.clone()),
+            Some(Slot::Active(pos)) => Some(m.active[*pos as usize].index),
+            Some(Slot::Pending(index)) => Some(*index),
+        };
+        match found {
+            None => Read::Later(key),
+            Some(index) => {
+                // A cycle: the reader is part of it.
+                let a = m.active.last_mut().expect("a reader");
+                a.low = a.low.min(index);
+                a.cyclic = true;
+                a.last = Some(key);
+                self.abort(m, Value::err("cycle", "circular dependency"));
+                Read::Stop
             }
         }
-        self.memo(Key::Cell(t, r, c), || {
-            let table = &self.doc.tables[t];
-            let col = &table.cols[c];
-            let ctx = |src| Ctx {
-                src,
-                locals: None,
+    }
+
+    /// Reads `key` as the value of node `id`.
+    fn read_at<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, key: Key) {
+        match self.read(m, key) {
+            Read::Now(v) => self.done(m, f, id, v),
+            Read::Later(k) => {
+                m.tasks.push(Task::Locate(f, id));
+                self.enter(m, k);
+            }
+            Read::Stop => {}
+        }
+    }
+
+    /// Stops evaluating the key on top of `m.active`: its value is `err`.
+    fn abort(&self, m: &mut Machine, err: Value) {
+        let a = m.active.last_mut().expect("a key being evaluated");
+        m.tasks.truncate(a.tasks);
+        m.vals.truncate(a.vals);
+        m.frames.truncate(a.frames);
+        a.fns.clear();
+        m.vals.push(err);
+    }
+
+    /// Starts evaluating `key`: its [`Task::Finish`] runs once its value is
+    /// on the value stack.
+    fn enter<'e>(&'e self, m: &mut Machine<'e>, key: Key) {
+        m.tasks.push(Task::Finish);
+        if let Some(reader) = m.active.last_mut() {
+            reader.last = Some(key);
+        }
+        let index = m.next_index;
+        m.next_index += 1;
+        self.memo
+            .borrow_mut()
+            .insert(key, Slot::Active(m.active.len() as u32));
+        m.active.push(Active {
+            key: Some(key),
+            tasks: m.tasks.len(),
+            vals: m.vals.len(),
+            frames: m.frames.len(),
+            fns: Vec::new(),
+            index,
+            low: index,
+            cyclic: false,
+            last: None,
+            taint: None,
+        });
+        if let Key::Col(t, c) = key {
+            let n = self.doc.tables[t].rows.len();
+            m.tasks.push(Task::Gather(Box::new(Gather::new(
+                Many::Col(t, c),
+                n,
+                None,
+            ))));
+            return;
+        }
+        let (Some((Ok(ast), src)), Some(mut ctx)) = (self.key_expr(key), self.key_ctx(key)) else {
+            unreachable!("keys without a formula are immediate")
+        };
+        ctx.src = src;
+        m.frames.push(Frame {
+            ast,
+            scope: Scope::of(ctx),
+        });
+        let f = (m.frames.len() - 1) as u32;
+        m.tasks.push(Task::Eval(f, ast.root()));
+    }
+
+    /// Where a key's formula is evaluated (its source is set apart).
+    fn key_ctx(&self, key: Key) -> Option<Ctx> {
+        let ctx = Ctx::top(0);
+        match key {
+            Key::Val(_) => Some(ctx),
+            Key::Cell(t, r, _) => Some(Ctx {
                 row: Some((t, r)),
-                grid: None,
-                excel: table.excel,
-            };
-            let v = match self.cell_content(t, r, c) {
-                CellContent::Blank => return Value::Blank,
-                CellContent::Lit(v) => return v.clone(),
-                CellContent::Formula(Ok(e), src) => {
-                    let v = self.eval(e, ctx(*src));
-                    // In a data column with a unit, a plain number takes the
-                    // unit, as a bare number does (§9.2).
-                    match (&col.spec, &v) {
-                        (Some(ColSpec::Unit(u, false)), Value::Num(n))
-                            if col.formula.is_none()
-                                && n.unit.is_none()
-                                && !n.pct
-                                && !u.is_none() =>
-                        {
-                            crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name)
-                        }
-                        _ => v,
+                excel: self.doc.tables[t].excel,
+                ..ctx
+            }),
+            Key::GCell(g, _, _) => Some(Ctx {
+                grid: Some(g),
+                excel: true,
+                ..ctx
+            }),
+            Key::Col(..) => None,
+        }
+    }
+
+    /// The key on top of `m.active` is evaluated: its value is on the value
+    /// stack. Memoises it, or, when it is part of a cycle, waits for the
+    /// cycle's first-entered member and then gives every member the cycle's
+    /// error (Tarjan's algorithm, run on the evaluation itself).
+    fn finish(&self, m: &mut Machine) {
+        let a = m.active.pop().expect("a key being evaluated");
+        let key = a.key.expect("the root never finishes");
+        let v = m.pop();
+        m.frames.truncate(a.frames);
+        if a.low < a.index {
+            // Part of a cycle that continues below: the reader is in it too.
+            self.memo.borrow_mut().insert(key, Slot::Pending(a.index));
+            m.pending.push(PendingKey {
+                key,
+                index: a.index,
+                last: a.last.expect("a cycle member read the next one"),
+            });
+            let reader = m.active.last_mut().expect("a reader");
+            reader.low = reader.low.min(a.low);
+            reader.cyclic = true;
+            self.abort(m, Value::err("cycle", "circular dependency"));
+            return;
+        }
+        let v = if a.cyclic {
+            let mut members = vec![(key, a.last.expect("a cycle member read the next one"))];
+            while m.pending.last().is_some_and(|p| p.index > a.index) {
+                let p = m.pending.pop().expect("checked");
+                members.push((p.key, p.last));
+            }
+            let err = self.cycle_error(&members);
+            let mut memo = self.memo.borrow_mut();
+            for (k, _) in &members {
+                memo.insert(*k, Slot::Done(err.clone()));
+            }
+            err
+        } else {
+            let v = settle(self.post_process(key, v), a.taint);
+            self.memo.borrow_mut().insert(key, Slot::Done(v.clone()));
+            v
+        };
+        m.vals.push(v);
+    }
+
+    /// The error every member of a cycle gets: located at the formula of its
+    /// first member in file order, with the path from there.
+    fn cycle_error(&self, members: &[(Key, Key)]) -> Value {
+        let next: HashMap<Key, Key> = members.iter().copied().collect();
+        let first = members
+            .iter()
+            .filter_map(|(k, _)| Some((self.key_pos(*k)?, *k)))
+            .min_by_key(|(pos, _)| *pos)
+            .map(|(_, k)| k)
+            .unwrap_or(members[0].0);
+        // Each member read exactly one other member last: following those
+        // reads from `first` goes round the cycle once.
+        let mut path = vec![first];
+        let mut k = next.get(&first).copied();
+        while let Some(n) = k.filter(|n| *n != first && path.len() < members.len()) {
+            path.push(n);
+            k = next.get(&n).copied();
+        }
+        const SHOWN: usize = 10;
+        let mut names: Vec<String> = path.iter().take(SHOWN).map(|k| self.key_name(k)).collect();
+        if path.len() > SHOWN {
+            names.push(format!("… ({} more)", path.len() - SHOWN));
+        }
+        names.push(self.key_name(&first));
+        let origin = self
+            .key_expr(first)
+            .and_then(|(e, src)| Some((src, e.as_ref().ok()?.span())));
+        Value::Error(Rc::new(VxError {
+            code: "cycle",
+            msg: format!("circular dependency: {}", names.join(" → ")),
+            hint: None,
+            origin,
+        }))
+    }
+
+    /// Where a key's formula is in the file, for ordering cycle members:
+    /// line, column, then row (the cells of a computed column share one
+    /// formula). `None` for tables and columns.
+    fn key_pos(&self, key: Key) -> Option<(usize, usize, usize)> {
+        let (e, src) = self.key_expr(key)?;
+        let (line, col) = self.source(src).loc(e.as_ref().ok()?.span().0);
+        let row = match key {
+            Key::Cell(_, r, _) | Key::GCell(_, r, _) => r,
+            _ => 0,
+        };
+        Some((line, col, row))
+    }
+
+    /// A key's value as stored: cells take their column's unit (§9.2).
+    fn post_process(&self, key: Key, v: Value) -> Value {
+        let Key::Cell(t, r, c) = key else { return v };
+        let col = &self.doc.tables[t].cols[c];
+        // In a data column with a unit, a plain number takes the unit, as a
+        // bare number does (§9.2).
+        let v = match (self.cell_content(t, r, c), &col.spec, &v) {
+            (CellContent::Formula(..), Some(ColSpec::Unit(u, false)), Value::Num(n))
+                if col.formula.is_none() && n.unit.is_none() && !n.pct && !u.is_none() =>
+            {
+                crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name)
+            }
+            _ => v,
+        };
+        self.apply_col_spec(v, &col.spec)
+    }
+
+    /// Runs the machine until its work stack is empty: the root's value,
+    /// with the cells of the tables and rows in it read (for output).
+    fn run<'e>(&'e self, mut m: Machine<'e>) -> Value {
+        self.drain(&mut m);
+        let v = m.pop();
+        let taint = m.active.last_mut().expect("the root").taint.take();
+        let v = settle(v, taint);
+        m.vals.push(v);
+        self.output(m)
+    }
+
+    /// Reads the cells of the tables and rows in the value on `m`'s value
+    /// stack, for output: what they read is not a dependency of anything.
+    fn output<'e>(&'e self, mut m: Machine<'e>) -> Value {
+        m.tasks.push(Task::LoadTop(1, Reads::Shown));
+        self.drain(&mut m);
+        m.pop()
+    }
+
+    /// Runs tasks until the work stack is empty, or a resource limit is
+    /// exceeded.
+    fn drain<'e>(&'e self, m: &mut Machine<'e>) {
+        while let Some(task) = m.tasks.pop() {
+            #[cfg(test)]
+            self.most_tasks
+                .set(self.most_tasks.get().max(m.tasks.len() + 1));
+            if crate::limits::exceeded().is_some() {
+                return self.stop(m);
+            }
+            match task {
+                Task::Eval(f, id) => self.start(m, f, id),
+                Task::Cont(f, id, step) => self.resume(m, f, id, step),
+                Task::Locate(f, id) => {
+                    let v = m.pop();
+                    self.done(m, f, id, v);
+                }
+                Task::Leave { call } => {
+                    m.frames.pop();
+                    if call {
+                        m.active.last_mut().expect("a caller").fns.pop();
                     }
                 }
-                CellContent::Formula(Err(pe), src) => return parse_error_value(pe, *src),
-                CellContent::Output(_) => match &col.formula {
-                    Some((Ok(e), src)) => self.eval(e, ctx(*src)),
-                    Some((Err(pe), src)) => return parse_error_value(pe, *src),
-                    None => return Value::Blank,
-                },
+                Task::Rows(f, id, rows) => self.row_checked(m, f, id, rows),
+                Task::Finish => self.finish(m),
+                Task::Gather(g) => self.gather(m, g),
+                Task::LoadTop(n, reads) => self.load_top(m, n as usize, reads),
+                Task::Keep(key) => {
+                    let a = m.active.last().expect("a key being evaluated");
+                    if a.taint.is_none() {
+                        let v = m.vals.last().expect("the part's value").clone();
+                        self.invariant.borrow_mut().insert(key, v);
+                    }
+                }
+                Task::Spine(mut spine) => {
+                    let (f, id) = (spine.f, spine.ops.pop().expect("never empty"));
+                    if !spine.ops.is_empty() {
+                        m.tasks.push(Task::Spine(spine));
+                    }
+                    self.resume(m, f, id, 0);
+                }
+                Task::Load(l) => self.load(m, l),
+            }
+        }
+    }
+
+    /// Stops the machine once a resource limit is exceeded (§14.6): the
+    /// keys it was evaluating and its result are `resource` errors. Nothing
+    /// evaluated after that is a result: the command fails.
+    fn stop(&self, m: &mut Machine) {
+        let err = resource_error();
+        let mut memo = self.memo.borrow_mut();
+        let keys = m.active.iter().filter_map(|a| a.key);
+        for k in keys.chain(m.pending.iter().map(|p| p.key)) {
+            memo.insert(k, Slot::Done(err.clone()));
+        }
+        m.tasks.clear();
+        m.frames.clear();
+        m.pending.clear();
+        m.active.truncate(1);
+        crate::value::drop_flat(std::mem::take(&mut m.vals));
+        m.vals.push(err);
+    }
+
+    /// Reads the keys of a column, a range or a view's cells one by one,
+    /// then builds the value.
+    fn gather<'e>(&'e self, m: &mut Machine<'e>, mut g: Box<Gather>) {
+        if g.waiting {
+            let v = m.pop();
+            self.saw(m, &v);
+            g.out.push(v);
+            g.i += 1;
+            g.waiting = false;
+        }
+        while g.i < g.n {
+            if !crate::limits::step(1) {
+                return self.stop(m);
+            }
+            let key = g.key(g.i);
+            match self.read(m, key) {
+                Read::Now(v) => {
+                    self.saw(m, &v);
+                    g.out.push(v);
+                    g.i += 1;
+                }
+                Read::Later(k) => {
+                    g.waiting = true;
+                    m.tasks.push(Task::Gather(g));
+                    self.enter(m, k);
+                    return;
+                }
+                Read::Stop => return,
+            }
+        }
+        let v = g.build();
+        match g.at {
+            Some((f, id)) => self.done(m, f, id, v),
+            None => m.vals.push(v),
+        }
+    }
+
+    /// Reads the cells of the tables and rows among the top `n` values on
+    /// the value stack (see [`Load`]), then leaves them there.
+    fn load_top<'e>(&'e self, m: &mut Machine<'e>, n: usize, reads: Reads) {
+        let todo: Vec<Walk> = m.vals[m.vals.len() - n..]
+            .iter()
+            .filter(|v| is_container(v))
+            .map(|v| Walk {
+                v: v.clone(),
+                depth: 0,
+                around: Rc::new(Vec::new()),
+            })
+            .collect();
+        if !todo.is_empty() {
+            let l = Load {
+                todo,
+                reads,
+                seen: HashSet::new(),
+                filling: None,
             };
-            self.apply_col_spec(v, &col.spec)
-        })
+            self.load(m, Box::new(l));
+        }
+    }
+
+    /// Walks [`Load::todo`]: reads the cells of the tables and rows that
+    /// would be shown in full (one gather at a time), notes the errors among
+    /// them, and walks what they hold.
+    fn load<'e>(&'e self, m: &mut Machine<'e>, mut l: Box<Load>) {
+        if let Some(w) = l.filling.take() {
+            let Value::List(cells) = m.pop() else {
+                unreachable!("a view's cells are gathered as a list")
+            };
+            let cells = Rc::unwrap_or_clone(cells);
+            let read = self.cells_loaded.get() + cells.len() as u64;
+            self.cells_loaded.set(read);
+            match &w.v {
+                Value::Table(t) => {
+                    let n = t.cols.len();
+                    let mut it = cells.into_iter();
+                    let rows = (0..t.rows.len())
+                        .map(|_| it.by_ref().take(n).collect())
+                        .collect();
+                    let _ = t.cells.set(rows);
+                }
+                Value::Row(r) => {
+                    let _ = r.vals.set(cells);
+                }
+                _ => unreachable!("only tables and rows are read"),
+            }
+            self.expand(m, &mut l, &w);
+        }
+        while let Some(w) = l.todo.pop() {
+            let (ptr, held) = match &w.v {
+                Value::List(items) => (Rc::as_ptr(items) as *const (), None),
+                Value::Table(t) => (Rc::as_ptr(t) as *const (), Some(t.table)),
+                Value::Row(r) => (Rc::as_ptr(r) as *const (), Some(r.table)),
+                _ => unreachable!("only containers are walked"),
+            };
+            // Shown short inside its own table (§11.2), or a table whose
+            // cells aren't needed: nothing to read.
+            let table_needed = match l.reads {
+                Reads::Shown => false,
+                Reads::Args => w.depth == 0,
+                Reads::All => true,
+            };
+            if held.is_some_and(|t| w.around.contains(&t))
+                || (matches!(w.v, Value::Table(_)) && !table_needed)
+                || !l.seen.insert((ptr, w.around.clone()))
+            {
+                continue;
+            }
+            let (loaded, many) = match &w.v {
+                Value::List(items) => {
+                    self.lists_walked.set(self.lists_walked.get() + 1);
+                    let d = w.depth;
+                    if d < SHOWN_DEPTH && self.holds_views(items, SHOWN_DEPTH - d) {
+                        let inner = items.iter().filter(|x| is_container(x));
+                        l.todo.extend(inner.map(|x| Walk {
+                            v: x.clone(),
+                            depth: d + 1,
+                            around: w.around.clone(),
+                        }));
+                    }
+                    continue;
+                }
+                Value::Table(t) => (
+                    t.cells.get().is_some(),
+                    (
+                        Many::Cells(t.clone(), t.col_idx.clone()),
+                        t.rows.len() * t.cols.len(),
+                    ),
+                ),
+                Value::Row(r) => (
+                    r.vals.get().is_some(),
+                    (Many::RowCells(r.clone()), r.cols.len()),
+                ),
+                _ => unreachable!("only containers are walked"),
+            };
+            if loaded {
+                self.expand(m, &mut l, &w);
+            } else {
+                let (many, n) = many;
+                l.filling = Some(w);
+                m.tasks.push(Task::Load(l));
+                return self.gather(m, Box::new(Gather::new(many, n, None)));
+            }
+        }
+    }
+
+    /// The cells of a table or row read: notes their errors and walks what
+    /// they hold, inside that table.
+    fn expand(&self, m: &mut Machine, l: &mut Load, w: &Walk) {
+        let (table, cells): (usize, Vec<&Value>) = match &w.v {
+            Value::Table(t) => (t.table, t.loaded().iter().flatten().collect()),
+            Value::Row(r) => (r.table, r.loaded().iter().collect()),
+            _ => unreachable!("only tables and rows are expanded"),
+        };
+        let mut around: Option<Rc<Vec<usize>>> = None;
+        for c in cells {
+            self.saw(m, c);
+            if is_container(c) && w.depth < SHOWN_DEPTH {
+                let around = around
+                    .get_or_insert_with(|| {
+                        let mut a = (*w.around).clone();
+                        a.push(table);
+                        a.sort_unstable();
+                        Rc::new(a)
+                    })
+                    .clone();
+                l.todo.push(Walk {
+                    v: c.clone(),
+                    depth: w.depth + 1,
+                    around,
+                });
+            }
+        }
+    }
+
+    /// Whether `list` holds a table or a row within `levels` levels of
+    /// lists. Shared lists found to hold none are remembered.
+    fn holds_views(&self, list: &Rc<Vec<Value>>, levels: usize) -> bool {
+        let mut plain = self.plain_lists.borrow_mut();
+        let known = |plain: &PlainLists, l: &Rc<Vec<Value>>, need: usize| {
+            plain.get(&Rc::as_ptr(l)).is_some_and(|(k, _)| *k >= need)
+        };
+        if known(&plain, list, levels) {
+            return false;
+        }
+        // Lists being looked through: the list, its next item, its levels.
+        let mut stack = vec![(list.clone(), 0, levels)];
+        while let Some(top) = stack.last_mut() {
+            let (i, lv) = (top.1, top.2);
+            let Some(x) = top.0.get(i).cloned() else {
+                let (l, _, lv) = stack.pop().expect("checked");
+                self.lists_walked.set(self.lists_walked.get() + 1);
+                // Held elsewhere too (beyond this walk): worth remembering.
+                if Rc::strong_count(&l) > 2 {
+                    plain.insert(Rc::as_ptr(&l), (lv, l));
+                }
+                continue;
+            };
+            top.1 += 1;
+            match x {
+                Value::Row(_) | Value::Table(_) => return true,
+                Value::List(c) if lv > 1 && !known(&plain, &c, lv - 1) => {
+                    stack.push((c, 0, lv - 1));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Notes a cycle or unknown-name error the current key has seen.
+    fn saw(&self, m: &mut Machine, v: &Value) {
+        if is_taint(v) {
+            let a = m.active.last_mut().expect("a key being evaluated");
+            if a.taint.is_none() {
+                a.taint = Some(v.clone());
+            }
+        }
     }
 
     /// A computed column's header unit converts within a dimension and never
@@ -257,7 +931,7 @@ impl<'d> Evaluator<'d> {
                     );
                 }
                 match ops::convert(n, u, *pct || (u.is_none() && n.pct), &self.reg) {
-                    Ok(n) => Value::Num(n),
+                    Ok(n) => Value::from(n),
                     Err(e) => e,
                 }
             }
@@ -265,258 +939,397 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    pub fn column(&self, t: usize, c: usize) -> Value {
-        self.memo(Key::Col(t, c), || {
-            let n = self.doc.tables[t].rows.len();
-            Value::List(Rc::new((0..n).map(|r| self.cell(t, r, c)).collect()))
-        })
+    /// The column and parameter names in scope, innermost first.
+    fn scope_names<'s>(&'s self, scope: &'s Scope) -> impl Iterator<Item = &'s String> {
+        let tested = tested_rows(scope.tested.as_ref()).flat_map(|t| t.view.cols.iter());
+        let row = scope
+            .ctx
+            .row
+            .into_iter()
+            .flat_map(|(t, _)| self.doc.tables[t].cols.iter().map(|c| &c.name));
+        let params = scope.params.iter().flat_map(|l| l.keys());
+        tested.chain(row).chain(params)
     }
 
-    pub fn table(&self, t: usize) -> Value {
-        self.memo(Key::Table(t), || {
-            let table = &self.doc.tables[t];
-            let cols = Rc::new(
-                table
-                    .cols
-                    .iter()
-                    .map(|c| c.name.clone())
-                    .collect::<Vec<_>>(),
-            );
-            let rows = (0..table.rows.len())
-                .map(|r| (0..table.cols.len()).map(|c| self.cell(t, r, c)).collect())
-                .collect();
-            Value::Table(Rc::new(TableVal { cols, rows }))
-        })
-    }
-
-    fn row_value(&self, t: usize, r: usize) -> Value {
-        let table = &self.doc.tables[t];
-        let cols = Rc::new(
-            table
-                .cols
-                .iter()
-                .map(|c| c.name.clone())
-                .collect::<Vec<_>>(),
-        );
-        let vals = (0..table.cols.len()).map(|c| self.cell(t, r, c)).collect();
-        Value::Row(Rc::new(RowVal { cols, vals }))
-    }
-
-    pub fn grid_cell(&self, g: usize, row: usize, col: usize) -> Value {
-        self.memo(Key::GCell(g, row, col), || {
-            let grid = &self.doc.grids[g];
-            match grid.cells.get(&(row, col)) {
-                None => Value::Blank,
-                Some((_, cell)) => match &cell.content {
-                    CellContent::Blank | CellContent::Output(_) => Value::Blank,
-                    CellContent::Lit(v) => v.clone(),
-                    CellContent::Formula(Ok(e), src) => self.eval(
-                        e,
-                        Ctx {
-                            src: *src,
-                            locals: None,
-                            row: None,
-                            grid: Some(g),
-                            excel: true,
-                        },
-                    ),
-                    CellContent::Formula(Err(pe), src) => parse_error_value(pe, *src),
-                },
-            }
-        })
-    }
-
-    /// A declared table named `name` that isn't shadowed in this context.
-    fn declared_table(&self, name: &str, ctx: Ctx) -> Option<usize> {
-        if ctx.locals.map(|l| l.contains_key(name)).unwrap_or(false) {
+    /// A declared table named `name` that isn't shadowed in this scope.
+    fn declared_table(&self, name: &str, scope: &Scope) -> Option<usize> {
+        if self.scope_names(scope).any(|n| n == name) {
             return None;
         }
-        if let Some((t, _)) = ctx.row {
-            if self.doc.tables[t].col(name).is_some() {
-                return None;
-            }
-        }
-        self.doc.table_idx.get(name).copied()
+        let t = self.doc.table_idx.get(name).copied()?;
+        (!self.doc.tables[t].too_many_rows).then_some(t)
     }
 
-    fn lookup(&self, name: &str, span: Span, ctx: Ctx) -> Value {
-        if let Some(v) = ctx.locals.and_then(|l| l.get(name)) {
-            return v.clone();
+    /// What a name means here (§9.5): a key to read, or a value. In order:
+    /// a column of the tested rows, innermost first; of the current row;
+    /// a grid cell; a parameter; a top-level name.
+    fn lookup(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
+        let mut tested = tested_rows(scope.tested.as_ref()).enumerate();
+        if let Some((depth, k)) = tested.find_map(|(i, t)| t.col(name).map(|k| (i, k))) {
+            let found = if depth == 0 {
+                Found::Tested
+            } else {
+                Found::Enclosing
+            };
+            self.note_shadow(name, span, scope, found);
+            return Ok(k);
         }
-        if let Some((t, r)) = ctx.row {
+        if let Some((t, r)) = scope.ctx.row {
             if let Some(c) = self.doc.tables[t].col(name) {
-                return self.cell(t, r, c);
+                return Ok(Key::Cell(t, r, c));
             }
         }
-        if let Some(g) = ctx.grid {
+        if let Some(g) = scope.ctx.grid {
             if is_cell_ref(name) {
-                let (col, row) = parse_cell_ref(name).unwrap();
-                return self.grid_cell(g, row, col);
+                return match parse_cell_ref(name) {
+                    Some((col, row)) => Ok(Key::GCell(g, row, col)),
+                    None => Err(Value::err("ref", format!("no cell `{name}`"))),
+                };
             }
         }
-        self.lookup_top(name, span, ctx)
+        if let Some(v) = scope.params.as_ref().and_then(|l| l.get(name)) {
+            return Err(v.clone());
+        }
+        self.lookup_top(name, span, scope)
     }
 
-    fn lookup_top(&self, name: &str, span: Span, ctx: Ctx) -> Value {
+    /// The top-level names (values, tables, grids), by length in lowercase
+    /// characters, for suggestions.
+    fn top_names(&self) -> &[(usize, String)] {
+        self.top_names.get_or_init(|| {
+            let d = self.doc;
+            let mut names: Vec<(usize, String)> = d
+                .value_idx
+                .keys()
+                .chain(d.table_idx.keys())
+                .chain(d.grid_idx.keys())
+                .map(|n| (n.to_lowercase().chars().count(), n.clone()))
+                .collect();
+            names.sort();
+            names
+        })
+    }
+
+    /// Notes `name`, a column found as `found` in a condition in a function
+    /// body, if it hides a parameter or a top-level name: what the static
+    /// pass can't know there (§9.5).
+    fn note_shadow(&self, name: &str, span: Span, scope: &Scope, found: Found) {
+        let (Some(params), Some(_)) = (&scope.params, &scope.tested) else {
+            return;
+        };
+        let param = params.contains_key(name);
+        let d = self.doc;
+        let top = d.value_idx.contains_key(name)
+            || d.table_idx.contains_key(name)
+            || d.grid_idx.contains_key(name);
+        if !param && !top {
+            return;
+        }
+        let mut shadows = self.shadows.borrow_mut();
+        if shadows.1.insert((scope.ctx.src, span.0)) {
+            shadows.0.push(Shadow {
+                src: scope.ctx.src,
+                span,
+                name: name.to_string(),
+                found,
+                param,
+            });
+        }
+    }
+
+    /// The names evaluation found hiding another one in conditions in
+    /// function bodies.
+    pub fn shadowed(&self) -> Vec<Shadow> {
+        self.shadows.borrow().0.clone()
+    }
+
+    /// `@name`: column `name` of the nearest row around the one being tested
+    /// (or, outside a row condition, of the current row) that has it.
+    fn lookup_enclosing(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
+        let outer = scope.tested.as_ref().and_then(|t| t.outer.as_ref());
+        if let Some(k) = tested_rows(outer).find_map(|t| t.col(name)) {
+            return Ok(k);
+        }
+        if let Some((t, r)) = scope.ctx.row {
+            if let Some(c) = self.doc.tables[t].col(name) {
+                return Ok(Key::Cell(t, r, c));
+            }
+        }
+        let v = if outer.is_some() || scope.ctx.row.is_some() {
+            let tested = tested_rows(outer).flat_map(|t| t.view.cols.iter());
+            let row = scope
+                .ctx
+                .row
+                .into_iter()
+                .flat_map(|(t, _)| self.doc.tables[t].cols.iter().map(|c| &c.name));
+            let (msg, hint) = crate::resolve::no_enclosing(name, tested.chain(row));
+            err_with("unknown-name", msg, hint)
+        } else {
+            // Found when parsing (§9.5); kept so evaluation never assumes it.
+            let (msg, hint) = crate::parser::at_without_row(name);
+            Value::err_hint("parse", msg, hint)
+        };
+        Err(self.locate(v, scope.ctx.src, span))
+    }
+
+    fn lookup_top(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
+        let src = scope.ctx.src;
         if let Some(&i) = self.doc.value_idx.get(name) {
-            return self.value(i);
+            return Ok(Key::Val(i));
         }
         if let Some(&t) = self.doc.table_idx.get(name) {
-            return self.table(t);
+            if let Some(e) = self.too_many_rows(t) {
+                return Err(self.locate(e, src, span));
+            }
+            return Err(Value::Table(Rc::new(self.view(t))));
         }
         if let Some(&g) = self.doc.grid_idx.get(name) {
-            return Value::Grid(g);
+            return Err(Value::Grid(g));
         }
         if self.doc.fns.contains_key(name) {
-            return self.locate(
+            return Err(self.locate(
                 Value::err_hint(
                     "type",
                     format!("`{name}` is a function"),
                     format!("call it: `{name}(…)`"),
                 ),
-                ctx,
+                src,
                 span,
-            );
+            ));
         }
-        let mut names: Vec<&String> = self
-            .doc
-            .value_idx
-            .keys()
-            .chain(self.doc.table_idx.keys())
-            .chain(self.doc.grid_idx.keys())
-            .collect();
-        let mut cols = Vec::new();
-        if let Some((t, _)) = ctx.row {
-            cols.extend(self.doc.tables[t].cols.iter().map(|c| &c.name));
+        // `$name` where `name` is only a column or a parameter.
+        if self.scope_names(scope).any(|n| n == name) {
+            let what = match &scope.params {
+                Some(p) if p.contains_key(name) => "a parameter",
+                _ => "a column",
+            };
+            let (msg, hint) = crate::resolve::not_top_level(name, what);
+            return Err(self.locate(Value::err_hint("unknown-name", msg, hint), src, span));
         }
-        if let Some(l) = ctx.locals {
-            cols.extend(l.keys());
+        // A typo is within two characters of the name's length: only those
+        // top-level names are compared, and each comparison is a step.
+        let len = name.to_lowercase().chars().count();
+        let top = self.top_names();
+        let from = top.partition_point(|(n, _)| *n + 2 < len);
+        let to = top.partition_point(|(n, _)| *n <= len + 2);
+        let near = &top[from..to];
+        if !crate::limits::step(near.len() as u64) {
+            return Err(resource_error());
         }
-        names.extend(cols);
-        let sugg = closest(name, names.into_iter());
-        let v = if sugg.is_empty() {
-            Value::err("unknown-name", format!("unknown name `{name}`"))
-        } else {
-            Value::err_hint(
-                "unknown-name",
-                format!("unknown name `{name}`"),
-                format!(
-                    "did you mean {}?",
-                    sugg.iter()
-                        .map(|s| format!("`{s}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            )
-        };
-        self.locate(v, ctx, span)
+        let names = near.iter().map(|(_, n)| n).chain(self.scope_names(scope));
+        let (msg, hint) = crate::resolve::unknown_name(name, names);
+        Err(self.locate(err_with("unknown-name", msg, hint), src, span))
     }
 
+    /// Evaluates a whole expression.
     pub fn eval(&self, e: &Expr, ctx: Ctx) -> Value {
-        let s = self.steps.get() + 1;
-        self.steps.set(s);
-        if s > MAX_STEPS {
-            return Value::err("limit", "evaluation step limit exceeded");
-        }
-        let span = e.span();
-        let v = self.eval_inner(e, ctx);
-        self.locate(v, ctx, span)
+        self.eval_at(e, e.root(), ctx)
     }
 
-    fn eval_inner(&self, e: &Expr, ctx: Ctx) -> Value {
-        let reg = &self.reg;
-        match e {
-            Expr::Num { v, unit, pct, .. } => Value::Num(crate::value::Num {
-                v: v.clone(),
-                unit: unit.clone(),
-                pct: *pct,
-                exact: true,
-            }),
-            Expr::Str(s, _) => Value::Text(s.clone()),
-            Expr::Bool(b, _) => Value::Bool(*b),
-            Expr::Date(d, _) => Value::Date(*d),
-            Expr::Blank(_) => Value::Blank,
-            Expr::List(items, _) => {
-                Value::List(Rc::new(items.iter().map(|x| self.eval(x, ctx)).collect()))
-            }
-            Expr::Name(n, span) => self.lookup(n, *span, ctx),
-            Expr::Top(n, span) => self.lookup_top(n, *span, ctx),
-            Expr::Neg(x, _) => ops::neg(self.eval(x, ctx), reg, ctx.excel),
-            Expr::Not(x, _) => {
-                match ops::as_bool(&self.eval(x, ctx), ctx.excel, "the operand of `not`") {
-                    Ok(b) => Value::Bool(!b),
-                    Err(e) => e,
+    /// Evaluates the sub-expression `id` of `ast` with an explicit work stack:
+    /// operator chains, short-circuiting functions, user-function calls,
+    /// table operators and the values, cells and columns read along the way
+    /// never recurse on the Rust stack.
+    pub fn eval_at<'e>(&'e self, ast: &'e Expr, id: NodeId, ctx: Ctx) -> Value {
+        self.eval_in(ast, id, Scope::of(ctx))
+    }
+
+    fn eval_in<'e>(&'e self, ast: &'e Expr, id: NodeId, scope: Scope) -> Value {
+        if crate::limits::exceeded().is_some() {
+            return resource_error();
+        }
+        let mut m = Machine::new();
+        m.frames.push(Frame { ast, scope });
+        m.tasks.push(Task::Eval(0, id));
+        self.run(m)
+    }
+
+    /// Pushes node `id`'s value, located at the node.
+    fn done(&self, m: &mut Machine, f: u32, id: NodeId, v: Value) {
+        let frame = &m.frames[f as usize];
+        let v = self.locate(v, frame.scope.ctx.src, frame.ast[id].span());
+        self.saw(m, &v);
+        m.vals.push(v);
+    }
+
+    /// Starts evaluating node `id`: computes a leaf, or schedules the first
+    /// child and the node's continuation.
+    fn start<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId) {
+        if !crate::limits::step(1) {
+            return self.stop(m);
+        }
+        let ast = m.frames[f as usize].ast;
+        let scope = m.frames[f as usize].scope.clone();
+        let ctx = scope.ctx;
+        if let (Some((t, _)), None, None) = (ctx.row, &scope.tested, &scope.params) {
+            if self.invariant_parts(ast, t)[id.index()] {
+                let key = (ast as *const Expr as usize, id.index());
+                if let Some(v) = self.invariant.borrow().get(&key) {
+                    return self.done(m, f, id, v.clone());
+                }
+                let clean = m.active.last().is_some_and(|a| a.taint.is_none());
+                if clean {
+                    m.tasks.push(Task::Keep(key));
                 }
             }
-            Expr::Bin(BinOp::Cat, a, b, _) => {
-                let (a, b) = (self.eval(a, ctx), self.eval(b, ctx));
-                for v in [&a, &b] {
-                    if v.is_error() {
-                        return v.clone();
-                    }
-                    if matches!(v, Value::Blank) && !ctx.excel {
-                        return Value::err_hint(
-                            "blank",
-                            "cannot join a blank value",
-                            "give it a default with `?? \"\"`",
-                        );
-                    }
-                }
-                Value::Text(format!("{}{}", to_text(&a, reg), to_text(&b, reg)))
-            }
-            Expr::Bin(op, a, b, _) => {
-                let av = self.eval(a, ctx);
-                if av.is_error() {
-                    return av;
-                }
-                let bv = self.eval(b, ctx);
-                let pct_rhs = match &bv {
-                    Value::Num(n) if n.pct && n.unit.is_none() => {
-                        Some(crate::value::fmt_num(n, reg))
-                    }
-                    _ => None,
+        }
+        let v = match &ast[id] {
+            Node::Num(k, _) => Value::Num(ast.num(*k).clone()),
+            Node::Str(s, _) => Value::Text((**s).clone()),
+            Node::Bool(b, _) => Value::Bool(*b),
+            Node::Date(d, _) => Value::Date(*d),
+            Node::Blank(_) => Value::Blank,
+            Node::Name(n, span) | Node::Top(n, span) | Node::At(n, span) => {
+                let found = match &ast[id] {
+                    Node::Name(..) => self.lookup(n, span.get(), &scope),
+                    Node::Top(..) => self.lookup_top(n, span.get(), &scope),
+                    _ => self.lookup_enclosing(n, span.get(), &scope),
                 };
-                let r = ops::binary(*op, av.clone(), bv, reg, ctx.excel);
-                // Hint for `price + 7%` (§8.2).
-                if let (Value::Error(err), Some(p), BinOp::Add | BinOp::Sub) = (&r, pct_rhs, op) {
-                    if err.code == "unit-mismatch" && err.hint.is_none() {
-                        let left = self.source(ctx.src).slice(a.span()).trim().to_string();
-                        let (verb, sign) = if *op == BinOp::Add {
-                            ("increase", "+")
-                        } else {
-                            ("decrease", "-")
-                        };
-                        let mut err = (**err).clone();
-                        err.hint =
-                            Some(format!("to {verb} by {p}, write  {left} * (1 {sign} {p})"));
-                        return Value::Error(Rc::new(err));
+                #[cfg(test)]
+                if !matches!(&found, Err(Value::Error(e)) if e.code == "unknown-name") {
+                    self.resolved.borrow_mut().insert((ctx.src, span.get().0));
+                }
+                match found {
+                    Ok(key) => return self.read_at(m, f, id, key),
+                    Err(v) => v,
+                }
+            }
+            Node::List(items, _) => return m.then_all(f, id, 0, items),
+            Node::Bin(_, a, _, _)
+            | Node::And(a, _, _)
+            | Node::Or(a, _, _)
+            | Node::Coalesce(a, _, _)
+                if chain_depth(ast, *a, SPINE) == SPINE =>
+            {
+                // A left-deep chain (`1 + 2 + 3 + …`): its operators wait in
+                // one list, 4 bytes each, rather than a task each.
+                let (mut spine, mut low) = (vec![id], *a);
+                while let Some(next) = chain_left(&ast[low]) {
+                    if !crate::limits::step(1) {
+                        return self.stop(m);
                     }
+                    spine.push(low);
+                    low = next;
                 }
-                r
+                m.tasks.push(Task::Spine(Box::new(Spine { f, ops: spine })));
+                m.tasks.push(Task::Eval(f, low));
+                return;
             }
-            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
-                let is_and = matches!(e, Expr::And(..));
-                let what = if is_and {
-                    "an operand of `and`"
-                } else {
-                    "an operand of `or`"
-                };
-                match ops::as_bool(&self.eval(a, ctx), ctx.excel, what) {
-                    Err(e) => e,
-                    Ok(x) if x != is_and => Value::Bool(x),
-                    Ok(_) => match ops::as_bool(&self.eval(b, ctx), ctx.excel, what) {
-                        Ok(y) => Value::Bool(y),
-                        Err(e) => e,
-                    },
-                }
+            Node::Neg(a, _)
+            | Node::Not(a, _)
+            | Node::To { e: a, .. }
+            | Node::Bin(_, a, _, _)
+            | Node::And(a, _, _)
+            | Node::Or(a, _, _)
+            | Node::Coalesce(a, _, _)
+            | Node::Where(a, _, _)
+            | Node::Sort(a, _, _)
+            | Node::Select(a, _, _)
+            | Node::Limit(a, _, _) => return m.then(f, id, 0, *a),
+            Node::Range(r, _) if r.grid.is_some() => {
+                return m.then(f, id, 0, r.grid.expect("checked"))
             }
-            Expr::Coalesce(a, b, _) => match self.eval(a, ctx) {
-                Value::Blank => self.eval(b, ctx),
-                v => v,
+            Node::Range(r, _) => match ctx.grid {
+                Some(g) => return self.range(m, f, id, g, &r.from, &r.to),
+                None => Value::err_hint(
+                    "ref",
+                    "cell ranges only work inside grids",
+                    "name the grid: `grid_name.B1:B12`",
+                ),
             },
-            Expr::To { e, unit, pct, .. } => match self.eval(e, ctx) {
+            Node::Member(base, name, _) => {
+                // A declared column is a key of its own (memoised).
+                if let Some(t) = self.declared_name(ast, *base, &scope) {
+                    match self.doc.tables[t].col(name) {
+                        Some(c) => return self.read_at(m, f, id, Key::Col(t, c)),
+                        None => self.no_column_decl(t, name),
+                    }
+                } else {
+                    return m.then(f, id, 0, *base);
+                }
+            }
+            Node::Index(base, ..) => return m.then(f, id, 0, *base),
+            Node::Call(call, _) => {
+                let (name, args) = (&call.name, &call.args);
+                let doc: &'d Doc = self.doc;
+                if let Some(func) = doc.fns.get(name) {
+                    let fns = &m.active.last().expect("a key").fns;
+                    if let Some(at) = fns.iter().position(|n| n == name) {
+                        let mut path = fns[at..].to_vec();
+                        path.push(name);
+                        Value::err(
+                            "cycle",
+                            format!("function `{name}` calls itself: {}", path.join(" → ")),
+                        )
+                    } else if args.len() != func.params.len() {
+                        Value::err(
+                            "arg",
+                            format!(
+                                "`{name}` takes {} argument(s), got {}",
+                                func.params.len(),
+                                args.len()
+                            ),
+                        )
+                    } else {
+                        return m.then_all(f, id, 0, args);
+                    }
+                } else {
+                    let upper = name.to_uppercase();
+                    let arity = match upper.as_str() {
+                        "IF" => Some(self.arity(&upper, args.len(), 2, 3)),
+                        "SWITCH" => Some(self.arity(&upper, args.len(), 3, usize::MAX)),
+                        "IFERROR" | "IFNA" => Some(self.arity(&upper, args.len(), 2, 2)),
+                        "IFS" if args.len() < 2 || !args.len().is_multiple_of(2) => Some(Some(
+                            crate::functions::arg_err("IFS takes condition, value pairs"),
+                        )),
+                        "IFS" => Some(None),
+                        "XLOOKUP" => match self.arity(&upper, args.len(), 3, 4) {
+                            Some(e) => Some(Some(e)),
+                            None => return m.then_all_loaded(f, id, 0, &args[..3]),
+                        },
+                        "PREV" => return self.prev(m, f, id, args),
+                        _ => None,
+                    };
+                    match arity {
+                        Some(Some(e)) => e,
+                        Some(None) => return m.then(f, id, 0, args[0]),
+                        // Other built-ins evaluate all their arguments first
+                        // (and read the tables and rows in them, unless they
+                        // only look at their shape); unknown and refused
+                        // ones none.
+                        None if crate::functions::SHAPE_ONLY.contains(&upper.as_str()) => {
+                            return m.then_all(f, id, 0, args)
+                        }
+                        None if crate::functions::BUILTINS.contains(&upper.as_str()) => {
+                            return m.then_all_loaded(f, id, 0, args)
+                        }
+                        None => self.builtin(&upper, Vec::new(), ctx),
+                    }
+                }
+            }
+        };
+        self.done(m, f, id, v);
+    }
+
+    /// Continues node `id` once the child scheduled at `step` is on the value
+    /// stack.
+    fn resume<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, step: u32) {
+        let ast = m.frames[f as usize].ast;
+        let ctx = m.frames[f as usize].scope.ctx;
+        let reg = &self.reg;
+        let v = match (&ast[id], step) {
+            (Node::List(items, _), _) => {
+                let at = m.vals.len() - items.len();
+                Value::List(Rc::new(m.vals.split_off(at)))
+            }
+            (Node::Neg(..), _) => ops::neg(m.pop(), reg, ctx.excel),
+            (Node::Not(..), _) => match ops::as_bool(&m.pop(), ctx.excel, "the operand of `not`") {
+                Ok(b) => Value::Bool(!b),
+                Err(e) => e,
+            },
+            (Node::To { unit, pct, .. }, _) => match m.pop() {
                 Value::Num(n) => match ops::convert(&n, unit, *pct, reg) {
-                    Ok(n) => Value::Num(n),
+                    Ok(n) => Value::from(n),
                     Err(e) => e,
                 },
                 Value::Error(err) => Value::Error(err),
@@ -525,157 +1338,540 @@ impl<'d> Evaluator<'d> {
                     format!("cannot convert {} to a unit", other.type_name()),
                 ),
             },
-            Expr::Call(name, args, span) => self.call(name, args, ctx, *span),
-            Expr::Member(base, name, _) => self.member(base, name, ctx),
-            Expr::Range(base, a, b, _) => {
-                let g = match base {
-                    Some(b) => match self.eval(b, ctx) {
-                        Value::Grid(g) => g,
-                        Value::Error(e) => return Value::Error(e),
-                        other => {
-                            return Value::err(
-                                "type",
-                                format!("ranges need a grid, found {}", other.type_name()),
-                            )
-                        }
-                    },
-                    None => match ctx.grid {
-                        Some(g) => g,
-                        None => {
-                            return Value::err_hint(
-                                "ref",
-                                "cell ranges only work inside grids",
-                                "name the grid: `grid_name.B1:B12`",
-                            )
-                        }
-                    },
-                };
-                self.range(g, a, b)
+            (Node::Bin(op, _, b, _), 0) => {
+                // `&` reports either side's error, and shows rows read; the
+                // others stop at the left.
+                if *op == BinOp::Cat {
+                    m.tasks.push(Task::Cont(f, id, 1));
+                    m.tasks.push(Task::LoadTop(2, Reads::Shown));
+                    m.tasks.push(Task::Eval(f, *b));
+                    return;
+                }
+                if !m.vals.last().is_some_and(Value::is_error) {
+                    return m.then(f, id, 1, *b);
+                }
+                m.pop()
             }
-            Expr::Index(base, idx, _) => self.index(base, idx, ctx),
-            Expr::Where(base, pred, _) => {
-                let t = match self.table_of(base, ctx) {
-                    Ok(t) => t,
-                    Err(e) => return e,
+            (Node::Bin(op, a, _, _), _) => {
+                let bv = m.pop();
+                let av = m.pop();
+                if *op == BinOp::Cat {
+                    self.concat(av, bv, ctx.excel)
+                } else {
+                    self.binary(ast, *a, *op, av, bv, ctx)
+                }
+            }
+            (Node::And(_, b, _) | Node::Or(_, b, _), step) => {
+                let is_and = matches!(ast[id], Node::And(..));
+                let what = if is_and {
+                    "an operand of `and`"
+                } else {
+                    "an operand of `or`"
                 };
-                let mut rows = Vec::new();
-                for (i, row) in t.rows.iter().enumerate() {
-                    let locals: HashMap<String, Value> =
-                        t.cols.iter().cloned().zip(row.iter().cloned()).collect();
-                    let rctx = Ctx {
-                        src: ctx.src,
-                        locals: Some(&locals),
-                        row: None,
-                        grid: None,
-                        excel: ctx.excel,
+                match ops::as_bool(&m.pop(), ctx.excel, what) {
+                    Err(e) => e,
+                    Ok(x) if step == 0 && x == is_and => return m.then(f, id, 1, *b),
+                    Ok(x) => Value::Bool(x),
+                }
+            }
+            (Node::Coalesce(_, b, _), _) => match m.pop() {
+                Value::Blank => return m.tail(f, id, *b),
+                v => v,
+            },
+            (Node::Range(r, _), _) => match m.pop() {
+                Value::Grid(g) => return self.range(m, f, id, g, &r.from, &r.to),
+                Value::Error(e) => Value::Error(e),
+                other => Value::err(
+                    "type",
+                    format!("ranges need a grid, found {}", other.type_name()),
+                ),
+            },
+            (Node::Member(_, name, _), _) => match m.pop() {
+                Value::Grid(g) => match parse_cell_ref(name) {
+                    Some((c, r)) => return self.read_at(m, f, id, Key::GCell(g, r, c)),
+                    None => Value::err("ref", format!("`{name}` is not a cell reference")),
+                },
+                // A view's column reads its cells in the view's rows.
+                Value::Table(t) => match t.cols.iter().position(|c| c == &**name) {
+                    Some(i) => {
+                        let n = t.rows.len();
+                        let many = Many::Cells(t.clone(), Rc::new(vec![t.col_idx[i]]));
+                        return self.gather(m, Box::new(Gather::new(many, n, Some((f, id)))));
+                    }
+                    None => self.no_column(&t.cols, name),
+                },
+                Value::Row(r) => match r.cols.iter().position(|c| c == &**name) {
+                    Some(i) => {
+                        return self.read_at(m, f, id, Key::Cell(r.table, r.row, r.col_idx[i]))
+                    }
+                    None => self.no_column(&r.cols, name),
+                },
+                Value::Error(e) => Value::Error(e),
+                other => Value::err(
+                    "type",
+                    format!("cannot read `.{name}` from {}", other.type_name()),
+                ),
+            },
+            (Node::Index(_, idx, _), 0) => match m.pop() {
+                Value::Table(t) if ast.is_predicate(*idx) => {
+                    let rows = RowLoop {
+                        t,
+                        i: 0,
+                        found: Vec::new(),
                     };
-                    match ops::as_bool(&self.eval(pred, rctx), ctx.excel, "the `where` condition") {
-                        Ok(true) => rows.push(row.clone()),
-                        Ok(false) => {}
-                        Err(Value::Error(err)) => return self.row_error(err, i, ctx),
-                        Err(other) => return other,
-                    }
+                    return self.next_row(m, f, id, Box::new(rows));
                 }
-                Value::Table(Rc::new(TableVal {
-                    cols: t.cols.clone(),
-                    rows,
-                }))
+                b @ (Value::Table(_) | Value::List(_)) => {
+                    m.vals.push(b);
+                    return m.then(f, id, 1, *idx);
+                }
+                b @ Value::Error(_) => b,
+                other => Value::err("type", format!("cannot index {}", other.type_name())),
+            },
+            (Node::Index(..), _) => {
+                let iv = m.pop();
+                match m.pop() {
+                    Value::Table(t) => match ops::as_int(&iv, "a row index")
+                        .and_then(|i| resolve_index(i, t.rows.len() as i64))
+                    {
+                        Ok(r) => Value::Row(Rc::new(t.row(r))),
+                        Err(e) => e,
+                    },
+                    Value::List(items) => match ops::as_int(&iv, "a list index")
+                        .and_then(|i| resolve_index(i, items.len() as i64))
+                    {
+                        Ok(i) => items[i].clone(),
+                        Err(e) => e,
+                    },
+                    other => other,
+                }
             }
-            Expr::Sort(base, keys, _) => {
-                let t = match self.table_of(base, ctx) {
-                    Ok(t) => t,
-                    Err(e) => return e,
+            (Node::Where(..), _) => match as_table(m.pop()) {
+                Ok(t) => {
+                    let rows = RowLoop {
+                        t,
+                        i: 0,
+                        found: Vec::new(),
+                    };
+                    return self.next_row(m, f, id, Box::new(rows));
+                }
+                Err(e) => e,
+            },
+            (Node::Sort(_, keys, _), 0) => match as_table(m.pop()) {
+                // Reads the key columns, then sorts.
+                Ok(t) => match self.columns_of(&t, keys.iter().map(|(k, _)| k)) {
+                    Ok(cols) => {
+                        let n = t.rows.len() * cols.len();
+                        let cols = cols.iter().map(|&i| t.col_idx[i]).collect();
+                        let many = Many::Cells(t.clone(), Rc::new(cols));
+                        m.vals.push(Value::Table(t));
+                        m.tasks.push(Task::Cont(f, id, 1));
+                        return self.gather(m, Box::new(Gather::new(many, n, None)));
+                    }
+                    Err(e) => e,
+                },
+                Err(e) => e,
+            },
+            (Node::Sort(_, keys, _), _) => {
+                let Value::List(cells) = m.pop() else {
+                    unreachable!("the sort keys are gathered as a list")
                 };
-                let mut idx: Vec<(usize, bool)> = Vec::new();
-                for (k, desc) in keys {
-                    match t.cols.iter().position(|c| c == k) {
-                        Some(i) => idx.push((i, *desc)),
-                        None => return self.no_column(&t, k),
-                    }
+                let Value::Table(t) = m.pop() else {
+                    unreachable!("the sorted table stays below its keys")
+                };
+                self.sort(&t, &cells, keys, ctx.excel)
+            }
+            (Node::Select(_, cols, _), _) => match as_table(m.pop()) {
+                Ok(t) => match self.columns_of(&t, cols.iter()) {
+                    Ok(idx) => Value::Table(Rc::new(TableVal {
+                        table: t.table,
+                        cols: Rc::new(cols.to_vec()),
+                        col_idx: Rc::new(idx.iter().map(|&i| t.col_idx[i]).collect()),
+                        rows: t.rows.clone(),
+                        cells: OnceCell::new(),
+                    })),
+                    Err(e) => e,
+                },
+                Err(e) => e,
+            },
+            (Node::Limit(_, n, _), 0) => match as_table(m.pop()) {
+                Ok(t) => {
+                    m.vals.push(Value::Table(t));
+                    return m.then(f, id, 1, *n);
                 }
-                // Keys are built and checked up front, so the sort itself
-                // never meets a failing or inconsistent comparison.
-                let mut keys: Vec<Vec<Option<ops::SortKey>>> = vec![Vec::new(); t.rows.len()];
-                for &(i, _) in &idx {
-                    let column: Vec<&Value> = t.rows.iter().map(|r| &r[i]).collect();
-                    match ops::sort_keys(&column, reg, ctx.excel) {
-                        Ok(ks) => {
-                            for (row, k) in keys.iter_mut().zip(ks) {
-                                row.push(k);
-                            }
-                        }
-                        Err(e) => return e,
-                    }
-                }
-                let mut order: Vec<usize> = (0..t.rows.len()).collect();
-                order.sort_by(|&x, &y| {
-                    for (k, &(_, desc)) in idx.iter().enumerate() {
-                        // Blanks sort last either way.
-                        let o = match (&keys[x][k], &keys[y][k]) {
-                            (None, None) => std::cmp::Ordering::Equal,
-                            (None, _) => return std::cmp::Ordering::Greater,
-                            (_, None) => return std::cmp::Ordering::Less,
-                            (Some(a), Some(b)) if desc => b.cmp(a),
-                            (Some(a), Some(b)) => a.cmp(b),
+                Err(e) => e,
+            },
+            (Node::Limit(..), _) => {
+                let n = m.pop();
+                match (m.pop(), ops::as_int(&n, "`limit`")) {
+                    (Value::Table(t), Ok(n)) if n >= 0 => {
+                        let n = (n as usize).min(t.rows.len());
+                        let rows = match &t.rows {
+                            Rows::First(_) => Rows::First(n),
+                            Rows::Picked(r) => Rows::Picked(Rc::new(r[..n].to_vec())),
                         };
-                        if o != std::cmp::Ordering::Equal {
-                            return o;
-                        }
+                        Value::Table(Rc::new(t.with_rows(rows)))
                     }
-                    std::cmp::Ordering::Equal
-                });
-                let rows: Vec<_> = order.into_iter().map(|i| t.rows[i].clone()).collect();
-                Value::Table(Rc::new(TableVal {
-                    cols: t.cols.clone(),
-                    rows,
-                }))
-            }
-            Expr::Select(base, cols, _) => {
-                let t = match self.table_of(base, ctx) {
-                    Ok(t) => t,
-                    Err(e) => return e,
-                };
-                let mut idx = Vec::new();
-                for c in cols {
-                    match t.cols.iter().position(|x| x == c) {
-                        Some(i) => idx.push(i),
-                        None => return self.no_column(&t, c),
-                    }
+                    (_, Ok(_)) => Value::err("arg", "`limit` must not be negative"),
+                    (_, Err(e)) => e,
                 }
-                let rows = t
-                    .rows
-                    .iter()
-                    .map(|r| idx.iter().map(|&i| r[i].clone()).collect())
-                    .collect();
-                Value::Table(Rc::new(TableVal {
-                    cols: Rc::new(cols.clone()),
-                    rows,
-                }))
             }
-            Expr::Limit(base, n, _) => {
-                let t = match self.table_of(base, ctx) {
-                    Ok(t) => t,
-                    Err(e) => return e,
+            (Node::Call(c, _), step) => match self.call_step(m, f, id, &c.name, &c.args, step) {
+                Some(v) => v,
+                None => return,
+            },
+            (node, _) => unreachable!("no continuation for {node:?}"),
+        };
+        self.done(m, f, id, v);
+    }
+
+    /// Continues a call: enters a user function once its arguments are
+    /// evaluated, or takes the next step of a short-circuiting built-in.
+    /// `None` when more work was scheduled.
+    fn call_step<'e>(
+        &'e self,
+        m: &mut Machine<'e>,
+        f: u32,
+        id: NodeId,
+        name: &'e str,
+        args: &[NodeId],
+        step: u32,
+    ) -> Option<Value> {
+        let doc: &'d Doc = self.doc;
+        let excel = m.frames[f as usize].scope.ctx.excel;
+        if let Some(func) = doc.fns.get(name) {
+            let at = m.vals.len() - args.len();
+            let vals = m.vals.split_off(at);
+            let body = match &func.body {
+                Ok(b) => b,
+                Err(pe) => return Some(parse_error_value(pe, func.src)),
+            };
+            let locals: Locals = func.params.iter().cloned().zip(vals).collect();
+            m.active.last_mut().expect("a caller").fns.push(name);
+            m.frames.push(Frame {
+                ast: body,
+                scope: Scope {
+                    params: Some(Rc::new(locals)),
+                    ..Scope::of(Ctx::top(func.src))
+                },
+            });
+            let body_frame = (m.frames.len() - 1) as u32;
+            m.tasks.push(Task::Locate(f, id));
+            m.tasks.push(Task::Leave { call: true });
+            m.tasks.push(Task::Eval(body_frame, body.root()));
+            return None;
+        }
+        let k = step as usize;
+        match name.to_uppercase().as_str() {
+            "IF" => match ops::as_bool(&m.pop(), excel, "the IF condition") {
+                Err(e) => Some(e),
+                Ok(true) => {
+                    m.tail(f, id, args[1]);
+                    None
+                }
+                Ok(false) if args.len() == 3 => {
+                    m.tail(f, id, args[2]);
+                    None
+                }
+                Ok(false) => Some(Value::Bool(false)),
+            },
+            "IFS" => match ops::as_bool(&m.pop(), excel, "an IFS condition") {
+                Err(e) => Some(e),
+                Ok(true) => {
+                    m.tail(f, id, args[k + 1]);
+                    None
+                }
+                Ok(false) if k + 2 < args.len() => {
+                    m.then(f, id, step + 2, args[k + 2]);
+                    None
+                }
+                Ok(false) => Some(Value::err_hint(
+                    "not-found",
+                    "no IFS condition is true",
+                    "add `true, default` as the last pair",
+                )),
+            },
+            "SWITCH" => {
+                // The subject stays on the value stack while cases are tried.
+                let next = if k == 0 {
+                    if m.vals.last().is_some_and(Value::is_error) {
+                        return Some(m.pop());
+                    }
+                    1
+                } else {
+                    let case = m.pop();
+                    let subject = m.vals.last().expect("the SWITCH subject");
+                    if ops::equal(subject, &case, &self.reg, excel).unwrap_or(false) {
+                        m.pop();
+                        m.tail(f, id, args[k + 1]);
+                        return None;
+                    }
+                    k + 2
                 };
-                let n = match ops::as_int(&self.eval(n, ctx), "`limit`") {
-                    Ok(n) if n >= 0 => n as usize,
-                    Ok(_) => return Value::err("arg", "`limit` must not be negative"),
-                    Err(e) => return e,
-                };
-                let rows = t.rows.iter().take(n).cloned().collect();
-                Value::Table(Rc::new(TableVal {
-                    cols: t.cols.clone(),
-                    rows,
-                }))
+                if next + 1 < args.len() {
+                    m.then(f, id, next as u32, args[next]);
+                    return None;
+                }
+                m.pop();
+                if next < args.len() {
+                    m.tail(f, id, args[next]);
+                    return None;
+                }
+                Some(Value::err("not-found", "no SWITCH case matches"))
+            }
+            "IFERROR" => match m.pop() {
+                Value::Error(_) => {
+                    m.tail(f, id, args[1]);
+                    None
+                }
+                v => Some(v),
+            },
+            "IFNA" => match m.pop() {
+                Value::Error(e) if e.code == "not-found" => {
+                    m.tail(f, id, args[1]);
+                    None
+                }
+                v => Some(v),
+            },
+            "PREV" => {
+                let lag = m.pop();
+                self.prev_at(m, f, id, args, &lag);
+                None
+            }
+            "XLOOKUP" => {
+                let vals = m.vals.split_off(m.vals.len() - 3);
+                if !crate::limits::step(work(&vals)) {
+                    self.stop(m);
+                    return None;
+                }
+                match self.xlookup(&vals[0], &vals[1], &vals[2], excel) {
+                    Ok(Some(v)) => Some(v),
+                    Ok(None) if args.len() == 4 => {
+                        m.tail(f, id, args[3]);
+                        None
+                    }
+                    Ok(None) => Some(Value::err(
+                        "not-found",
+                        format!(
+                            "{} not found",
+                            crate::value::display_brief(&vals[0], &self.reg)
+                        ),
+                    )),
+                    Err(e) => Some(e),
+                }
+            }
+            upper => {
+                let vals = m.vals.split_off(m.vals.len() - args.len());
+                // Aggregates work through every value they are given.
+                if !crate::limits::step(work(&vals)) {
+                    self.stop(m);
+                    return None;
+                }
+                let ctx = m.frames[f as usize].scope.ctx;
+                Some(self.builtin(upper, vals, ctx))
             }
         }
     }
 
-    /// Names the row when a row condition itself fails; errors that started
-    /// elsewhere (in a table cell, say) pass through unchanged.
-    fn row_error(&self, err: Rc<VxError>, i: usize, ctx: Ctx) -> Value {
+    /// Tests the next row of a `where` or `t[pred]`, or finishes.
+    fn next_row(&self, m: &mut Machine, f: u32, id: NodeId, rows: Box<RowLoop>) {
+        let frame = &m.frames[f as usize];
+        let ast = frame.ast;
+        let (Node::Where(_, pred, _) | Node::Index(_, pred, _)) = &ast[id] else {
+            unreachable!("rows are tested for `where` and `t[pred]` only")
+        };
+        if rows.i == rows.t.rows.len() {
+            let v = self.rows_found(ast, id, frame.scope.ctx.src, &rows);
+            return self.done(m, f, id, v);
+        }
+        // The row's columns come first, then what the predicate is in.
+        let scope = Scope {
+            tested: Some(Rc::new(Tested {
+                view: rows.t.clone(),
+                row: rows.t.rows.get(rows.i),
+                outer: frame.scope.tested.clone(),
+            })),
+            ..frame.scope.clone()
+        };
+        m.frames.push(Frame { ast, scope });
+        let row_frame = (m.frames.len() - 1) as u32;
+        let pred = *pred;
+        m.tasks.push(Task::Rows(f, id, rows));
+        m.tasks.push(Task::Leave { call: false });
+        m.tasks.push(Task::Eval(row_frame, pred));
+    }
+
+    /// A row's condition is on the value stack.
+    fn row_checked(&self, m: &mut Machine, f: u32, id: NodeId, mut rows: Box<RowLoop>) {
+        let frame = &m.frames[f as usize];
+        let (ast, src, excel) = (frame.ast, frame.scope.ctx.src, frame.scope.ctx.excel);
+        let (what, pred) = match ast[id] {
+            Node::Where(_, pred, _) => ("the `where` condition", pred),
+            Node::Index(_, pred, _) => ("the row condition", pred),
+            _ => unreachable!("rows are tested for `where` and `t[pred]` only"),
+        };
+        match ops::as_bool(&m.pop(), excel, what) {
+            Ok(true) => rows.found.push(rows.i),
+            Ok(false) => {}
+            Err(Value::Error(err)) => {
+                let v = self.row_error(ast, pred, err, rows.i, src);
+                return self.done(m, f, id, v);
+            }
+            Err(other) => return self.done(m, f, id, other),
+        }
+        rows.i += 1;
+        self.next_row(m, f, id, rows);
+    }
+
+    /// The result of a finished row loop.
+    fn rows_found(&self, ast: &Expr, id: NodeId, src: usize, rows: &RowLoop) -> Value {
+        let t = &rows.t;
+        match &ast[id] {
+            Node::Index(_, idx, _) => {
+                let text = self.source(src).slice(ast[*idx].span()).trim().to_string();
+                match rows.found.len() {
+                    1 => Value::Row(Rc::new(t.row(rows.found[0]))),
+                    0 => Value::err("not-found", format!("no row matches `{text}`")),
+                    k => Value::err_hint(
+                        "ambiguous",
+                        format!("{k} rows match `{text}`"),
+                        "use `where` to get all of them as a table",
+                    ),
+                }
+            }
+            _ => {
+                let picked = rows.found.iter().map(|&i| t.rows.get(i)).collect();
+                Value::Table(Rc::new(t.with_rows(Rows::Picked(Rc::new(picked)))))
+            }
+        }
+    }
+
+    fn concat(&self, a: Value, b: Value, excel: bool) -> Value {
+        for v in [&a, &b] {
+            if v.is_error() {
+                return v.clone();
+            }
+            if matches!(v, Value::Blank) && !excel {
+                return Value::err_hint(
+                    "blank",
+                    "cannot join a blank value",
+                    "give it a default with `?? \"\"`",
+                );
+            }
+        }
+        // The left side's text grows in place: a long `&` chain copies each
+        // part once.
+        let mut left = match a {
+            Value::Text(s) => s,
+            other => match to_text(&other, &self.reg) {
+                Ok(s) => s,
+                Err(e) => return e,
+            },
+        };
+        let right = match &b {
+            Value::Text(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            other => match to_text(other, &self.reg) {
+                Ok(s) => std::borrow::Cow::Owned(s),
+                Err(e) => return e,
+            },
+        };
+        if crate::value::too_long(&[&left, &right]) {
+            return crate::value::text_limit_error();
+        }
+        left.push_str(&right);
+        Value::Text(left)
+    }
+
+    fn binary(&self, ast: &Expr, a: NodeId, op: BinOp, av: Value, bv: Value, ctx: Ctx) -> Value {
+        let reg = &self.reg;
+        let pct_rhs = match &bv {
+            Value::Num(n) if n.pct && n.unit.is_none() => Some(crate::value::fmt_num(n, reg)),
+            _ => None,
+        };
+        let r = ops::binary(op, av, bv, reg, ctx.excel);
+        // Hint for `price + 7%` (§8.2).
+        if let (Value::Error(err), Some(p), BinOp::Add | BinOp::Sub) = (&r, pct_rhs, op) {
+            if err.code == "unit-mismatch" && err.hint.is_none() {
+                let left = self.source(ctx.src).slice(ast[a].span()).trim().to_string();
+                let (verb, sign) = if op == BinOp::Add {
+                    ("increase", "+")
+                } else {
+                    ("decrease", "-")
+                };
+                let mut err = (**err).clone();
+                err.hint = Some(format!("to {verb} by {p}, write  {left} * (1 {sign} {p})"));
+                return Value::Error(Rc::new(err));
+            }
+        }
+        r
+    }
+
+    /// The positions of columns `names` in `t`.
+    fn columns_of<'n>(
+        &self,
+        t: &TableVal,
+        names: impl Iterator<Item = &'n String>,
+    ) -> Result<Vec<usize>, Value> {
+        names
+            .map(|k| {
+                t.cols
+                    .iter()
+                    .position(|c| c == k)
+                    .ok_or_else(|| self.no_column(&t.cols, k))
+            })
+            .collect()
+    }
+
+    /// `t` sorted by `keys`, given the key columns' cells row by row.
+    fn sort(&self, t: &TableVal, cells: &[Value], keys: &[(String, bool)], excel: bool) -> Value {
+        let k = keys.len();
+        // Keys are built and checked up front, so the sort itself never
+        // meets a failing or inconsistent comparison.
+        let mut sk: Vec<Vec<Option<ops::SortKey>>> = vec![Vec::new(); t.rows.len()];
+        for j in 0..k {
+            let column: Vec<&Value> = cells.iter().skip(j).step_by(k).collect();
+            match ops::sort_keys(&column, &self.reg, excel) {
+                Ok(ks) => {
+                    for (row, key) in sk.iter_mut().zip(ks) {
+                        row.push(key);
+                    }
+                }
+                Err(e) => return e,
+            }
+        }
+        let mut order: Vec<usize> = (0..t.rows.len()).collect();
+        order.sort_by(|&x, &y| {
+            for (j, (_, desc)) in keys.iter().enumerate() {
+                // Blanks sort last either way.
+                let o = match (&sk[x][j], &sk[y][j]) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, _) => return std::cmp::Ordering::Greater,
+                    (_, None) => return std::cmp::Ordering::Less,
+                    (Some(a), Some(b)) if *desc => b.cmp(a),
+                    (Some(a), Some(b)) => a.cmp(b),
+                };
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+        let rows = order.into_iter().map(|i| t.rows.get(i)).collect();
+        Value::Table(Rc::new(t.with_rows(Rows::Picked(Rc::new(rows)))))
+    }
+
+    /// Names the row when row condition `pred` itself fails; errors that
+    /// started elsewhere (in a table cell, say, or in a nested condition,
+    /// which names its own row) pass through unchanged.
+    fn row_error(&self, ast: &Expr, pred: NodeId, err: Rc<VxError>, i: usize, src: usize) -> Value {
+        let inside = |(a, b): Span, (x, y): Span| a <= x && y <= b;
         match err.origin {
-            Some((src, _)) if src == ctx.src => {
+            Some((s, at))
+                if s == src
+                    && !ast
+                        .inner_predicates(pred)
+                        .any(|p| inside(ast[p].span(), at)) =>
+            {
                 let mut err = (*err).clone();
                 err.msg = format!("row {}: {}", i + 1, err.msg);
                 Value::Error(Rc::new(err))
@@ -684,12 +1880,12 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn no_column(&self, t: &TableVal, name: &str) -> Value {
-        let sugg = closest(name, t.cols.iter());
+    fn no_column(&self, cols: &[String], name: &str) -> Value {
+        let sugg = closest(name, cols.iter());
         if sugg.is_empty() {
             Value::err(
                 "ref",
-                format!("no column `{name}`; columns are {}", t.cols.join(", ")),
+                format!("no column `{name}`; columns are {}", cols.join(", ")),
             )
         } else {
             Value::err_hint(
@@ -700,242 +1896,523 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn table_of(&self, e: &Expr, ctx: Ctx) -> Result<Rc<TableVal>, Value> {
-        match self.eval(e, ctx) {
-            Value::Table(t) => Ok(t),
-            Value::Error(err) => Err(Value::Error(err)),
-            other => Err(Value::err(
-                "type",
-                format!("expected a table, found {}", other.type_name()),
-            )),
-        }
-    }
-
-    fn range(&self, g: usize, a: &str, b: &str) -> Value {
+    /// The cells of a grid range, as a list: the value of node `id`.
+    fn range<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, g: usize, a: &str, b: &str) {
         let (Some((c1, r1)), Some((c2, r2))) = (parse_cell_ref(a), parse_cell_ref(b)) else {
-            return Value::err("ref", format!("invalid range {a}:{b}"));
+            return self.done(
+                m,
+                f,
+                id,
+                Value::err("ref", format!("invalid range {a}:{b}")),
+            );
         };
         let (r1, r2) = (r1.min(r2), r1.max(r2));
         let (c1, c2) = (c1.min(c2), c1.max(c2));
-        if (r2 - r1 + 1) * (c2 - c1 + 1) > 1_000_000 {
-            return Value::err("limit", "range too large");
+        let n = (r2 - r1 + 1) * (c2 - c1 + 1);
+        if n > 1_000_000 {
+            return self.done(m, f, id, Value::err("limit", "range too large"));
         }
-        let mut out = Vec::new();
-        for r in r1..=r2 {
-            for c in c1..=c2 {
-                out.push(self.grid_cell(g, r, c));
-            }
-        }
-        Value::List(Rc::new(out))
+        let many = Many::Range(g, r1, c1, c2 - c1 + 1);
+        self.gather(m, Box::new(Gather::new(many, n, Some((f, id)))));
     }
 
-    fn member(&self, base: &Expr, name: &str, ctx: Ctx) -> Value {
-        // table.col without materialising the whole table.
-        if let Expr::Name(t, _) = base {
-            if let Some(t) = self.declared_table(t, ctx) {
-                return match self.doc.tables[t].col(name) {
-                    Some(c) => self.column(t, c),
-                    None => self.no_column_decl(t, name),
-                };
-            }
+    /// `prev(col)` or `prev(col, k)`: checks it, then evaluates the lag (if
+    /// any) and reads the cell.
+    fn prev<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, args: &[NodeId]) {
+        if let Some(e) = self.arity("PREV", args.len(), 1, 2) {
+            return self.done(m, f, id, e);
         }
-        // table[i].col reads one cell.
-        if let Expr::Index(inner, idx, _) = base {
-            if let Expr::Name(t, _) = &**inner {
-                if let Some(t) = self.declared_table(t, ctx) {
-                    if !idx.is_predicate() {
-                        let Some(c) = self.doc.tables[t].col(name) else {
-                            return self.no_column_decl(t, name);
-                        };
-                        return match self.row_index(t, idx, ctx) {
-                            Ok(Some(r)) => self.cell(t, r, c),
-                            Ok(None) => Value::Blank,
-                            Err(e) => e,
-                        };
-                    }
+        let frame = &m.frames[f as usize];
+        let ast = frame.ast;
+        let Some((t, _)) = frame.scope.ctx.row else {
+            let e = crate::functions::arg_err("prev() only works inside a table's computed column");
+            return self.done(m, f, id, e);
+        };
+        let Node::Name(col, _) = &ast[args[0]] else {
+            let e = crate::functions::arg_err("prev() takes a column name, e.g. prev(balance)");
+            return self.done(m, f, id, e);
+        };
+        if self.doc.tables[t].col(col).is_none() {
+            let e = Value::err(
+                "ref",
+                format!("no column `{col}` in `{}`", self.doc.tables[t].name),
+            );
+            return self.done(m, f, id, e);
+        }
+        if args.len() == 2 {
+            return m.then(f, id, 1, args[1]);
+        }
+        self.prev_at(m, f, id, args, &Value::num(crate::num::int(1)));
+    }
+
+    /// `prev()` once its lag is known.
+    fn prev_at<'e>(
+        &'e self,
+        m: &mut Machine<'e>,
+        f: u32,
+        id: NodeId,
+        args: &[NodeId],
+        lag: &Value,
+    ) {
+        let frame = &m.frames[f as usize];
+        let (t, r) = frame.scope.ctx.row.expect("checked by prev()");
+        let Node::Name(col, _) = &frame.ast[args[0]] else {
+            unreachable!("checked by prev()")
+        };
+        let c = self.doc.tables[t].col(col).expect("checked by prev()");
+        let k = match ops::as_int(lag, "the prev() lag") {
+            Ok(k) => k,
+            Err(e) => return self.done(m, f, id, e),
+        };
+        if k < 1 {
+            let e = crate::functions::arg_err("the prev() lag must be at least 1");
+            return self.done(m, f, id, e);
+        }
+        if (r as i64) - k < 0 {
+            return self.done(m, f, id, Value::Blank);
+        }
+        self.read_at(m, f, id, Key::Cell(t, r - k as usize, c));
+    }
+
+    /// The nodes of `ast`, a formula of declared table `t`, worth computing
+    /// once for all its rows: the largest parts that don't depend on the
+    /// row (no column of `t`, `@name`, `row()` or `prev()` in them), other
+    /// than names and literals.
+    fn invariant_parts(&self, ast: &Expr, t: usize) -> Rc<Vec<bool>> {
+        let key = ast as *const Expr as usize;
+        if let Some(parts) = self.invariant_parts.borrow().get(&key) {
+            return parts.clone();
+        }
+        let table = &self.doc.tables[t];
+        let n = ast.len();
+        // Children come before their parents.
+        let mut varies = vec![false; n];
+        for i in 0..n {
+            let node = &ast[NodeId::from_index(i)];
+            varies[i] = match node {
+                Node::Name(name, _) => table.col(name).is_some(),
+                Node::At(..) => true,
+                Node::Call(c, _) if matches!(c.name.to_uppercase().as_str(), "ROW" | "PREV") => {
+                    true
+                }
+                _ => node.children().iter().any(|c| varies[c.index()]),
+            };
+        }
+        let leaf = |node: &Node| node.children().is_empty();
+        let mut parts: Vec<bool> = (0..n)
+            .map(|i| !varies[i] && !leaf(&ast[NodeId::from_index(i)]))
+            .collect();
+        // Only the largest: a part inside another isn't kept apart.
+        for i in 0..n {
+            if !varies[i] {
+                for c in ast[NodeId::from_index(i)].children() {
+                    parts[c.index()] = false;
                 }
             }
         }
-        match self.eval(base, ctx) {
-            Value::Row(r) => match r.cols.iter().position(|c| c == name) {
-                Some(i) => r.vals[i].clone(),
-                None => Value::err(
-                    "ref",
-                    format!("no column `{name}`; columns are {}", r.cols.join(", ")),
-                ),
-            },
-            Value::Table(t) => match t.cols.iter().position(|c| c == name) {
-                Some(i) => Value::List(Rc::new(t.rows.iter().map(|r| r[i].clone()).collect())),
-                None => self.no_column(&t, name),
-            },
-            Value::Grid(g) => match parse_cell_ref(name) {
-                Some((c, r)) => self.grid_cell(g, r, c),
-                None => Value::err("ref", format!("`{name}` is not a cell reference")),
-            },
-            Value::Error(e) => Value::Error(e),
-            other => Value::err(
-                "type",
-                format!("cannot read `.{name}` from {}", other.type_name()),
-            ),
+        let parts = Rc::new(parts);
+        self.invariant_parts.borrow_mut().insert(key, parts.clone());
+        parts
+    }
+
+    /// The declared table that node `id` names, unless shadowed here.
+    fn declared_name(&self, ast: &Expr, id: NodeId, scope: &Scope) -> Option<usize> {
+        match &ast[id] {
+            Node::Name(t, _) => self.declared_table(t, scope),
+            _ => None,
         }
     }
 
     fn no_column_decl(&self, t: usize, name: &str) -> Value {
-        let table = &self.doc.tables[t];
-        let cols: Vec<String> = table.cols.iter().map(|c| c.name.clone()).collect();
-        self.no_column(
-            &TableVal {
-                cols: Rc::new(cols),
-                rows: vec![],
-            },
-            name,
-        )
+        self.no_column(&self.columns[t].0, name)
     }
 
-    /// Integer row index into a declared table. `Ok(None)` is out of range
-    /// for a computed self-reference that should read as blank.
-    fn row_index(&self, t: usize, idx: &Expr, ctx: Ctx) -> Result<Option<usize>, Value> {
+    /// The row of declared table `t` that index value `i` selects.
+    fn row_of(&self, t: usize, i: &Value) -> Result<usize, Value> {
         let n = self.doc.tables[t].rows.len() as i64;
-        let i = ops::as_int(&self.eval(idx, ctx), "a row index")?;
-        resolve_index(i, n).map(Some)
+        resolve_index(ops::as_int(i, "a row index")?, n)
     }
+}
 
-    fn index(&self, base: &Expr, idx: &Expr, ctx: Ctx) -> Value {
-        if let Expr::Name(t, _) = base {
-            if let Some(t) = self.declared_table(t, ctx) {
-                if !idx.is_predicate() {
-                    return match self.row_index(t, idx, ctx) {
-                        Ok(Some(r)) => self.row_value(t, r),
-                        Ok(None) => Value::Blank,
-                        Err(e) => e,
-                    };
-                }
-            }
-        }
-        let b = self.eval(base, ctx);
-        match b {
-            Value::Error(_) => b,
-            Value::Table(t) => {
-                if idx.is_predicate() {
-                    let mut found = Vec::new();
-                    for (i, row) in t.rows.iter().enumerate() {
-                        let locals: HashMap<String, Value> =
-                            t.cols.iter().cloned().zip(row.iter().cloned()).collect();
-                        let rctx = Ctx {
-                            src: ctx.src,
-                            locals: Some(&locals),
-                            row: None,
-                            grid: None,
-                            excel: ctx.excel,
-                        };
-                        match ops::as_bool(&self.eval(idx, rctx), ctx.excel, "the row condition") {
-                            Ok(true) => found.push(i),
-                            Ok(false) => {}
-                            Err(Value::Error(err)) => return self.row_error(err, i, ctx),
-                            Err(o) => return o,
-                        }
-                    }
-                    let src = self.source(ctx.src).slice(idx.span()).trim().to_string();
-                    return match found.len() {
-                        1 => Value::Row(Rc::new(RowVal {
-                            cols: t.cols.clone(),
-                            vals: t.rows[found[0]].clone(),
-                        })),
-                        0 => Value::err("not-found", format!("no row matches `{src}`")),
-                        k => Value::err_hint(
-                            "ambiguous",
-                            format!("{k} rows match `{src}`"),
-                            "use `where` to get all of them as a table",
-                        ),
-                    };
-                }
-                match ops::as_int(&self.eval(idx, ctx), "a row index")
-                    .and_then(|i| resolve_index(i, t.rows.len() as i64))
-                {
-                    Ok(r) => Value::Row(Rc::new(RowVal {
-                        cols: t.cols.clone(),
-                        vals: t.rows[r].clone(),
-                    })),
-                    Err(e) => e,
-                }
-            }
-            Value::List(items) => {
-                match ops::as_int(&self.eval(idx, ctx), "a list index")
-                    .and_then(|i| resolve_index(i, items.len() as i64))
-                {
-                    Ok(i) => items[i].clone(),
-                    Err(e) => e,
-                }
-            }
-            other => Value::err("type", format!("cannot index {}", other.type_name())),
+/// A function's parameters.
+pub type Locals = HashMap<String, Value>;
+
+/// A row being tested by `where` or `t[pred]`, and the rows tested around
+/// it (correlated predicates, §9.6).
+struct Tested {
+    view: Rc<TableVal>,
+    /// The declared row.
+    row: usize,
+    outer: Option<Rc<Tested>>,
+}
+
+impl Tested {
+    /// Column `name` of this row, if the table has it.
+    fn col(&self, name: &str) -> Option<Key> {
+        let i = self.view.cols.iter().position(|c| c == name)?;
+        Some(Key::Cell(self.view.table, self.row, self.view.col_idx[i]))
+    }
+}
+
+/// The tested rows from `first` outwards.
+fn tested_rows(first: Option<&Rc<Tested>>) -> impl Iterator<Item = &Tested> {
+    std::iter::successors(first.map(|t| &**t), |t| t.outer.as_deref())
+}
+
+/// What a frame evaluates in: where (its [`Ctx`]), the rows being tested
+/// and the parameters of the function whose body it is.
+#[derive(Clone)]
+struct Scope {
+    ctx: Ctx,
+    tested: Option<Rc<Tested>>,
+    params: Option<Rc<Locals>>,
+}
+
+impl Scope {
+    fn of(ctx: Ctx) -> Scope {
+        Scope {
+            ctx,
+            tested: None,
+            params: None,
         }
     }
+}
 
-    pub fn call(&self, name: &str, args: &[Expr], ctx: Ctx, span: Span) -> Value {
-        if let Some(f) = self.doc.fns.get(name) {
-            if self.fn_stack.borrow().iter().any(|n| n == name) {
-                return Value::err("cycle", format!("function `{name}` calls itself"));
-            }
-            if args.len() != f.params.len() {
-                return Value::err(
-                    "arg",
-                    format!(
-                        "`{name}` takes {} argument(s), got {}",
-                        f.params.len(),
-                        args.len()
-                    ),
-                );
-            }
-            let locals: HashMap<String, Value> = f
-                .params
-                .iter()
-                .cloned()
-                .zip(args.iter().map(|a| self.eval(a, ctx)))
-                .collect();
-            let body = match &f.body {
-                Ok(b) => b,
-                Err(pe) => return parse_error_value(pe, f.src),
-            };
-            self.fn_stack.borrow_mut().push(name.to_string());
-            let v = self.eval(
-                body,
-                Ctx {
-                    src: f.src,
-                    locals: Some(&locals),
-                    row: None,
-                    grid: None,
-                    excel: false,
-                },
-            );
-            self.fn_stack.borrow_mut().pop();
-            return v;
+/// An expression being evaluated in a scope: the caller's, a function body's
+/// or a tested row's.
+struct Frame<'e> {
+    ast: &'e Expr,
+    scope: Scope,
+}
+
+/// Work on the explicit stack. `u32`s are frame indices.
+enum Task {
+    /// Evaluate a node and push its value.
+    Eval(u32, NodeId),
+    /// Continue a node at a step, its last child's value on the value stack.
+    Cont(u32, NodeId, u32),
+    /// Locate the value on top at the node (its result came from a child).
+    Locate(u32, NodeId),
+    /// Leave a function body or a tested row.
+    Leave { call: bool },
+    /// A tested row's condition is on the value stack.
+    Rows(u32, NodeId, Box<RowLoop>),
+    /// The key on top of the active stack has its value on the value stack.
+    Finish,
+    /// Read the next keys of a column, a range or a view.
+    Gather(Box<Gather>),
+    /// Read the cells of the tables and rows among the top `n` values.
+    LoadTop(u32, Reads),
+    /// Continue the operators of a left-deep chain.
+    Spine(Box<Spine>),
+    /// Keep the value on top, a part of a computed column's formula that
+    /// is the same in every row (formula, node), unless the key saw a cycle
+    /// or an unknown name meanwhile.
+    Keep((usize, usize)),
+    /// Continue reading cells.
+    Load(Box<Load>),
+}
+
+/// The operators of a left-deep chain still to continue, in frame `f`, the
+/// lowest last; the value of the operand below the last is on the value
+/// stack.
+struct Spine {
+    f: u32,
+    ops: Vec<NodeId>,
+}
+
+/// The state of a `where` or `t[pred]` over a table.
+struct RowLoop {
+    t: Rc<TableVal>,
+    i: usize,
+    found: Vec<usize>,
+}
+
+/// What a [`Gather`] reads.
+enum Many {
+    /// A declared column, as a list.
+    Col(usize, usize),
+    /// A grid range: grid, first row, first column, columns per row.
+    Range(usize, usize, usize, usize),
+    /// These declared columns of a view's rows, row by row, as a list.
+    Cells(Rc<TableVal>, Rc<Vec<usize>>),
+    /// A row's cells, as a list.
+    RowCells(Rc<RowVal>),
+}
+
+/// Reads `n` keys one by one into a list.
+struct Gather {
+    many: Many,
+    /// The next item to read, and how many there are.
+    i: usize,
+    n: usize,
+    out: Vec<Value>,
+    /// The node whose value this is, or `None` to push the list.
+    at: Option<(u32, NodeId)>,
+    /// Item `i` is being evaluated; its value will be on the value stack.
+    waiting: bool,
+}
+
+impl Gather {
+    fn new(many: Many, n: usize, at: Option<(u32, NodeId)>) -> Gather {
+        Gather {
+            many,
+            i: 0,
+            n,
+            out: Vec::new(),
+            at,
+            waiting: false,
         }
-        self.builtin(&name.to_uppercase(), args, ctx, span)
+    }
+
+    fn key(&self, i: usize) -> Key {
+        match &self.many {
+            Many::Col(t, c) => Key::Cell(*t, i, *c),
+            Many::Range(g, r1, c1, w) => Key::GCell(*g, r1 + i / w, c1 + i % w),
+            Many::Cells(t, cols) => {
+                let w = cols.len();
+                Key::Cell(t.table, t.rows.get(i / w), cols[i % w])
+            }
+            Many::RowCells(r) => Key::Cell(r.table, r.row, r.col_idx[i]),
+        }
+    }
+
+    fn build(&mut self) -> Value {
+        Value::List(Rc::new(std::mem::take(&mut self.out)))
+    }
+}
+
+/// Reads the cells of the tables and rows in some values, and in the lists,
+/// tables and rows they hold (to [`SHOWN_DEPTH`]), so that what shows or
+/// computes with them sees their cells; notes the cycles and unknown names
+/// among the cells, as any read does. A table or row inside a row or table
+/// of its own table shows short (§11.2): its cells are not read.
+struct Load {
+    /// Lists, tables and rows still to walk.
+    todo: Vec<Walk>,
+    reads: Reads,
+    /// Those already walked, with the tables around them (values share
+    /// what they hold).
+    seen: HashSet<(*const (), Rc<Vec<usize>>)>,
+    /// The table or row whose cells are being gathered.
+    filling: Option<Walk>,
+}
+
+/// Which tables' cells a [`Load`] reads (rows always show their cells).
+#[derive(Clone, Copy)]
+enum Reads {
+    /// None: a table shows as `table (N rows)` (display, `&`).
+    Shown,
+    /// The tables given to a built-in, which may compute with their cells.
+    Args,
+    /// Every table, as JSON and Markdown show them.
+    All,
+}
+
+/// A list, table or row to walk: how deep it is, and the declared tables
+/// whose rows or tables are shown around it (sorted).
+struct Walk {
+    v: Value,
+    depth: usize,
+    around: Rc<Vec<usize>>,
+}
+
+fn is_container(v: &Value) -> bool {
+    matches!(v, Value::List(_) | Value::Table(_) | Value::Row(_))
+}
+
+/// A key being evaluated (or, at the bottom, the expression a command
+/// asked for).
+struct Active<'e> {
+    key: Option<Key>,
+    /// Lengths of the machine's stacks when it started: it owns what is
+    /// above them.
+    tasks: usize,
+    vals: usize,
+    frames: usize,
+    /// User functions being called within this key's evaluation.
+    fns: Vec<&'e str>,
+    /// Tarjan's index and low link.
+    index: u32,
+    low: u32,
+    /// It read a key that was still being evaluated, directly or not.
+    cyclic: bool,
+    /// The last key it read.
+    last: Option<Key>,
+    /// The first cycle or unknown-name error it saw: its value (§12.2).
+    taint: Option<Value>,
+}
+
+/// A key that finished as part of a cycle not yet complete.
+struct PendingKey {
+    key: Key,
+    index: u32,
+    /// The member it read next.
+    last: Key,
+}
+
+enum Read {
+    Now(Value),
+    Later(Key),
+    Stop,
+}
+
+struct Machine<'e> {
+    frames: Vec<Frame<'e>>,
+    tasks: Vec<Task>,
+    vals: Vec<Value>,
+    active: Vec<Active<'e>>,
+    pending: Vec<PendingKey>,
+    next_index: u32,
+}
+
+impl Machine<'_> {
+    fn new() -> Self {
+        // Room for a typical formula: a machine per value or cell read from
+        // outside would otherwise grow its stacks a few times.
+        Machine {
+            frames: Vec::with_capacity(4),
+            tasks: Vec::with_capacity(32),
+            vals: Vec::with_capacity(16),
+            active: vec![Active {
+                key: None,
+                tasks: 0,
+                vals: 0,
+                frames: 0,
+                fns: Vec::new(),
+                index: 0,
+                low: 0,
+                cyclic: false,
+                last: None,
+                taint: None,
+            }],
+            pending: Vec::new(),
+            next_index: 1,
+        }
+    }
+
+    fn pop(&mut self) -> Value {
+        self.vals.pop().expect("a value on the value stack")
+    }
+
+    /// Evaluates `child`, then continues `id` at `step`.
+    fn then(&mut self, f: u32, id: NodeId, step: u32, child: NodeId) {
+        self.tasks.push(Task::Cont(f, id, step));
+        self.tasks.push(Task::Eval(f, child));
+    }
+
+    /// Evaluates `children` in order, then continues `id` at `step`.
+    fn then_all(&mut self, f: u32, id: NodeId, step: u32, children: &[NodeId]) {
+        self.tasks.push(Task::Cont(f, id, step));
+        self.tasks
+            .extend(children.iter().rev().map(|&c| Task::Eval(f, c)));
+    }
+
+    /// Like [`Machine::then_all`], reading the cells of the tables and rows
+    /// among the children's values before continuing.
+    fn then_all_loaded(&mut self, f: u32, id: NodeId, step: u32, children: &[NodeId]) {
+        self.tasks.push(Task::Cont(f, id, step));
+        self.tasks
+            .push(Task::LoadTop(children.len() as u32, Reads::Args));
+        self.tasks
+            .extend(children.iter().rev().map(|&c| Task::Eval(f, c)));
+    }
+
+    /// `id`'s value is `child`'s.
+    fn tail(&mut self, f: u32, id: NodeId, child: NodeId) {
+        self.tasks.push(Task::Locate(f, id));
+        self.tasks.push(Task::Eval(f, child));
+    }
+}
+
+/// What anything evaluated once a resource limit is exceeded is: never
+/// shown, since the command fails (§14.6).
+fn resource_error() -> Value {
+    Value::err("resource", "a resource limit was exceeded")
+}
+
+/// How long a left-deep chain must be to wait in a [`Spine`]: shorter ones
+/// take a task per operator, which costs no allocation.
+const SPINE: usize = 16;
+
+/// How many operators chain to the left from `id`, counting up to `most`.
+fn chain_depth(ast: &Expr, mut id: NodeId, most: usize) -> usize {
+    let mut n = 0;
+    while let (Some(next), true) = (chain_left(&ast[id]), n < most) {
+        n += 1;
+        id = next;
+    }
+    n
+}
+
+/// The left operand of an operator that chains to the left (`a + b`,
+/// `a and b`, `a ?? b`, …).
+fn chain_left(n: &Node) -> Option<NodeId> {
+    match n {
+        Node::Bin(_, a, _, _)
+        | Node::And(a, _, _)
+        | Node::Or(a, _, _)
+        | Node::Coalesce(a, _, _) => Some(*a),
+        _ => None,
+    }
+}
+
+/// A key's value: the first cycle or unknown-name error it saw, if any, wins
+/// over what it computed (§12.2).
+fn settle(v: Value, taint: Option<Value>) -> Value {
+    match taint {
+        Some(t) if !is_taint(&v) => t,
+        _ => v,
+    }
+}
+
+/// The steps a built-in takes over `args`: one per value in them.
+fn work(args: &[Value]) -> u64 {
+    let size = |v: &Value| match v {
+        Value::List(items) => items.len(),
+        Value::Table(t) => t.rows.len() * t.cols.len(),
+        Value::Row(r) => r.cols.len(),
+        _ => 1,
+    };
+    args.iter().map(|v| size(v) as u64).sum()
+}
+
+fn as_table(v: Value) -> Result<Rc<TableVal>, Value> {
+    match v {
+        Value::Table(t) => Ok(t),
+        Value::Error(err) => Err(Value::Error(err)),
+        other => Err(Value::err(
+            "type",
+            format!("expected a table, found {}", other.type_name()),
+        )),
     }
 }
 
 impl<'d> Evaluator<'d> {
     /// Row selected by `t[3]` or `t[plan == "pro"]`, for `vinex set`.
-    pub fn select_row(&self, t: usize, sel: &Expr, src: usize) -> Result<usize, Value> {
+    pub fn select_row(
+        &self,
+        t: usize,
+        ast: &Expr,
+        sel: NodeId,
+        src: usize,
+    ) -> Result<usize, Value> {
         let ctx = Ctx::top(src);
-        if !sel.is_predicate() {
-            return self.row_index(t, sel, ctx).map(|r| r.unwrap_or(0));
+        if !ast.is_predicate(sel) {
+            return self.row_of(t, &self.eval_at(ast, sel, ctx));
         }
-        let Value::Table(tv) = self.table(t) else {
-            return Err(Value::err("ref", "table did not evaluate"));
-        };
+        let view = Rc::new(self.view(t));
         let mut found = Vec::new();
-        for (i, row) in tv.rows.iter().enumerate() {
-            let locals: HashMap<String, Value> =
-                tv.cols.iter().cloned().zip(row.iter().cloned()).collect();
-            let rctx = Ctx {
-                src,
-                locals: Some(&locals),
-                row: None,
-                grid: None,
-                excel: false,
+        for i in 0..view.rows.len() {
+            let scope = Scope {
+                tested: Some(Rc::new(Tested {
+                    view: view.clone(),
+                    row: i,
+                    outer: None,
+                })),
+                ..Scope::of(ctx)
             };
-            if ops::as_bool(&self.eval(sel, rctx), false, "the row condition")? {
+            if ops::as_bool(&self.eval_in(ast, sel, scope), false, "the row condition")? {
                 found.push(i);
             }
         }
@@ -960,4 +2437,863 @@ fn resolve_index(i: i64, n: i64) -> Result<usize, Value> {
         ));
     }
     Ok(k as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{parse_doc, SrcLine};
+    use crate::parser::parse_expression;
+
+    /// Evaluates each of `srcs`, in order, in a document holding `decls`, on
+    /// a thread with a 2 MB stack: far less than any chain below would need
+    /// if evaluating it recursed once per operator or per dependency. Errors
+    /// show as `!code: message @ line:col` (0-based file line, byte column).
+    fn results_in_small_stack(decls: String, srcs: Vec<String>) -> Vec<String> {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let lines: Vec<SrcLine> = decls
+                    .lines()
+                    .enumerate()
+                    .map(|(no, text)| SrcLine::new(no, text))
+                    .collect();
+                let doc = parse_doc(&lines);
+                let mut ev = Evaluator::new(&doc);
+                let mut out = Vec::new();
+                for src in srcs {
+                    let id = ev.add_source(Source {
+                        text: src.clone(),
+                        map: vec![(0, usize::MAX, 0)],
+                    });
+                    let e = parse_expression(&src, &ev.reg).unwrap();
+                    out.push(match ev.eval(&e, Ctx::top(id)) {
+                        Value::Error(e) => {
+                            let (line, col) = e
+                                .origin
+                                .map(|(s, span)| ev.source(s).loc(span.0))
+                                .unwrap_or_default();
+                            format!("!{}: {} @ {line}:{col}", e.code, e.msg)
+                        }
+                        v => crate::value::display(&v, &ev.reg),
+                    });
+                }
+                out
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// The display of `src`'s value (`!code` for an error).
+    fn eval_in_small_stack(decls: String, src: String) -> String {
+        let shown = results_in_small_stack(decls, vec![src]).remove(0);
+        match shown.split_once(':') {
+            Some((code, _)) if shown.starts_with('!') => code.to_string(),
+            _ => shown,
+        }
+    }
+
+    /// `names` evaluated in `decls` in every order (for up to four names;
+    /// rotations beyond that): each gives the same result whatever is
+    /// evaluated first. The results, in the order given.
+    fn in_any_order(decls: &str, names: &[&str]) -> Vec<String> {
+        let mut orders: Vec<Vec<usize>> = vec![(0..names.len()).collect()];
+        permutations(names.len().min(4), &mut Vec::new(), &mut orders);
+        let mut seen: Option<Vec<String>> = None;
+        for order in orders {
+            let srcs = order.iter().map(|&i| names[i].to_string()).collect();
+            let got = results_in_small_stack(decls.to_string(), srcs);
+            let mut by_name = vec![String::new(); names.len()];
+            for (k, &i) in order.iter().enumerate() {
+                by_name[i] = got[k].clone();
+            }
+            match &seen {
+                None => seen = Some(by_name),
+                Some(first) => assert_eq!(&by_name, first, "order {order:?}"),
+            }
+        }
+        seen.unwrap()
+    }
+
+    fn permutations(n: usize, prefix: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if prefix.len() == n {
+            out.push(prefix.clone());
+            return;
+        }
+        for i in 0..n {
+            if !prefix.contains(&i) {
+                prefix.push(i);
+                permutations(n, prefix, out);
+                prefix.pop();
+            }
+        }
+    }
+
+    fn eval_small_stack(src: String) -> String {
+        eval_in_small_stack(String::new(), src)
+    }
+
+    #[test]
+    fn a_million_term_chain_evaluates_on_a_small_stack() {
+        let src = format!("{}1", "1+".repeat(999_999));
+        assert_eq!(eval_small_stack(src), "1,000,000");
+    }
+
+    #[test]
+    fn every_kind_of_chain_evaluates_on_a_small_stack() {
+        let n = 100_000;
+        let chain = |op: &str, last: &str| format!("{}{last}", op.repeat(n));
+        for (src, shown) in [
+            (chain("true and ", "true"), "true"),
+            (chain("false or ", "true"), "true"),
+            (chain("blank ?? ", "3"), "3"),
+            (chain("1 * ", "2"), "2"),
+            (chain("\"\" & ", "\"x\""), "\"x\""),
+            (format!("IF(true, {}, 0)", chain("1 - ", "1")), "-99,999"),
+            (
+                format!("IFERROR([{}][1], 0)", chain("1 + ", "1")),
+                "100,001",
+            ),
+            (format!("SUM([{}])", chain("1, ", "1")), "100,001"),
+        ] {
+            assert_eq!(eval_small_stack(src.clone()), shown, "{}", &src[..30]);
+        }
+    }
+
+    #[test]
+    fn a_long_chain_of_values_evaluates_on_a_small_stack() {
+        let n = 50_000;
+        let mut decls = "v0 = 1\n".to_string();
+        for i in 1..n {
+            decls.push_str(&format!("v{i} = v{} + 1\n", i - 1));
+        }
+        assert_eq!(eval_in_small_stack(decls, format!("v{}", n - 1)), "50,000");
+    }
+
+    #[test]
+    fn showing_values_that_hold_each_other_walks_each_list_once() {
+        let n = 2_000;
+        let mut decls = "v0 = [1]\n".to_string();
+        for i in 1..n {
+            decls.push_str(&format!("v{i} = [v{}, 2]\n", i - 1));
+        }
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine::new(no, text))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        for i in 0..n {
+            ev.value(i);
+        }
+        // Not 256 lists for each value (review B1).
+        let walked = ev.lists_walked.get();
+        assert!(walked < 3 * n as u64, "{walked} lists walked");
+    }
+
+    #[test]
+    fn values_holding_each_other_are_dropped_on_a_small_stack() {
+        let n = 30_000;
+        let mut decls = "v0 = 1\n".to_string();
+        for i in 1..n {
+            decls.push_str(&format!("v{i} = [v{}]\n", i - 1));
+        }
+        // However the memo happens to be ordered when it is dropped.
+        for _ in 0..3 {
+            let decls = decls.clone();
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let lines: Vec<SrcLine> = decls
+                        .lines()
+                        .enumerate()
+                        .map(|(no, text)| SrcLine::new(no, text))
+                        .collect();
+                    let doc = parse_doc(&lines);
+                    let ev = Evaluator::new(&doc);
+                    for i in 0..n {
+                        ev.value(i);
+                    }
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_long_grid_chain_evaluates_on_a_small_stack() {
+        let n = 50_000;
+        let mut decls = "grid g\n  B1: 1\n".to_string();
+        for i in 2..=n {
+            decls.push_str(&format!("  B{i}: = B{} + 1\n", i - 1));
+        }
+        assert_eq!(eval_in_small_stack(decls, format!("g.B{n}")), "50,000");
+    }
+
+    /// A running balance over `n` rows of 1s, and `x`, a value reading its
+    /// last row: read from a value, the column isn't warmed up first.
+    fn running_balance(n: usize) -> String {
+        let mut decls =
+            "x = t[-1].run\ntable t\n| a | run = prev(run) ?? 0 + a |\n| - | - |\n".to_string();
+        decls.push_str(&"| 1 | |\n".repeat(n));
+        decls
+    }
+
+    #[test]
+    fn a_long_prev_chain_evaluates_on_a_small_stack() {
+        assert_eq!(
+            eval_in_small_stack(running_balance(50_000), "x".into()),
+            "50,000"
+        );
+    }
+
+    #[test]
+    fn a_cycle_is_the_same_error_on_every_member_and_reader_in_any_order() {
+        let decls = "d = 1\na = IFERROR(b, 0)\nb = a + 1\nc = IFERROR(a, 5)\n";
+        let cycle = "!cycle: circular dependency: a → b → a @ 1:4";
+        assert_eq!(
+            in_any_order(decls, &["a", "b", "c", "d"]),
+            [cycle, cycle, cycle, "1"]
+        );
+    }
+
+    #[test]
+    fn recursion_is_found_within_the_evaluation_of_one_value() {
+        let decls = "fn f(x) = IF(x > 0, x + a, 0)\nb = f(1)\na = f(0)\n\
+                     fn g(n) = h(n) + 1\nfn h(n) = g(n - 1)\ny = IFERROR(g(3), 0)\n";
+        assert_eq!(
+            in_any_order(decls, &["a", "b", "y"]),
+            [
+                "0",
+                "1",
+                "!cycle: function `g` calls itself: g → h → g @ 4:10"
+            ]
+        );
+    }
+
+    #[test]
+    fn whatever_reads_a_cycle_is_the_cycle() {
+        for p in [
+            "IFERROR((1/0) & q, 7)",
+            "IF(ISNUMBER(q), 1, 2)",
+            "ISERROR(q)",
+            "COUNT([q, 1])",
+            "XLOOKUP(2, [1, 2], [q, 5])",
+            "AND(false, q)",
+            "q ?? 1",
+            "IFNA(q, 1)",
+        ] {
+            let decls = format!("p = {p}\nq = p + 1\n");
+            let cycle = "!cycle: circular dependency: p → q → p @ 0:4";
+            assert_eq!(in_any_order(&decls, &["p", "q"]), [cycle, cycle], "{p}");
+        }
+        // Not read: no cycle.
+        for (p, shown) in [
+            ("false and q", "false"),
+            ("XLOOKUP(1, [1], [3], q)", "3"),
+            ("IF(false, q, 4)", "4"),
+        ] {
+            let decls = format!("p = {p}\nq = p + 1\n");
+            let q = in_any_order(&decls, &["p", "q"]);
+            assert_eq!(q[0], shown, "{p}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_a_predicate_is_the_tested_row_then_outer_rows_current_row_parameters_top() {
+        let decls = "n = 1000\nk = 7\n\
+                     table c\n| id | k |\n| - | - |\n| 1 | 1 |\n| 2 | 2 |\n| 3 | 3 |\n\
+                     table o\n| customer | n |\n| - | - |\n| 1 | 5 |\n| 3 | 6 |\n\
+                     table x\n| m | hits = ROWS(c where id >= m) |\n| - | - |\n| 2 | |\n\
+                     fn big(tab, n) = ROWS(tab where id > n)\n\
+                     fn rowfn(m) = c where id > m\n";
+        assert_eq!(
+            in_any_order(
+                decls,
+                &[
+                    // `id`: the outer row; `n`: the tested row's own column.
+                    "(c where ROWS(o where customer == id and n > 5) > 0).id",
+                    // `k`: the tested row (c) before the top-level `k`.
+                    "(c where k > 1).id",
+                    // `m`: the current row of the computed column.
+                    "x.hits",
+                    // `n`, `m`: parameters before top-level names.
+                    "[big(c, 1), ROWS(rowfn(2))]",
+                ]
+            ),
+            ["[3]", "[2, 3]", "[2]", "[2, 1]"]
+        );
+    }
+
+    #[test]
+    fn at_name_is_the_nearest_enclosing_row_with_that_column() {
+        let decls = "table o\n\
+                     | customer | amount | total = SUM((o where customer == @customer).amount) |\n\
+                     | - | - | - |\n| a | 1 | |\n| a | 2 | |\n| b | 4 | |\n\
+                     table c\n| customer | min |\n| - | - |\n| a | 2 |\n| b | 5 |\n\
+                     big = (c where ROWS(o where customer == @customer and amount >= @min) > 0).customer\n\
+                     none = c where ROWS(o where amount > @nosuch) > 0\n";
+        assert_eq!(
+            in_any_order(decls, &["o.total", "big", "none"]),
+            [
+                "[3, 3, 4]",
+                "[\"a\"]",
+                "!unknown-name: row 1: no enclosing row has a column `nosuch` @ 12:37"
+            ]
+        );
+    }
+
+    #[test]
+    fn showing_each_cell_of_a_table_holding_itself_reads_it_once() {
+        let n = 300;
+        let mut decls = "table t\n| a | c = t |\n| - | - |\n".to_string();
+        decls.push_str(&"| 1 | |\n".repeat(n));
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        for r in 0..n {
+            for c in 0..2 {
+                ev.cell(0, r, c);
+            }
+        }
+        // Showing a table needs none of its cells (review S4).
+        let read = ev.cells_loaded.get();
+        assert!(read < 10 * n as u64, "{read} cells read");
+    }
+
+    #[test]
+    fn rows_of_other_tables_inside_cells_show_in_full() {
+        let decls = "table s\n| k |\n| - |\n| 5 |\n\
+                     table t\n| a | r = FIRST(s) | l = [s] |\n| - | - | - |\n| 1 | | |\n| 2 | | |\n";
+        let got = results_in_small_stack(
+            decls.into(),
+            [
+                "t[1]",
+                "TEXTJOIN(\",\", true, t)",
+                "LEN(t[1] & \"\")",
+                "t.r",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(
+            got,
+            [
+                "row (a: 1, r: row (k: 5), l: [table (1 row)])",
+                "\"1,row (k: 5),[table (1 row)],2,row (k: 5),[table (1 row)]\"",
+                "45",
+                "[row (k: 5), row (k: 5)]",
+            ]
+        );
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let json = ev.json(&ev.table(1));
+        assert_eq!(json["rows"][0][1]["values"][0]["display"], "5", "{json}");
+        assert_eq!(json["rows"][0][2]["items"][0]["rows"][0][0]["display"], "5");
+    }
+
+    #[test]
+    fn rows_and_tables_inside_cells_show_short() {
+        let decls = "table t\n| a | r = t[1] | l = [t[2]] |\n| - | - | - |\n| 1 | | |\n| 2 | | |\n";
+        let got = results_in_small_stack(
+            decls.into(),
+            ["t[2]", "[t[1]]", "CONCAT(t select r, l)", "t.r"]
+                .map(String::from)
+                .to_vec(),
+        );
+        assert_eq!(
+            got,
+            [
+                "row (a: 2, r: row (…), l: [row (…)])",
+                "[row (a: 1, r: row (…), l: [row (…)])]",
+                "\"row (…)[row (…)]row (…)[row (…)]\"",
+                "[row (a: 1, r: row (…), l: [row (…)]), row (a: 1, r: row (…), l: [row (…)])]",
+            ]
+        );
+    }
+
+    #[test]
+    fn dollar_and_at_names_that_miss_say_what_is_there() {
+        let decls = "table s\n| v | total |\n| - | - |\n| 1 | 2 |\n\
+                     c = ROWS(s where $v > 0)\nd = ROWS(s where ROWS(s where v > @totl) > 0)\n\
+                     fn f(p) = ROWS(s where v > $p)\ne = f(1)\n";
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let err = |i| match ev.value(i) {
+            Value::Error(e) => (e.msg.clone(), e.hint.clone().unwrap_or_default()),
+            v => panic!("{v:?}"),
+        };
+        assert_eq!(
+            err(0),
+            (
+                "row 1: no top-level name `v`".into(),
+                "`v` is a column here: write `v`, without `$`".into()
+            )
+        );
+        assert_eq!(
+            err(1),
+            (
+                "row 1: no enclosing row has a column `totl`".into(),
+                "did you mean `@total`?".into()
+            )
+        );
+        assert_eq!(
+            err(2),
+            (
+                "row 1: no top-level name `p`".into(),
+                "`p` is a parameter here: write `p`, without `$`".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_cell_reference_beyond_any_row_number_is_a_ref_error() {
+        let decls = "grid g\n  A1: = B99999999999999999999999 + 1\n".to_string();
+        let got = results_in_small_stack(decls, vec!["g.A1".into()]);
+        assert_eq!(got, ["!ref: no cell `B99999999999999999999999` @ 1:8"]);
+    }
+
+    #[test]
+    fn a_missing_column_of_a_row_suggests_the_closest() {
+        let decls = "table t\n| name | seats |\n| - | - |\n| a | 1 |\n\
+                     x = t[1].nme\ny = FIRST(t).seat\nz = t[1].qqqq\n";
+        let got = results_in_small_stack(decls.into(), vec!["[x, y, z]".into()]);
+        assert_eq!(got, ["[!ref, !ref, !ref]"]);
+        let doc = parse_doc(
+            &decls
+                .lines()
+                .enumerate()
+                .map(|(no, l)| SrcLine::new(no, l))
+                .collect::<Vec<_>>(),
+        );
+        let ev = Evaluator::new(&doc);
+        let hint = |i| match ev.value(i) {
+            Value::Error(e) => (e.msg.clone(), e.hint.clone()),
+            v => panic!("{v:?}"),
+        };
+        assert_eq!(
+            hint(0),
+            (
+                "no column `nme`".into(),
+                Some("did you mean `name`?".into())
+            )
+        );
+        assert_eq!(
+            hint(1),
+            (
+                "no column `seat`".into(),
+                Some("did you mean `seats`?".into())
+            )
+        );
+        assert_eq!(
+            hint(2),
+            ("no column `qqqq`; columns are name, seats".into(), None)
+        );
+    }
+
+    #[test]
+    fn a_failing_nested_predicate_names_its_row_once() {
+        let decls = "a = c where ROWS(o where customer == idd) > 0\n\
+                     table c\n| id |\n| - |\n| 1 |\n\
+                     table o\n| customer |\n| - |\n| 1 |\n";
+        let got = results_in_small_stack(decls.into(), vec!["a".into()]);
+        assert_eq!(got, ["!unknown-name: row 1: unknown name `idd` @ 0:37"]);
+    }
+
+    #[test]
+    fn whatever_reads_an_unknown_name_is_that_error() {
+        let decls =
+            "y = IFERROR(nosuch, 0)\nz = ISERROR(y)\nfn f(x) = IFERROR(x, 1)\nw = f(nosuch)\n\
+                     table t\n| a |\n| - |\n| 1 |\nv = t where nosuch > 1\n";
+        let unknown = |col| format!("!unknown-name: unknown name `nosuch` @ {col}");
+        assert_eq!(
+            in_any_order(decls, &["y", "z", "w", "v"]),
+            [
+                unknown("0:12"),
+                unknown("0:12"),
+                unknown("3:6"),
+                // A failing row condition still names its row.
+                "!unknown-name: row 1: unknown name `nosuch` @ 8:12".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn refused_and_unknown_functions_are_unknown_names_nothing_can_catch() {
+        let decls = "x = IFERROR(TODAY(), 0)\ny = ISERROR(RAND())\nz = IFERROR(FOO(1), 0)\n";
+        let got = in_any_order(decls, &["x", "y", "z"]);
+        for (shown, start) in got.iter().zip([
+            "!unknown-name: TODAY() is not available",
+            "!unknown-name: RAND() is not available",
+            "!unknown-name: unknown function `FOO`",
+        ]) {
+            assert!(shown.starts_with(start), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_cycle_path_starts_at_its_first_member_in_file_order() {
+        let decls = "c = a\nb = c + 1\na = b * 2\n";
+        let cycle = "!cycle: circular dependency: c → a → b → c @ 0:4";
+        assert_eq!(in_any_order(decls, &["a", "b", "c"]), [cycle; 3]);
+        // A long one shows its start.
+        let mut decls = "v0 = v199 + 1\n".to_string();
+        for i in 1..200 {
+            decls.push_str(&format!("v{i} = v{} + 1\n", i - 1));
+        }
+        let shown = results_in_small_stack(decls, vec!["v57".into()]).remove(0);
+        assert_eq!(
+            shown,
+            "!cycle: circular dependency: v0 → v199 → v198 → v197 → v196 → v195 → v194 \
+             → v193 → v192 → v191 → … (190 more) → v0 @ 0:5"
+        );
+    }
+
+    #[test]
+    fn cells_of_a_computed_column_are_cycles_on_their_own() {
+        let decls = "table t\n| k | a = IFERROR(t[3 - row()].a + row(), 0) | c = c + 1 | d = k |\n\
+                     | - | - | - | - |\n| 1 | | | |\n| 2 | | | |\n";
+        assert_eq!(
+            in_any_order(decls, &["t[1].a", "t[2].a", "t[2].c", "t.d"]),
+            [
+                "!cycle: circular dependency: t[1].a → t[2].a → t[1].a @ 1:10",
+                "!cycle: circular dependency: t[1].a → t[2].a → t[1].a @ 1:10",
+                "!cycle: circular dependency: t[2].c → t[2].c @ 1:51",
+                "[1, 2]",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_table_operator_reads_only_the_rows_and_columns_it_uses() {
+        let decls = "table s\n| v | bigger = ROWS(s where v > 1) |\n| - | - |\n| 1 | |\n| 2 | |\n\
+                     y = ROWS(s)\nz = (s where v > 1).v\n";
+        assert_eq!(
+            in_any_order(decls, &["s.bigger", "s[1].bigger", "y", "z"]),
+            ["[1, 1]", "1", "2", "[2]"]
+        );
+    }
+
+    #[test]
+    fn sort_index_select_limit_and_first_read_only_the_columns_they_use() {
+        let decls = "table t\n\
+                     | a | top = (t sort by a desc)[1].a | n = ROWS(t select a limit 1) | f = FIRST(t).a |\n\
+                     | - | - | - | - |\n| 1 | | | |\n| 2 | | | |\n";
+        assert_eq!(
+            in_any_order(decls, &["t.top", "t[2].n", "t.f", "t[1].top"]),
+            ["[2, 2]", "1", "[1, 1]", "2"]
+        );
+    }
+
+    #[test]
+    fn what_shows_or_computes_with_a_table_or_row_reads_its_cells() {
+        let decls = "table t\n| a | b = a * 10 |\n| - | - |\n| 1 | |\n| 2 | |\n";
+        let got = results_in_small_stack(
+            decls.into(),
+            [
+                "SUM(t where a > 1)",
+                "\"x \" & FIRST(t)",
+                "[t[2], [t[1]]]",
+                "COUNT(t select b)",
+                "(t sort by b desc).b",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(
+            got,
+            [
+                "22",
+                "\"x row (a: 1, b: 10)\"",
+                "[row (a: 2, b: 20), [row (a: 1, b: 10)]]",
+                "2",
+                "[20, 10]"
+            ]
+        );
+    }
+
+    #[test]
+    fn chains_of_table_operators_members_indexes_and_calls_evaluate_on_a_small_stack() {
+        let n = 50_000;
+        let chain = |op: &str| op.repeat(n);
+        let sum = format!("1{}", chain(" + 1"));
+        let decls = format!(
+            "table t\n| a |\n| - |\n| 1 |\n| 2 |\n\
+             r = t[1]\nl = [1, 2]\nfn f(p) = p\nfn g(p) = p{}\n",
+            chain(" + p")
+        );
+        for (src, shown) in [
+            (format!("ROWS(t{})", chain(" where a > 0")), "2"),
+            (format!("ROWS(t{})", chain(" sort by a")), "2"),
+            (format!("ROWS(t{})", chain(" select a")), "2"),
+            (format!("ROWS(t{})", chain(" limit 5")), "2"),
+            (format!("r{}", chain(".a")), "!type"),
+            (format!("l{}", chain("[1]")), "!type"),
+            (format!("[{}1][1]", chain("1, ")), "1"),
+            (format!("f({sum})"), "50,001"),
+            ("g(1)".to_string(), "50,001"),
+            (format!("{sum} == 1"), "false"),
+            (format!("({}1 km) to m", chain("1 km + ")), "50,001,000 m"),
+            (format!("{sum} ?? 0"), "50,001"),
+        ] {
+            assert_eq!(
+                eval_in_small_stack(decls.clone(), src.clone()),
+                shown,
+                "{}",
+                &src[..30]
+            );
+        }
+    }
+
+    /// Values doubling a text: `t{k}` holds `10 × 2^k` characters.
+    fn doubling_texts(levels: usize) -> String {
+        let mut decls = "t0 = \"aaaaaaaaaa\"\n".to_string();
+        for i in 1..=levels {
+            decls.push_str(&format!("t{i} = t{} & t{}\n", i - 1, i - 1));
+        }
+        decls
+    }
+
+    #[test]
+    fn text_longer_than_ten_million_characters_is_a_limit_error() {
+        let got = results_in_small_stack(
+            doubling_texts(20),
+            vec!["LEN(t19)".into(), "LEN(t20)".into()],
+        );
+        assert_eq!(got[0], "5,242,880");
+        assert!(
+            got[1].starts_with("!limit: text longer than 10,000,000 characters"),
+            "{}",
+            got[1]
+        );
+    }
+
+    #[test]
+    fn text_made_from_a_value_whose_display_is_too_long_is_a_limit_error() {
+        let mut decls = "v0 = 1\n".to_string();
+        for i in 1..=40 {
+            decls.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
+        }
+        let got = results_in_small_stack(
+            decls,
+            vec![
+                "LEN(v3 & \"\")".into(),
+                "LEN(v40 & \"\")".into(),
+                "LEN(CONCAT(v40))".into(),
+                "XLOOKUP(v40, [1], [1])".into(),
+            ],
+        );
+        assert_eq!(got[0], "36");
+        for g in &got[1..3] {
+            assert!(g.starts_with("!limit: text longer than"), "{g}");
+        }
+        // Messages show a long value cut short.
+        assert!(got[3].starts_with("!not-found: [[[[["), "{}", &got[3][..50]);
+        assert!(got[3].len() < 1100, "{}", got[3].len());
+    }
+
+    #[test]
+    fn built_ins_that_make_text_longer_than_ten_million_characters_give_a_limit_error() {
+        let mut decls = doubling_texts(19);
+        decls.push_str("s0 = \"ßßßßßßßßßß\"\n");
+        for i in 1..=19 {
+            decls.push_str(&format!("s{i} = s{} & s{}\n", i - 1, i - 1));
+        }
+        let srcs = [
+            "LEN(CONCAT(t19, t19))",
+            "LEN(CONCAT([t19, t19]))",
+            "LEN(TEXTJOIN(\"\", true, t19, t19))",
+            "LEN(TEXTJOIN(t19, true, \"a\", \"b\", \"c\"))",
+            "LEN(SUBSTITUTE(t19, \"a\", \"aa\"))",
+            "LEN(UPPER(s19))",
+            "LEN(SUBSTITUTE(t19, \"\", \"a\"))",
+        ];
+        let got = results_in_small_stack(decls, srcs.iter().map(|s| s.to_string()).collect());
+        for (src, g) in srcs.iter().zip(&got) {
+            assert!(g.starts_with("!limit: text longer than"), "{src}: {g}");
+        }
+    }
+
+    #[test]
+    fn a_data_cell_with_text_longer_than_ten_million_characters_is_a_limit_error() {
+        let long = "a".repeat(10_000_001);
+        let decls = format!(
+            "table t\n| a |\n| - |\n| {long} |\n| \"{long}\" |\n| ok |\ngrid g\n  A1: {long}\n"
+        );
+        let got = results_in_small_stack(
+            decls,
+            vec![
+                "t[1].a".into(),
+                "t[2].a".into(),
+                "t[3].a".into(),
+                "g.A1".into(),
+            ],
+        );
+        for g in [&got[0], &got[1], &got[3]] {
+            assert!(g.starts_with("!limit: text longer than"), "{}", &g[..50]);
+        }
+        assert_eq!(got[2], "\"ok\"");
+    }
+
+    #[test]
+    fn a_table_of_more_than_ten_million_rows_is_a_limit_error() {
+        assert_eq!(crate::doc::MAX_ROWS, 10_000_000);
+        let text = "table t\n| a | b = a * 2 |\n| - | - |\n| 1 | |\n| 2 | |\n| 3 | |\n\
+                    table u\n| a |\n| - |\n| 1 |\n| 2 |\n\
+                    x = SUM(t.a)\ny = ROWS(t)\nz = IFERROR(t[1].a, 0)\nw = SUM(u.a)\n";
+        let lines: Vec<SrcLine> = text
+            .lines()
+            .enumerate()
+            .map(|(no, t)| SrcLine::new(no, t))
+            .collect();
+        let doc = crate::doc::parse_doc_with_max_rows(&lines, 2);
+        let limits: Vec<_> = doc.diags.iter().filter(|d| d.code == "limit").collect();
+        assert_eq!(limits.len(), 1, "{:?}", doc.diags);
+        assert_eq!(
+            (limits[0].line, limits[0].msg.as_str()),
+            (5, "table `t` has more than 2 rows")
+        );
+        let ev = Evaluator::new(&doc);
+        let shown = |name: &str| crate::value::display(&ev.value_by_name(name).unwrap(), &ev.reg);
+        assert_eq!(shown("x"), "!limit");
+        assert_eq!(shown("y"), "!limit");
+        assert_eq!(shown("z"), "0");
+        assert_eq!(shown("t"), "!limit");
+        assert_eq!(shown("w"), "3");
+    }
+
+    /// Whether evaluating `srcs` in `decls`, in order, runs out of `steps`
+    /// evaluation steps.
+    fn runs_out_of_steps(decls: &str, srcs: &[&str], steps: u64) -> bool {
+        let (decls, srcs): (String, Vec<String>) =
+            (decls.into(), srcs.iter().map(|s| s.to_string()).collect());
+        std::thread::spawn(move || {
+            let lines: Vec<SrcLine> = decls
+                .lines()
+                .enumerate()
+                .map(|(no, text)| SrcLine::new(no, text))
+                .collect();
+            let doc = parse_doc(&lines);
+            let ev = Evaluator::new(&doc);
+            crate::limits::set(crate::limits::Limits {
+                steps,
+                ..Default::default()
+            });
+            for src in srcs {
+                let e = parse_expression(&src, &ev.reg).unwrap();
+                ev.eval(&e, Ctx::top(0));
+            }
+            crate::limits::exceeded().is_some()
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[test]
+    fn aggregates_count_a_step_per_value() {
+        let decls = format!("l = [{}1]\n", "1, ".repeat(999));
+        let sums = ["SUM(l)"; 10].join(" + ");
+        assert!(!runs_out_of_steps(&decls, &["l"], 3_000));
+        assert!(runs_out_of_steps(&decls, &[&sums], 3_000));
+        assert!(!runs_out_of_steps(&decls, &[&sums], 20_000));
+    }
+
+    #[test]
+    fn a_chain_of_operators_needs_little_work_stack() {
+        let n = 100_000;
+        let chain = |op: &str, last: &str| format!("{}{last}", op.repeat(n));
+        for (src, shown) in [
+            (chain("1 + ", "1"), "100,001"),
+            (chain("2 * 1 - ", "1"), "-199,997"),
+            (chain("true and ", "true"), "true"),
+            (chain("false or ", "true"), "true"),
+            (chain("blank ?? ", "3"), "3"),
+            (chain("\"\" & ", "\"x\""), "\"x\""),
+            (format!("1 / 0{}", chain(" + 1", "")), "!div-zero"),
+        ] {
+            let doc = parse_doc(&[]);
+            let ev = Evaluator::new(&doc);
+            let e = parse_expression(&src, &ev.reg).unwrap();
+            let v = ev.eval(&e, Ctx::top(0));
+            assert_eq!(crate::value::display(&v, &ev.reg), shown, "{}", &src[..20]);
+            let most = ev.most_tasks.get();
+            assert!(most < 100, "{}: {most} tasks", &src[..20]);
+        }
+    }
+
+    /// A table `t` of `n` rows with a column `value` and the computed
+    /// columns `cols` (`name = formula`).
+    fn table_of(n: usize, cols: &[&str]) -> String {
+        let mut s = format!("table t\n| value | {} |\n| - |", cols.join(" | "));
+        s.push_str(&" - |".repeat(cols.len()));
+        s.push('\n');
+        for i in 0..n {
+            s.push_str(&format!("| {} |{}\n", i % 7 + 1, " |".repeat(cols.len())));
+        }
+        s
+    }
+
+    #[test]
+    fn what_a_computed_column_computes_the_same_in_every_row_is_computed_once() {
+        let decls = table_of(2_000, &["share = value / SUM(t.value)"]);
+        // Once per row, `SUM` alone would take 2,000 × 2,000 steps.
+        assert!(!runs_out_of_steps(&decls, &["t.share"], 100_000));
+        let got = results_in_small_stack(
+            table_of(3, &["share = value / SUM(t.value)", "k = SUM(t.value) * 2"]),
+            vec!["t.share".into(), "t.k".into()],
+        );
+        assert_eq!(got, ["[0.166667, 0.333333, 0.5]", "[12, 12, 12]"]);
+    }
+
+    #[test]
+    fn a_part_of_a_computed_column_that_reads_a_cycle_is_that_cycle_in_every_row() {
+        let decls = format!(
+            "p = q + 1\nq = p + 1\n{}",
+            table_of(3, &["c = IFERROR(p, 0) + value", "d = IFERROR(nosuch, 0)"])
+        );
+        let names = ["t[1].c", "t[3].c", "t[3].d", "t[1].d"];
+        for got in in_any_order(&decls, &names) {
+            assert!(
+                got.starts_with("!cycle") || got.starts_with("!unknown-name"),
+                "{got}"
+            );
+        }
+    }
+
+    #[test]
+    fn suggesting_a_name_looks_only_at_names_of_a_close_length_and_counts_the_work() {
+        let n = 4_000;
+        let decls = |unknown: &str| -> String {
+            (0..n).map(|i| format!("x{i} = {unknown}{i}\n")).collect()
+        };
+        let all: Vec<String> = (0..n).map(|i| format!("x{i}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        // `nosuchN` is too long to be a typo of any `xN`: nothing to compare.
+        assert!(!runs_out_of_steps(&decls("nosuch"), &all, 100_000));
+        // `yN` could be one of any `xN` of its length: that work counts.
+        assert!(runs_out_of_steps(&decls("y"), &all, 100_000));
+        let got = results_in_small_stack(decls("y"), vec!["x12".into()]);
+        assert!(
+            got[0].starts_with("!unknown-name: unknown name `y12`"),
+            "{}",
+            got[0]
+        );
+    }
 }

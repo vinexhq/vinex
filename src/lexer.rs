@@ -11,6 +11,8 @@ pub enum Tok {
     Ident(String),
     /// `$name`: forces top-level resolution.
     Dollar(String),
+    /// `@name`: a column of an enclosing row.
+    At(String),
     Sym(&'static str),
 }
 
@@ -23,6 +25,7 @@ pub struct Token {
     pub sp: bool,
 }
 
+#[derive(Debug)]
 pub struct LexError {
     pub msg: String,
     /// Byte span of the offending text.
@@ -47,234 +50,309 @@ const SYMS: &[&str] = &[
     ",", ".", ":", "=", "%", "‰",
 ];
 
+/// Lexes a whole expression.
 pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
-    let mut toks: Vec<Token> = Vec::new();
-    let chars: Vec<(usize, char)> = src.char_indices().collect();
-    let at = |i: usize| chars.get(i).map(|c| c.1);
-    let off = |i: usize| chars.get(i).map(|c| c.0).unwrap_or(src.len());
-    let mut i = 0;
-    let mut sp = false;
-    while i < chars.len() {
-        let c = chars[i].1;
-        let start = chars[i].0;
-        if c.is_whitespace() {
-            sp = true;
-            i += 1;
-            continue;
+    Lexer::new(src).collect()
+}
+
+/// A declaration's tokens up to and including its first `=`, after checking
+/// that the whole text lexes: the head is all a declaration reader needs
+/// before the parser takes over at the `=` (`parse_from`).
+pub fn lex_head(src: &str) -> Result<Vec<Token>, LexError> {
+    let mut lx = Lexer::new(src);
+    let mut head = Vec::new();
+    for t in lx.by_ref() {
+        let t = t?;
+        let eq = t.tok == Tok::Sym("=");
+        head.push(t);
+        if eq {
+            break;
         }
-        // Date token: four or more digits, `-`, digits, `-`, digits, no spaces
-        // (§4.4). Only valid `YYYY-MM-DD` dates are accepted.
-        if c.is_ascii_digit() {
-            if let Some(j) = date_token_end(&chars, i) {
-                let end = off(j);
-                let text = &src[start..end];
-                let d = dates::parse_token(text).map_err(|msg| LexError {
-                    msg,
-                    pos: start,
-                    end,
-                    hint: Some(format!(
-                        "for subtraction, put spaces around `-`: {}",
-                        text.replace('-', " - ")
-                    )),
-                })?;
-                toks.push(Token {
-                    tok: Tok::Date(d),
-                    start,
-                    end,
-                    sp,
-                });
-                i = j;
-                sp = false;
+    }
+    match lx.first_error() {
+        Some(e) => Err(e),
+        None => Ok(head),
+    }
+}
+
+/// How many tokens are lexed between two checks of the resource limits.
+const CHECK_EVERY: u32 = 4096;
+
+/// Yields an expression's tokens one at a time, so a parser never holds them
+/// all (a long expression's tokens would outweigh its syntax tree). Stops
+/// after the first error.
+pub struct Lexer<'s> {
+    src: &'s str,
+    /// Byte offset of the next character.
+    pos: usize,
+    /// The last token can end an operand (`-` after it subtracts, `.` reads a member).
+    prev_operand: bool,
+    failed: bool,
+    /// Tokens until the resource limits are checked again.
+    until_check: u32,
+}
+
+impl<'s> Lexer<'s> {
+    pub fn new(src: &'s str) -> Lexer<'s> {
+        Lexer::at(src, 0)
+    }
+
+    /// Lexes `src` from byte `pos`, as if a non-operand token (`=`) ended there.
+    pub fn at(src: &'s str, pos: usize) -> Lexer<'s> {
+        Lexer {
+            src,
+            pos,
+            prev_operand: false,
+            failed: false,
+            until_check: CHECK_EVERY,
+        }
+    }
+
+    /// Byte offset of the next character: where the rest of the text starts.
+    pub fn offset(&self) -> usize {
+        self.pos
+    }
+
+    /// The first error in the rest of the text, if any.
+    pub fn first_error(&mut self) -> Option<LexError> {
+        self.find_map(Result::err)
+    }
+
+    fn at_byte(&self, b: usize) -> Option<char> {
+        self.src.get(b..).and_then(|s| s.chars().next())
+    }
+
+    fn token(&mut self) -> Option<Result<Token, LexError>> {
+        let src = self.src;
+        let at = |b: usize| self.at_byte(b);
+        let mut i = self.pos;
+        let mut sp = false;
+        let tok = loop {
+            let c = at(i)?;
+            let start = i;
+            if c.is_whitespace() {
+                sp = true;
+                i += c.len_utf8();
                 continue;
             }
-        }
-        let prev_is_operand = matches!(
-            toks.last().map(|t| &t.tok),
-            Some(Tok::Ident(_)) | Some(Tok::Num(_)) | Some(Tok::Sym(")")) | Some(Tok::Sym("]"))
-        );
-        let leading_dot =
-            c == '.' && at(i + 1).map(|c| c.is_ascii_digit()).unwrap_or(false) && !prev_is_operand;
-        if c.is_ascii_digit() || leading_dot {
-            let mut j = i;
-            while at(j)
-                .map(|c| c.is_ascii_digit() || c == '_')
-                .unwrap_or(false)
-            {
-                j += 1;
+            // Date token: four or more digits, `-`, digits, `-`, digits, no spaces
+            // (§4.4). Only valid `YYYY-MM-DD` dates are accepted.
+            if c.is_ascii_digit() {
+                if let Some(j) = date_token_end(src.as_bytes(), i) {
+                    let text = &src[start..j];
+                    let d = match dates::parse_token(text) {
+                        Ok(d) => d,
+                        Err(msg) => {
+                            return Some(Err(LexError {
+                                msg,
+                                pos: start,
+                                end: j,
+                                hint: Some(format!(
+                                    "for subtraction, put spaces around `-`: {}",
+                                    text.replace('-', " - ")
+                                )),
+                            }))
+                        }
+                    };
+                    break (Tok::Date(d), start, j);
+                }
             }
-            if at(j) == Some('.') && at(j + 1).map(|c| c.is_ascii_digit()).unwrap_or(false) {
-                j += 1;
+            let leading_dot = c == '.'
+                && at(i + 1).map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && !self.prev_operand;
+            if c.is_ascii_digit() || leading_dot {
+                let mut j = i;
                 while at(j)
                     .map(|c| c.is_ascii_digit() || c == '_')
                     .unwrap_or(false)
                 {
                     j += 1;
                 }
+                if at(j) == Some('.') && at(j + 1).map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                    j += 1;
+                    while at(j)
+                        .map(|c| c.is_ascii_digit() || c == '_')
+                        .unwrap_or(false)
+                    {
+                        j += 1;
+                    }
+                }
+                if matches!(at(j), Some('e') | Some('E')) {
+                    let k = if matches!(at(j + 1), Some('+') | Some('-')) {
+                        j + 2
+                    } else {
+                        j + 1
+                    };
+                    if at(k).map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                        j = k;
+                        while at(j).map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                            j += 1;
+                        }
+                    }
+                }
+                break (Tok::Num(src[start..j].to_string()), start, j);
             }
-            if matches!(at(j), Some('e') | Some('E')) {
-                let k = if matches!(at(j + 1), Some('+') | Some('-')) {
-                    j + 2
-                } else {
-                    j + 1
+            if c.is_alphabetic() || c == '_' || c == '$' || c == '@' {
+                let dollar = c == '$' || c == '@';
+                let mut j = if dollar { i + 1 } else { i };
+                if dollar
+                    && !at(j)
+                        .map(|c| c.is_alphabetic() || c == '_')
+                        .unwrap_or(false)
+                {
+                    return Some(Err(LexError::at(
+                        format!("expected a name after `{c}`"),
+                        start,
+                        start + 1,
+                    )));
+                }
+                while let Some(c) = at(j).filter(|c| c.is_alphanumeric() || *c == '_') {
+                    j += c.len_utf8();
+                }
+                let name_start = if dollar { i + 1 } else { start };
+                let name = src[name_start..j].to_string();
+                let tok = match c {
+                    '$' => Tok::Dollar(name),
+                    '@' => Tok::At(name),
+                    _ => Tok::Ident(name),
                 };
-                if at(k).map(|c| c.is_ascii_digit()).unwrap_or(false) {
-                    j = k;
-                    while at(j).map(|c| c.is_ascii_digit()).unwrap_or(false) {
-                        j += 1;
-                    }
-                }
+                break (tok, start, j);
             }
-            let text = &src[start..off(j)];
-            toks.push(Token {
-                tok: Tok::Num(text.to_string()),
-                start,
-                end: off(j),
-                sp,
-            });
-            i = j;
-            sp = false;
-            continue;
-        }
-        if c.is_alphabetic() || c == '_' || c == '$' {
-            let dollar = c == '$';
-            let mut j = if dollar { i + 1 } else { i };
-            if dollar
-                && !at(j)
-                    .map(|c| c.is_alphabetic() || c == '_')
-                    .unwrap_or(false)
-            {
-                return Err(LexError::at("expected a name after `$`", start, start + 1));
-            }
-            while at(j)
-                .map(|c| c.is_alphanumeric() || c == '_')
-                .unwrap_or(false)
-            {
-                j += 1;
-            }
-            let name_start = if dollar { off(i + 1) } else { start };
-            let name = src[name_start..off(j)].to_string();
-            let tok = if dollar {
-                Tok::Dollar(name)
-            } else {
-                Tok::Ident(name)
-            };
-            toks.push(Token {
-                tok,
-                start,
-                end: off(j),
-                sp,
-            });
-            i = j;
-            sp = false;
-            continue;
-        }
-        if c == '"' {
-            let mut j = i + 1;
-            let mut s = String::new();
-            loop {
-                match at(j) {
-                    None => return Err(LexError::at("unterminated string", start, start + 1)),
-                    Some('"') => break,
-                    // A string ends on its line: `calc` annotates and splits
-                    // comments line by line.
-                    Some('\n' | '\r') => {
-                        let mut e = LexError::at(
-                            "unterminated string: text can't span lines",
-                            start,
-                            start + 1,
-                        );
-                        e.hint = Some("write a line break as `\\n`".into());
-                        return Err(e);
-                    }
-                    Some('\\') if matches!(at(j + 1), Some('\n' | '\r')) => {
-                        j += 1;
-                        continue;
-                    }
-                    Some('\\') if at(j + 1) == Some('u') && at(j + 2) == Some('{') => {
-                        // `\u{…}`: 1–6 hex digits naming a Unicode scalar value.
-                        let digits = j + 3;
-                        let mut k = digits;
-                        while k < digits + 7 && at(k).is_some_and(|c| c.is_ascii_hexdigit()) {
-                            k += 1;
+            if c == '"' {
+                let mut j = i + 1;
+                let mut s = String::new();
+                loop {
+                    match at(j) {
+                        None => {
+                            return Some(Err(LexError::at("unterminated string", start, start + 1)))
                         }
-                        let hex: String = (digits..k).filter_map(at).collect();
-                        let c = (at(k) == Some('}'))
-                            .then(|| u32::from_str_radix(&hex, 16).ok())
-                            .flatten()
-                            .filter(|_| (1..=6).contains(&hex.len()))
-                            .and_then(char::from_u32);
-                        let Some(c) = c else {
-                            let end = if at(k) == Some('}') { k + 1 } else { k };
+                        Some('"') => break,
+                        // A string ends on its line: `calc` annotates and splits
+                        // comments line by line.
+                        Some('\n' | '\r') => {
                             let mut e = LexError::at(
-                                "invalid escape: `\\u{…}` takes 1 to 6 hex digits naming a Unicode character",
-                                off(j),
-                                off(end),
+                                "unterminated string: text can't span lines",
+                                start,
+                                start + 1,
                             );
-                            e.hint = Some("for example \"\\u{1b}\" or \"\\u{e9}\"".into());
-                            return Err(e);
-                        };
-                        s.push(c);
-                        j = k + 1;
-                    }
-                    Some('\\') => {
-                        match at(j + 1) {
-                            Some('n') => s.push('\n'),
-                            Some('t') => s.push('\t'),
-                            Some(other) => s.push(other),
-                            None => {
-                                return Err(LexError::at("unterminated string", start, start + 1))
-                            }
+                            e.hint = Some("write a line break as `\\n`".into());
+                            return Some(Err(e));
                         }
-                        j += 2;
-                    }
-                    Some(ch) => {
-                        s.push(ch);
-                        j += 1;
+                        Some('\\') if matches!(at(j + 1), Some('\n' | '\r')) => {
+                            j += 1;
+                            continue;
+                        }
+                        Some('\\') if at(j + 1) == Some('u') && at(j + 2) == Some('{') => {
+                            // `\u{…}`: 1–6 hex digits naming a Unicode scalar value.
+                            let digits = j + 3;
+                            let mut k = digits;
+                            while k < digits + 7 && at(k).is_some_and(|c| c.is_ascii_hexdigit()) {
+                                k += 1;
+                            }
+                            let hex = &src[digits..k];
+                            let c = (at(k) == Some('}'))
+                                .then(|| u32::from_str_radix(hex, 16).ok())
+                                .flatten()
+                                .filter(|_| (1..=6).contains(&hex.len()))
+                                .and_then(char::from_u32);
+                            let Some(c) = c else {
+                                let end = if at(k) == Some('}') { k + 1 } else { k };
+                                let mut e = LexError::at(
+                                    "invalid escape: `\\u{…}` takes 1 to 6 hex digits naming a Unicode character",
+                                    j,
+                                    end,
+                                );
+                                e.hint = Some("for example \"\\u{1b}\" or \"\\u{e9}\"".into());
+                                return Some(Err(e));
+                            };
+                            s.push(c);
+                            j = k + 1;
+                        }
+                        Some('\\') => {
+                            match at(j + 1) {
+                                Some('n') => s.push('\n'),
+                                Some('t') => s.push('\t'),
+                                Some(other) => s.push(other),
+                                None => {
+                                    return Some(Err(LexError::at(
+                                        "unterminated string",
+                                        start,
+                                        start + 1,
+                                    )))
+                                }
+                            }
+                            j += 1 + at(j + 1).map_or(1, char::len_utf8);
+                        }
+                        Some(ch) => {
+                            s.push(ch);
+                            j += ch.len_utf8();
+                        }
                     }
                 }
+                break (Tok::Str(s), start, j + 1);
             }
-            toks.push(Token {
-                tok: Tok::Str(s),
-                start,
-                end: off(j + 1),
-                sp,
-            });
-            i = j + 1;
-            sp = false;
-            continue;
-        }
-        let rest = &src[start..];
-        if let Some(sym) = SYMS.iter().find(|s| rest.starts_with(**s)) {
-            let n = sym.chars().count();
-            toks.push(Token {
-                tok: Tok::Sym(sym),
-                start,
-                end: off(i + n),
-                sp,
-            });
-            i += n;
-            sp = false;
-            continue;
-        }
-        let msg = if c == '$' || c == '€' || c == '£' {
-            format!("unexpected `{c}`: currency symbols are not supported, use ISO codes such as USD or EUR")
-        } else {
-            format!("unexpected character `{c}`")
+            let rest = &src[start..];
+            if let Some(sym) = SYMS.iter().find(|s| rest.starts_with(**s)) {
+                break (Tok::Sym(sym), start, start + sym.len());
+            }
+            let msg = if c == '$' || c == '€' || c == '£' {
+                format!("unexpected `{c}`: currency symbols are not supported, use ISO codes such as USD or EUR")
+            } else {
+                format!("unexpected character `{c}`")
+            };
+            return Some(Err(LexError::at(msg, start, start + c.len_utf8())));
         };
-        return Err(LexError::at(msg, start, start + c.len_utf8()));
+        let (tok, start, end) = tok;
+        self.pos = end;
+        self.prev_operand = matches!(
+            tok,
+            Tok::Ident(_) | Tok::Num(_) | Tok::Sym(")") | Tok::Sym("]")
+        );
+        Some(Ok(Token {
+            tok,
+            start,
+            end,
+            sp,
+        }))
     }
-    Ok(toks)
 }
 
-/// End (char index) of a date-shaped token starting at `i`: `\d{4,}-\d+-\d+`.
-fn date_token_end(chars: &[(usize, char)], i: usize) -> Option<usize> {
+impl Iterator for Lexer<'_> {
+    type Item = Result<Token, LexError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        // A long text is lexed within the time and memory limits (§14.6):
+        // once one is exceeded it ends here, and the command fails.
+        self.until_check -= 1;
+        if self.until_check == 0 {
+            self.until_check = CHECK_EVERY;
+            if !crate::limits::check() {
+                self.failed = true;
+                return None;
+            }
+        }
+        let t = self.token();
+        if matches!(t, Some(Err(_))) {
+            self.failed = true;
+        }
+        t
+    }
+}
+
+/// End (byte offset) of a date-shaped token starting at `i`: `\d{4,}-\d+-\d+`.
+fn date_token_end(bytes: &[u8], i: usize) -> Option<usize> {
     let digits = |from: usize| {
-        chars[from..]
+        bytes
+            .get(from..)
+            .unwrap_or_default()
             .iter()
-            .take_while(|c| c.1.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit())
             .count()
     };
-    let dash = |at: usize| chars.get(at).map(|c| c.1) == Some('-');
+    let dash = |at: usize| bytes.get(at) == Some(&b'-');
     let y = digits(i);
     if y < 4 || !dash(i + y) {
         return None;
@@ -360,5 +438,23 @@ mod tests {
             assert_eq!(e.hint.as_deref(), Some("write a line break as `\\n`"));
         }
         assert!(lex("\"a\\nb\"").is_ok());
+    }
+
+    #[test]
+    fn the_lexer_yields_tokens_one_at_a_time() {
+        let mut lx = Lexer::new("1 + é_x \"ü\"");
+        let mut next = || {
+            let t = lx.next().unwrap().unwrap();
+            (t.tok, t.start, t.end, t.sp)
+        };
+        assert_eq!(next(), (Tok::Num("1".into()), 0, 1, false));
+        assert_eq!(next(), (Tok::Sym("+"), 2, 3, true));
+        assert_eq!(next(), (Tok::Ident("é_x".into()), 4, 8, true));
+        assert_eq!(next(), (Tok::Str("ü".into()), 9, 13, true));
+        assert!(lx.next().is_none());
+        let mut lx = Lexer::new("1 # 2");
+        assert!(lx.next().unwrap().is_ok());
+        assert!(lx.next().unwrap().is_err());
+        assert!(lx.next().is_none(), "nothing after an error");
     }
 }

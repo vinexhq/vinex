@@ -96,27 +96,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # musl's own allocator: report-only. The musl artifact is to ship
+          # with mimalloc (M1a allocator POC; decided at release packaging),
+          # and that build is the one held to the ceilings.
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             exe: ""
             python: python3
             features: ""
-          # Allocator POC (M1a phase 1): the same musl build with mimalloc, to compare.
+            enforce: false
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             exe: ""
             python: python3
             features: mimalloc
+            enforce: true
           - os: macos-latest
             target: aarch64-apple-darwin
             exe: ""
             python: python3
             features: ""
+            enforce: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: .exe
             python: python
             features: ""
+            enforce: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned toolchain
@@ -138,13 +144,16 @@ jobs:
           else
             cargo build --release --target ${{ matrix.target }}
           fi
-      # Report-only until M1b: timings never fail the job.
+      # Roadmap §3: every case within the default resource limits, each
+      # within its ceiling and 3x its recorded baseline (scripts/perf.py).
       - name: Run the performance cases
         shell: bash
         run: |
+          set -o pipefail
+          enforce=()
+          if [ "${{ matrix.enforce }}" = "true" ]; then enforce=(--enforce "${{ matrix.target }}"); fi
           {
             echo "## perf: ${{ matrix.target }} ${{ matrix.features }}"
             echo
-            ${{ matrix.python }} scripts/perf.py "target/${{ matrix.target }}/release/vinex${{ matrix.exe }}" \
-              || echo "perf.py failed (exit $?)"
+            ${{ matrix.python }} scripts/perf.py "target/${{ matrix.target }}/release/vinex${{ matrix.exe }}" "${enforce[@]}"
           } | tee -a "$GITHUB_STEP_SUMMARY"

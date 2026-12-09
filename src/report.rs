@@ -6,7 +6,7 @@ use crate::eval::Evaluator;
 use crate::files::Edit;
 use crate::value::{display, display_cell, escape_controls, Value};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
 pub struct Analysis {
@@ -29,12 +29,17 @@ struct ErrorSink<'a> {
     ev: &'a Evaluator<'a>,
     seen: HashMap<(usize, usize, &'static str), usize>,
     diags: Vec<Diag>,
-    static_lines: std::collections::HashSet<(usize, usize)>,
+    /// The names each diagnostic affects, in order, and as a set.
+    names: Vec<(Vec<String>, HashSet<String>)>,
+    static_lines: HashSet<(usize, usize)>,
 }
 
 impl<'a> ErrorSink<'a> {
-    fn report(&mut self, v: &Value, name: &str, fallback_line: usize) {
+    /// Notes `v` if it is an error; `name` names what holds it (built only
+    /// then: most values aren't errors).
+    fn report(&mut self, v: &Value, name: impl FnOnce() -> String, fallback_line: usize) {
         let Value::Error(e) = v else { return };
+        let name = &name();
         let (line, col, len) = match e.origin {
             Some((src, span)) => {
                 let s = self.ev.source(src);
@@ -49,15 +54,15 @@ impl<'a> ErrorSink<'a> {
         }
         let key = (line, col, e.code);
         if let Some(&i) = self.seen.get(&key) {
-            let d: &mut Diag = &mut self.diags[i];
-            let names = d.name.get_or_insert_with(String::new);
-            if !names.split(", ").any(|n| n == name) {
-                names.push_str(", ");
-                names.push_str(name);
+            let (list, set) = &mut self.names[i];
+            if set.insert(name.to_string()) {
+                list.push(name.to_string());
             }
             return;
         }
         self.seen.insert(key, self.diags.len());
+        self.names
+            .push((vec![name.to_string()], HashSet::from([name.to_string()])));
         self.diags.push(Diag {
             sev: Sev::Error,
             code: e.code.into(),
@@ -66,8 +71,38 @@ impl<'a> ErrorSink<'a> {
             line,
             col,
             len,
-            name: Some(name.to_string()),
+            name: None,
         });
+    }
+
+    /// An error found without evaluating (`unknown-name`, §12.1), unless
+    /// evaluation reported it already: it is in the formula `d.name` names
+    /// (none for a function body).
+    fn found(&mut self, d: Diag) {
+        let key = (d.line, d.col, "unknown-name");
+        let i = match self.seen.get(&key) {
+            Some(&i) => i,
+            None => {
+                self.seen.insert(key, self.diags.len());
+                self.names.push((Vec::new(), HashSet::new()));
+                self.diags.push(d.clone());
+                self.diags.len() - 1
+            }
+        };
+        if let Some(name) = d.name {
+            let (list, set) = &mut self.names[i];
+            if set.insert(name.clone()) {
+                list.push(name);
+            }
+        }
+    }
+
+    /// The diagnostics, each naming everything it affects.
+    fn finish(mut self) -> Vec<Diag> {
+        for (d, (names, _)) in self.diags.iter_mut().zip(self.names) {
+            d.name = (!names.is_empty()).then(|| names.join(", "));
+        }
+        self.diags
     }
 }
 
@@ -158,7 +193,7 @@ pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String)
 
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     let mut out = Analysis::default();
-    let static_lines: std::collections::HashSet<(usize, usize)> = doc
+    let static_lines: HashSet<(usize, usize)> = doc
         .diags
         .iter()
         .filter(|d| d.sev == Sev::Error)
@@ -168,13 +203,20 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         ev,
         seen: HashMap::new(),
         diags: Vec::new(),
+        names: Vec::new(),
         static_lines,
     };
     let text = |l: usize| doc.line_text.get(&l).map(|s| s.as_str()).unwrap_or("");
 
+    // Out of a resource (§14.6), the analysis stops where it is: the file
+    // fails with that one error.
+    let out_of = || crate::limits::exceeded().is_some();
     for (i, decl) in doc.values.iter().enumerate() {
+        if out_of() {
+            return out;
+        }
         let v = ev.value(i);
-        sink.report(&v, &decl.name, decl.line);
+        sink.report(&v, || decl.name.clone(), decl.line);
         if !decl.is_literal() && decl.expr.is_ok() {
             annotate(
                 &decl.annot,
@@ -186,15 +228,18 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     }
     for (t, table) in doc.tables.iter().enumerate() {
         for (r, row) in table.rows.iter().enumerate() {
+            if out_of() {
+                return out;
+            }
             let present = table.shapes[r].present;
             let mut written = false;
             let mut missing = vec![String::new(); row.len()];
             for (c, cell) in row.iter().enumerate() {
                 let v = ev.cell(t, r, c);
-                let name = format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
-                sink.report(&v, &name, cell.line);
+                let name = || format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
+                sink.report(&v, name, cell.line);
                 if let CellContent::Output(old) = &cell.content {
-                    let new = display_cell(&v, &ev.reg);
+                    let new = display_cell(&v, &ev.reg, t);
                     if c >= present {
                         if !new.is_empty() {
                             out.changes.push((cell.line, None, new.clone()));
@@ -225,15 +270,30 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     }
     for (g, grid) in doc.grids.iter().enumerate() {
         for ((row, col), (r, cell)) in &grid.cells {
+            if out_of() {
+                return out;
+            }
             let v = ev.grid_cell(g, *row, *col);
-            sink.report(&v, &format!("{}.{r}", grid.name), grid.line);
+            sink.report(&v, || format!("{}.{r}", grid.name), grid.line);
             if let (Some(a), CellContent::Formula(Ok(_), _)) = (&cell.annot, &cell.content) {
                 annotate(a, &display(&v, &ev.reg), text(a.line), &mut out);
             }
         }
     }
+    let mut warnings = Vec::new();
+    let found = crate::resolve::check_with(doc, ev.shadowed());
+    if out_of() {
+        return out;
+    }
+    for d in found {
+        match d.sev {
+            Sev::Error => sink.found(d),
+            Sev::Warning => warnings.push(d),
+        }
+    }
     out.diags = doc.diags.clone();
-    out.diags.extend(sink.diags);
+    out.diags.extend(sink.finish());
+    out.diags.extend(warnings);
     if !doc.pragma && !markdown {
         out.diags.push(Diag {
             sev: Sev::Warning,
@@ -413,10 +473,39 @@ pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
     }
     if let Some(n) = &d.name {
         if n.contains(", ") {
-            s.push_str(&format!("  affects: {}\n", escape_controls(n)));
+            s.push_str(&format!("  {}\n", affects(n)));
         }
     }
     s
+}
+
+/// What a diagnostic affects, from its names: the first 20 values by name,
+/// then how many more; cells (whose names have a `.`: `t[2].c`, `g.B3`)
+/// counted, since a computed column can have millions.
+fn affects(names: &str) -> String {
+    const SHOWN: usize = 20;
+    let (cells, values): (Vec<&str>, Vec<&str>) = names.split(", ").partition(|n| n.contains('.'));
+    let plural = |n: usize, one: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    };
+    let mut parts =
+        vec![escape_controls(&values[..values.len().min(SHOWN)].join(", ")).into_owned()];
+    if values.len() > SHOWN {
+        parts.push(plural(values.len() - SHOWN, "more value"));
+    }
+    if !cells.is_empty() {
+        parts.push(plural(cells.len(), "cell"));
+    }
+    match (values.is_empty(), parts.len()) {
+        (true, _) => format!("affects {}", plural(cells.len(), "cell")),
+        (false, 1) => format!("affects: {}", parts[0]),
+        (false, n) => format!(
+            "affects: {} and {}",
+            parts[..n - 1].join(", "),
+            parts[n - 1]
+        ),
+    }
 }
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
@@ -451,6 +540,152 @@ mod tests {
             .find(|d| d.sev == Sev::Error)
             .expect("an error");
         render(d, "f.vx", &doc)
+    }
+
+    /// The error diagnostics `check` gives for `lines`, rendered.
+    fn errors(lines: &[&str]) -> Vec<String> {
+        let lines: Vec<SrcLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, *l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        analyze(&doc, &ev, true)
+            .diags
+            .iter()
+            .filter(|d| d.sev == Sev::Error)
+            .map(|d| render(d, "f.vx", &doc))
+            .collect()
+    }
+
+    #[test]
+    fn a_cycle_is_reported_once_with_what_it_affects() {
+        assert_eq!(
+            errors(&["b = a + 1", "a = IFERROR(b, 0)", "c = ISERROR(a)"]),
+            ["f.vx:1:5: error[cycle]: circular dependency: b → a → b\n \
+              1 | b = a + 1\n   |     ^^^^^\n  affects: b, a, c\n"]
+        );
+        let cells = errors(&[
+            "x = t[1].c",
+            "table t",
+            "| a | c = c + a |",
+            "| - | - |",
+            "| 1 | |",
+            "| 2 | |",
+        ]);
+        assert_eq!(cells.len(), 1, "{cells:?}");
+        assert!(
+            cells[0].ends_with("  affects: x and 2 cells\n"),
+            "{}",
+            cells[0]
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_is_reported_wherever_it_is_and_once() {
+        assert_eq!(
+            errors(&[
+                "x = IF(false, nosuch, 1)",
+                "y = IFERROR(nosuch, 0)",
+                "z = y"
+            ]),
+            [
+                "f.vx:1:15: error[unknown-name]: unknown name `nosuch`\n \
+                 1 | x = IF(false, nosuch, 1)\n   |               ^^^^^^\n",
+                "f.vx:2:13: error[unknown-name]: unknown name `nosuch`\n \
+                 2 | y = IFERROR(nosuch, 0)\n   |             ^^^^^^\n  affects: y, z\n",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_function_body_condition_over_a_parameter_warns_when_evaluated() {
+        let lines: Vec<SrcLine> = [
+            "seats = 1",
+            "table c",
+            "| seats |",
+            "| - |",
+            "| 2 |",
+            "fn f(p) = ROWS(p where seats > 0) + ROWS(p where seats > 1)",
+            "fn g(p) = ROWS(p where seats > 0)",
+            "x = f(c) + f(c)",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(no, l)| SrcLine::new(no, *l))
+        .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let warnings: Vec<String> = analyze(&doc, &ev, true)
+            .diags
+            .iter()
+            .filter(|d| d.code == "shadowed-name")
+            .map(|d| format!("{}:{} {}", d.line + 1, d.col + 1, d.msg))
+            .collect();
+        // Once for `f` (not for `g`, never called), at the first place.
+        assert_eq!(
+            warnings,
+            ["6:24 `seats` here is a column of the row being tested, not the top-level `seats`"]
+        );
+    }
+
+    #[test]
+    fn a_warning_in_the_cells_of_one_column_is_reported_once() {
+        // The column's formula, and a cell formula in each row (review N1).
+        let lines: Vec<SrcLine> = [
+            "price = 1",
+            "table t",
+            "| price | b = price * 2 | c |",
+            "| - | - | - |",
+            "| 1 | | =price + 1 |",
+            "| 2 | | =price + 2 |",
+            "| 3 | =7 | =price + 3 |",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(no, l)| SrcLine::new(no, *l))
+        .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let warnings: Vec<String> = analyze(&doc, &ev, true)
+            .diags
+            .iter()
+            .filter(|d| d.code == "shadowed-name")
+            .map(|d| render(d, "f.vx", &doc))
+            .collect();
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        // The third row's `b` is its own formula.
+        assert!(warnings[0].starts_with("f.vx:3:15: "), "{}", warnings[0]);
+        assert!(
+            warnings[0].ends_with("  affects 2 cells\n"),
+            "{}",
+            warnings[0]
+        );
+        assert!(warnings[1].starts_with("f.vx:5:10: "), "{}", warnings[1]);
+        assert!(
+            warnings[1].ends_with("  affects 3 cells\n"),
+            "{}",
+            warnings[1]
+        );
+    }
+
+    #[test]
+    fn affects_lists_at_most_20_values() {
+        let names = |n: usize| (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
+        let first20 = names(20).join(", ");
+        assert_eq!(
+            affects(&names(20).join(", ")),
+            format!("affects: {first20}")
+        );
+        assert_eq!(
+            affects(&names(100).join(", ")),
+            format!("affects: {first20} and 80 more values")
+        );
+        assert_eq!(
+            affects(&format!("{}, t[1].c, t[2].c", names(21).join(", "))),
+            format!("affects: {first20}, 1 more value and 2 cells")
+        );
     }
 
     #[test]

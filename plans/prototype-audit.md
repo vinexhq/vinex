@@ -108,6 +108,12 @@ Parsing, tables, units, rates, display, JSON, CLI behaviour.
 - Values, blanks and errors: B-S4, B-S5, B-N5, C22
 - CLI: C17, C21, C31
 - Plus the roadmap's M3 contract items: JSON schema v1, error text, `convention` warning
+- From the M1b phase 4 review (N4): column names after `.`, `sort by` and `select` aren't
+  checked statically, so `IF(false, SUM(items.qtty), 1)`, `IF(false, ROWS(items sort by
+  qtty), 1)` and `IF(false, ROWS(items select qtty), 1)` pass `check` (they are `ref` errors
+  only when evaluated). The static pass (`src/resolve.rs`) knows the columns of declared
+  tables and their `where`/`sort by`/`limit`/`select` (`Shape::Known`): report a static
+  `ref` for those three forms on known shapes.
 
 ### M3b — Built-in semantics *(new split of M3)*
 

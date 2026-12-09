@@ -381,7 +381,7 @@ pub fn binary(op: BinOp, a: Value, b: Value, reg: &Registry, excel: bool) -> Val
                     return if excel {
                         Value::num(days)
                     } else {
-                        Value::Num(Num::with_unit(days, Unit::single("day")))
+                        Value::from(Num::with_unit(days, Unit::single("day")))
                     };
                 }
                 _ => {
@@ -396,7 +396,7 @@ pub fn binary(op: BinOp, a: Value, b: Value, reg: &Registry, excel: bool) -> Val
                 }
             };
             match res {
-                Ok(n) => Value::Num(n),
+                Ok(n) => Value::from(n),
                 Err(e) => e,
             }
         }
@@ -542,7 +542,7 @@ pub fn sort_keys(
         }
         let num_key = |n: &Num| -> Result<R, Value> {
             let p = pivot_num.expect("a number was seen");
-            compare(&Value::Num(p.clone()), &Value::Num(n.clone()), reg, excel)?;
+            compare(&Value::Num(p.clone()), &Value::from(n.clone()), reg, excel)?;
             Ok(value_in(n, &p.unit, reg)?.0)
         };
         let key = if excel {
@@ -551,7 +551,7 @@ pub fn sort_keys(
                 Value::Date(d) => SortKey::Excel(0, R::from_integer((*d).into()), String::new()),
                 Value::Text(t) => SortKey::Excel(1, R::zero(), t.to_lowercase()),
                 other => match excel_num(other, reg) {
-                    Value::Num(n) => SortKey::Excel(2, n.v, String::new()),
+                    Value::Num(n) => SortKey::Excel(2, n.v.clone(), String::new()),
                     _ => SortKey::Excel(2, R::zero(), String::new()),
                 },
             }
@@ -580,9 +580,10 @@ pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
         v
     };
     match v {
-        Value::Num(mut n) => {
+        Value::Num(n) => {
+            let mut n = std::rc::Rc::unwrap_or_clone(n);
             n.v = -n.v;
-            Value::Num(n)
+            Value::from(n)
         }
         Value::Error(_) => v,
         Value::Blank => blank_error(),
@@ -799,7 +800,7 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(err_of(add(&a, &b, &reg, false)).0, "limit");
         assert!(
-            matches!(compare(&Value::Num(a.clone()), &Value::Num(b.clone()), &reg, false), Err(Value::Error(e)) if e.code == "limit")
+            matches!(compare(&Value::from(a.clone()), &Value::from(b.clone()), &reg, false), Err(Value::Error(e)) if e.code == "limit")
         );
         assert_eq!(err_of(convert(&a, &b.unit, false, &reg)).0, "limit");
         assert_eq!(err_of(mul(&a, &b, &reg, true)).0, "limit");

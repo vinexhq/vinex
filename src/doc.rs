@@ -1,12 +1,12 @@
 //! File structure: declarations, tables, grids, comments and annotations.
 
-use crate::ast::Expr;
-use crate::lexer::{lex, Tok};
+use crate::ast::{Expr, Node, NodeId};
+use crate::lexer::{lex, lex_head, Tok};
 use crate::num::{check_range, mul_reduced, R};
-use crate::parser::{parse_expression, parse_tokens, parse_unit_text, ParseError};
+use crate::parser::{parse_expression, parse_from, parse_in_row, parse_unit_text, ParseError};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, is_ident, split_comment};
-use crate::value::{Num, Value};
+use crate::value::Value;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug)]
@@ -178,6 +178,9 @@ pub struct RowShape {
 pub struct TableDecl {
     pub name: String,
     pub excel: bool,
+    /// More rows than [`MAX_ROWS`]: the table is a `limit` error and holds
+    /// none of them.
+    pub too_many_rows: bool,
     pub cols: Vec<Column>,
     pub rows: Vec<Vec<Cell>>,
     pub shapes: Vec<RowShape>,
@@ -359,6 +362,17 @@ pub fn strip_grouping(s: &str) -> String {
 /// literal limits (§4.4) is a `limit` error.
 pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
     let s = strip_grouping(s.trim());
+    // Plain digits, the commonest cell, read without the expression parser.
+    let plain = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let simple = match s.split_once('.') {
+        Some((a, b)) => plain(a) && plain(b),
+        None => plain(&s),
+    };
+    if simple {
+        if let Ok(v) = crate::num::parse_decimal(&s) {
+            return Some(Value::num(v));
+        }
+    }
     match parse_expression(&s, reg) {
         Ok(e) if e.is_literal() => Some(literal_value(&e)),
         Ok(_) => None,
@@ -374,23 +388,26 @@ pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
 }
 
 pub fn literal_value(e: &Expr) -> Value {
-    match e {
-        Expr::Num { v, unit, pct, .. } => Value::Num(Num {
-            v: v.clone(),
-            unit: unit.clone(),
-            pct: *pct,
-            exact: true,
-        }),
-        Expr::Neg(inner, _) => match literal_value(inner) {
-            Value::Num(mut n) => {
-                n.v = -n.v;
-                Value::Num(n)
-            }
-            v => v,
+    literal_at(e, e.root())
+}
+
+fn literal_at(e: &Expr, id: NodeId) -> Value {
+    match &e[id] {
+        Node::Num(k, _) => Value::Num(e.num(*k).clone()),
+        Node::Neg(inner, _) => match &e[*inner] {
+            Node::Num(..) => match literal_at(e, *inner) {
+                Value::Num(n) => {
+                    let mut n = std::rc::Rc::unwrap_or_clone(n);
+                    n.v = -n.v;
+                    Value::from(n)
+                }
+                v => v,
+            },
+            _ => Value::Blank,
         },
-        Expr::Str(s, _) => Value::Text(s.clone()),
-        Expr::Bool(b, _) => Value::Bool(*b),
-        Expr::Date(d, _) => Value::Date(*d),
+        Node::Str(s, _) => Value::Text((**s).clone()),
+        Node::Bool(b, _) => Value::Bool(*b),
+        Node::Date(d, _) => Value::Date(*d),
         _ => Value::Blank,
     }
 }
@@ -409,10 +426,20 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
             } else {
                 t.replace("\\|", "|")
             };
-            Value::Text(text)
+            bare_text(text)
         }
     };
     CellContent::Lit(apply_spec(v, &col.spec, reg, &col.name))
+}
+
+/// A data cell's text, or a `limit` error when it is longer than
+/// [`crate::value::MAX_TEXT`] characters.
+fn bare_text(text: String) -> Value {
+    if crate::value::too_long(&[&text]) {
+        crate::value::text_limit_error()
+    } else {
+        Value::Text(text)
+    }
 }
 
 /// Positions of unescaped `|` in a table row.
@@ -456,8 +483,9 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
     match (spec, v) {
         (_, Value::Blank) => Value::Blank,
         (_, e @ Value::Error(_)) => e,
-        (ColSpec::Unit(u, pct), Value::Num(mut n)) => {
+        (ColSpec::Unit(u, pct), Value::Num(n)) => {
             if n.unit.is_none() && !n.pct {
+                let mut n = std::rc::Rc::unwrap_or_clone(n);
                 if *pct {
                     n.v = mul_reduced(&n.v, &R::new(1.into(), 100.into()));
                     n.pct = true;
@@ -473,7 +501,7 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                 };
                 n.v = v;
                 n.unit = unit;
-                Value::Num(n)
+                Value::from(n)
             } else if reg.dims(&n.unit) == reg.dims(u) {
                 Value::Num(n)
             } else {
@@ -537,9 +565,19 @@ fn bad_date(column_type: &str, v: &Value) -> Option<String> {
 struct Builder<'a> {
     lines: &'a [SrcLine],
     doc: Doc,
+    /// Most rows a table may have ([`MAX_ROWS`]).
+    max_rows: usize,
 }
 
+/// Most rows a declared table may have (§14.6).
+pub const MAX_ROWS: usize = 10_000_000;
+
 pub fn parse_doc(lines: &[SrcLine]) -> Doc {
+    parse_doc_with_max_rows(lines, MAX_ROWS)
+}
+
+/// [`parse_doc`] allowing tables of at most `max_rows` rows (for tests).
+pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc {
     let doc = Doc {
         reg: Registry::new(),
         sources: Vec::new(),
@@ -560,7 +598,11 @@ pub fn parse_doc(lines: &[SrcLine]) -> Doc {
             .collect(),
         rates: Vec::new(),
     };
-    let mut b = Builder { lines, doc };
+    let mut b = Builder {
+        lines,
+        doc,
+        max_rows,
+    };
     b.units_and_rates();
     b.declarations();
     b.doc
@@ -614,7 +656,7 @@ impl<'a> Builder<'a> {
             let (code, _) = split_comment(&l.text);
             let t = code.trim_end();
             if (t.starts_with("unit ") || t.starts_with("rate ")) && !t.starts_with(' ') {
-                let Ok(toks) = lex(t) else { continue };
+                let Ok(toks) = lex_head(t) else { continue };
                 if toks.len() >= 2 && toks[1].tok != Tok::Sym("=") {
                     pending.push((l.no, t.to_string()));
                 }
@@ -648,7 +690,7 @@ impl<'a> Builder<'a> {
     }
 
     fn unit_or_rate(&mut self, no: usize, text: &str) -> Result<(), DeclError> {
-        let toks = lex(text).map_err(|e| DeclError::parse(e.msg, e.hint))?;
+        let toks = lex_head(text).map_err(|e| DeclError::parse(e.msg, e.hint))?;
         let kw = match &toks[0].tok {
             Tok::Ident(s) => s.clone(),
             _ => unreachable!(),
@@ -669,19 +711,20 @@ impl<'a> Builder<'a> {
                     None,
                 ));
             }
-            let e = parse_tokens(&toks[3..], &self.doc.reg, text.len()).map_err(|e| DeclError {
+            let e = parse_from(text, toks[2].end, &self.doc.reg).map_err(|e| DeclError {
                 code: e.code,
                 msg: e.msg,
                 hint: e.hint,
                 retry: true,
             })?;
-            match e {
-                Expr::Num { v, unit, .. } => Some((v, unit)),
+            let num = |id: NodeId| match &e[id] {
+                Node::Num(k, _) => Some((e.num(*k).v.clone(), e.num(*k).unit.clone())),
+                _ => None,
+            };
+            match e.root_node() {
+                Node::Num(..) => num(e.root()),
                 // `-2 m`: parsed so that the sign can be refused (§6.3).
-                Expr::Neg(inner, _) if matches!(*inner, Expr::Num { .. }) => match *inner {
-                    Expr::Num { v, unit, .. } => Some((-v, unit)),
-                    _ => unreachable!(),
-                },
+                Node::Neg(inner, _) if num(*inner).is_some() => num(*inner).map(|(v, u)| (-v, u)),
                 _ => {
                     return Err(DeclError::parse(
                         "expected a number with an optional unit".into(),
@@ -768,6 +811,10 @@ impl<'a> Builder<'a> {
         let mut section: Option<String> = None;
         let mut first = true;
         while i < n {
+            // Reading stops once a resource limit is exceeded (§14.6).
+            if !crate::limits::check() {
+                return;
+            }
             let text = self.lines[i].text.clone();
             let no = self.lines[i].no;
             let trimmed = text.trim();
@@ -819,7 +866,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let (code, _) = split_comment(&text);
-            let toks = lex(code).unwrap_or_default();
+            let toks = lex_head(code).unwrap_or_default();
             let kw = match toks.first().map(|t| &t.tok) {
                 Some(Tok::Ident(s)) => s.as_str(),
                 _ => "",
@@ -895,7 +942,7 @@ impl<'a> Builder<'a> {
         let last = &self.lines[*idx.last().unwrap()];
         let annot = annot_for(&last.text, last.no);
         let no = self.lines[i].no;
-        let toks = match lex(&src.text) {
+        let toks = match lex_head(&src.text) {
             Ok(t) => t,
             Err(e) => {
                 self.doc
@@ -936,7 +983,7 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let expr = parse_tokens(&toks[2..], &self.doc.reg, src.text.len());
+        let expr = parse_from(&src.text, toks[1].end, &self.doc.reg);
         if let Err(e) = &expr {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
@@ -971,7 +1018,7 @@ impl<'a> Builder<'a> {
         let next = idx.last().unwrap() + 1;
         let src = self.source_of(&idx);
         let no = self.lines[i].no;
-        let toks = match lex(&src.text) {
+        let toks = match lex_head(&src.text) {
             Ok(t) => t,
             Err(e) => {
                 self.doc
@@ -1028,7 +1075,7 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let body = parse_tokens(&toks[k + 1..], &self.doc.reg, src.text.len());
+        let body = parse_from(&src.text, toks[k].end, &self.doc.reg);
         if let Err(e) = &body {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
@@ -1131,7 +1178,20 @@ impl<'a> Builder<'a> {
         }
         let mut table_rows = Vec::new();
         let mut shapes = Vec::new();
-        for &r in body {
+        let too_many_rows = body.len() > self.max_rows;
+        if too_many_rows {
+            let first = self.lines[body[self.max_rows]].no;
+            let msg = format!(
+                "table `{name}` has more than {} rows",
+                crate::num::group_thousands(&self.max_rows.to_string())
+            );
+            self.error(first, 0, 1, "limit", msg, None);
+            body = &[];
+        }
+        for (k, &r) in body.iter().enumerate() {
+            if k.is_multiple_of(1024) && !crate::limits::check() {
+                break;
+            }
             let l = &self.lines[r];
             let (p, comment) = row_pipes(&l.text);
             let code_end = comment.unwrap_or(l.text.len());
@@ -1203,6 +1263,7 @@ impl<'a> Builder<'a> {
         self.doc.tables.push(TableDecl {
             name,
             excel,
+            too_many_rows,
             cols,
             rows: table_rows,
             shapes,
@@ -1253,7 +1314,7 @@ impl<'a> Builder<'a> {
         };
         let formula = formula.map(|(off, f)| {
             let src = Source::single(f, line, col + off);
-            let r = parse_expression(f, &self.doc.reg);
+            let r = parse_in_row(f, &self.doc.reg);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, Some(name)));
             }
@@ -1272,7 +1333,7 @@ impl<'a> Builder<'a> {
         let lead = raw.len() - raw.trim_start().len();
         if let Some(f) = t.strip_prefix('=') {
             let src = Source::single(f, line, start + lead + 1);
-            let r = parse_expression(f, &self.doc.reg);
+            let r = parse_in_row(f, &self.doc.reg);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, None));
             }
@@ -1365,7 +1426,7 @@ impl<'a> Builder<'a> {
                 (CellContent::Blank, None)
             } else {
                 let v = parse_data_literal(value, &self.doc.reg).unwrap_or_else(|| {
-                    Value::Text(
+                    bare_text(
                         if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
                             value[1..value.len() - 1].to_string()
                         } else {
@@ -1412,6 +1473,34 @@ mod tests {
         assert_eq!(strip_grouping("-1,204,000.5"), "-1204000.5");
         assert_eq!(strip_grouping("12,34"), "12,34");
         assert_eq!(strip_grouping("pro"), "pro");
+    }
+
+    #[test]
+    fn a_plain_number_in_a_cell_reads_as_the_expression_parser_reads_it() {
+        let reg = Registry::new();
+        let long = "9".repeat(1001);
+        for s in [
+            "1",
+            "007",
+            "1.50",
+            "1,000",
+            "0.0",
+            "1.",
+            ".5",
+            "1.2.3",
+            "12345678901234567890.25",
+            &long,
+        ] {
+            let slow = match parse_expression(&strip_grouping(s), &reg) {
+                Ok(e) if e.is_literal() => Some(literal_value(&e)),
+                Ok(_) => None,
+                Err(e) if e.code == "limit" => Some(Value::err("limit", e.msg)),
+                Err(_) => None,
+            };
+            let fast = parse_data_literal(s, &reg);
+            let shown = |v: &Option<Value>| v.as_ref().map(|v| crate::value::to_json(v, &reg));
+            assert_eq!(shown(&fast), shown(&slow), "{s}");
+        }
     }
 
     fn error_code(v: Option<Value>) -> Option<&'static str> {

@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Performance cases from roadmap §3 that exist in M1a.
+"""Performance cases from roadmap §3 (plans/roadmap-0.1.md).
 
-Usage: python3 scripts/perf.py <path-to-vinex>
+Usage: python3 scripts/perf.py <path-to-vinex> [--enforce TARGET]
 
-Generates each case into a temporary directory, runs `vinex check` on it with a
-120 s timeout and prints a Markdown table of the results: seconds, "timeout",
-or "abort (exit code N)". Report-only: always exits 0. Standard library only.
+Generates each case into a temporary directory, runs it with a timeout and
+prints a Markdown table of the results: seconds, "timeout", "exit N" or
+"wrong output". Every case runs under vinex's default resource limits and
+must exit 0.
+
+Report-only by default: always exits 0. With `--enforce TARGET` (a target
+triple, e.g. aarch64-apple-darwin), exits 1 unless every case exits 0
+with the output expected and every case with a ceiling takes at most its
+limit: the roadmap §3 ceiling, and 3x the baseline recorded below for
+TARGET when there is one. It then prints the times measured, to record as
+TARGET's baselines from a CI run. Standard library only.
 """
 
 import os
@@ -15,6 +23,34 @@ import tempfile
 import time
 
 TIMEOUT_S = 120
+
+# Roadmap §3 ceilings, in seconds, by case file.
+CEILINGS = {
+    "share.vx": 2.0,
+    "balance.vx": 10.0,
+    "grid.vx": 2.0,
+    "decls.vx": 3.0,
+}
+
+# Recorded baselines, in seconds, by target and case file, from a run of
+# this script on the CI runner of that target (the perf job prints them as
+# "baselines measured"). A case may take at most 3x its baseline (and
+# never more than its ceiling). Recorded from CI run 48299787561 (commit
+# 23cdfb0, 2026-12-09). The musl entry is the mimalloc build, the one that
+# is enforced; musl with its own allocator is report-only. A laptop's
+# times are not used: CI runners differ from it by 1.3-2x.
+BASELINES = {
+    "x86_64-unknown-linux-musl": {
+        "share.vx": 0.57, "balance.vx": 2.74, "grid.vx": 0.38, "decls.vx": 1.18,
+    },
+    "x86_64-pc-windows-msvc": {
+        "share.vx": 1.08, "balance.vx": 5.88, "grid.vx": 0.73, "decls.vx": 2.05,
+    },
+    "aarch64-apple-darwin": {
+        "share.vx": 0.45, "balance.vx": 2.52, "grid.vx": 0.26, "decls.vx": 0.81,
+    },
+}
+BASELINE_FACTOR = 3
 
 
 def table_with_share(rows):
@@ -64,67 +100,133 @@ def max_range_literals(count):
     return "\n".join(out) + "\n"
 
 
+def nested_values(count):
+    """`count` values, each a list holding the one before (deeply nested)."""
+    out = ["# vinex 0.1", "v0 = 1"]
+    out += [f"v{i} = [v{i - 1}]" for i in range(1, count)]
+    return "\n".join(out) + "\n"
+
+
+def operator_chain(terms):
+    """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
+    return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
+
+
+# (name, file, generate, command after the file, expected stdout, timeout).
+# Every case must exit 0: these files have no errors and fit within the
+# default resource limits.
 CASES = [
     ("100,000-row table, prev() balance + share of total", "share.vx",
-     lambda: table_with_share(100_000)),
+     lambda: table_with_share(100_000), ["check"], None, TIMEOUT_S),
     ("1,000,000-row prev() running balance", "balance.vx",
-     lambda: running_balance(1_000_000)),
-    ("100,000-cell grid chain", "grid.vx", lambda: grid_chain(100_000)),
+     lambda: running_balance(1_000_000), ["check"], None, TIMEOUT_S),
+    ("100,000-cell grid chain", "grid.vx", lambda: grid_chain(100_000),
+     ["check"], None, TIMEOUT_S),
     ("10 MB file of 100,000 value declarations", "decls.vx",
-     lambda: many_declarations(100_000)),
+     lambda: many_declarations(100_000), ["check"], None, TIMEOUT_S),
     ("20,000 max-range literals (1e10000)", "maxrange.vx",
-     lambda: max_range_literals(20_000)),
+     lambda: max_range_literals(20_000), ["check"], None, TIMEOUT_S),
+    ("300,000 values nested in each other", "nested.vx",
+     lambda: nested_values(300_000), ["check"], None, TIMEOUT_S),
+    # M1b: a 50 MB chain gives its value within the default memory limit.
+    ("50 MB operator chain, `get x`", "chain.vx",
+     lambda: operator_chain(25_000_000), ["get", "{file}", "x"], "25,000,000", 600),
+    # JSON of a large table within the default memory limit (review S3).
+    ("1,000,000-row balance, `get --json t`", "balance_json.vx",
+     lambda: running_balance(1_000_000), ["get", "--json", "{file}", "t"],
+     '{"errors":[],"ok":true,', TIMEOUT_S),
 ]
 
 
-def run_case(vinex, path):
+def run_case(vinex, path, command, expected, timeout):
+    """(seconds or None, note): None when it didn't finish normally."""
+    args = [a.replace("{file}", path) for a in command]
+    if "{file}" not in command:
+        args.append(path)
     start = time.monotonic()
     try:
         proc = subprocess.run(
-            [vinex, "check", path],
-            stdout=subprocess.DEVNULL,
+            [vinex] + args,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=TIMEOUT_S,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return "timeout"
+        return None, "timeout"
     elapsed = time.monotonic() - start
-    # 0 = ok, 1 = the file has errors, 3 = stale: all finished normally.
-    if proc.returncode in (0, 1, 3):
-        note = "" if proc.returncode == 0 else f" (exit {proc.returncode})"
-        return f"{elapsed:.2f} s{note}"
-    return f"abort (exit code {proc.returncode})"
+    # 1 would mean errors appeared, 2 a resource limit (or an abort).
+    if proc.returncode != 0:
+        return None, f"exit {proc.returncode}"
+    if expected is not None:
+        got = proc.stdout.decode("utf-8", "replace").strip()
+        if not got.startswith(expected):
+            return None, f"wrong output: {got[:40]!r}"
+    return elapsed, ""
 
 
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    target = None
+    if "--enforce" in args:
+        i = args.index("--enforce")
+        if i + 1 >= len(args):
+            print(__doc__.strip())
+            return 2
+        target = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 1:
         print(__doc__.strip())
-        return 0
-    vinex = os.path.abspath(sys.argv[1])
+        return 0 if target is None else 2
+    vinex = os.path.abspath(args[0])
+    baselines = BASELINES.get(target, {}) if target else {}
     rows = []
+    failed = []
+    measured = {}
     with tempfile.TemporaryDirectory(prefix="vinex-perf-") as tmp:
-        for name, filename, generate in CASES:
+        for name, filename, generate, command, expected, timeout in CASES:
             path = os.path.join(tmp, filename)
             try:
                 with open(path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(generate())
                 size = f"{os.path.getsize(path) / 1_000_000:.1f} MB"
-                result = run_case(vinex, path)
-            except Exception as e:  # report-only: never fail the job
-                size, result = "-", f"error ({e})"
-            rows.append((name, size, result))
+                seconds, note = run_case(vinex, path, command, expected, timeout)
+                if seconds is not None and filename in CEILINGS:
+                    measured[filename] = round(seconds, 2)
+            except Exception as e:  # reported, and a failure when enforcing
+                size, seconds, note = "-", None, f"error ({e})"
+            limits = [CEILINGS[filename]] if filename in CEILINGS else []
+            if filename in baselines:
+                limits.append(BASELINE_FACTOR * baselines[filename])
+            limit = min(limits) if limits else None
+            if seconds is None:
+                result, ok = note, False
+            else:
+                result, ok = f"{seconds:.2f} s{note}", limit is None or seconds <= limit
+            if not ok:
+                failed.append(name)
+            shown_limit = f"{limit:.2f} s" if limit is not None else "-"
+            rows.append((name, size, result, shown_limit, "ok" if ok else "FAIL"))
             if os.path.exists(path):
                 os.remove(path)  # keep at most one large file on disk
-    print("| Case | File size | `vinex check` |")
-    print("|------|-----------|---------------|")
-    for name, size, result in rows:
-        print(f"| {name} | {size} | {result} |")
+    print("| Case | File size | Time | Limit | |")
+    print("|------|-----------|------|-------|-|")
+    for row in rows:
+        print("| " + " | ".join(row) + " |")
+    if target is None:
+        return 0
+    print()
+    print(f"baselines measured ({target}): {measured!r}")
+    if failed:
+        print(f"perf ({target}): over the limit or not finished: {', '.join(failed)}")
+        return 1
+    print(f"perf ({target}): every case within its limit")
     return 0
 
 
 if __name__ == "__main__":
+    enforcing = "--enforce" in sys.argv
     try:
         sys.exit(main())
     except Exception as e:  # report-only: never fail the job
         print(f"perf.py failed: {e}")
-        sys.exit(0)
+        sys.exit(1 if enforcing else 0)

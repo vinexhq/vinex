@@ -69,6 +69,41 @@ fn exact_arithmetic_and_units() {
 }
 
 #[test]
+fn short_circuiting_functions_evaluate_only_what_they_return() {
+    // Each `bN` reads the value that names it: evaluating it as an untaken
+    // branch would make it a cycle.
+    let p = temp_copy(
+        "lazy.vx",
+        "# vinex 0.1\n\
+         s = SWITCH(2, 1, b1, 2, 10, b1)\nb1 = s + 1\n\
+         d = SWITCH(3, 1, b2, 2, b2, 20)\nb2 = d + 1\n\
+         i = IFS(false, b3, true, 30)\nb3 = i + 1\n\
+         n = IFNA(1, b4)\nb4 = n + 1\n\
+         e = IFERROR(2, b5)\nb5 = e + 1\n\
+         f = IF(false, b6, 40)\nb6 = f + 1\n\
+         o = false and b7\nb7 = NOT(o)\n\
+         c = 5 ?? b8\nb8 = c + 1\n\
+         none = IFNA(SWITCH(3, 1, 2), \"none\")\n\
+         other = ISERROR(IFNA(1/0, 5))\n\
+         first = SWITCH(1/0, 1, 2)\n",
+    );
+    let file = p.to_str().unwrap();
+    let names = [
+        "s", "b1", "d", "b2", "i", "b3", "n", "b4", "e", "b5", "f", "b6", "o", "b7", "c", "b8",
+        "none", "other", "first",
+    ];
+    let mut args = vec!["get", file];
+    args.extend(names);
+    let (code, out, err) = vinex(&args);
+    assert_eq!(code, 1, "{out}{err}");
+    let expected = "s = 10\nb1 = 11\nd = 20\nb2 = 21\ni = 30\nb3 = 31\nn = 1\nb4 = 2\n\
+                    e = 2\nb5 = 3\nf = 40\nb6 = 41\no = false\nb7 = true\nc = 5\nb8 = 6\n\
+                    none = \"none\"\nother = true\n";
+    assert_eq!(out, expected, "{err}");
+    assert!(err.contains("first: error[div-zero]"), "{err}");
+}
+
+#[test]
 fn errors_have_codes_and_hints() {
     let (code, _, err) = vinex(&["eval", "29 USD + 7%"]);
     assert_eq!(code, 1);
@@ -795,29 +830,48 @@ fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
 #[cfg(target_os = "macos")]
 #[test]
 fn calc_keeps_acls_and_extended_attributes() {
-    let p = temp_copy("acl.vx", "x = 1\n");
+    // A directory of its own, emptied first: a pid reused from an earlier
+    // run must not find that run's file (with its ACL) here.
+    let dir = std::env::temp_dir().join(format!("vinex-acl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("acl.vx");
+    std::fs::write(&p, "x = 1\n").unwrap();
+    // Everything known about the file, for a failure message.
+    let state = || {
+        let out = |cmd: &str, args: &[&str]| {
+            let o = Command::new(cmd).args(args).arg(&p).output().unwrap();
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        };
+        format!(
+            "ls -le: {}xattr -l: {}",
+            out("ls", &["-le"]),
+            out("xattr", &["-l"])
+        )
+    };
     let run = |cmd: &str, args: &[&str]| {
         let out = Command::new(cmd).args(args).arg(&p).output().unwrap();
-        assert!(out.status.success(), "{cmd} {args:?}: {out:?}");
+        assert!(out.status.success(), "{cmd} {args:?}: {out:?}\n{}", state());
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     run("chmod", &["+a", "user:nobody allow write"]);
     run("xattr", &["-w", "com.example.tag", "hello"]);
-    let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
-    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = vinex(&["calc", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}\n{}", state());
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
-    let acl = Command::new("ls")
-        .arg("-le")
-        .arg(&p)
-        .output()
-        .unwrap()
-        .stdout;
-    assert!(
-        String::from_utf8_lossy(&acl).contains("user:nobody allow write"),
+    let acl = run("ls", &["-le"]);
+    assert!(acl.contains("user:nobody allow write"), "{}", state());
+    assert_eq!(
+        run("xattr", &["-p", "com.example.tag"]).trim(),
+        "hello",
         "{}",
-        String::from_utf8_lossy(&acl)
+        state()
     );
-    assert_eq!(run("xattr", &["-p", "com.example.tag"]).trim(), "hello");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(target_os = "linux")]
@@ -1280,4 +1334,189 @@ fn a_markdown_file_with_a_byte_order_mark_is_read_as_commonmark_reads_it() {
         std::fs::read_to_string(&p).unwrap(),
         md.replace("# => 7", "# => 2").replace("# => 5", "# => 4")
     );
+}
+
+#[test]
+fn a_table_or_row_with_error_cells_fails_get_and_eval() {
+    let f = temp_copy(
+        "broken_cells.vx",
+        "# vinex 0.1\ntable t\n| a | b = c + 1 | c = b + 1 |\n| - | - | - |\n| 1 | | |\n",
+    );
+    let p = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["get", p, "t"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("!cycle"), "{out}");
+    assert!(err.contains("t[1].b: error[cycle]"), "{err}");
+    let (code, out, _) = vinex(&["get", p, "t[1]", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["ok"], false, "{j}");
+    let names: Vec<&str> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["t[1].b", "t[1].c"], "{j}");
+    assert_eq!(j["errors"][0]["code"], "cycle", "{j}");
+    let (code, out, _) = vinex(&["eval", "-f", p, "t select a, b", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["ok"], false, "{j}");
+    assert_eq!(j["errors"][0]["name"], "t[1].b", "{j}");
+    // The cells it doesn't hold don't count.
+    let (code, out, err) = vinex(&["eval", "-f", p, "t select a"]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+#[test]
+fn set_takes_at_names_in_a_cell_formula() {
+    let f = temp_copy(
+        "set_at.vx",
+        "# vinex 0.1\ntable t\n| a | b |\n| - | - |\n| 1 | = @a + 1 |\n| 2 | 5 |\n",
+    );
+    let p = f.to_str().unwrap();
+    for assignment in ["t[2].b= =@a * 10", "t[2].b=@a * 10"] {
+        let (code, out, err) = vinex(&["set", p, assignment]);
+        assert_eq!(code, 0, "{assignment}: {out}{err}");
+        assert!(out.contains("t[2].b = 20"), "{assignment}: {out}");
+    }
+}
+
+#[test]
+fn running_out_of_steps_gives_the_same_error_in_any_order() {
+    // Each value takes a bit over 2,000 steps: either fits in 3,000, both don't.
+    let list = format!("[{}1]", "1, ".repeat(999));
+    let f = temp_copy(
+        "steps.vx",
+        &format!("# vinex 0.1\na = SUM({list})\nb = SUM({list})\n"),
+    );
+    let p = f.to_str().unwrap();
+    let ab = vinex(&["get", p, "a", "b", "--max-steps", "3000"]);
+    let ba = vinex(&["get", p, "b", "a", "--max-steps", "3000"]);
+    assert_eq!(ab.0, 2, "{ab:?}");
+    assert_eq!((ab.1.as_str(), ab.2.lines().count()), ("", 1), "{ab:?}");
+    assert!(ab.2.starts_with("error[resource]: "), "{ab:?}");
+    assert_eq!(ab, ba);
+    assert_eq!(vinex(&["get", p, "a", "b", "--max-steps", "5000"]).0, 0);
+}
+
+#[test]
+fn running_out_of_steps_in_a_computed_column_is_one_error() {
+    let rows: String = (0..2000)
+        .map(|i| format!("| c{} | {} |  |\n", i % 7, i % 13))
+        .collect();
+    let f = temp_copy(
+        "column_steps.vx",
+        &format!(
+            "# vinex 0.1\ntable orders\n\
+             | customer | amount | customer_total = SUM((orders where customer == @customer).amount) |\n\
+             | - | - | - |\n{rows}"
+        ),
+    );
+    let p = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["check", p, "--max-steps", "100000"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert_eq!(err.matches("error[").count(), 1, "{err}");
+    assert!(err.contains("error[resource]"), "{err}");
+    let (code, out, err) = vinex(&["check", p, "--max-steps", "100000", "--json"]);
+    assert_eq!(code, 2, "{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["files"][0]["errors"].as_array().unwrap().len(), 1, "{j}");
+    assert_eq!(j["files"][0]["errors"][0]["code"], "resource", "{j}");
+}
+
+#[test]
+fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
+    // `v40` holds 2^40 numbers: its display can't be built.
+    let mut text = "# vinex 0.1\nv0 = 1\n".to_string();
+    for i in 1..=40 {
+        text.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
+    }
+    let f = temp_copy("doubling.vx", &text);
+    let p = f.to_str().unwrap();
+    let start = std::time::Instant::now();
+    for args in [
+        &["get", p, "v40"][..],
+        &["get", p, "v40", "--json"],
+        &["check", p],
+        &["calc", p],
+    ] {
+        let mut args = args.to_vec();
+        args.extend(["--max-memory", "64M"]);
+        let (code, out, err) = vinex(&args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("error[resource]") || out.contains("\"resource\""),
+            "{args:?}: {out}{err}"
+        );
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+    // What can be shown is; `get` says it couldn't check the annotations.
+    let (code, out, err) = vinex(&["get", p, "v3", "--max-memory", "64M"]);
+    assert_eq!(
+        (code, out.trim()),
+        (0, "[[[1, 1], [1, 1]], [[1, 1], [1, 1]]]"),
+        "{err}"
+    );
+    assert!(
+        err.starts_with("warning: annotations not checked: "),
+        "{err}"
+    );
+    assert!(err.contains("needs more than 64M of memory"), "{err}");
+}
+
+#[test]
+fn a_command_that_takes_longer_than_its_timeout_stops_and_every_file_left_fails() {
+    // A 200,000-row running balance: seconds of work in a debug build.
+    let mut text =
+        "# vinex 0.1\ntable t\n| value | balance = (prev(balance) ?? 0) + value |\n| - | - |\n"
+            .to_string();
+    for i in 0..200_000 {
+        text.push_str(&format!("| {} |  |\n", i % 97 + 1));
+    }
+    let slow = temp_copy("timeout.vx", &text);
+    let tiny = temp_copy("timeout_tiny.vx", "y = 1 + 1  # => 5\n");
+    let (slow_p, tiny_p) = (slow.to_str().unwrap(), tiny.to_str().unwrap());
+    let start = std::time::Instant::now();
+    let (code, _, err) = vinex(&["check", slow_p]);
+    let whole = start.elapsed();
+    assert_eq!(code, 0, "{err}");
+    let start = std::time::Instant::now();
+    let (code, out, err) = vinex(&["calc", slow_p, tiny_p, "--timeout", "300ms"]);
+    let stopped = start.elapsed();
+    // It stops when the time is up, not after the work it would have done.
+    assert!(
+        stopped < whole / 2,
+        "{stopped:?} with the timeout, {whole:?} without"
+    );
+    assert_eq!(code, 2, "{out}{err}");
+    assert_eq!(err.matches("error[").count(), 2, "{err}");
+    assert!(
+        err.contains("took longer than 300ms; raise the limit with --timeout"),
+        "{err}"
+    );
+    assert!(err.contains("timeout_tiny.vx"), "{err}");
+    // Nothing is written once the time is up, not even a file not yet begun.
+    assert_eq!(std::fs::read_to_string(&slow).unwrap(), text);
+    assert_eq!(
+        std::fs::read_to_string(&tiny).unwrap(),
+        "y = 1 + 1  # => 5\n"
+    );
+    let (code, _, err) = vinex(&["check", slow_p, "--timeout", "soon"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("`soon` is not a duration such as 30s or 500ms"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_zero_resource_limit_is_a_usage_error() {
+    for flag in ["--max-steps=0", "--max-memory=0", "--timeout=0s"] {
+        let (code, out, err) = vinex(&["eval", flag, "1"]);
+        assert_eq!(code, 2, "{flag}: {out}{err}");
+        assert!(err.starts_with("error: invalid value"), "{flag}: {err}");
+    }
 }

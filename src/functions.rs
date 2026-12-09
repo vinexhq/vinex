@@ -1,16 +1,50 @@
 //! Built-in functions (§13).
 
-use crate::ast::{Expr, Span};
 use crate::dates;
 use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
-use crate::value::{to_text, Num, RowVal, Value};
+use crate::value::{text_limit_error, to_text_around, too_long, Num, Value, MAX_TEXT};
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::rc::Rc;
+
+/// Built-ins that look only at the shape of a table or row (its rows, or
+/// whether it is one), not at its cells: given one, they don't read it.
+pub const SHAPE_ONLY: &[&str] = &[
+    "ROWS", "FIRST", "LAST", "ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT",
+];
+
+/// The error for calling `name` (upper-cased), a function that is no
+/// built-in and not declared in `doc`: refused (§13.1) or unknown, with the
+/// closest function's name if `suggest`.
+pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
+    if matches!(name, "TODAY" | "NOW" | "RAND" | "RANDBETWEEN") {
+        return Value::err_hint(
+            "unknown-name",
+            format!("{name}() is not available: vinex files are deterministic"),
+            if name == "TODAY" || name == "NOW" {
+                "declare an input such as `as_of = 2026-12-07`"
+            } else {
+                "declare the value as an input"
+            },
+        );
+    }
+    let msg = format!("unknown function `{name}`");
+    if !suggest {
+        return Value::err("unknown-name", msg);
+    }
+    let mut names: Vec<String> = BUILTINS.iter().map(|s| s.to_string()).collect();
+    names.extend(doc.fns.keys().cloned());
+    let sugg = crate::util::closest(name, names.iter());
+    if sugg.is_empty() {
+        Value::err("unknown-name", msg)
+    } else {
+        Value::err_hint("unknown-name", msg, format!("did you mean `{}`?", sugg[0]))
+    }
+}
 
 pub const BUILTINS: &[&str] = &[
     "SUM",
@@ -94,13 +128,13 @@ fn minus_100(name: &str) -> Value {
     )
 }
 
-fn arg_err(msg: impl Into<String>) -> Value {
+pub(crate) fn arg_err(msg: impl Into<String>) -> Value {
     Value::err("arg", msg)
 }
 
 fn num_arg(v: &Value, what: &str) -> Result<Num, Value> {
     match v {
-        Value::Num(n) => Ok(n.clone()),
+        Value::Num(n) => Ok((**n).clone()),
         Value::Error(_) => Err(v.clone()),
         Value::Blank => Err(Value::err_hint(
             "blank",
@@ -129,9 +163,14 @@ fn plain_arg(v: &Value, what: &str, ev: &Evaluator) -> Result<R, Value> {
 }
 
 fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
+    text_arg_around(v, ev, &[])
+}
+
+/// [`text_arg`] of a value inside rows or tables of the tables `around`.
+fn text_arg_around(v: &Value, ev: &Evaluator, around: &[usize]) -> Result<String, Value> {
     match v {
         Value::Error(_) => Err(v.clone()),
-        other => Ok(to_text(other, &ev.reg)),
+        other => to_text_around(other, &ev.reg, around),
     }
 }
 
@@ -158,11 +197,29 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
         match v {
             Value::List(items) => out.extend(items.iter().cloned().map(|x| (x, true))),
             Value::Table(t) => {
-                for r in &t.rows {
+                for r in t.loaded() {
                     out.extend(r.iter().cloned().map(|x| (x, true)));
                 }
             }
             other => out.push((other, false)),
+        }
+    }
+    out
+}
+
+/// Text arguments flattened like [`flatten`], each with the table it is a
+/// cell of: it shows as in that table (§11.2).
+fn flatten_text(vals: &[Value]) -> Vec<(Value, Vec<usize>)> {
+    let mut out = Vec::new();
+    for v in vals {
+        match v {
+            Value::List(items) => out.extend(items.iter().map(|x| (x.clone(), Vec::new()))),
+            Value::Table(t) => {
+                for r in t.loaded() {
+                    out.extend(r.iter().map(|x| (x.clone(), vec![t.table])));
+                }
+            }
+            other => out.push((other.clone(), Vec::new())),
         }
     }
     out
@@ -195,7 +252,7 @@ fn round_mode(name: &str) -> RoundMode {
 
 fn float_result(f: f64) -> Value {
     match num::from_f64(f) {
-        Some(v) => Value::Num(Num {
+        Some(v) => Value::from(Num {
             v,
             unit: Unit::none(),
             pct: false,
@@ -206,14 +263,10 @@ fn float_result(f: f64) -> Value {
 }
 
 impl<'d> Evaluator<'d> {
-    fn evals(&self, args: &[Expr], ctx: Ctx) -> Vec<Value> {
-        args.iter().map(|a| self.eval(a, ctx)).collect()
-    }
-
     /// Numbers from aggregate arguments, skipping blanks.
-    fn numbers(&self, args: &[Expr], ctx: Ctx, fname: &str) -> Result<Vec<Num>, Value> {
+    fn numbers(&self, args: &[Value], ctx: Ctx, fname: &str) -> Result<Vec<Rc<Num>>, Value> {
         let mut out = Vec::new();
-        for (v, coll) in flatten(self.evals(args, ctx)) {
+        for (v, coll) in flatten(args.to_vec()) {
             match v {
                 Value::Error(_) => return Err(v),
                 Value::Blank => {}
@@ -235,9 +288,10 @@ impl<'d> Evaluator<'d> {
         Ok(out)
     }
 
-    fn sum(&self, nums: &[Num]) -> Result<Num, Value> {
+    fn sum<N: std::borrow::Borrow<Num>>(&self, nums: &[N]) -> Result<Num, Value> {
         let mut acc: Option<Num> = None;
         for n in nums {
+            let n = n.borrow();
             acc = Some(match acc {
                 None => n.clone(),
                 Some(a) => ops::add(&a, n, &self.reg, false)?,
@@ -246,8 +300,8 @@ impl<'d> Evaluator<'d> {
         Ok(acc.unwrap_or_else(|| Num::plain(int(0))))
     }
 
-    fn arity(&self, name: &str, args: &[Expr], min: usize, max: usize) -> Option<Value> {
-        if args.len() < min || args.len() > max {
+    pub(crate) fn arity(&self, name: &str, n: usize, min: usize, max: usize) -> Option<Value> {
+        if n < min || n > max {
             let want = if min == max {
                 format!("{min}")
             } else if max == usize::MAX {
@@ -255,90 +309,34 @@ impl<'d> Evaluator<'d> {
             } else {
                 format!("{min} to {max}")
             };
-            return Some(arg_err(format!(
-                "{name} takes {want} argument(s), got {}",
-                args.len()
-            )));
+            return Some(arg_err(format!("{name} takes {want} argument(s), got {n}")));
         }
         None
     }
 
-    pub fn builtin(&self, name: &str, args: &[Expr], ctx: Ctx, _span: Span) -> Value {
-        match self.builtin_inner(name, args, ctx) {
+    /// Built-in `name` applied to its evaluated arguments. The ones that
+    /// short-circuit, `PREV` and `XLOOKUP`'s fallback are evaluated on the
+    /// work stack (`Evaluator::eval_at`).
+    pub fn builtin(&self, name: &str, args: Vec<Value>, ctx: Ctx) -> Value {
+        match self.builtin_inner(name, &args, ctx) {
             Ok(v) => v,
             Err(e) => e,
         }
     }
 
-    fn builtin_inner(&self, name: &str, args: &[Expr], ctx: Ctx) -> Result<Value, Value> {
+    fn builtin_inner(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Value, Value> {
         let reg = &self.reg;
         let ar = |min: usize, max: usize| -> Result<(), Value> {
-            match self.arity(name, args, min, max) {
+            match self.arity(name, args.len(), min, max) {
                 Some(e) => Err(e),
                 None => Ok(()),
             }
         };
-        let ev = |i: usize| self.eval(&args[i], ctx);
+        let ev = |i: usize| args[i].clone();
         Ok(match name {
             // ---- logic -------------------------------------------------
-            "IF" => {
-                ar(2, 3)?;
-                if as_bool(&ev(0), ctx.excel, "the IF condition")? {
-                    ev(1)
-                } else if args.len() == 3 {
-                    ev(2)
-                } else {
-                    Value::Bool(false)
-                }
-            }
-            "IFS" => {
-                if args.len() < 2 || !args.len().is_multiple_of(2) {
-                    return Err(arg_err("IFS takes condition, value pairs"));
-                }
-                for k in (0..args.len()).step_by(2) {
-                    if as_bool(&ev(k), ctx.excel, "an IFS condition")? {
-                        return Ok(ev(k + 1));
-                    }
-                }
-                Value::err_hint(
-                    "not-found",
-                    "no IFS condition is true",
-                    "add `true, default` as the last pair",
-                )
-            }
-            "SWITCH" => {
-                ar(3, usize::MAX)?;
-                let v = ev(0);
-                if v.is_error() {
-                    return Err(v);
-                }
-                let mut k = 1;
-                while k + 1 < args.len() {
-                    if ops::equal(&v, &ev(k), reg, ctx.excel).unwrap_or(false) {
-                        return Ok(ev(k + 1));
-                    }
-                    k += 2;
-                }
-                if k < args.len() {
-                    ev(k)
-                } else {
-                    Value::err("not-found", "no SWITCH case matches")
-                }
-            }
-            "IFERROR" => {
-                ar(2, 2)?;
-                match ev(0) {
-                    Value::Error(_) => ev(1),
-                    v => v,
-                }
-            }
-            "IFNA" => {
-                ar(2, 2)?;
-                match ev(0) {
-                    Value::Error(e) if e.code == "not-found" => ev(1),
-                    v => v,
-                }
-            }
+            // IF, IFS, SWITCH, IFERROR and IFNA short-circuit: they are
+            // evaluated on the work stack (`Evaluator::eval_at`).
             "ISERROR" | "ISBLANK" | "ISNUMBER" | "ISTEXT" => {
                 ar(1, 1)?;
                 let v = ev(0);
@@ -356,7 +354,7 @@ impl<'d> Evaluator<'d> {
             "AND" | "OR" | "XOR" => {
                 ar(1, usize::MAX)?;
                 let mut bools = Vec::new();
-                for (v, _) in flatten(self.evals(args, ctx)) {
+                for (v, _) in flatten(args.to_vec()) {
                     if matches!(v, Value::Blank) && ctx.excel {
                         continue;
                     }
@@ -369,36 +367,6 @@ impl<'d> Evaluator<'d> {
                 })
             }
             // ---- rows ----------------------------------------------------
-            "PREV" => {
-                ar(1, 2)?;
-                let Some((t, r)) = ctx.row else {
-                    return Err(arg_err(
-                        "prev() only works inside a table's computed column",
-                    ));
-                };
-                let Expr::Name(col, _) = &args[0] else {
-                    return Err(arg_err("prev() takes a column name, e.g. prev(balance)"));
-                };
-                let Some(c) = self.doc.tables[t].col(col) else {
-                    return Err(Value::err(
-                        "ref",
-                        format!("no column `{col}` in `{}`", self.doc.tables[t].name),
-                    ));
-                };
-                let k = if args.len() == 2 {
-                    as_int(&ev(1), "the prev() lag")?
-                } else {
-                    1
-                };
-                if k < 1 {
-                    return Err(arg_err("the prev() lag must be at least 1"));
-                }
-                if (r as i64) - k < 0 {
-                    Value::Blank
-                } else {
-                    self.cell(t, r - k as usize, c)
-                }
-            }
             "ROW" => {
                 ar(0, 0)?;
                 match ctx.row {
@@ -411,7 +379,7 @@ impl<'d> Evaluator<'d> {
             // ---- aggregates ---------------------------------------------
             "SUM" => {
                 ar(1, usize::MAX)?;
-                Value::Num(self.sum(&self.numbers(args, ctx, name)?)?)
+                Value::from(self.sum(&self.numbers(args, ctx, name)?)?)
             }
             "PRODUCT" => {
                 ar(1, usize::MAX)?;
@@ -419,7 +387,7 @@ impl<'d> Evaluator<'d> {
                 for n in self.numbers(args, ctx, name)? {
                     acc = ops::mul(&acc, &n, reg, false)?;
                 }
-                Value::Num(acc)
+                Value::from(acc)
             }
             "AVERAGE" => {
                 ar(1, usize::MAX)?;
@@ -428,7 +396,7 @@ impl<'d> Evaluator<'d> {
                     return Err(Value::err("div-zero", "AVERAGE of no values"));
                 }
                 let s = self.sum(&nums)?;
-                Value::Num(ops::mul(
+                Value::from(ops::mul(
                     &s,
                     &Num::plain(int(nums.len() as i64)),
                     reg,
@@ -447,19 +415,19 @@ impl<'d> Evaluator<'d> {
                 let keys = ops::sort_keys(&values.iter().collect::<Vec<_>>(), reg, false)?;
                 let mut order: Vec<usize> = (0..nums.len()).collect();
                 order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
-                let nums: Vec<Num> = order.into_iter().map(|i| nums[i].clone()).collect();
+                let nums: Vec<Rc<Num>> = order.into_iter().map(|i| nums[i].clone()).collect();
                 let m = nums.len() / 2;
                 if nums.len() % 2 == 1 {
                     Value::Num(nums[m].clone())
                 } else {
                     let s = ops::add(&nums[m - 1], &nums[m], reg, false)?;
-                    Value::Num(ops::mul(&s, &Num::plain(int(2)), reg, true)?)
+                    Value::from(ops::mul(&s, &Num::plain(int(2)), reg, true)?)
                 }
             }
             "MIN" | "MAX" => {
                 ar(1, usize::MAX)?;
                 let mut best: Option<Value> = None;
-                for (v, coll) in flatten(self.evals(args, ctx)) {
+                for (v, coll) in flatten(args.to_vec()) {
                     match &v {
                         Value::Error(_) => return Err(v),
                         Value::Blank => continue,
@@ -491,7 +459,7 @@ impl<'d> Evaluator<'d> {
             }
             "COUNT" | "COUNTA" | "COUNTBLANK" => {
                 ar(1, usize::MAX)?;
-                let vals = flatten(self.evals(args, ctx));
+                let vals = flatten(args.to_vec());
                 let n = vals
                     .iter()
                     .filter(|(v, _)| match name {
@@ -515,13 +483,13 @@ impl<'d> Evaluator<'d> {
                     .map_err(|_| ops::range_error(true))?;
                 n.v = v;
                 n.exact &= exact;
-                Value::Num(n)
+                Value::from(n)
             }
             "ABS" => {
                 ar(1, 1)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 n.v = n.v.abs();
-                Value::Num(n)
+                Value::from(n)
             }
             "SIGN" => {
                 ar(1, 1)?;
@@ -538,7 +506,7 @@ impl<'d> Evaluator<'d> {
                 ar(1, 1)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 n.v = n.v.floor();
-                Value::Num(n)
+                Value::from(n)
             }
             "MOD" => {
                 ar(2, 2)?;
@@ -552,11 +520,11 @@ impl<'d> Evaluator<'d> {
                     exact: q.exact,
                 };
                 let prod = ops::mul(&b, &fl, reg, false)?;
-                Value::Num(ops::add(&a, &prod, reg, true)?)
+                Value::from(ops::add(&a, &prod, reg, true)?)
             }
             "POWER" => {
                 ar(2, 2)?;
-                Value::Num(ops::pow(
+                Value::from(ops::pow(
                     &num_arg(&ev(0), "the base")?,
                     &num_arg(&ev(1), "the exponent")?,
                     reg,
@@ -576,7 +544,7 @@ impl<'d> Evaluator<'d> {
                 }
                 let unit = Unit(n.unit.0.iter().map(|(u, e)| (u.clone(), e / 2)).collect());
                 match num::exact_sqrt(&n.v) {
-                    Some(v) => Value::Num(Num {
+                    Some(v) => Value::from(Num {
                         v,
                         unit,
                         pct: false,
@@ -591,7 +559,7 @@ impl<'d> Evaluator<'d> {
                         } else {
                             num::sqrt_inexact(&n.v)
                         };
-                        Value::Num(Num {
+                        Value::from(Num {
                             v,
                             unit,
                             pct: false,
@@ -633,7 +601,7 @@ impl<'d> Evaluator<'d> {
                         }
                     }
                 };
-                Value::Num(Num {
+                Value::from(Num {
                     v,
                     unit: Unit::none(),
                     pct: false,
@@ -647,8 +615,12 @@ impl<'d> Evaluator<'d> {
             // ---- text --------------------------------------------------
             "CONCAT" => {
                 let mut s = String::new();
-                for (v, _) in flatten(self.evals(args, ctx)) {
-                    s.push_str(&text_arg(&v, self)?);
+                for (v, around) in flatten_text(args) {
+                    let part = text_arg_around(&v, self, &around)?;
+                    if too_long(&[&s, &part]) {
+                        return Err(text_limit_error());
+                    }
+                    s.push_str(&part);
                 }
                 Value::Text(s)
             }
@@ -657,11 +629,19 @@ impl<'d> Evaluator<'d> {
                 let sep = text_arg(&ev(0), self)?;
                 let skip = as_bool(&ev(1), ctx.excel, "ignore_empty")?;
                 let mut parts = Vec::new();
-                for (v, _) in flatten(self.evals(&args[2..], ctx)) {
-                    let t = text_arg(&v, self)?;
+                for (v, around) in flatten_text(&args[2..]) {
+                    let t = text_arg_around(&v, self, &around)?;
                     if !(skip && t.is_empty()) {
                         parts.push(t);
                     }
+                }
+                let mut pieces: Vec<&str> = parts.iter().map(String::as_str).collect();
+                pieces.extend(std::iter::repeat_n(
+                    sep.as_str(),
+                    parts.len().saturating_sub(1),
+                ));
+                if too_long(&pieces) {
+                    return Err(text_limit_error());
                 }
                 Value::Text(parts.join(&sep))
             }
@@ -672,7 +652,8 @@ impl<'d> Evaluator<'d> {
             "UPPER" | "LOWER" | "TRIM" | "PROPER" => {
                 ar(1, 1)?;
                 let t = text_arg(&ev(0), self)?;
-                Value::Text(match name {
+                // At most three characters for one: checked once built.
+                let t = match name {
                     "UPPER" => t.to_uppercase(),
                     "LOWER" => t.to_lowercase(),
                     "TRIM" => t.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -690,7 +671,11 @@ impl<'d> Evaluator<'d> {
                         })
                         .collect::<Vec<_>>()
                         .join(" "),
-                })
+                };
+                if too_long(&[&t]) {
+                    return Err(text_limit_error());
+                }
+                Value::Text(t)
             }
             "LEFT" | "RIGHT" => {
                 ar(1, 2)?;
@@ -717,7 +702,16 @@ impl<'d> Evaluator<'d> {
             "SUBSTITUTE" => {
                 ar(3, 3)?;
                 let t = text_arg(&ev(0), self)?;
-                Value::Text(t.replace(&text_arg(&ev(1), self)?, &text_arg(&ev(2), self)?))
+                let (from, to) = (text_arg(&ev(1), self)?, text_arg(&ev(2), self)?);
+                // Its length is known before the text is built.
+                if to.len() > from.len() {
+                    let k = t.matches(from.as_str()).count();
+                    let (n, a, b) = (t.chars().count(), from.chars().count(), to.chars().count());
+                    if (n - k * a).saturating_add(k.saturating_mul(b)) > MAX_TEXT {
+                        return Err(text_limit_error());
+                    }
+                }
+                Value::Text(t.replace(&from, &to))
             }
             "FIND" => {
                 ar(2, 2)?;
@@ -788,13 +782,13 @@ impl<'d> Evaluator<'d> {
                 if ctx.excel {
                     Value::num(days)
                 } else {
-                    Value::Num(Num::with_unit(days, Unit::single("day")))
+                    Value::from(Num::with_unit(days, Unit::single("day")))
                 }
             }
             // ---- finance -----------------------------------------------
             "PMT" | "PV" | "FV" => {
                 ar(3, 5)?;
-                self.finance(name, args, ctx)?
+                self.finance(name, args)?
             }
             "NPV" => {
                 ar(2, usize::MAX)?;
@@ -817,7 +811,7 @@ impl<'d> Evaluator<'d> {
                     };
                     terms.push(ops::mul(&v, &q, reg, true)?);
                 }
-                Value::Num(self.sum(&terms)?)
+                Value::from(self.sum(&terms)?)
             }
             // ---- tables, lists, units ------------------------------------
             "ROWS" => {
@@ -837,19 +831,12 @@ impl<'d> Evaluator<'d> {
             "FIRST" | "LAST" => {
                 ar(1, 1)?;
                 match ev(0) {
+                    Value::Table(t) if t.rows.is_empty() => {
+                        Value::err("not-found", "the table is empty")
+                    }
                     Value::Table(t) => {
-                        let row = if name == "FIRST" {
-                            t.rows.first()
-                        } else {
-                            t.rows.last()
-                        };
-                        match row {
-                            Some(r) => Value::Row(Rc::new(RowVal {
-                                cols: t.cols.clone(),
-                                vals: r.clone(),
-                            })),
-                            None => Value::err("not-found", "the table is empty"),
-                        }
+                        let i = if name == "FIRST" { 0 } else { t.rows.len() - 1 };
+                        Value::Row(Rc::new(t.row(i)))
                     }
                     Value::List(l) => {
                         let x = if name == "FIRST" { l.first() } else { l.last() };
@@ -863,28 +850,6 @@ impl<'d> Evaluator<'d> {
                             other.type_name()
                         )))
                     }
-                }
-            }
-            "XLOOKUP" => {
-                ar(3, 4)?;
-                let key = ev(0);
-                let (Value::List(keys), Value::List(vals)) = (ev(1), ev(2)) else {
-                    return Err(arg_err(
-                        "XLOOKUP needs two lists, e.g. XLOOKUP(\"pro\", t.plan, t.seats)",
-                    ));
-                };
-                for (k, v) in keys.iter().zip(vals.iter()) {
-                    if ops::equal(&key, k, reg, ctx.excel).unwrap_or(false) {
-                        return Ok(v.clone());
-                    }
-                }
-                if args.len() == 4 {
-                    ev(3)
-                } else {
-                    Value::err(
-                        "not-found",
-                        format!("{} not found", crate::value::display(&key, reg)),
-                    )
                 }
             }
             "NUMBER" => {
@@ -905,29 +870,28 @@ impl<'d> Evaluator<'d> {
                     reg.display(&n.unit)
                 })
             }
-            "TODAY" | "NOW" | "RAND" | "RANDBETWEEN" => {
-                return Err(Value::err_hint(
-                    "unknown-name",
-                    format!("{name}() is not available: vinex files are deterministic"),
-                    if name == "TODAY" || name == "NOW" {
-                        "declare an input such as `as_of = 2026-12-07`"
-                    } else {
-                        "declare the value as an input"
-                    },
-                ))
-            }
-            _ => {
-                let mut names: Vec<String> = BUILTINS.iter().map(|s| s.to_string()).collect();
-                names.extend(self.doc.fns.keys().cloned());
-                let sugg = crate::util::closest(name, names.iter());
-                let msg = format!("unknown function `{name}`");
-                return Err(if sugg.is_empty() {
-                    Value::err("unknown-name", msg)
-                } else {
-                    Value::err_hint("unknown-name", msg, format!("did you mean `{}`?", sugg[0]))
-                });
-            }
+            _ => return Err(not_provided(name, self.doc, true)),
         })
+    }
+
+    /// `XLOOKUP(key, keys, values)`: the value matching `key`, or `None`.
+    pub(crate) fn xlookup(
+        &self,
+        key: &Value,
+        keys: &Value,
+        vals: &Value,
+        excel: bool,
+    ) -> Result<Option<Value>, Value> {
+        let (Value::List(keys), Value::List(vals)) = (keys, vals) else {
+            return Err(arg_err(
+                "XLOOKUP needs two lists, e.g. XLOOKUP(\"pro\", t.plan, t.seats)",
+            ));
+        };
+        Ok(keys
+            .iter()
+            .zip(vals.iter())
+            .find(|(k, _)| ops::equal(key, k, &self.reg, excel).unwrap_or(false))
+            .map(|(_, v)| v.clone()))
     }
 
     /// A rate: plain per-period number, or percent per time (§13.2).
@@ -969,9 +933,9 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn finance(&self, name: &str, args: &[Expr], ctx: Ctx) -> Result<Value, Value> {
+    fn finance(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
         let reg = &self.reg;
-        let ev = |i: usize| self.eval(&args[i], ctx);
+        let ev = |i: usize| args[i].clone();
         let (r, period) = self.rate_arg(&ev(0))?;
         let n = self.periods(&ev(1), &period)?;
         let money_arg = |i: usize| -> Result<Option<Num>, Value> {
@@ -1010,7 +974,7 @@ impl<'d> Evaluator<'d> {
             }
         };
         let finish = |v: R, unit: Unit| -> Result<Value, Value> {
-            Ok(Value::Num(ops::fit(Num {
+            Ok(Value::from(ops::fit(Num {
                 v,
                 unit,
                 pct: false,

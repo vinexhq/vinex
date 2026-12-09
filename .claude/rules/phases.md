@@ -39,7 +39,8 @@ What the feature is, what this phase delivers, link to the design doc.
 ```
 
 Rules:
-1. **Max 5 files per task**, test files included. Bigger → split the task.
+1. **Max 5 files per task**, test files included. Bigger → split the task. The exception is
+   a type change that can't compile in fewer files; record it in the phase file.
 2. Tasks within a phase are sequential; the first one lays the foundation.
 3. Acceptance criteria are concrete and testable — exact output, exit code, file contents.
 4. Every task lists the files it creates or modifies.

@@ -268,7 +268,8 @@ fn with_tax(amount, rate) = amount * (1 + rate)
 
 - Pure, single-expression. Parameters shadow top-level names.
 - May reference top-level names and other functions.
-- Recursion, direct or indirect, is a `cycle` error.
+- Recursion, direct or indirect, is a `cycle` error
+  ([§6.6](#66-dependency-graph)).
 - User function names follow identifier rules and are case-sensitive.
 
 ### 6.3 Units and rates
@@ -328,17 +329,59 @@ price_eur = a.price to EUR
 
 ### 6.6 Dependency graph
 
-The evaluator builds a graph from all references and evaluates in topological
-order. Dependencies are tracked per **cell**, not per table, so a computed
-column may read earlier rows of its own table ([§9.5](#95-name-resolution-inside-a-row)).
+Evaluation is **demand-driven**: a value, cell or column is evaluated when
+something reads it, once. Only what is actually read is a dependency: `IF`
+reads only the branch it takes ([§7.3](#73-conditionals)). Dependencies are
+per **cell**, not per table, so a computed column may read earlier rows of
+its own table ([§9.5](#95-name-resolution-inside-a-row)). A table value is a
+view whose cells are read only when used, so a table operator depends only on
+the columns it reads ([§9.6](#96-table-operators)). Long chains, such as a
+running balance over a million rows, need no recursion.
 
-A cycle is reported with its full path (`a → b → c → a`); only the
-declarations on the cycle and their dependents fail. Cycles found while
-building the graph are static errors. Some dependencies are only known at
-runtime: a table indexing its own rows with a computed index
-(`sales[row() + 1].revenue`), and `INDIRECT`/`OFFSET` in grids
-([§10.3](#103-evaluation)). A cycle found that way is a runtime `cycle` error on
-the cells involved. `prev()` only looks backwards, so it can never create one.
+A **cycle** is a value, cell or column that, while being evaluated, reads
+itself, directly or through what it reads. Each member of the cycle is a
+`cycle` error with the cycle's path (`a → b → c → a`), starting at the member
+that comes first in the file and located at its formula. A dependency in a
+branch that isn't taken doesn't count:
+
+```vinex isolated
+# vinex 0.1
+use_b = false
+a = IF(use_b, b, 1)  # => 1
+b = a + 1            # => 2
+```
+
+**A cycle wins at the point of reading.** A value that reads a member of a
+cycle is that `cycle` error too, whatever it does with what it read:
+`IFERROR`, `ISERROR` or `COUNT` can't turn a cycle into something else
+([§12.2](#122-semantics)). So a file's values never depend on which value is
+evaluated first:
+
+```vinex skip
+a = IFERROR(b, 0)   # !cycle: circular dependency: a → b → a
+b = a + 1           # !cycle, the same error
+c = ISERROR(a)      # !cycle, the same error
+```
+
+**Function recursion** is found within the evaluation of one value: a call to
+a function that is already being called while evaluating that value is a
+`cycle` error that gives the call path (`f → g → f`).
+Calling a function again while evaluating a different value it reads is not
+recursion:
+
+```vinex isolated
+# vinex 0.1
+fn f(x) = IF(x > 0, x + a, 0)
+b = f(1)  # => 1
+a = f(0)  # => 0
+```
+
+`check` reports each cycle once, at its first member. A cycle inside a
+computed column is reported once for the formula, with the number of cells it
+affects. A table indexing its own rows with a computed index
+(`sales[row() + 1].revenue`) and `INDIRECT`/`OFFSET` in grids
+([§10.3](#103-evaluation)) can make a cycle on some cells only; `prev()` only
+looks backwards, so it can never make one.
 
 ---
 
@@ -566,8 +609,9 @@ never overflows or wraps.
   give it a unit: `start + n * 1 day`.
 - `date + 3 months` and `date + 1 year` are errors with the hint "use
   `EDATE(date, n)`", because calendar months have different lengths.
-- There is no `TODAY()`/`NOW()`. Declare an input such as
-  `as_of = 2026-12-07`, so evaluation is reproducible.
+- There is no `TODAY()`/`NOW()`: calling one is an `unknown-name` error
+  ([§13.1](#131-functions)). Declare an input such as `as_of = 2026-12-07`, so
+  evaluation is reproducible.
 
 Excel mode follows Excel's date-serial rules instead ([§10.2](#102-excel-mode)).
 
@@ -746,12 +790,64 @@ table t
 
 ### 9.5 Name resolution inside a row
 
-Inside a computed column or cell formula:
+In a formula, a bare name means the first of:
 
-1. Column names of the same table refer to **the current row's value**.
-2. Otherwise names resolve at top level.
-3. `$name` forces top-level resolution when a column has the same name.
-   `check` warns about such shadowing.
+1. in a row condition (`t where condition`, `t[condition]`): a column of
+   **the row being tested**;
+2. a column of each **enclosing** tested row, innermost first (a condition
+   inside a condition, [§9.6](#96-table-operators));
+3. in a computed column or cell formula: a column of **the current row**;
+4. in a function body: a **parameter**;
+5. a **top-level** name.
+
+`$name` forces top-level resolution when a column or parameter has the same
+name. `check` warns about shadowing that is easy to miss (`shadowed-name`,
+[§12.1](#121-codes)): a column hiding a parameter or a top-level name, unless
+the same formula writes `$name` (its author knows the bare name is the
+column); and a condition comparing a column of the row being tested with
+itself (`customer == customer`) when an enclosing row has that column too, a
+forgotten `@`. A parameter named like a top-level value is declared right
+there, and is not warned about; nor is a column of the tested row hiding one of
+an enclosing or the current row, which is what `@name` is for. So in a computed column, a
+condition that names a column of its own table means that row's column,
+even when a top-level value has the same name: write `$name` for the
+top-level one. The column names after `sort by`,
+`select` and `.` belong to the table they apply to.
+
+`@name` skips step 1: it is column `name` of the nearest **enclosing** row
+that has one, an outer tested row or the current row of a computed column.
+It is how a condition compares a column of the row being tested with the same
+column of the row around it. `@name` with no enclosing row (in a plain
+value, a function body or a grid, outside two nested conditions) is a
+`parse` error; with enclosing rows none of which has `name`, an
+`unknown-name` error.
+
+```vinex isolated
+# vinex 0.1
+table orders
+| customer | amount | customer_total = SUM((orders where customer == @customer).amount) |
+| -------- | -----: | ----------------------------------------------------------------: |
+| a        |      1 |                                                                 3 |
+| a        |      2 |                                                                 3 |
+| b        |      4 |                                                                 4 |
+```
+
+```vinex isolated
+# vinex 0.1
+n = 1000
+
+table customers
+| id | seats |
+| -- | ----: |
+| 1  |    10 |
+| 2  |    25 |
+| 3  |    30 |
+
+fn big(tab, n) = ROWS(tab where seats > n)
+x = big(customers, 20)                          # => 2
+y = ROWS(customers where seats > n)             # => 0
+z = ROWS(customers where seats > $n / 50)       # => 2
+```
 
 Row functions:
 
@@ -759,6 +855,20 @@ Row functions:
   `k` rows back. Before the first row the result is `blank`, so a starting
   value is written with `??`.
 - `row()`: the current 1-based row number.
+- Inside a row condition, `row()` and `prev()` still mean the row of the
+  computed column or cell formula, never the row being tested (a tested row
+  of a filtered or sorted table has no "previous row"):
+
+```vinex isolated
+# vinex 0.1
+table u
+| k | n = ROWS(u where k <= row()) | p = ROWS(u where k > (prev(k) ?? 0)) |
+| - | ---------------------------- | ------------------------------------ |
+| 1 |                            1 |                                    3 |
+| 2 |                            2 |                                    2 |
+| 3 |                            3 |                                    1 |
+```
+
 - A formula may also name its own table: `sales[row() - 12].revenue`.
   Indexes outside the table give `blank` from `prev` and `ref` from `[ ]`.
   Looking forward (`row() + 1`) is allowed but can create a runtime `cycle`
@@ -788,9 +898,11 @@ top3    = customers sort by mrr desc limit 3
 summary = customers where plan != "pro" select plan, mrr
 ```
 
-- `t where predicate`: rows for which the predicate (in row context) is `true`.
+- `t where predicate`: rows for which the predicate (in row context,
+  [§9.5](#95-name-resolution-inside-a-row)) is `true`.
   If the predicate gives an error for any row, including a `blank` error,
-  the whole expression is that error, with the row number in the message.
+  the whole expression is that error, with the row number in the message
+  (the innermost condition's row, when conditions nest).
   Rows are never dropped silently. Handle blanks explicitly:
   `where not ISBLANK(since) and since > d` (`and` short-circuits) or
   `where (since ?? 1900-01-01) > d`.
@@ -801,6 +913,41 @@ summary = customers where plan != "pro" select plan, mrr
 Aggregates take columns: `SUM(customers.mrr)`,
 `AVERAGE((customers where plan == "team").seats)`.
 Excel's conditional aggregates (`SUMIFS`, `COUNTIFS`, …) are also available.
+
+A condition may hold another one, which sees the outer row's columns
+(a **correlated** condition): `customers where ROWS(orders where customer ==
+id) > 0` keeps the customers with orders; `customer` is a column of the
+orders row being tested, `id` one of the customers row.
+
+A table value is a **view** of rows and columns of a declared table: its cells
+are evaluated only when something reads them. `where` reads the columns its
+condition uses, `sort by` its key columns, `t[i].col` and `.col` one column.
+`select`, `limit`, `t[i]`, `ROWS`, `FIRST`, `LAST`, `ISERROR`, `ISBLANK`,
+`ISNUMBER` and `ISTEXT` read none (so `ISERROR(t)` is `false` even when some
+of `t`'s cells are errors: a table is not an error), nor do `IF`, `IFERROR`,
+`SWITCH` and the like, which pass a table through. Other functions that take
+a table (`SUM(t)`, `COUNT(t)`, `CONCAT(t)`, …), `&` and showing a table read
+all of its cells. So a computed column may filter or sort its own table, as
+long as it doesn't read its own value for the row being computed:
+
+```vinex isolated
+# vinex 0.1
+table orders
+| customer | amount | top = (orders sort by amount desc)[1].amount | big = ROWS(orders where amount > 1) |
+| -------- | -----: | -------------------------------------------: | ----------------------------------: |
+| 1        |      1 |                                            4 |                                   2 |
+| 3        |      2 |                                            4 |                                   2 |
+| 3        |      4 |                                            4 |                                   2 |
+
+table customers
+| id |
+| -- |
+| 1  |
+| 2  |
+| 3  |
+
+active = (customers where ROWS(orders where customer == id) > 0).id  # => [1, 3]
+```
 
 ### 9.7 Blank handling
 
@@ -927,6 +1074,15 @@ exact value.
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
 - Dates: ISO `2026-12-07`. Text: quoted. Lists: `[1, 2, 3]` (truncated after
   10 items). Tables: `table (N rows)`.
+- Rows: `row (a: 1, b: 2)`. A row of a table that is already being shown
+  around it (a table whose column holds its own rows, `r = t[1]` in `t`)
+  shows as `row (…)`, so a value that holds itself shows in a line; rows of
+  other tables show in full.
+- Lists, rows and tables nested more than 256 levels deep (the nesting limit
+  of an expression, [§4.5](#45-lines-and-continuation); only values that hold
+  each other, such as `v2 = [v1]`, go deeper) show as `…`.
+- Text made from a value (`&`, `CONCAT`, `TEXTJOIN`) uses this display, `…`
+  and `row (…)` included.
 - `--precision N` and `--exact` override this on the CLI.
 
 ---
@@ -938,9 +1094,9 @@ exact value.
 | Code             | Kind    | When |
 |------------------|---------|------|
 | `parse`          | static  | Syntax error. |
-| `unknown-name`   | static  | Name not defined. Hint lists the closest names. |
+| `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
 | `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
-| `cycle`          | both    | Circular dependency (path reported). Runtime only through a table indexing its own rows with a computed index, or `OFFSET`/`INDIRECT` in grids ([§6.6](#66-dependency-graph)). |
+| `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
 | `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
 | `import`         | static  | Missing file, path outside the project root, or import cycle. |
@@ -954,7 +1110,7 @@ exact value.
 | `ref`            | runtime | Invalid row index, column or cell. |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
-| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
+| `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
 
 Request-level errors are not about a file's content. They stop work on that
 file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
@@ -964,6 +1120,7 @@ file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 |--------|------|
 | `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable. Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
+| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
 Warnings don't change the exit code. Besides stale annotations
 ([§11.1](#111-annotations)):
@@ -972,6 +1129,7 @@ Warnings don't change the exit code. Besides stale annotations
 |--------|------|
 | `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
+| `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, in a formula that doesn't write `$name` ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one, and `@name` where it keeps the column (of the current or an enclosing row), which silences the warning. Also a condition comparing a column of the row being tested with itself (`customer == customer`, `<`, `!=`, …) while an enclosing row has that column: hint `@customer` for the enclosing row's value. Found without evaluating, like `unknown-name`; a column hiding a name in a function body's condition over a table only known when the function is called is found when it is evaluated. In a function body, reported once per name and kind (a column hiding a parameter; a column hiding a top-level name; …); in a table column (its formula and the cell formulas in it), once per name and kind, with the cells it affects. |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
@@ -983,6 +1141,21 @@ Warnings don't change the exit code. Besides stale annotations
   (the first in evaluation order). `IFERROR(x, d)` and `ISERROR(x)` handle
   them. Errors keep the location where they started, so a message on `total`
   can say "caused by `churn` at model.vx:3".
+- **`cycle` and `unknown-name` win at the point of reading.** A value, cell or
+  column whose evaluation reads a value that is one of them, or meets one
+  itself, **is** that error, whatever it does with it: `IFERROR`, `IFNA`,
+  `ISERROR`, `ISNUMBER`, `COUNT`, `&`, `XLOOKUP`, `AND`/`OR` and `??` can't
+  catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`. Reading means
+  evaluating. `IF`, `IFS` and `SWITCH` evaluate their conditions (`SWITCH`:
+  its subject and the cases it tries) and only the branch they return;
+  `IFERROR` and `IFNA` their first argument, and the second only when they
+  return it; `XLOOKUP` its fallback only when nothing matches; `prev(col, k)`
+  only `k` and the cell it returns; `and`, `or` and `??` short-circuit
+  ([§7.1](#71-operators-highest-precedence-first)). Every other built-in, and
+  every user function, evaluates all its arguments before the call
+  (`fn pick(c, a, b) = IF(c, a, b)`: `pick(true, 1, q)` reads `q`); an
+  unknown or refused function evaluates none.
+  A table read as a whole reads every cell.
 
 ### 12.3 Message format
 
@@ -1031,8 +1204,16 @@ Notes:
   dates. Anything else is a `type` error.
 - `DAYS` returns a quantity in `days` outside Excel mode and a plain number
   in Excel mode, matching `date - date` in each context.
-- **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). The
-  importer turns `TODAY()` into an `as_of` input and reports it.
+- **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). Calling
+  one is an `unknown-name` error, as is calling a function that doesn't exist;
+  like every `unknown-name`, it can't be caught ([§12.2](#122-semantics)), so a
+  `TODAY()` can't be silenced (example below). The importer turns `TODAY()`
+  into an `as_of` input and reports it.
+
+```vinex skip
+as_of = IFERROR(TODAY(), 2026-12-07)  # !unknown-name: TODAY() is not available
+n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
+```
 
 ### 13.2 Finance functions and units
 
@@ -1069,7 +1250,10 @@ payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
 
 ## 14. CLI
 
-Binary: `vinex`. Every command accepts `--json`. File arguments accept `-` for
+Binary: `vinex`. Every command accepts `--json`, and the resource limits
+`--max-steps N`, `--max-memory SIZE` and `--timeout DURATION`
+([§14.6](#146-limits-and-safety)).
+File arguments accept `-` for
 stdin, which is read as `.vx`, or as Markdown with `--markdown` (`--markdown`
 with any other file argument, or none, is a usage error). Which files vinex
 reads and writes: [§14.6](#146-limits-and-safety).
@@ -1203,20 +1387,32 @@ added row 4 to customers (mrr = 145 USD/month)
   decimal string with at most 34 significant digits and may be rounded.
 - `display_hint` is `"percent"` or `null`.
 - Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
-- A file that can't be read or written (`path`, or `limit` for one over 50 MB)
-  is reported in JSON too: `check` and `calc` give it an entry in `files` with
-  that one error; the other commands print
-  `{ "ok": false, "errors": [ … ] }`. `line` and `col` are `null` for `path`.
+  Warnings have the same fields. In `check` and `calc`, `name` lists the
+  declarations involved, comma-separated (`total, t[2].c`): those whose formula
+  contains the problem and those whose value is that error because they read
+  it. It doesn't mean each of them has an error value: `x = IF(false, nosuch,
+  1)` gives an `unknown-name` error named `x` while `x` is `1`. It is `null`
+  when the problem is only in a function body no value reads.
+- A file that can't be read or written (`path`, or `limit` for one over 50
+  MB), or whose work runs out of a resource limit (`resource`), is reported in
+  JSON too: `check` and `calc` give it an entry in `files` with that one
+  error; the other commands print `{ "ok": false, "errors": [ … ] }`. `line`
+  and `col` are `null` for `path` and `resource`.
 - Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
   cell encoded like a value.
+- A row or table of a table already being shown around it (`c = t` in
+  table `t`), and a list, row or table nested more than 256 levels deep, is
+  shown short, as in its display ([§11.2](#112-display-rules)), and marked:
+  `{ "type": "row", "columns": [...], "display": "row (…)", "truncated": true }`,
+  `{ "type": "list", "display": "…", "truncated": true }`.
 
 ### 14.4 Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced. |
-| 2 | Usage error, unreadable file, or I/O error. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, with `name`, and `ok` is `false`). |
+| 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
 When several apply, 2 takes precedence over 1, and 1 over 3.
@@ -1274,9 +1470,47 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   directory of the file given on the command line, the current directory when
   reading from stdin (`-`), or `--root` when given. The MCP
   server takes `--root` and refuses paths outside it.
-- Default limits (configurable, independent; whichever is hit first applies):
-  10 million evaluation steps, 1 million table rows, 256 MB memory. Exceeding a
-  limit gives a `limit` error.
+- **Structural limits** are part of what a file means: they are fixed, measured
+  on the input, and the same on every machine. Exceeding one gives a `limit`
+  error:
+
+  | Limit | Value | Exceeded |
+  |-------|------:|----------|
+  | File or stdin | 50 MB | static, at line 1 (**Size**, below) |
+  | Nesting of brackets, calls and unary operators | 256 levels | static ([§4.5](#45-lines-and-continuation)) |
+  | Rows in a table | 10,000,000 | static, at the first row beyond; the table holds no rows and is a `limit` error wherever it is read |
+  | Items in a list, arguments in a call | 10,000,000 | static, at the first item beyond |
+  | Cells in a grid range | 1,000,000 | the range is a `limit` error |
+  | Characters in a text | 10,000,000 | static for a literal; otherwise the value is a `limit` error: a data cell, or text made by `&`, `CONCAT`, `TEXTJOIN`, `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER` or from a value's display ([§11.2](#112-display-rules)), found before the text is built |
+
+  A message that shows a value (`XLOOKUP`'s "… not found") cuts its display
+  after about 1,000 characters with `…`.
+- **Resource limits** depend on the machine and the implementation, so they
+  never change a result, only whether a command finishes. Running out of one
+  stops the work on that file: `error[resource]` (exit 2,
+  [§12.1](#121-codes)), nothing else from the file is printed and it is not
+  written. With several files (`check`, `calc`), the others are still
+  processed: the budget is per file, so the order of the arguments never
+  matters, and neither does the order in which values are asked for.
+
+  | Limit | Default | Flag |
+  |-------|--------:|------|
+  | Evaluation steps, per file | 10,000,000,000 | `--max-steps N` |
+  | Memory in use | 2G | `--max-memory SIZE` (`512M`, `4G`, `64K`, or bytes) |
+  | Wall-clock time, for the whole command | none | `--timeout DURATION` (`30s`, `500ms`, `2m`) |
+
+  A step is a node of an expression evaluated, a cell a column, range or table
+  operator reads, or a value given to a built-in (`SUM` over 1,000 values
+  takes 1,000 steps). The default is roughly 15 minutes of work: it stops
+  runaway formulas, not real models; `--timeout` is the usual way to bound
+  time. Once the time is up, every file not yet done fails. Memory is every byte vinex has
+  allocated, reading and parsing included, checked at every step and while
+  output is built: a value can be shown in more ways than fit (`v2 = [v1,
+  v1]`, …, 40 levels deep holds 2^40 numbers), and its display or JSON then
+  runs out of memory. A plain number is stored once however many times it is
+  written. When `get`'s check for stale annotations (which evaluates the whole
+  file) runs out, the values asked for are still printed, with `warning:
+  annotations not checked: …`.
 - **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or
   `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
   (`-`). This applies to every file argument, including `eval -f`. Symlinks are
@@ -1590,7 +1824,8 @@ coalesce    = postfix { "??" [ "-" | "+" ] postfix } ;
 postfix     = primary { "." IDENT [ ":" IDENT ]
                       | "[" expr "]" | "(" [ args ] ")" } ;
 args        = expr { "," expr } ;
-primary     = literal | IDENT | "$" IDENT | "(" expr ")" | "[" [ args ] "]" ;
+primary     = literal | IDENT | "$" IDENT | "@" IDENT
+            | "(" expr ")" | "[" [ args ] "]" ;
 
 literal     = quantity | percent | STRING | DATE | "true" | "false" | "blank" ;
 data_literal = literal | GROUPED_NUMBER [ " " unit_expr ] ;  (* 1,204 USD *)
