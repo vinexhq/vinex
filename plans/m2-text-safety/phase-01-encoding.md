@@ -18,3 +18,17 @@ and §7. This phase handles how files are decoded. Rules: `CLAUDE.md`, `.claude/
 ## Phase acceptance
 - [ ] cases 1–5 and 23 delivered; others pending
 - [ ] gates green; SPEC updated; deviations listed
+
+## Notes (implementation)
+
+- **Task 1 done.** Case 22's pre-M2 time, recorded at 7469f3f on an Apple M1 Pro:
+  `check` on 100,000 distinct names (half `v<i>`, half `α<i>`) takes 1.63 s with the debug
+  binary (release: 0.23 s); `check` on a 100,000-row table of numbers, the reference, takes
+  0.55 s (release: 0.07 s). The case asserts the ratio (2.96 before M2, debug) grows at most
+  1.5×, so the bound is relative and holds on CI machines too.
+- **Deviation (internal):** cases that already hold before M2 — 14, 15, 18, 21, 22 (besides
+  23) — are delivered from phase 1 as guards rather than listed in `PENDING`, because the
+  pattern requires a pending case to fail. They start guarding against regressions now.
+- Case 6 declares `café` precomposed and reads it decomposed (`cafe` + U+0301), the
+  behaviour §1.2 describes; case 17 puts each function in its own file, so the two aren't
+  one look-alike group.
