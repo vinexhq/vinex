@@ -806,6 +806,24 @@ In a formula, a bare name means the first of:
 name. `check` warns about such shadowing. The column names after `sort by`,
 `select` and `.` belong to the table they apply to.
 
+`@name` skips step 1: it is column `name` of the nearest **enclosing** row
+that has one, an outer tested row or the current row of a computed column.
+It is how a condition compares a column of the row being tested with the same
+column of the row around it. `@name` with no enclosing row (in a plain
+value, a function body or a grid, outside two nested conditions) is a
+`parse` error; with enclosing rows none of which has `name`, an
+`unknown-name` error.
+
+```vinex isolated
+# vinex 0.1
+table orders
+| customer | amount | customer_total = SUM((orders where customer == @customer).amount) |
+| -------- | -----: | ----------------------------------------------------------------: |
+| a        |      1 |                                                                 3 |
+| a        |      2 |                                                                 3 |
+| b        |      4 |                                                                 4 |
+```
+
 ```vinex isolated
 # vinex 0.1
 n = 1000
@@ -1716,7 +1734,8 @@ coalesce    = postfix { "??" [ "-" | "+" ] postfix } ;
 postfix     = primary { "." IDENT [ ":" IDENT ]
                       | "[" expr "]" | "(" [ args ] ")" } ;
 args        = expr { "," expr } ;
-primary     = literal | IDENT | "$" IDENT | "(" expr ")" | "[" [ args ] "]" ;
+primary     = literal | IDENT | "$" IDENT | "@" IDENT
+            | "(" expr ")" | "[" [ args ] "]" ;
 
 literal     = quantity | percent | STRING | DATE | "true" | "false" | "blank" ;
 data_literal = literal | GROUPED_NUMBER [ " " unit_expr ] ;  (* 1,204 USD *)

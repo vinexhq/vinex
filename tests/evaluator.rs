@@ -631,10 +631,24 @@ fn cases() -> Vec<Case> {
             id: "15",
             unsafe_while_pending: false,
             run: |cx| {
-                cx.write("at.vx", &format!("{PRAGMA}y = 1\nx = @y + 1\n"));
+                // Also where it is never evaluated: a function body and an
+                // untaken branch, and a row condition with no row around it.
+                cx.write(
+                    "at.vx",
+                    &format!(
+                        "{PRAGMA}y = 1\nx = @y + 1\nfn f(t) = t where a > @y\n\
+                         w = IF(false, @y, 1)\n"
+                    ),
+                );
                 let (code, report) = cx.check_json("at.vx")?;
                 check(code == 1, || format!("check should fail: {report}"))?;
-                diag_at(&report, "errors", "parse", 3, 5)?;
+                for (line, col) in [(3, 5), (4, 23), (5, 15)] {
+                    diag_at(&report, "errors", "parse", line, col)?;
+                }
+                cx.vinex(&["check", "at.vx"])
+                    .exit(1)?
+                    .all_has("error[parse]: `@y` has no enclosing row")?
+                    .all_has("in a nested `where`; here, write `y`")?;
                 Ok(Done::Passed)
             },
         },

@@ -3,7 +3,7 @@
 use crate::ast::{Expr, Node, NodeId};
 use crate::lexer::{lex, lex_head, Tok};
 use crate::num::{check_range, mul_reduced, R};
-use crate::parser::{parse_expression, parse_from, parse_unit_text, ParseError};
+use crate::parser::{parse_expression, parse_from, parse_in_row, parse_unit_text, ParseError};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, is_ident, split_comment};
 use crate::value::{Num, Value};
@@ -1261,7 +1261,7 @@ impl<'a> Builder<'a> {
         };
         let formula = formula.map(|(off, f)| {
             let src = Source::single(f, line, col + off);
-            let r = parse_expression(f, &self.doc.reg);
+            let r = parse_in_row(f, &self.doc.reg);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, Some(name)));
             }
@@ -1280,7 +1280,7 @@ impl<'a> Builder<'a> {
         let lead = raw.len() - raw.trim_start().len();
         if let Some(f) = t.strip_prefix('=') {
             let src = Source::single(f, line, start + lead + 1);
-            let r = parse_expression(f, &self.doc.reg);
+            let r = parse_in_row(f, &self.doc.reg);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, None));
             }

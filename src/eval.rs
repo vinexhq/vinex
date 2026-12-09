@@ -742,7 +742,9 @@ impl<'d> Evaluator<'d> {
                 format!("no enclosing row has a column `{name}`"),
             )
         } else {
-            at_without_row(name)
+            // Found when parsing (§9.5); kept so evaluation never assumes it.
+            let (msg, hint) = crate::parser::at_without_row(name);
+            Value::err_hint("parse", msg, hint)
         };
         Err(self.locate(v, scope.ctx.src, span))
     }
@@ -1873,18 +1875,6 @@ fn settle(v: Value, taint: Option<Value>) -> Value {
         Some(t) if !is_taint(&v) => t,
         _ => v,
     }
-}
-
-/// `@name` where no row encloses the one being tested.
-fn at_without_row(name: &str) -> Value {
-    Value::err_hint(
-        "parse",
-        format!("`@{name}` has no enclosing row"),
-        format!(
-            "`@{name}` is a column of the current row of a computed column, or of the outer \
-             row in a nested `where`; here, write `{name}`"
-        ),
-    )
 }
 
 fn as_table(v: Value) -> Result<Rc<TableVal>, Value> {

@@ -77,12 +77,67 @@ pub fn parse_expression(src: &str, reg: &Registry) -> PResult<Expr> {
 /// Parses `src` from byte `from` (just after a declaration's `=`) to its end.
 /// A lex error anywhere in that text wins over a parse error.
 pub fn parse_from(src: &str, from: usize, reg: &Registry) -> PResult<Expr> {
+    parse_in(src, from, reg, false)
+}
+
+/// Parses the formula of a computed column or a table cell, where `@name`
+/// may be a column of the current row.
+pub fn parse_in_row(src: &str, reg: &Registry) -> PResult<Expr> {
+    parse_in(src, 0, reg, true)
+}
+
+fn parse_in(src: &str, from: usize, reg: &Registry, in_row: bool) -> PResult<Expr> {
     let mut p = Parser::new(src, from, reg);
     let r = p.whole_expression();
     match p.lex_err.take().or_else(|| p.lx.first_error()) {
         Some(e) => Err(e.into()),
-        None => r,
+        None => r.and_then(|e| match misplaced_at(&e, in_row) {
+            Some(err) => Err(err),
+            None => Ok(e),
+        }),
     }
+}
+
+/// The first `@name` with no row around the row it skips: outside two
+/// nested row conditions, unless the formula has a current row (§9.5).
+fn misplaced_at(e: &Expr, in_row: bool) -> Option<ParseError> {
+    if in_row {
+        return None;
+    }
+    // Each node with the number of row conditions around it.
+    let mut stack = vec![(e.root(), 0)];
+    while let Some((id, depth)) = stack.pop() {
+        let inner = |c: NodeId| match &e[id] {
+            Node::Where(_, p, _) if *p == c => depth + 1,
+            Node::Index(_, p, _) if *p == c && e.is_predicate(c) => depth + 1,
+            _ => depth,
+        };
+        if let Node::At(name, span) = &e[id] {
+            if depth < 2 {
+                let (msg, hint) = at_without_row(name);
+                return Some(ParseError {
+                    code: "parse",
+                    msg,
+                    hint: Some(hint),
+                    span: span.get(),
+                });
+            }
+        }
+        let kids = e[id].children();
+        stack.extend(kids.into_iter().rev().map(|c| (c, inner(c))));
+    }
+    None
+}
+
+/// The message and hint for `@name` with no enclosing row.
+pub fn at_without_row(name: &str) -> (String, String) {
+    (
+        format!("`@{name}` has no enclosing row"),
+        format!(
+            "`@{name}` is a column of the current row of a computed column, or of the outer \
+             row in a nested `where`; here, write `{name}`"
+        ),
+    )
 }
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
