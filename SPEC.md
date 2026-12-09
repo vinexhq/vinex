@@ -1251,7 +1251,8 @@ payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
 ## 14. CLI
 
 Binary: `vinex`. Every command accepts `--json`, and the resource limits
-`--max-steps N` ([§14.6](#146-limits-and-safety)). File arguments accept `-` for
+`--max-steps N` and `--max-memory SIZE` ([§14.6](#146-limits-and-safety)).
+File arguments accept `-` for
 stdin, which is read as `.vx`, or as Markdown with `--markdown` (`--markdown`
 with any other file argument, or none, is a usage error). Which files vinex
 reads and writes: [§14.6](#146-limits-and-safety).
@@ -1494,11 +1495,19 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   | Limit | Default | Flag |
   |-------|--------:|------|
   | Evaluation steps, per file | 10,000,000,000 | `--max-steps N` |
+  | Memory in use | 2G | `--max-memory SIZE` (`512M`, `4G`, `64K`, or bytes) |
 
   A step is a node of an expression evaluated, a cell a column, range or table
   operator reads, or a value given to a built-in (`SUM` over 1,000 values
   takes 1,000 steps). The default is roughly 15 minutes of work: it stops
-  runaway formulas, not real models.
+  runaway formulas, not real models. Memory is every byte vinex has
+  allocated, reading and parsing included, checked at every step and while
+  output is built: a value can be shown in more ways than fit (`v2 = [v1,
+  v1]`, …, 40 levels deep holds 2^40 numbers), and its display or JSON then
+  runs out of memory. A plain number is stored once however many times it is
+  written. When `get`'s check for stale annotations (which evaluates the whole
+  file) runs out, the values asked for are still printed, with `warning:
+  annotations not checked: …`.
 - **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or
   `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
   (`-`). This applies to every file argument, including `eval -f`. Symlinks are

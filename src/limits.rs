@@ -95,6 +95,12 @@ pub fn exceeded() -> Option<Exceeded> {
     BUDGET.with(|b| b.exceeded.get())
 }
 
+/// Takes back the limit that stopped the work, if any, so other work can
+/// go on (for work whose result is optional, once it has stopped).
+pub fn forgive() -> Option<Exceeded> {
+    BUDGET.with(|b| b.exceeded.take())
+}
+
 /// Counts `n` evaluation steps and checks the memory in use; `false` once a
 /// limit is exceeded.
 pub fn step(n: u64) -> bool {
@@ -117,6 +123,19 @@ pub fn step(n: u64) -> bool {
 /// building output); `false` once a limit is exceeded.
 pub fn check() -> bool {
     BUDGET.with(|b| b.exceeded.get().is_none() && within(b))
+}
+
+/// Whether `bytes` more fit in the memory limit; when they don't, the limit
+/// is exceeded (checked before a large allocation, such as text that
+/// doubles).
+pub fn afford(bytes: usize) -> bool {
+    BUDGET.with(|b| {
+        let max = b.limits.get().memory;
+        if b.exceeded.get().is_none() && in_use().saturating_add(bytes) > max {
+            b.exceeded.set(Some(Exceeded::Memory(max)));
+        }
+        b.exceeded.get().is_none()
+    })
 }
 
 fn within(b: &Budget) -> bool {

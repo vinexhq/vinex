@@ -446,14 +446,21 @@ struct Shown {
 }
 
 impl Shown {
-    /// Whether the text went past its cap (and stopped).
+    /// Whether the text went past its cap, or out of memory (§14.6), and
+    /// stopped.
     fn cut(&self) -> bool {
-        self.text.len() > self.cap
+        self.text.len() > self.cap || crate::limits::exceeded().is_some()
     }
     fn push(&mut self, c: char) {
         self.text.push(c);
     }
     fn push_str(&mut self, s: &str) {
+        // Growing the text must fit in the memory limit.
+        let need = self.text.len() + s.len();
+        if need > self.text.capacity() && !crate::limits::afford(need.max(2 * self.text.capacity()))
+        {
+            return;
+        }
         // A long piece adds no more than takes the text past its cap.
         let room = self.cap.saturating_sub(self.text.len()).saturating_add(1);
         if s.len() <= room {
@@ -534,6 +541,9 @@ fn write_display(
             }
             out.push(']');
             if let (Some(k), false) = (key, out.cut()) {
+                if !crate::limits::afford(out.text.len() - start) {
+                    return;
+                }
                 let text: Rc<str> = out.text[start..].into();
                 out.seen.insert(k, text);
             }
@@ -621,6 +631,10 @@ pub fn to_json(v: &Value, reg: &Registry) -> Json {
 }
 
 fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> Json {
+    // Out of memory (§14.6): the command fails, whatever is built here.
+    if !crate::limits::check() {
+        return Json::Null;
+    }
     let deep = depth >= SHOWN_DEPTH && is_nested(v);
     let held = match v {
         Value::Row(r) => Some(r.table),

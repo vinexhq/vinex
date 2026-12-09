@@ -1406,3 +1406,44 @@ fn running_out_of_steps_in_a_computed_column_is_one_error() {
     assert_eq!(j["files"][0]["errors"].as_array().unwrap().len(), 1, "{j}");
     assert_eq!(j["files"][0]["errors"][0]["code"], "resource", "{j}");
 }
+
+#[test]
+fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
+    // `v40` holds 2^40 numbers: its display can't be built.
+    let mut text = "# vinex 0.1\nv0 = 1\n".to_string();
+    for i in 1..=40 {
+        text.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
+    }
+    let f = temp_copy("doubling.vx", &text);
+    let p = f.to_str().unwrap();
+    let start = std::time::Instant::now();
+    for args in [
+        &["get", p, "v40"][..],
+        &["get", p, "v40", "--json"],
+        &["check", p],
+        &["calc", p],
+    ] {
+        let mut args = args.to_vec();
+        args.extend(["--max-memory", "64M"]);
+        let (code, out, err) = vinex(&args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("error[resource]") || out.contains("\"resource\""),
+            "{args:?}: {out}{err}"
+        );
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+    // What can be shown is; `get` says it couldn't check the annotations.
+    let (code, out, err) = vinex(&["get", p, "v3", "--max-memory", "64M"]);
+    assert_eq!(
+        (code, out.trim()),
+        (0, "[[[1, 1], [1, 1]], [[1, 1], [1, 1]]]"),
+        "{err}"
+    );
+    assert!(
+        err.starts_with("warning: annotations not checked: "),
+        "{err}"
+    );
+    assert!(err.contains("needs more than 64M of memory"), "{err}");
+}

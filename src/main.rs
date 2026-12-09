@@ -517,10 +517,20 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             printed.push((false, cell_errors_text(&shown, &ev)));
         }
     }
-    let warning = stale_warning(&doc, &ev, &file);
     if let Some(code) = ran_out(Some(&file.display), json) {
         return code;
     }
+    // Checking the file's annotations evaluates all of it: if that runs out
+    // of a resource, the values asked for are still right; say what wasn't
+    // checked instead.
+    let warning = stale_warning(&doc, &ev, &file);
+    let warning = match vinex::limits::forgive() {
+        Some(x) => Some(format!(
+            "annotations not checked: {}",
+            x.message(&format!("`{}`", esc(&file.display)))
+        )),
+        None => warning,
+    };
     if json {
         print_json(
             &json!({"ok": code == 0, "values": values, "errors": errors, "warnings": warning.iter().collect::<Vec<_>>()}),
