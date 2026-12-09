@@ -313,6 +313,16 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             insert: true,
         });
     }
+    // A line with a character refused anywhere (§4.2) is an error `calc`
+    // doesn't repair by rewriting the line: a person sees it and fixes it.
+    let mut refused: HashMap<usize, bool> = HashMap::new();
+    let mut blocked = |l: usize| {
+        *refused
+            .entry(l)
+            .or_insert_with(|| crate::text::refused_anywhere(text(l)).is_some())
+    };
+    out.edits.retain(|e| e.insert || !blocked(e.line));
+    out.changes.retain(|c| !blocked(c.0));
     out.diags.sort_by_key(|d| (d.line, d.col));
     out.changes.sort_by_key(|c| c.0);
     out
@@ -758,6 +768,26 @@ mod tests {
         let doc = parse_doc(&file.units[0].lines);
         let ev = Evaluator::new(&doc);
         crate::files::apply(&file, &analyze(&doc, &ev, false).edits).unwrap()
+    }
+
+    #[test]
+    fn calc_leaves_a_line_with_a_refused_character_for_a_person_to_fix() {
+        // Rewriting the annotation or the cell would make the error go away
+        // unseen; the rest of the file is still written.
+        let src = "# vinex 0.1\nx = 1 + 1 # => 3\u{1b}\ny = 2 + 2 # => 0\ntable t\n| a | b = a * 2 |\n| 1 | 5\u{2028} |\n| 2 | 0 |\n";
+        assert_eq!(
+            calc(src),
+            "# vinex 0.1\nx = 1 + 1 # => 3\u{1b}\ny = 2 + 2 # => 4\ntable t\n| a | b = a * 2 |\n| 1 | 5\u{2028} |\n| 2 | 4 |\n"
+        );
+        let file = crate::files::from_text(std::path::Path::new("t.vx"), src, false);
+        let doc = parse_doc(&file.units[0].lines);
+        let ev = Evaluator::new(&doc);
+        let lines: Vec<usize> = analyze(&doc, &ev, false)
+            .changes
+            .iter()
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(lines, [2, 6], "only what is written is a change");
     }
 
     #[test]

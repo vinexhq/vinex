@@ -165,7 +165,8 @@ show up immediately as a nonsensical unit.
   — comments, descriptions, headings, row comments, strings, cells and code —
   so a file means what it looks like (Trojan Source, CVE-2021-42574). Each is
   a `parse` error at the character, naming it, with a hint giving its `\u{…}`
-  escape:
+  escape; `calc` leaves a line holding one as it is (it doesn't rewrite its
+  annotation or computed cells), so the error stays until a person fixes it:
   - **reordering controls**: the bidirectional embeddings, overrides and
     isolates U+202A–U+202E and U+2066–U+2069;
   - **line-structure controls**: C0 control characters except tab, DEL, C1
