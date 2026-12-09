@@ -332,6 +332,15 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
 /// The most characters of a source line shown in a message.
 const SHOWN: usize = 200;
 
+/// Printable ASCII, each character as a string.
+const ASCII_SHOWN: [&str; 95] = [
+    " ", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", "0", "1", "2",
+    "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@", "A", "B", "C", "D", "E",
+    "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X",
+    "Y", "Z", "[", "\\", "]", "^", "_", "`", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k",
+    "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~",
+];
+
 /// A source line as shown (control characters escaped) and the caret line
 /// under bytes `start..end` of it. The carets line up with the escaped text,
 /// and tabs before them are kept so they line up whatever the tab width. A
@@ -343,6 +352,9 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
     let end = end.min(text.len()).max(start);
     // Each character as shown: itself, or its escape.
     let unit = |c: char| -> std::borrow::Cow<'static, str> {
+        if c == ' ' || c.is_ascii_graphic() {
+            return ASCII_SHOWN[c as usize - 0x20].into();
+        }
         let mut b = [0; 4];
         match escape_controls(c.encode_utf8(&mut b)) {
             std::borrow::Cow::Borrowed(_) => String::from(c).into(),
@@ -350,6 +362,11 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
         }
     };
     let width = |c: char| -> usize {
+        // Printable ASCII is shown as itself: the common case, kept cheap
+        // for a file with many diagnostics on long lines.
+        if c == ' ' || c.is_ascii_graphic() {
+            return 1;
+        }
         let mut b = [0; 4];
         escape_controls(c.encode_utf8(&mut b)).chars().count()
     };
@@ -408,7 +425,7 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
         if c == '\t' {
             caret.push('\t');
         } else {
-            caret.push_str(&" ".repeat(width(c)));
+            caret.extend(std::iter::repeat_n(' ', width(c)));
         }
     }
     let marked: usize = chars[at.min(to)..(at + span).min(to)]
@@ -556,6 +573,13 @@ pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::doc::{parse_doc, SrcLine};
+
+    #[test]
+    fn ascii_shown_is_printable_ascii() {
+        for (i, s) in ASCII_SHOWN.iter().enumerate() {
+            assert_eq!(*s, char::from(0x20 + i as u8).to_string());
+        }
+    }
 
     fn rendered(line: &str) -> String {
         let doc = parse_doc(&[SrcLine::new(0, line)]);
