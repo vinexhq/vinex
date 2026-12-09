@@ -2,6 +2,7 @@
 //! because units must follow a number after a space and contain no spaces.
 
 use crate::dates;
+use crate::text::{refused, Place};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -130,6 +131,17 @@ impl<'s> Lexer<'s> {
         let tok = loop {
             let c = at(i)?;
             let start = i;
+            // A line break between the lines of a declaration is whitespace;
+            // any other dangerous character is an error here (§4.3).
+            let line_break = c == '\n' || (c == '\r' && at(i + 1) == Some('\n'));
+            if let Some((msg, hint)) = refused(c, Place::Code).filter(|_| !line_break) {
+                return Some(Err(LexError {
+                    msg,
+                    pos: start,
+                    end: start + c.len_utf8(),
+                    hint: Some(hint),
+                }));
+            }
             if c.is_whitespace() {
                 sp = true;
                 i += c.len_utf8();
@@ -206,7 +218,9 @@ impl<'s> Lexer<'s> {
                         start + 1,
                     )));
                 }
-                while let Some(c) = at(j).filter(|c| c.is_alphanumeric() || *c == '_') {
+                while let Some(c) = at(j).filter(|&c| {
+                    (c.is_alphanumeric() || c == '_') && crate::text::class(c).is_none()
+                }) {
                     j += c.len_utf8();
                 }
                 let name_start = if dollar { i + 1 } else { start };
@@ -222,6 +236,19 @@ impl<'s> Lexer<'s> {
                 let mut j = i + 1;
                 let mut s = String::new();
                 loop {
+                    // Raw text that reorders, breaks or hides what is shown
+                    // is refused; its `\u{…}` escape is not (§4.4).
+                    let raw = if at(j) == Some('\\') { j + 1 } else { j };
+                    if let Some(c) = at(raw).filter(|c| !matches!(c, '\n' | '\r')) {
+                        if let Some((msg, hint)) = refused(c, Place::Text) {
+                            return Some(Err(LexError {
+                                msg,
+                                pos: raw,
+                                end: raw + c.len_utf8(),
+                                hint: Some(hint),
+                            }));
+                        }
+                    }
                     match at(j) {
                         None => {
                             return Some(Err(LexError::at("unterminated string", start, start + 1)))
@@ -456,5 +483,42 @@ mod tests {
         assert!(lx.next().unwrap().is_ok());
         assert!(lx.next().unwrap().is_err());
         assert!(lx.next().is_none(), "nothing after an error");
+    }
+
+    #[test]
+    fn a_dangerous_character_in_code_is_named_at_its_place() {
+        for (src, at, says) in [
+            ("a\u{200c}b", 1, "U+200C ZERO WIDTH NON-JOINER is invisible"),
+            ("price\u{3164} + 1", 5, "U+3164 HANGUL FILLER"),
+            ("a\u{b7}b", 1, "U+00B7 MIDDLE DOT reads as multiplication"),
+            ("1 +\u{2028}2", 3, "U+2028 LINE SEPARATOR"),
+            ("1 +\u{85}2", 3, "U+0085 NEXT LINE"),
+            ("1\u{c}+ 2", 1, "U+000C FORM FEED"),
+            ("x\u{202e} + 1", 1, "U+202E RIGHT-TO-LEFT OVERRIDE"),
+        ] {
+            let e = lex_err(src);
+            assert!(e.msg.starts_with(says), "{src:?}: {}", e.msg);
+            let len = src[at..].chars().next().unwrap().len_utf8();
+            assert_eq!((e.pos, e.end), (at, at + len), "{src:?}");
+        }
+    }
+
+    #[test]
+    fn text_refuses_characters_that_reorder_break_or_hide_it() {
+        for (src, at, says) in [
+            ("\"ab\u{202e}cd\"", 3, "U+202E RIGHT-TO-LEFT OVERRIDE"),
+            ("\"a\u{2028}b\"", 2, "U+2028 LINE SEPARATOR"),
+            ("\"a\u{e0041}\"", 2, "U+E0041 TAG LATIN CAPITAL LETTER A"),
+            ("\"a\\\u{202e}\"", 3, "U+202E"),
+        ] {
+            let e = lex_err(src);
+            assert!(e.msg.starts_with(says), "{src:?}: {}", e.msg);
+            assert_eq!(e.pos, at, "{src:?}");
+            assert!(e.hint.unwrap().contains("`\\u{"), "{src:?}");
+        }
+        assert_eq!(
+            text("\"a\u{200b}\u{b7}\u{200d}\""),
+            "a\u{200b}\u{b7}\u{200d}"
+        );
     }
 }

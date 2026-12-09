@@ -805,9 +805,11 @@ fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
 
     // A C1 character in the name is exercised where the OS allows it.
     let name = if cfg!(unix) { "e\u{9b}sc.vx" } else { "esc.vx" };
+    // Raw control characters in the file are parse errors (§4.4), shown
+    // escaped; `t` holds one written as an escape.
     let p = temp_copy(
         name,
-        "# vinex 0.1\n## Sec\u{1b}tion\n# The \u{7f}price\nprice = 1\nt = \"\u{9b}\"\n\ntable tb\n| name |\n| a\u{1b}b |\n",
+        "# vinex 0.1\n## Sec\u{1b}tion\n# The \u{7f}price\nprice = 1\nt = \"\\u{9b}\"\n\ntable tb\n| name |\n| a\u{1b}b |\n",
     );
     for args in [
         vec!["get", p.to_str().unwrap(), "tb"],

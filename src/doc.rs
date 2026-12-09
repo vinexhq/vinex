@@ -603,8 +603,10 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         doc,
         max_rows,
     };
+    let refused = b.refused_characters();
     b.units_and_rates();
     b.declarations();
+    b.drop_repeated(refused);
     b.doc
 }
 
@@ -646,6 +648,71 @@ impl<'a> Builder<'a> {
     fn add_source(&mut self, s: Source) -> usize {
         self.doc.sources.push(s);
         self.doc.sources.len() - 1
+    }
+
+    /// Characters that reorder, break or hide text are errors wherever they
+    /// are (§4.2–§4.4): the first on each line is reported here, once, even
+    /// in comments and lines nothing else reads. Returns where each was
+    /// reported, by (line, column).
+    fn refused_characters(&mut self) -> HashMap<(usize, usize), usize> {
+        let mut at = HashMap::new();
+        for l in self.lines {
+            if let Some((col, c)) = crate::text::refused_anywhere(&l.text) {
+                if let Some((msg, hint)) = crate::text::refused(c, crate::text::Place::Text) {
+                    at.insert((l.no, col), self.doc.diags.len());
+                    self.error(l.no, col, c.len_utf8(), "parse", msg, Some(hint));
+                }
+            }
+        }
+        at
+    }
+
+    /// Drops a parse error reported again at a character
+    /// [`Builder::refused_characters`] reported (the lexer refuses it too),
+    /// keeping the name of the declaration it is in.
+    fn drop_repeated(&mut self, refused: HashMap<(usize, usize), usize>) {
+        if refused.is_empty() {
+            return;
+        }
+        let diags = std::mem::take(&mut self.doc.diags);
+        let mut kept: Vec<Diag> = Vec::with_capacity(diags.len());
+        for (k, d) in diags.into_iter().enumerate() {
+            match refused.get(&(d.line, d.col)) {
+                Some(&first) if first != k && d.code == "parse" => {
+                    if kept[first].name.is_none() {
+                        kept[first].name = d.name;
+                    }
+                }
+                _ => kept.push(d),
+            }
+        }
+        self.doc.diags = kept;
+    }
+
+    /// `warning[invisible-text]` at byte `col` of line `line`, for `c`.
+    fn warn_invisible(&mut self, line: usize, col: usize, c: char, name: Option<&str>) {
+        let (msg, hint) = crate::text::invisible_warning(c);
+        self.doc.diags.push(Diag {
+            sev: Sev::Warning,
+            code: "invisible-text".into(),
+            msg,
+            hint: Some(hint),
+            line,
+            col,
+            len: c.len_utf8(),
+            name: name.map(str::to_string),
+        });
+    }
+
+    /// Warns about the first invisible character in the strings of `src`
+    /// (§4.4); returns whether there was one.
+    fn warn_invisible_in(&mut self, src: &Source, name: Option<&str>) -> bool {
+        let Some((off, c)) = crate::text::invisible_in_strings(&src.text) else {
+            return false;
+        };
+        let (line, col) = src.loc(off);
+        self.warn_invisible(line, col, c, name);
+        true
     }
 
     /// `unit` and `rate` lines are read first so that every expression in the
@@ -996,6 +1063,7 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
+        self.warn_invisible_in(&src, Some(&name));
         let src_id = self.add_source(src);
         self.doc
             .value_idx
@@ -1079,6 +1147,7 @@ impl<'a> Builder<'a> {
         if let Err(e) = &body {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
+        self.warn_invisible_in(&src, Some(&name));
         let src_id = self.add_source(src);
         self.doc.fns.insert(
             name.clone(),
@@ -1178,6 +1247,7 @@ impl<'a> Builder<'a> {
         }
         let mut table_rows = Vec::new();
         let mut shapes = Vec::new();
+        let mut invisible_warned = vec![false; n];
         let too_many_rows = body.len() > self.max_rows;
         if too_many_rows {
             let first = self.lines[body[self.max_rows]].no;
@@ -1246,6 +1316,18 @@ impl<'a> Builder<'a> {
             for (k, col) in cols.iter().enumerate() {
                 let (s, e) = cells.get(k).copied().unwrap_or((shape.at, shape.at));
                 let raw = &l.text[s..e];
+                // One warning per column of invisible characters in its text.
+                if !invisible_warned[k] {
+                    let found = if raw.trim_start().starts_with('=') {
+                        crate::text::invisible_in_strings(raw)
+                    } else {
+                        crate::text::invisible_in(raw)
+                    };
+                    if let Some((off, c)) = found {
+                        invisible_warned[k] = true;
+                        self.warn_invisible(l.no, s + off, c, None);
+                    }
+                }
                 let content = self.data_cell(raw, col, l.no, s);
                 row.push(Cell {
                     content,
@@ -1318,6 +1400,7 @@ impl<'a> Builder<'a> {
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, Some(name)));
             }
+            self.warn_invisible_in(&src, Some(name));
             (r, self.add_source(src))
         });
         Ok(Column {
@@ -1355,6 +1438,7 @@ impl<'a> Builder<'a> {
         }
         let mut j = i + 1;
         let mut cells = BTreeMap::new();
+        let mut invisible_warned = false;
         let block = self.lines[i].block;
         while j < self.lines.len() && self.lines[j].block == block {
             let l = &self.lines[j];
@@ -1412,6 +1496,18 @@ impl<'a> Builder<'a> {
             let rlead = rest.len() - rest.trim_start().len();
             let value = rest.trim();
             let vstart = lead + colon + 1 + rlead;
+            // One warning per grid of invisible characters in its text.
+            if !invisible_warned {
+                let found = if value.starts_with('=') {
+                    crate::text::invisible_in_strings(value)
+                } else {
+                    crate::text::invisible_in(value)
+                };
+                if let Some((off, c)) = found {
+                    invisible_warned = true;
+                    self.warn_invisible(l.no, vstart + off, c, None);
+                }
+            }
             let (content, annot) = if let Some(f) = value.strip_prefix('=') {
                 let src = Source::single(f, l.no, vstart + 1);
                 let r = parse_expression(f, &self.doc.reg);
@@ -1758,5 +1854,75 @@ mod tests {
         let doc = doc_of(&src);
         assert_eq!(doc.grids[0].cells.len(), 2);
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {
+        doc_of(src)
+            .diags
+            .iter()
+            .map(|d| (d.line, d.col, d.code.clone(), d.msg.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn characters_that_reorder_break_or_hide_text_are_errors_anywhere() {
+        let rlo = "U+202E RIGHT-TO-LEFT OVERRIDE can make code display differently than it runs";
+        for (src, line, col) in [
+            ("# note \u{202e} here\nx = 1", 0, 7),
+            ("## Head\u{202e}\nx = 1", 0, 7),
+            ("x = 1 # \u{202e}", 0, 8),
+            ("x = \"a\u{202e}\"", 0, 6),
+            ("table t\n| a |\n|---|\n| b\u{202e} |", 3, 3),
+            ("table t\n| a |\n| 1 | # \u{202e}", 2, 8),
+            ("  \u{202e}", 0, 2),
+        ] {
+            let d = diags_of(src);
+            let want = (line, col, "parse".to_string(), rlo.to_string());
+            assert_eq!(
+                d.iter().filter(|x| **x == want).count(),
+                1,
+                "{src:?}: {d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn invisible_characters_in_text_warn_once_per_declaration_or_column() {
+        let warned = |src: &str| -> Vec<(usize, usize)> {
+            doc_of(src)
+                .diags
+                .iter()
+                .filter(|d| d.code == "invisible-text")
+                .map(|d| (d.line, d.col))
+                .collect()
+        };
+        let msg = &doc_of("s = \"admin\u{200b}\"").diags[0];
+        assert_eq!(
+            (msg.sev, msg.msg.as_str(), msg.name.as_deref()),
+            (
+                Sev::Warning,
+                "text contains U+200B ZERO WIDTH SPACE, which is invisible",
+                Some("s")
+            )
+        );
+        assert_eq!(
+            msg.hint.as_deref(),
+            Some("if it is meant to be there, write it as `\\u{200b}`")
+        );
+        assert_eq!(warned("s = \"a\u{200b}\" & \"\u{2060}\""), [(0, 6)]);
+        assert_eq!(warned("# a\u{200b}\ns = 1 # \u{200b}"), []);
+        assert_eq!(
+            warned("t = \"\u{1f468}\u{200d}\u{1f469} \u{2764}\u{fe0f}\""),
+            []
+        );
+        assert_eq!(warned("fn f(x) = x & \"\u{200b}\""), [(0, 15)]);
+        assert_eq!(
+            warned("table t\n| a | b = \"\u{200b}\" |\n|---|---|\n| x\u{200b} | |\n| \"\u{200b}\" | |\n| = \"\u{200b}\" | |"),
+            [(1, 11), (3, 3)]
+        );
+        assert_eq!(
+            warned("grid g\n  A1: x\u{200b}\n  A2: = \"\u{200b}\""),
+            [(1, 7)]
+        );
     }
 }

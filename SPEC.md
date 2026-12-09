@@ -157,6 +157,30 @@ show up immediately as a nonsensical unit.
 - `# =>` at the end of a declaration line begins a result annotation
   ([§11](#11-result-annotations-and-display)). On a line of its own it is an
   ordinary comment.
+- **Characters that change how text displays** are refused wherever they are
+  — comments, descriptions, headings, row comments, strings, cells and code —
+  so a file means what it looks like (Trojan Source, CVE-2021-42574). Each is
+  a `parse` error at the character, naming it, with a hint giving its `\u{…}`
+  escape:
+  - **reordering controls**: the bidirectional embeddings, overrides and
+    isolates U+202A–U+202E and U+2066–U+2069;
+  - **line-structure controls**: C0 control characters except tab, DEL, C1
+    (U+0080–U+009F, among them U+0085 NEXT LINE), U+2028 LINE SEPARATOR and
+    U+2029 PARAGRAPH SEPARATOR;
+  - **tag characters** U+E0000–U+E007F, invisible copies of ASCII.
+
+  Comments may hold the other **invisible characters** (every other
+  `Default_Ignorable_Code_Point`: zero width space, ZWNJ, ZWJ, the marks
+  U+200E, U+200F and U+061C, word joiner, U+FEFF after the start of the file,
+  variation selectors, Hangul fillers…) and middle dots, because real prose
+  needs them (ZWNJ in Persian, RLM in Hebrew, emoji variation selectors).
+
+  ```
+  model.vx:2:8: error[parse]: U+202E RIGHT-TO-LEFT OVERRIDE can make code display differently than it runs
+   2 | # note \u{202e} here
+     |        ^^^^^^^^
+    hint: to keep it in text, write `\u{202e}`; otherwise delete it
+  ```
 
 ### 4.3 Identifiers and keywords
 
@@ -185,7 +209,7 @@ show up immediately as a nonsensical unit.
 | Percent   | `7%`, `0.5%`, `4%/month`                    | `7%` ≡ `0.07`, dimensionless, shown as a percent. `%` and `‰` attach to the number with no space. |
 | Basis points | `25 bp`                                  | `bp` is an ordinary unit word: `25 bp` ≡ `0.0025`. |
 | Quantity  | `29 USD`, `5 km/h`, `9.81 m/s^2`            | A number, a space, then a unit expression ([§8.3](#83-units)). |
-| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
+| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Reordering, line-structure and tag characters written raw are `parse` errors ([§4.2](#42-comments-headings-and-descriptions)); their escapes (`\u{202e}`, `\u{2028}`) are the way to put them in text. Any other invisible character written raw in a string or a bare text cell is kept, with a warning (`invisible-text`, once per declaration, table column or grid), except the zero width joiner and the variation selectors, which join and select visible emoji (`"👨‍👩‍👧 ❤️"`). Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
 | Boolean   | `true`, `false`                             | |
 | Date      | `2026-12-07`                                | `YYYY-MM-DD`, from `0001-01-01` to `9999-12-31`. Four or more digits, `-`, digits, `-`, digits with no spaces is always a date token (`2026-1-5`, `20260-01-01` too); anything but a valid `YYYY-MM-DD` date in that range is a `parse` error, never subtraction. Write `2026 - 12 - 7` for subtraction. A shorter first group is a number: `100-20-5` is `75`. |
 | Blank     | `blank`                                     | Rarely needed; empty table cells are blank. |
@@ -1109,7 +1133,7 @@ exact value.
 
 | Code             | Kind    | When |
 |------------------|---------|------|
-| `parse`          | static  | Syntax error, or a file that isn't UTF-8 text ([§4.1](#41-files)). |
+| `parse`          | static  | Syntax error, a file that isn't UTF-8 text ([§4.1](#41-files)), or a character that changes how text displays ([§4.2](#42-comments-headings-and-descriptions)). |
 | `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
 | `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
@@ -1145,6 +1169,7 @@ Warnings don't change the exit code. Besides stale annotations
 |--------|------|
 | `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
+| `invisible-text` | A string or bare text cell holds an invisible character written raw, so `role = "admin"` + U+200B is not `"admin"` though it looks it ([§4.4](#44-literals)). Once per declaration, table column or grid; the hint gives its `\u{…}` escape. |
 | `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, in a formula that doesn't write `$name` ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one, and `@name` where it keeps the column (of the current or an enclosing row), which silences the warning. Also a condition comparing a column of the row being tested with itself (`customer == customer`, `<`, `!=`, …) while an enclosing row has that column: hint `@customer` for the enclosing row's value. Found without evaluating, like `unknown-name`; a column hiding a name in a function body's condition over a table only known when the function is called is found when it is evaluated. In a function body, reported once per name and kind (a column hiding a parameter; a column hiding a top-level name; …); in a table column (its formula and the cell formulas in it), once per name and kind, with the cells it affects. |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |

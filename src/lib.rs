@@ -14,6 +14,7 @@ pub mod ops;
 pub mod parser;
 pub mod report;
 pub mod resolve;
+pub mod text;
 pub mod units;
 pub mod util;
 pub mod value;

@@ -690,11 +690,14 @@ mod tests {
 
     #[test]
     fn the_caret_lines_up_with_escaped_control_characters() {
-        let out = rendered("x = \"\u{1b}\u{9b}\" & nope");
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[1], " 1 | x = \"\\u{1b}\\u{9b}\" & nope", "{out}");
+        // Raw control characters are parse errors (§4.4), but a line with
+        // one is still shown, escaped.
+        let line = "x = \"\u{1b}\u{9b}\" & nope";
+        let at = line.find("nope").unwrap();
+        let (shown, caret) = underline(line, at, at + 4);
+        assert_eq!(shown, "x = \"\\u{1b}\\u{9b}\" & nope");
         // `x = "` + two 6-character escapes + `" & `: 21 columns.
-        assert_eq!(lines[2], format!("   | {}^^^^", " ".repeat(21)), "{out}");
+        assert_eq!(caret, format!("{}^^^^", " ".repeat(21)));
     }
 
     #[test]
