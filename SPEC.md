@@ -1382,6 +1382,12 @@ added row 4 to customers (mrr = 145 USD/month)
   decimal string with at most 34 significant digits and may be rounded.
 - `display_hint` is `"percent"` or `null`.
 - Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
+  Warnings have the same fields. In `check` and `calc`, `name` lists the
+  declarations involved, comma-separated (`total, t[2].c`): those whose formula
+  contains the problem and those whose value is that error because they read
+  it. It doesn't mean each of them has an error value: `x = IF(false, nosuch,
+  1)` gives an `unknown-name` error named `x` while `x` is `1`. It is `null`
+  when the problem is only in a function body no value reads.
 - A file that can't be read or written (`path`, or `limit` for one over 50 MB)
   is reported in JSON too: `check` and `calc` give it an entry in `files` with
   that one error; the other commands print
@@ -1399,7 +1405,7 @@ added row 4 to customers (mrr = 145 USD/month)
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, with `name`, and `ok` is `false`). |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, with `name`, and `ok` is `false`). |
 | 2 | Usage error, unreadable file, or I/O error. |
 | 3 | `--check` found stale annotations or unformatted files. |
 
