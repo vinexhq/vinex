@@ -248,6 +248,12 @@ show up immediately as a nonsensical unit.
     hint: `prіce` has U+0456 (Cyrillic) where `price` (line 2) has U+0069
   conf.vx: ok, 1 warning(s)
   ```
+
+  A few Greek letters are look-alikes of Latin ones under UTS #39 and warn
+  beside them, as they should: `ρ` and `p`, `ν` and `v`, `γ` and `y`, `υ`
+  and `u`, `ο` and `o`; `Β` or `Ι` alone looks like the unit `B` or `l`.
+  Spell one out (`rho`). Most Greek letters (`α β δ μ σ τ φ ω Δ Σ Ω`) look
+  like no Latin letter and are quiet.
 - **Reserved words** (never usable as names): `and or not true false blank`.
 - Keywords, reserved or contextual, are ASCII: a name whose NFKC form is one
   (`𝐭𝐫𝐮𝐞`, `ｔｏ`), or whose UTS #39 skeleton is one's (`truе` or `lіmit`,
