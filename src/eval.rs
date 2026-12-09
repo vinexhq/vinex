@@ -2064,6 +2064,19 @@ mod tests {
     }
 
     #[test]
+    fn refused_and_unknown_functions_are_unknown_names_nothing_can_catch() {
+        let decls = "x = IFERROR(TODAY(), 0)\ny = ISERROR(RAND())\nz = IFERROR(FOO(1), 0)\n";
+        let got = in_any_order(decls, &["x", "y", "z"]);
+        for (shown, start) in got.iter().zip([
+            "!unknown-name: TODAY() is not available",
+            "!unknown-name: RAND() is not available",
+            "!unknown-name: unknown function `FOO`",
+        ]) {
+            assert!(shown.starts_with(start), "{shown}");
+        }
+    }
+
+    #[test]
     fn a_cycle_path_starts_at_its_first_member_in_file_order() {
         let decls = "c = a\nb = c + 1\na = b * 2\n";
         let cycle = "!cycle: circular dependency: c → a → b → c @ 0:4";

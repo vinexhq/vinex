@@ -353,7 +353,9 @@ b = a + 1            # => 2
 cycle is that `cycle` error too, whatever it does with what it read:
 `IFERROR`, `ISERROR` or `COUNT` can't turn a cycle into something else
 ([§12.2](#122-semantics)). So a file's values never depend on which value is
-evaluated first:
+evaluated first (resource limits aside: until they are counted per file, a
+file that runs out of steps can do so in a different value depending on the
+order, [§14.6](#146-limits-and-safety)):
 
 ```vinex skip
 a = IFERROR(b, 0)   # !cycle: circular dependency: a → b → a
@@ -607,8 +609,9 @@ never overflows or wraps.
   give it a unit: `start + n * 1 day`.
 - `date + 3 months` and `date + 1 year` are errors with the hint "use
   `EDATE(date, n)`", because calendar months have different lengths.
-- There is no `TODAY()`/`NOW()`. Declare an input such as
-  `as_of = 2026-12-07`, so evaluation is reproducible.
+- There is no `TODAY()`/`NOW()`: calling one is an `unknown-name` error
+  ([§13.1](#131-functions)). Declare an input such as `as_of = 2026-12-07`, so
+  evaluation is reproducible.
 
 Excel mode follows Excel's date-serial rules instead ([§10.2](#102-excel-mode)).
 
@@ -979,7 +982,7 @@ exact value.
 | Code             | Kind    | When |
 |------------------|---------|------|
 | `parse`          | static  | Syntax error. |
-| `unknown-name`   | static  | Name not defined. Hint lists the closest names. Wins at the point of reading ([§12.2](#122-semantics)). |
+| `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. Wins at the point of reading ([§12.2](#122-semantics)). |
 | `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
@@ -1029,10 +1032,15 @@ Warnings don't change the exit code. Besides stale annotations
   itself, **is** that error, whatever it does with it: `IFERROR`, `IFNA`,
   `ISERROR`, `ISNUMBER`, `COUNT`, `&`, `XLOOKUP`, `AND`/`OR` and `??` can't
   catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`. Reading means
-  evaluating: built-in functions evaluate all their arguments, except `IF`,
-  `IFS`, `SWITCH`, `IFERROR` and `IFNA`, which evaluate only what they return,
-  `XLOOKUP`, which evaluates its fallback only when nothing matches, and
-  `and`/`or`/`??`, which short-circuit ([§7.1](#71-operators-highest-precedence-first)).
+  evaluating. `IF`, `IFS` and `SWITCH` evaluate their conditions (`SWITCH`:
+  its subject and the cases it tries) and only the branch they return;
+  `IFERROR` and `IFNA` their first argument, and the second only when they
+  return it; `XLOOKUP` its fallback only when nothing matches; `prev(col, k)`
+  only `k` and the cell it returns; `and`, `or` and `??` short-circuit
+  ([§7.1](#71-operators-highest-precedence-first)). Every other built-in, and
+  every user function, evaluates all its arguments before the call
+  (`fn pick(c, a, b) = IF(c, a, b)`: `pick(true, 1, q)` reads `q`); an
+  unknown or refused function evaluates none.
   A table read as a whole reads every cell.
 
 ### 12.3 Message format
@@ -1082,8 +1090,16 @@ Notes:
   dates. Anything else is a `type` error.
 - `DAYS` returns a quantity in `days` outside Excel mode and a plain number
   in Excel mode, matching `date - date` in each context.
-- **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). The
-  importer turns `TODAY()` into an `as_of` input and reports it.
+- **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). Calling
+  one is an `unknown-name` error, as is calling a function that doesn't exist;
+  like every `unknown-name`, it can't be caught ([§12.2](#122-semantics)), so a
+  `TODAY()` can't be silenced (example below). The importer turns `TODAY()`
+  into an `as_of` input and reports it.
+
+```vinex skip
+as_of = IFERROR(TODAY(), 2026-12-07)  # !unknown-name: TODAY() is not available
+n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
+```
 
 ### 13.2 Finance functions and units
 
