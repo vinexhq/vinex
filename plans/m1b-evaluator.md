@@ -465,3 +465,11 @@ Static resolution pass; `unknown-name` uncatchable; `shadowed-name`. Acceptance:
 Structural limits; resource limits and flags (per file); counting allocator; shared large
 numbers; text-length limit; row-invariant subexpression caching; evaluator fuzz target
 (small limits); perf ceilings enforced in CI. Acceptance: cases 18–20 and roadmap §3 ceilings.
+
+## Decisions at PR review (2026-12-09)
+
+The human approved phase 5's user-visible deviations (fail fast with `error[resource]` when
+displays can't fit in memory; `get` still prints values when only its stale check runs out;
+long values in messages cut at about 1,000 bytes; static `limit` for tables and lists over
+10M; `UPPER`/`LOWER`/`PROPER` checked after building, bounded at 3×; musl ships with
+`mimalloc`, to be confirmed in M4; the limit flags and their error text) and merged PR #4.
