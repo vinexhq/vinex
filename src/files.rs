@@ -1211,6 +1211,9 @@ mod tests {
                 3,
             ),
             ("```vi\u{200d}nex\nz = 1\n```\n", "fence-attribute", 3),
+            // So is `vinex` in another case.
+            ("```Vinex\nz = 1\n```\n", "fence-attribute", 3),
+            ("~~~VINEX isolated\nz = 1\n~~~\n", "fence-attribute", 3),
             ("```vinex \u{202e}isolated\nz = 1\n```\n", "parse", 9),
             ("```vinex\u{202e}\nz = 1\n```\n", "parse", 8),
         ] {

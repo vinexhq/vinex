@@ -82,13 +82,15 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
                         == Some("vinex");
                 let mut words = info.splitn(2, char::is_whitespace);
                 let first = words.next().unwrap_or("");
-                // `vinex` with an invisible or reordering character in it
-                // looks like a vinex fence: it is one, with a bad attribute
-                // (its whole info string), never prose (§4.2, §14.5).
+                // `vinex` in another case or with an invisible or reordering
+                // character in it looks like a vinex fence: it is one, with a
+                // bad attribute (its whole info string), never prose (§4.2,
+                // §14.5).
                 let disguised = first != "vinex"
                     && first
                         .chars()
                         .filter(|&c| crate::text::class(c).is_none())
+                        .map(|c| c.to_ascii_lowercase())
                         .eq("vinex".chars());
                 if cr || first == "vinex" || disguised {
                     let attr = if cr {
