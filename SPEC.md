@@ -174,7 +174,9 @@ show up immediately as a nonsensical unit.
   - **line-structure controls**: C0 control characters except tab, DEL, C1
     (U+0080–U+009F, among them U+0085 NEXT LINE), U+2028 LINE SEPARATOR and
     U+2029 PARAGRAPH SEPARATOR;
-  - **tag characters** U+E0000–U+E007F, invisible copies of ASCII.
+  - **tag characters** U+E0000–U+E007F, invisible copies of ASCII. The
+    subdivision flags (🏴 + tags, the flag of Scotland) are made of them:
+    write those tags escaped in text (`"🏴\u{e0067}\u{e0062}…\u{e007f}"`).
 
   Comments may hold the other **invisible characters** (every other
   `Default_Ignorable_Code_Point`: zero width space, ZWNJ, ZWJ, the marks

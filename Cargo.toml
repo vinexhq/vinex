@@ -38,3 +38,8 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storag
 [features]
 # Allocator POC (M1a phase 1): CI builds musl with and without it to compare.
 mimalloc = ["dep:mimalloc"]
+
+[dev-dependencies]
+# Unicode 18.0 data to check the hand-written Default_Ignorable_Code_Point
+# table against (`text::tests`). Phase 3 uses it for look-alike names.
+unicode-security = "=0.1.3"

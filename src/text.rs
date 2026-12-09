@@ -641,4 +641,17 @@ mod tests {
         assert_eq!(hint, None, "no suggestions for a name this long");
         assert_eq!(brief("abc"), "abc");
     }
+
+    #[test]
+    fn the_ignorable_table_is_unicode_18() {
+        // A UTS #39 skeleton drops exactly the Default_Ignorable_Code_Point
+        // characters (unicode-security, Unicode 18.0).
+        assert_eq!(unicode_security::UNICODE_VERSION, (18, 0, 0));
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            let dropped = unicode_security::skeleton(c.encode_utf8(&mut [0; 4]))
+                .next()
+                .is_none();
+            assert_eq!(is_default_ignorable(c), dropped, "{c:?}");
+        }
+    }
 }
