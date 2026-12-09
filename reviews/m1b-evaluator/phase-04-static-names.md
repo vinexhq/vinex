@@ -86,7 +86,14 @@ Base build at cfe6236 in `/tmp/vx-m1b-p4/base` for differential runs; files in `
 
 ## Resolution
 
-- **S1:** awaiting human decision (changes the signed-off design §2.2; not implemented).
+- **S1:** the human approved the narrowing (sign-off in the phase file); implemented in
+  `d600c35`. A parameter named like a top-level value is no warning (SPEC §9.5's
+  `fn big(tab, n)` no longer warns); a column hiding a parameter still warns; a column
+  hiding a top-level name is no warning in a formula that writes `$name`
+  (`items where price > $price`). Tests: `a_function_body_warns_once_per_function_and_name`
+  (incl. `fn tax(n)`), `a_function_body_warns_once_per_name_and_kind`,
+  `a_formula_writing_dollar_name_is_no_warning_for_that_name`. SPEC §9.5 and the warnings
+  table updated.
 - **S2:** fixed in `b309f35`. Function-body warnings are deduplicated by function, name and
   kind (`ShadowKey::Body`). Test `a_function_body_warns_once_per_name_and_kind` uses the
   reviewer's `fn f(qty) = qty + … ROWS(items where qty > 1)`: both warnings, at 6:13 and
@@ -105,9 +112,16 @@ Base build at cfe6236 in `/tmp/vx-m1b-p4/base` for differential runs; files in `
   whose formula contains the problem plus those that read it, not necessarily error values;
   `null` for a function body no value reads. §14.4: `calc` still writes results and exits 1
   when the only error is static (`x = IF(false, nosuch, 1)` gets `# => 1`).
-- **N3:** not addressed: a design follow-up that belongs with S1 (a new warning, needs the
-  human).
+- **N3:** approved with S1; implemented in `d600c35` under the same code
+  (`shadowed-name`): a condition comparing a column of the row being tested with itself
+  (`==`, `!=`, `<`, …) while an enclosing row (outer tested row or current row) has that
+  column, hint "write `@customer` for the enclosing row's `customer`". Test
+  `a_condition_comparing_a_column_with_itself_where_a_row_around_has_it_warns`
+  (`orders where customer == customer` in a computed column of `customers`; no warning
+  without an enclosing row or with `@customer`). Static only.
 - **N4:** recorded for M3a in `plans/prototype-audit.md` (`2206702`).
 - **N5:** recorded in the M7 roadmap item (`plans/roadmap-0.1.md`, `2206702`).
 
-Gates (test, clippy, Windows clippy, fmt, `calc --check SPEC.md`) green at `2206702`.
+Gates (test, clippy, Windows clippy, fmt, `calc --check SPEC.md`) green at `2206702` and
+at `d600c35` (`calc_keeps_acls_and_extended_attributes` failed once in a full run and
+passed alone and on the re-run: environmental flake, unrelated).

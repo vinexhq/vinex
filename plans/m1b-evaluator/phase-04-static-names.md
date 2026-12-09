@@ -41,7 +41,8 @@ push; move cases out of `PENDING`.
 | Task | Commits |
 |------|---------|
 | 1. Static `unknown-name` | `94adb02` (faster `closest`), `90e705c` (pass), `88bc5f9` (check, SPEC §12.1, case 11), `fcd9e0f` (functions) |
-| 2. `shadowed-name` | `270b167` (static, SPEC §9.5 and warnings table, case 16), `55fde5d` (from evaluation in function bodies) |
+| 2. `shadowed-name` | `270b167` (static, SPEC §9.5 and warnings table, case 16), `55fde5d` (from evaluation in function bodies), `d600c35` (narrowed as signed off) |
+| Review fixes | `b309f35` (S2), `937fb36` (S3), `7fbf808` (N1), `17b3475` (N2), `2206702` (N4, N5), `d600c35` (S1, N3) |
 | Fix (found on the way) | `30a207f` (grid cell reference overflow panicked) |
 
 `tests/evaluator.rs` after phase 4: delivered 1–17 (incl. 7b), 21, 22; pending 18, 19, 20.
@@ -70,8 +71,10 @@ push; move cases out of `PENDING`.
   example and any directory in `VINEX_RESOLVE_FILES`, no static `unknown-name` is a name
   evaluation found.
 - Shadowing from evaluation is noted only in conditions in function bodies (scope with
-  parameters and tested rows); everything else is static. Warnings in a function body are
-  merged (static and evaluated) to one per function and name, at the earliest place.
+  parameters and tested rows), and only for columns hiding a parameter or top-level name;
+  everything else is static. Warnings in a function body are merged (static and
+  evaluated) to one per function, name and kind, at the earliest place; a formula's `$`
+  names (recorded by the static pass per source) drop the column-hides-top-level ones.
 
 **Internal deviations**
 - Task 1 took 7 files (split into 4 commits): `src/eval.rs` (shared messages, test record),
@@ -96,14 +99,22 @@ push; move cases out of `PENDING`.
    too.
 2. Beyond the 100th unknown name or function in a file, static diagnostics have no
    `did you mean` hint.
-3. `shadowed-name` warning: message "`n` here is a column of the row being tested / an
-   enclosing row / the current row, or a parameter, not the top-level `n`" (hint "write
-   `$n` for the top-level `n`") or "…, not the parameter `n`" (hint "rename the parameter
-   or the column"). The design said the hint suggests `@name` or `$name`; `@name` never
-   reaches a parameter or a top-level name, which are the only things warned about, so the
-   hint only ever gives `$name`. Common patterns that now warn: a function parameter with
-   the name of a top-level value (`fn tax(price) = …` next to `price = …`), including the
-   SPEC §9.5 example `fn big(tab, n)` (its one new warning, intended).
+3. *(Replaced by the sign-off below; implemented in `d600c35`.)* `shadowed-name` is
+   narrower than design §2.2:
+   - a column hiding a parameter or a top-level name: "`n` here is a column of the row
+     being tested / an enclosing row / the current row, not the top-level `n`" (hint "write
+     `@n` for this row's column / the enclosing row's column, or `$n` for the top-level
+     `n`", or "write `$n`…" for the tested row) or "…, not the parameter `n`" (hint "…,
+     or rename the parameter", or "rename the parameter or the column"). **No warning when
+     the same formula writes `$n`.**
+   - **no warning** for a parameter named like a top-level value (`fn tax(price)` next to
+     `price = 100`; SPEC §9.5's `fn big(tab, n)` doesn't warn).
+   - **new:** a condition comparing a column of the row being tested with itself while an
+     enclosing row has that column: "`customer == customer` compares the row being tested
+     with itself", hint "write `@customer` for the enclosing row's `customer`". Same code
+     (`shadowed-name`: the tested row's column hides the enclosing one); static only, so
+     not found in a function body's condition over a parameter.
+   - function bodies and table columns: once per name and kind (review S2, N1).
 4. Outside function bodies, a condition over a table the static pass can't know (e.g.
    `IF(c, t, s) where n > 1`) gets no `shadowed-name` warning (the design makes those
    static; only function bodies warn from evaluation).
@@ -121,6 +132,10 @@ push; move cases out of `PENDING`.
 - Large inputs (debug): 20,000 `xN = IF(false, nosuchN, 1)` 2.3 s; a 100,000-row table
   with `b = IF(false, zz, a)` 1.7 s.
 - Fuzz: `document` 45,117 runs (76 s), `calc` 24,397 runs (61 s), no findings.
+- After the narrowing (`d600c35`), the same check against the pre-phase baseline: no new
+  or removed diagnostic in SPEC.md, README.md, examples/pricing.vx, `plans/` or
+  `reviews/` (the SPEC §9.5 warning is gone); the corpus keeps its 1,935 new
+  `unknown-name` and has no `shadowed-name`. The evaluation oracle passes on all of it.
 
 ## Sign-off
 
