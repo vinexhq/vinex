@@ -219,7 +219,7 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
         text.push_str(&format!("\n  hint: {h}"));
     }
     let (line, col) = at.unzip();
-    let j = json!({"code": code, "message": msg, "hint": hint, "file": file,
+    let j = json!({"code": code, "message": esc(&msg), "hint": hint.map(esc), "file": esc(&file),
                    "line": line, "col": col, "name": null});
     (exit, j, text)
 }
@@ -407,9 +407,10 @@ fn errors_json(errors: &[(String, Value)]) -> Vec<serde_json::Value> {
     errors
         .iter()
         .filter_map(|(name, v)| match v {
-            Value::Error(e) => {
-                Some(json!({"name": name, "code": e.code, "message": e.msg, "hint": e.hint}))
-            }
+            Value::Error(e) => Some(
+                json!({"name": esc(name), "code": e.code, "message": esc(&e.msg),
+                            "hint": e.hint.as_deref().map(esc)}),
+            ),
             _ => None,
         })
         .collect()
@@ -663,8 +664,8 @@ fn cmd_set(
             return fail("the value must be a single line".into());
         }
         if vinex::util::is_ident(target) {
-            if write && typed.chars().any(vinex::value::is_control) {
-                return fail("the value must not contain control characters".into());
+            if write && typed.chars().any(vinex::text::is_escaped) {
+                return fail("the value must not contain control or invisible characters".into());
             }
             let Some(&i) = doc.value_idx.get(target) else {
                 return fail(format!("`{target}` is not a value in {}", file.display));
@@ -793,8 +794,10 @@ fn cmd_set(
                 (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
             }
             (None, Some(f)) => {
-                if write && f.chars().any(vinex::value::is_control) {
-                    return fail("the value must not contain control characters".into());
+                if write && f.chars().any(vinex::text::is_escaped) {
+                    return fail(
+                        "the value must not contain control or invisible characters".into(),
+                    );
                 }
                 let parsed = parse_in_row(&f, &ev.reg);
                 match &parsed {
@@ -831,8 +834,8 @@ fn cmd_set(
         if write && value.chars().any(|c| c == '\n' || c == '\r') {
             return fail("the value must be a single line".into());
         }
-        if write && value.chars().any(vinex::value::is_control) {
-            return fail("the value must not contain control characters".into());
+        if write && value.chars().any(vinex::text::is_escaped) {
+            return fail("the value must not contain control or invisible characters".into());
         }
         let parsed = parse_expression(value, &ev.reg);
         // `-2 USD` reads as a negation; its sign is refused like a zero.
@@ -1245,7 +1248,8 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 n_changes += 1;
                 stale += usize::from(old.is_some());
                 if json {
-                    changes.push(json!({"line": line + 1, "old": old, "new": new}));
+                    let old = old.as_deref().map(esc);
+                    changes.push(json!({"line": line + 1, "old": old, "new": esc(new)}));
                 }
                 if calc == Some(true) || (calc.is_none() && old.is_some()) {
                     let what = match old {
@@ -1410,8 +1414,8 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
             items.push(json!({
                 "name": d.name,
                 "value": ev.json(&v),
-                "section": d.section,
-                "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(d.desc.join(" ")) },
+                "section": d.section.as_deref().map(esc),
+                "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(esc(&d.desc.join(" "))) },
                 "line": d.line + 1,
             }));
             continue;

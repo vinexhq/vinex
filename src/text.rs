@@ -128,6 +128,17 @@ pub fn refused_anywhere(line: &str) -> Option<(usize, char)> {
     })
 }
 
+/// Whether output shows `c` as its `\u{…}` escape: a reordering,
+/// line-structure or tag character, or an invisible one other than the
+/// zero width joiner and variation selectors (SPEC §11, §14.6).
+pub fn is_escaped(c: char) -> bool {
+    match class(c) {
+        Some(Class::Reordering | Class::LineStructure | Class::Tag) => true,
+        Some(Class::Invisible) => !joins_or_selects(c),
+        Some(Class::MiddleDot) | None => false,
+    }
+}
+
 /// Whether `c` in text gets a warning: an invisible character other than
 /// the zero width joiner and variation selectors, which join and select
 /// visible emoji.

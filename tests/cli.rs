@@ -829,6 +829,23 @@ fn file_names_descriptions_and_json_never_carry_raw_control_characters() {
     assert_eq!(v["values"]["t"]["value"], "\u{9b}", "JSON keeps the text");
 }
 
+#[test]
+fn json_text_fields_show_invisible_characters_escaped() {
+    // Comments may hold invisible characters (§4.2); JSON text shows them
+    // escaped, as text output does (§14.3).
+    let p = temp_copy(
+        "invisible-json.vx",
+        "# vinex 0.1\n## Sec\u{200b}tion\n# The\u{2060} price\nprice = 1\ntotal = price + 1 # => 9\u{200b}\n",
+    );
+    let (_, out, _) = vinex(&["inputs", p.to_str().unwrap(), "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["inputs"][0]["description"], "The\\u{2060} price", "{out}");
+    assert_eq!(v["inputs"][0]["section"], "Sec\\u{200b}tion", "{out}");
+    let (_, out, _) = vinex(&["calc", "--check", "--json", p.to_str().unwrap()]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["files"][0]["changes"][0]["old"], "9\\u{200b}", "{out}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn calc_keeps_acls_and_extended_attributes() {
@@ -1069,7 +1086,10 @@ fn set_write_writes_what_was_typed_as_a_data_cell() {
     let (code, _, err) = vinex(&["set", path, "price=\"a\u{1b}\"", "--write"]);
     assert_eq!(
         (code, err.as_str()),
-        (2, "error: the value must not contain control characters\n")
+        (
+            2,
+            "error: the value must not contain control or invisible characters\n"
+        )
     );
 }
 
@@ -1258,7 +1278,10 @@ fn set_refuses_duplicate_targets_even_without_write() {
     let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.1\u{1b} USD", "--write"]);
     assert_eq!(
         (code, err.as_str()),
-        (2, "error: the value must not contain control characters\n")
+        (
+            2,
+            "error: the value must not contain control or invisible characters\n"
+        )
     );
 }
 

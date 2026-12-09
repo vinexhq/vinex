@@ -2,6 +2,7 @@
 
 use crate::dates;
 use crate::num::{self, R};
+use crate::text::is_escaped;
 use crate::units::{Registry, Unit};
 use num_traits::{One, Signed, Zero};
 use serde_json::{json, Value as Json};
@@ -343,28 +344,16 @@ pub fn fmt_decimal(v: &R, dp: u32, trim: bool) -> String {
     s
 }
 
-/// Whether `c` is a control character a terminal could act on: C0 except
-/// tab, DEL, C1 (U+0080–U+009F), the bidirectional embeddings, overrides
-/// and isolates (U+202A–U+202E, U+2066–U+2069) that reorder what is shown,
-/// and the line and paragraph separators (U+2028, U+2029).
-pub fn is_control(c: char) -> bool {
-    (c.is_control() && c != '\t')
-        || ('\u{80}'..='\u{9f}').contains(&c)
-        || ('\u{202a}'..='\u{202e}').contains(&c)
-        || ('\u{2066}'..='\u{2069}').contains(&c)
-        || c == '\u{2028}'
-        || c == '\u{2029}'
-}
-
-/// `s` with control characters shown as `\u{1b}`-style escapes, so output
-/// never carries them raw (SPEC §14.6).
+/// `s` with control, reordering, tag and invisible characters shown as
+/// `\u{1b}`-style escapes ([`crate::text::is_escaped`]), so output never
+/// carries them raw (SPEC §11, §14.6).
 pub fn escape_controls(s: &str) -> std::borrow::Cow<'_, str> {
-    if !s.chars().any(is_control) {
+    if !s.chars().any(is_escaped) {
         return s.into();
     }
     let mut out = String::with_capacity(s.len() + 8);
     for c in s.chars() {
-        if is_control(c) {
+        if is_escaped(c) {
             out.push_str(&format!("\\u{{{:x}}}", c as u32));
         } else {
             out.push(c);
@@ -381,7 +370,7 @@ pub fn quote(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            c if is_control(c) => out.push_str(&escape_controls(c.encode_utf8(&mut [0; 4]))),
+            c if is_escaped(c) => out.push_str(&escape_controls(c.encode_utf8(&mut [0; 4]))),
             _ => out.push(c),
         }
     }
@@ -601,7 +590,7 @@ pub fn text_cell(s: &str, reg: &Registry) -> String {
         .strip_prefix('#')
         .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']));
     let quoted = s.is_empty()
-        || s.chars().any(is_control)
+        || s.chars().any(is_escaped)
         || s.starts_with(['=', '"'])
         || comment
         || s.trim() != s
@@ -1071,9 +1060,20 @@ mod tests {
         );
         // The line and paragraph separators too: editors show a line break.
         assert_eq!(
-            escape_controls("\u{2028}\u{2029}\u{202f}\u{2065}"),
-            "\\u{2028}\\u{2029}\u{202f}\u{2065}"
+            escape_controls("\u{2028}\u{2029}\u{202f}"),
+            "\\u{2028}\\u{2029}\u{202f}"
         );
+    }
+
+    #[test]
+    fn invisible_and_tag_characters_are_escaped_but_emoji_joiners_are_not() {
+        assert_eq!(
+            escape_controls("a\u{200b}\u{feff}\u{3164}\u{e0041}\u{2065}b"),
+            "a\\u{200b}\\u{feff}\\u{3164}\\u{e0041}\\u{2065}b"
+        );
+        let emoji = "\u{1f468}\u{200d}\u{1f469} \u{2764}\u{fe0f} a\u{b7}b";
+        assert_eq!(escape_controls(emoji), emoji);
+        assert_eq!(quote("admin\u{200b}"), "\"admin\\u{200b}\"");
     }
 
     #[test]

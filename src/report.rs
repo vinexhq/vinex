@@ -512,13 +512,14 @@ pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
     diag_json_on(d, file, doc.file_col(d.line, d.col))
 }
 
-/// Like [`diag_json`], at the 1-based file column `col`.
+/// Like [`diag_json`], at the 1-based file column `col`. Text fields show
+/// control and invisible characters escaped, as text output does (§14.3).
 pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
     json!({
         "code": d.code,
-        "message": d.msg,
-        "hint": d.hint,
-        "file": file,
+        "message": escape_controls(&d.msg),
+        "hint": d.hint.as_deref().map(escape_controls),
+        "file": escape_controls(file),
         "line": d.line + 1,
         "col": col,
         "name": d.name,
@@ -777,5 +778,23 @@ mod tests {
         let a = analyze(&doc, &ev, false);
         let codes: Vec<(&str, usize)> = a.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
         assert!(codes.contains(&("type", 3)), "{codes:?}");
+    }
+
+    #[test]
+    fn json_messages_and_hints_show_invisible_characters_escaped() {
+        let d = Diag {
+            sev: Sev::Error,
+            code: "type".into(),
+            msg: "cannot use text \"a\u{200b}\" here".into(),
+            hint: Some("\u{2060}".into()),
+            line: 0,
+            col: 0,
+            len: 1,
+            name: Some("x".into()),
+        };
+        let j = diag_json_on(&d, "f\u{200b}.vx", 1);
+        assert_eq!(j["message"], "cannot use text \"a\\u{200b}\" here");
+        assert_eq!(j["hint"], "\\u{2060}");
+        assert_eq!(j["file"], "f\\u{200b}.vx");
     }
 }

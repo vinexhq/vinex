@@ -810,7 +810,8 @@ A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
 - Output is the display form ([§11.2](#112-display-rules)), with `|` written
   `\|`, and text written the way a data cell holds it: **bare** when bare
   text reads back as the same text, otherwise **quoted** with escapes. Text
-  is quoted when it is empty, contains a control character, starts with `=`
+  is quoted when it is empty, contains a control or invisible character
+  ([§14.6](#146-limits-and-safety)), starts with `=`
   or `"`, starts with `#` followed by a space or a tab (or is just `#`), has
   leading or trailing spaces, or would read as another literal (`12`,
   `true`, `2026-01-01`, `5 USD`). So output is never mistaken for an
@@ -1112,8 +1113,11 @@ exact value.
 - Percent: up to 2 decimals, trailing zeros trimmed: `4%`, `42.31%`.
 - Other numbers: 4 decimal places, or 6 significant digits when that shows
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
-- Dates: ISO `2026-12-07`. Text: quoted. Lists: `[1, 2, 3]` (truncated after
-  10 items). Tables: `table (N rows)`.
+- Dates: ISO `2026-12-07`. Text: quoted, with the escapes of
+  [§4.4](#44-literals); control, reordering, tag and invisible characters
+  are shown as `\u{…}` escapes ([§14.6](#146-limits-and-safety)), so
+  `"admin\u{200b}"` doesn't display as `"admin"`. Lists: `[1, 2, 3]`
+  (truncated after 10 items). Tables: `table (N rows)`.
 - Rows: `row (a: 1, b: 2)`. A row of a table that is already being shown
   around it (a table whose column holds its own rows, `r = t[1]` in `t`)
   shows as `row (…)`, so a value that holds itself shows in a line; rows of
@@ -1353,7 +1357,8 @@ Two assignments that resolve to the same value or the same cell
 ("`churn` is assigned more than once"), as is the same `--rate` given twice,
 with or without `--write`. With `--write`, the value must be one line
 (otherwise "the value must be a single line"), and a value assignment,
-formula or rate may not contain control characters.
+formula or rate may not contain control or invisible characters
+([§14.6](#146-limits-and-safety)).
 
 `--rate "EUR=1.10 USD" --write` edits the `rate EUR = … USD` declaration of
 the evaluated namespace (the file, or a Markdown file's shared `vinex`
@@ -1427,6 +1432,9 @@ added row 4 to customers (mrr = 145 USD/month)
 - `fraction` is authoritative when present (exact values only). `value` is a
   decimal string with at most 34 significant digits and may be rounded.
 - `display_hint` is `"percent"` or `null`.
+- Text fields (`display`, `message`, `hint`, `file`, `description`, …) show
+  control and invisible characters as `\u{…}` escapes, as text output does
+  ([§14.6](#146-limits-and-safety)); a text `value` is the exact text.
 - Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
   Warnings have the same fields. In `check` and `calc`, `name` lists the
   declarations involved, comma-separated (`total, t[2].c`): those whose formula
@@ -1604,17 +1612,23 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   and its own line ending (LF or CRLF, even when the file mixes them), and a
   new line (the version line) takes the first line's ending, or LF. `calc` on
   an empty `.vx` file writes exactly `# vinex 0.1` and a newline.
-- **Output.** Diagnostics, file paths, source lines, descriptions and
-  displayed values never contain raw control characters: C0 controls except
-  tab, DEL, C1 controls (U+0080–U+009F), the bidirectional controls that
-  reorder text (U+202A–U+202E, U+2066–U+2069) and the line and paragraph
-  separators (U+2028, U+2029) are shown as `\u{1b}`-style escapes,
-  and the caret under a source line lines up with the escaped text. A source
-  line longer than 200 characters is shown as a 200-character window around
-  the caret, with `…` where text was left out. JSON output
-  escapes them as JSON does (`\u001b`, `\u009b`), so JSON strings keep the
-  exact text. The document `calc -` and `set - --write` print is the file's
-  content and is not escaped.
+- **Output.** Diagnostics, file paths, source lines, descriptions, headings,
+  `# =>` annotations, table cells and displayed values never contain these
+  characters raw: C0 controls except tab, DEL, C1 controls (U+0080–U+009F),
+  the bidirectional controls that reorder text (U+202A–U+202E,
+  U+2066–U+2069), the line and paragraph separators (U+2028, U+2029), tag
+  characters (U+E0000–U+E007F) and the other invisible characters
+  (`Default_Ignorable_Code_Point`: U+200B, U+FEFF, U+3164, …) except the zero
+  width joiner and the variation selectors, which join and select visible
+  emoji ([§4.2](#42-comments-headings-and-descriptions)). They are shown as
+  `\u{1b}`-style escapes, and the caret under a source line lines up with
+  the escaped text. A source line longer than 200 characters is shown as a
+  200-character window around the caret, with `…` where text was left out.
+  JSON text fields (`display`, `message`, `hint`, `file`, `description`,
+  `section`, a change's `old` and `new`) show the same escapes; a JSON
+  `value` keeps the exact text (JSON escapes it as `\u001b`, `\u200b`). The
+  document `calc -` and `set - --write` print is the file's content and is
+  not escaped.
 
   ```
   esc.vx:2:5: error[type]: cannot multiply text and number
