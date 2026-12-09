@@ -86,6 +86,13 @@ Implemented from the spec:
   through symlinks, and replaces files atomically; `calc` and `set --write`
   edits are exact and idempotent; Markdown blocks found per CommonMark; CI on
   Linux, macOS and Windows with fuzzing
+- evaluator (milestone M1b): demand-driven and iterative, so long chains of
+  values, rows and operators never exhaust the stack; results don't depend on
+  evaluation order; cycles and unknown names can't be hidden by `IFERROR`;
+  `check` finds misspelled names without evaluating and warns about shadowed
+  names; `@name` for the enclosing row in filters; lazy tables; resource
+  limits (`--max-steps`, `--max-memory`, `--timeout`) that never change a
+  result; performance ceilings enforced in CI
 
 Not built yet:
 
@@ -97,9 +104,9 @@ Not built yet:
   `IRR`/`XIRR`/`RATE`/`NPER`, and a few text and date functions
 - irrational results (`SQRT(2)`, `LN`, fractional powers) are accurate to
   about 16 digits instead of 34; they are flagged as inexact (M8)
-- static name resolution and iterative evaluation: long dependency chains can
-  still exhaust the stack, and cycle detection happens during evaluation (M1b)
-- `--precision` / `--exact`, shadowing warnings
+- `--precision` / `--exact`
+- per-row conditional aggregates and lookups are O(rows²) (`SUMIFS`, `XLOOKUP`
+  over the same table; indexes come in M8)
 
 ## Test
 
