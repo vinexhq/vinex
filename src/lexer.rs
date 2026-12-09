@@ -11,6 +11,8 @@ pub enum Tok {
     Ident(String),
     /// `$name`: forces top-level resolution.
     Dollar(String),
+    /// `@name`: a column of an enclosing row.
+    At(String),
     Sym(&'static str),
 }
 
@@ -184,8 +186,8 @@ impl<'s> Lexer<'s> {
                 }
                 break (Tok::Num(src[start..j].to_string()), start, j);
             }
-            if c.is_alphabetic() || c == '_' || c == '$' {
-                let dollar = c == '$';
+            if c.is_alphabetic() || c == '_' || c == '$' || c == '@' {
+                let dollar = c == '$' || c == '@';
                 let mut j = if dollar { i + 1 } else { i };
                 if dollar
                     && !at(j)
@@ -193,7 +195,7 @@ impl<'s> Lexer<'s> {
                         .unwrap_or(false)
                 {
                     return Some(Err(LexError::at(
-                        "expected a name after `$`",
+                        format!("expected a name after `{c}`"),
                         start,
                         start + 1,
                     )));
@@ -203,10 +205,10 @@ impl<'s> Lexer<'s> {
                 }
                 let name_start = if dollar { i + 1 } else { start };
                 let name = src[name_start..j].to_string();
-                let tok = if dollar {
-                    Tok::Dollar(name)
-                } else {
-                    Tok::Ident(name)
+                let tok = match c {
+                    '$' => Tok::Dollar(name),
+                    '@' => Tok::At(name),
+                    _ => Tok::Ident(name),
                 };
                 break (tok, start, j);
             }

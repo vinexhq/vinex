@@ -108,6 +108,7 @@ fn describe(t: &Tok) -> String {
         Tok::Date(_) => "date".into(),
         Tok::Ident(s) => format!("`{s}`"),
         Tok::Dollar(s) => format!("`${s}`"),
+        Tok::At(s) => format!("`@{s}`"),
         Tok::Sym(s) => format!("`{s}`"),
     }
 }
@@ -670,6 +671,7 @@ impl<'a> Parser<'a> {
             Tok::Str(s) => Ok(self.b.add(Node::Str(s, span.into()))),
             Tok::Date(d) => Ok(self.b.add(Node::Date(d, span.into()))),
             Tok::Dollar(n) => Ok(self.b.add(Node::Top(n, span.into()))),
+            Tok::At(n) => Ok(self.b.add(Node::At(n, span.into()))),
             Tok::Ident(name) => {
                 match name.as_str() {
                     "true" => return Ok(self.b.add(Node::Bool(true, span.into()))),

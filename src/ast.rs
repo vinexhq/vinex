@@ -96,6 +96,8 @@ pub enum Node {
     Name(String, Sp),
     /// `$name`
     Top(String, Sp),
+    /// `@name`
+    At(String, Sp),
     Neg(NodeId, Sp),
     Not(NodeId, Sp),
     Bin(BinOp, NodeId, NodeId, Sp),
@@ -130,6 +132,7 @@ impl Node {
             | Node::List(_, s)
             | Node::Name(_, s)
             | Node::Top(_, s)
+            | Node::At(_, s)
             | Node::Neg(_, s)
             | Node::Not(_, s)
             | Node::Bin(_, _, _, s)
@@ -156,7 +159,8 @@ impl Node {
             | Node::Date(..)
             | Node::Blank(_)
             | Node::Name(..)
-            | Node::Top(..) => vec![],
+            | Node::Top(..)
+            | Node::At(..) => vec![],
             Node::List(items, _) => items.clone(),
             Node::Call(c, _) => c.args.clone(),
             Node::Neg(a, _)
@@ -317,7 +321,7 @@ impl Expr {
         let mut fns = Vec::new();
         for n in self.reachable(self.root) {
             match n {
-                Node::Name(n, _) | Node::Top(n, _) => out.push(n.as_str()),
+                Node::Name(n, _) | Node::Top(n, _) | Node::At(n, _) => out.push(n.as_str()),
                 Node::Call(c, _) => fns.push(c.name.as_str()),
                 _ => {}
             }

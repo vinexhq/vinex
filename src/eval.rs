@@ -724,6 +724,29 @@ impl<'d> Evaluator<'d> {
         self.lookup_top(name, span, scope)
     }
 
+    /// `@name`: column `name` of the nearest row around the one being tested
+    /// (or, outside a row condition, of the current row) that has it.
+    fn lookup_enclosing(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
+        let outer = scope.tested.as_ref().and_then(|t| t.outer.as_ref());
+        if let Some(k) = tested_rows(outer).find_map(|t| t.col(name)) {
+            return Ok(k);
+        }
+        if let Some((t, r)) = scope.ctx.row {
+            if let Some(c) = self.doc.tables[t].col(name) {
+                return Ok(Key::Cell(t, r, c));
+            }
+        }
+        let v = if outer.is_some() || scope.ctx.row.is_some() {
+            Value::err(
+                "unknown-name",
+                format!("no enclosing row has a column `{name}`"),
+            )
+        } else {
+            at_without_row(name)
+        };
+        Err(self.locate(v, scope.ctx.src, span))
+    }
+
     fn lookup_top(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
         let src = scope.ctx.src;
         if let Some(&i) = self.doc.value_idx.get(name) {
@@ -832,6 +855,10 @@ impl<'d> Evaluator<'d> {
                 Err(v) => v,
             },
             Node::Top(n, span) => match self.lookup_top(n, span.get(), &scope) {
+                Ok(key) => return self.read_at(m, f, id, key),
+                Err(v) => v,
+            },
+            Node::At(n, span) => match self.lookup_enclosing(n, span.get(), &scope) {
                 Ok(key) => return self.read_at(m, f, id, key),
                 Err(v) => v,
             },
@@ -1848,6 +1875,18 @@ fn settle(v: Value, taint: Option<Value>) -> Value {
     }
 }
 
+/// `@name` where no row encloses the one being tested.
+fn at_without_row(name: &str) -> Value {
+    Value::err_hint(
+        "parse",
+        format!("`@{name}` has no enclosing row"),
+        format!(
+            "`@{name}` is a column of the current row of a computed column, or of the outer \
+             row in a nested `where`; here, write `{name}`"
+        ),
+    )
+}
+
 fn as_table(v: Value) -> Result<Rc<TableVal>, Value> {
     match v {
         Value::Table(t) => Ok(t),
@@ -2144,6 +2183,24 @@ mod tests {
                 ]
             ),
             ["[3]", "[2, 3]", "[2]", "[2, 1]"]
+        );
+    }
+
+    #[test]
+    fn at_name_is_the_nearest_enclosing_row_with_that_column() {
+        let decls = "table o\n\
+                     | customer | amount | total = SUM((o where customer == @customer).amount) |\n\
+                     | - | - | - |\n| a | 1 | |\n| a | 2 | |\n| b | 4 | |\n\
+                     table c\n| customer | min |\n| - | - |\n| a | 2 |\n| b | 5 |\n\
+                     big = (c where ROWS(o where customer == @customer and amount >= @min) > 0).customer\n\
+                     none = c where ROWS(o where amount > @nosuch) > 0\n";
+        assert_eq!(
+            in_any_order(decls, &["o.total", "big", "none"]),
+            [
+                "[3, 3, 4]",
+                "[\"a\"]",
+                "!unknown-name: row 1: no enclosing row has a column `nosuch` @ 12:37"
+            ]
         );
     }
 
