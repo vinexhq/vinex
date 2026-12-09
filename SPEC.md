@@ -803,7 +803,10 @@ In a formula, a bare name means the first of:
 5. a **top-level** name.
 
 `$name` forces top-level resolution when a column or parameter has the same
-name. `check` warns about such shadowing. The column names after `sort by`,
+name. `check` warns about such shadowing. So in a computed column, a
+condition that names a column of its own table means that row's column,
+even when a top-level value has the same name: write `$name` for the
+top-level one. The column names after `sort by`,
 `select` and `.` belong to the table they apply to.
 
 `@name` skips step 1: it is column `name` of the nearest **enclosing** row
@@ -847,6 +850,20 @@ Row functions:
   `k` rows back. Before the first row the result is `blank`, so a starting
   value is written with `??`.
 - `row()`: the current 1-based row number.
+- Inside a row condition, `row()` and `prev()` still mean the row of the
+  computed column or cell formula, never the row being tested (a tested row
+  of a filtered or sorted table has no "previous row"):
+
+```vinex isolated
+# vinex 0.1
+table u
+| k | n = ROWS(u where k <= row()) | p = ROWS(u where k > (prev(k) ?? 0)) |
+| - | ---------------------------- | ------------------------------------ |
+| 1 |                            1 |                                    3 |
+| 2 |                            2 |                                    2 |
+| 3 |                            3 |                                    1 |
+```
+
 - A formula may also name its own table: `sales[row() - 12].revenue`.
   Indexes outside the table give `blank` from `prev` and `ref` from `[ ]`.
   Looking forward (`row() + 1`) is allowed but can create a runtime `cycle`
@@ -899,10 +916,14 @@ orders row being tested, `id` one of the customers row.
 
 A table value is a **view** of rows and columns of a declared table: its cells
 are evaluated only when something reads them. `where` reads the columns its
-condition uses, `sort by` its key columns, `t[i].col` and `.col` one column;
-`select`, `limit` and `ROWS` read none. So a computed column may filter or
-sort its own table, as long as it doesn't read its own value for the row
-being computed:
+condition uses, `sort by` its key columns, `t[i].col` and `.col` one column.
+`select`, `limit`, `t[i]`, `ROWS`, `FIRST`, `LAST`, `ISERROR`, `ISBLANK`,
+`ISNUMBER` and `ISTEXT` read none (so `ISERROR(t)` is `false` even when some
+of `t`'s cells are errors: a table is not an error), nor do `IF`, `IFERROR`,
+`SWITCH` and the like, which pass a table through. Other functions that take
+a table (`SUM(t)`, `COUNT(t)`, `CONCAT(t)`, …), `&` and showing a table read
+all of its cells. So a computed column may filter or sort its own table, as
+long as it doesn't read its own value for the row being computed:
 
 ```vinex isolated
 # vinex 0.1
