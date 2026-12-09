@@ -1363,3 +1363,46 @@ fn set_takes_at_names_in_a_cell_formula() {
         assert!(out.contains("t[2].b = 20"), "{assignment}: {out}");
     }
 }
+
+#[test]
+fn running_out_of_steps_gives_the_same_error_in_any_order() {
+    // Each value takes a bit over 2,000 steps: either fits in 3,000, both don't.
+    let list = format!("[{}1]", "1, ".repeat(999));
+    let f = temp_copy(
+        "steps.vx",
+        &format!("# vinex 0.1\na = SUM({list})\nb = SUM({list})\n"),
+    );
+    let p = f.to_str().unwrap();
+    let ab = vinex(&["get", p, "a", "b", "--max-steps", "3000"]);
+    let ba = vinex(&["get", p, "b", "a", "--max-steps", "3000"]);
+    assert_eq!(ab.0, 2, "{ab:?}");
+    assert_eq!((ab.1.as_str(), ab.2.lines().count()), ("", 1), "{ab:?}");
+    assert!(ab.2.starts_with("error[resource]: "), "{ab:?}");
+    assert_eq!(ab, ba);
+    assert_eq!(vinex(&["get", p, "a", "b", "--max-steps", "5000"]).0, 0);
+}
+
+#[test]
+fn running_out_of_steps_in_a_computed_column_is_one_error() {
+    let rows: String = (0..2000)
+        .map(|i| format!("| c{} | {} |  |\n", i % 7, i % 13))
+        .collect();
+    let f = temp_copy(
+        "column_steps.vx",
+        &format!(
+            "# vinex 0.1\ntable orders\n\
+             | customer | amount | customer_total = SUM((orders where customer == @customer).amount) |\n\
+             | - | - | - |\n{rows}"
+        ),
+    );
+    let p = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["check", p, "--max-steps", "100000"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert_eq!(err.matches("error[").count(), 1, "{err}");
+    assert!(err.contains("error[resource]"), "{err}");
+    let (code, out, err) = vinex(&["check", p, "--max-steps", "100000", "--json"]);
+    assert_eq!(code, 2, "{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["files"][0]["errors"].as_array().unwrap().len(), 1, "{j}");
+    assert_eq!(j["files"][0]["errors"][0]["code"], "resource", "{j}");
+}

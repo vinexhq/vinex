@@ -355,9 +355,7 @@ b = a + 1            # => 2
 cycle is that `cycle` error too, whatever it does with what it read:
 `IFERROR`, `ISERROR` or `COUNT` can't turn a cycle into something else
 ([§12.2](#122-semantics)). So a file's values never depend on which value is
-evaluated first (resource limits aside: until they are counted per file, a
-file that runs out of steps can do so in a different value depending on the
-order, [§14.6](#146-limits-and-safety)):
+evaluated first:
 
 ```vinex skip
 a = IFERROR(b, 0)   # !cycle: circular dependency: a → b → a
@@ -1112,7 +1110,7 @@ exact value.
 | `ref`            | runtime | Invalid row index, column or cell. |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
-| `limit`          | both    | Resource limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
+| `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
 
 Request-level errors are not about a file's content. They stop work on that
 file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
@@ -1122,6 +1120,7 @@ file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 |--------|------|
 | `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable. Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
+| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``. Nothing else from the file is printed and it is not written. |
 
 Warnings don't change the exit code. Besides stale annotations
 ([§11.1](#111-annotations)):
@@ -1251,7 +1250,8 @@ payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
 
 ## 14. CLI
 
-Binary: `vinex`. Every command accepts `--json`. File arguments accept `-` for
+Binary: `vinex`. Every command accepts `--json`, and the resource limits
+`--max-steps N` ([§14.6](#146-limits-and-safety)). File arguments accept `-` for
 stdin, which is read as `.vx`, or as Markdown with `--markdown` (`--markdown`
 with any other file argument, or none, is a usage error). Which files vinex
 reads and writes: [§14.6](#146-limits-and-safety).
@@ -1391,10 +1391,11 @@ added row 4 to customers (mrr = 145 USD/month)
   it. It doesn't mean each of them has an error value: `x = IF(false, nosuch,
   1)` gives an `unknown-name` error named `x` while `x` is `1`. It is `null`
   when the problem is only in a function body no value reads.
-- A file that can't be read or written (`path`, or `limit` for one over 50 MB)
-  is reported in JSON too: `check` and `calc` give it an entry in `files` with
-  that one error; the other commands print
-  `{ "ok": false, "errors": [ … ] }`. `line` and `col` are `null` for `path`.
+- A file that can't be read or written (`path`, or `limit` for one over 50
+  MB), or whose work runs out of a resource limit (`resource`), is reported in
+  JSON too: `check` and `calc` give it an entry in `files` with that one
+  error; the other commands print `{ "ok": false, "errors": [ … ] }`. `line`
+  and `col` are `null` for `path` and `resource`.
 - Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
   cell encoded like a value.
 - A row or table of a table already being shown around it (`c = t` in
@@ -1409,7 +1410,7 @@ added row 4 to customers (mrr = 145 USD/month)
 |------|---------|
 | 0 | Success. |
 | 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, with `name`, and `ok` is `false`). |
-| 2 | Usage error, unreadable file, or I/O error. |
+| 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
 When several apply, 2 takes precedence over 1, and 1 over 3.
@@ -1482,7 +1483,22 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
   A message that shows a value (`XLOOKUP`'s "… not found") cuts its display
   after about 1,000 characters with `…`.
-- Evaluation stops after 10 million steps with a `limit` error.
+- **Resource limits** depend on the machine and the implementation, so they
+  never change a result, only whether a command finishes. Running out of one
+  stops the work on that file: `error[resource]` (exit 2,
+  [§12.1](#121-codes)), nothing else from the file is printed and it is not
+  written. With several files (`check`, `calc`), the others are still
+  processed: the budget is per file, so the order of the arguments never
+  matters, and neither does the order in which values are asked for.
+
+  | Limit | Default | Flag |
+  |-------|--------:|------|
+  | Evaluation steps, per file | 10,000,000,000 | `--max-steps N` |
+
+  A step is a node of an expression evaluated, a cell a column, range or table
+  operator reads, or a value given to a built-in (`SUM` over 1,000 values
+  takes 1,000 steps). The default is roughly 15 minutes of work: it stops
+  runaway formulas, not real models.
 - **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or
   `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
   (`-`). This applies to every file argument, including `eval -f`. Symlinks are
