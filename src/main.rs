@@ -7,6 +7,7 @@ use vinex::ast::{Expr, Node, NumLit};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
+use vinex::limits::Limits;
 use vinex::parser::{parse_expression, parse_in_row, ParseError};
 use vinex::report::{self, analyze};
 use vinex::value::{display, display_cell, escape_controls, table_markdown, Value};
@@ -23,6 +24,9 @@ struct Cli {
     /// Read stdin (`-`) as Markdown instead of .vx
     #[arg(long, global = true)]
     markdown: bool,
+    /// Most evaluation steps per file [default: 10,000,000,000]
+    #[arg(long, global = true, value_name = "N")]
+    max_steps: Option<u64>,
 }
 
 /// `--markdown`: stdin is read as Markdown.
@@ -140,6 +144,9 @@ fn run() -> u8 {
         }
     }
     STDIN_MARKDOWN.store(cli.markdown, Ordering::Relaxed);
+    vinex::limits::set(Limits {
+        steps: cli.max_steps.unwrap_or(vinex::limits::DEFAULT_STEPS),
+    });
     let code = match cli.cmd {
         Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),
         Cmd::Get { file, names, json } => cmd_get(&file, &names, json),
@@ -294,17 +301,18 @@ fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize) {
     (v, src)
 }
 
-fn print_value(v: &Value, ev: &Evaluator, label: Option<&str>) {
+/// A value as `get` and `eval` print it, with a line break.
+fn show_value(v: &Value, ev: &Evaluator, label: Option<&str>) -> String {
     ev.load_cells(v);
     match (v, label) {
-        (Value::Table(t), Some(l)) => println!(
-            "{} =\n{}",
+        (Value::Table(t), Some(l)) => format!(
+            "{} =\n{}\n",
             esc(l),
             esc_lines(table_markdown(t, &ev.reg).trim_end())
         ),
-        (Value::Table(t), None) => print!("{}", esc_lines(&table_markdown(t, &ev.reg))),
-        (_, Some(l)) => println!("{} = {}", esc(l), display(v, &ev.reg)),
-        (_, None) => println!("{}", display(v, &ev.reg)),
+        (Value::Table(t), None) => esc_lines(&table_markdown(t, &ev.reg)),
+        (_, Some(l)) => format!("{} = {}\n", esc(l), display(v, &ev.reg)),
+        (_, None) => format!("{}\n", display(v, &ev.reg)),
     }
 }
 
@@ -370,15 +378,47 @@ fn errors_json(errors: &[(String, Value)]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Prints the errors of a table's or row's cells (at most 20) to stderr.
-fn print_cell_errors(errors: &[(String, Value)], ev: &Evaluator) {
+/// The errors of a table's or row's cells (at most 20), for stderr.
+fn cell_errors_text(errors: &[(String, Value)], ev: &Evaluator) -> String {
     const SHOWN: usize = 20;
+    let mut s = String::new();
     for (name, v) in errors.iter().take(SHOWN) {
-        eprint!("{}: {}", esc(name), render_expr_error(v, ev, None));
+        s.push_str(&format!(
+            "{}: {}",
+            esc(name),
+            render_expr_error(v, ev, None)
+        ));
     }
     if errors.len() > SHOWN {
-        eprintln!("… and {} more cells with errors", errors.len() - SHOWN);
+        s.push_str(&format!(
+            "… and {} more cells with errors\n",
+            errors.len() - SHOWN
+        ));
     }
+    s
+}
+
+/// Reports that the work on `file` (or, for `None`, the expression) ran
+/// out of a resource (§14.6), if it did: exit 2, and nothing else is
+/// printed.
+fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
+    let what = match file {
+        Some(f) => format!("`{f}`"),
+        None => "the expression".to_string(),
+    };
+    let msg = vinex::limits::exceeded()?.message(&what);
+    if json {
+        print_json(&json!({"ok": false, "errors": [resource_json(&msg, file)]}));
+    } else {
+        eprintln!("error[resource]: {}", esc(&msg));
+    }
+    Some(2)
+}
+
+/// The JSON error of a file that ran out of a resource (§14.3).
+fn resource_json(msg: &str, file: Option<&str>) -> serde_json::Value {
+    json!({"code": "resource", "message": msg, "hint": null, "file": file,
+           "line": null, "col": null, "name": null})
 }
 
 fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
@@ -396,17 +436,30 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let mut ev = Evaluator::new(&doc);
     let (v, src) = eval_text(&mut ev, expr);
     let errors = shown_errors(expr, &v, &ev);
-    if json {
-        print_json(&json!({
+    let (mut out, mut err) = (String::new(), String::new());
+    let report = if json {
+        Some(json!({
             "ok": errors.is_empty(),
             "value": ev.json(&v),
             "errors": errors_json(&errors),
-        }));
+        }))
     } else if v.is_error() {
-        eprint!("{}", render_expr_error(&v, &ev, Some(src)));
+        err = render_expr_error(&v, &ev, Some(src));
+        None
     } else {
-        print_value(&v, &ev, None);
-        print_cell_errors(&errors, &ev);
+        out = show_value(&v, &ev, None);
+        err = cell_errors_text(&errors, &ev);
+        None
+    };
+    if let Some(code) = ran_out(loaded.as_ref().map(|f| f.display.as_str()), json) {
+        return code;
+    }
+    match report {
+        Some(r) => print_json(&r),
+        None => {
+            print!("{out}");
+            eprint!("{err}");
+        }
     }
     u8::from(!errors.is_empty())
 }
@@ -424,6 +477,8 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     let mut code = 0;
     let mut values = serde_json::Map::new();
     let mut errors = Vec::new();
+    // What is printed, in order: (to stdout, text).
+    let mut printed: Vec<(bool, String)> = Vec::new();
     for name in names {
         let (v, src) = match ev.value_by_name(name) {
             Some(v) => (v, None),
@@ -440,18 +495,36 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             errors.extend(errors_json(&shown));
             values.insert(name.clone(), ev.json(&v));
         } else if v.is_error() {
-            eprint!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
+            let e = format!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
+            printed.push((false, e));
         } else {
-            print_value(&v, &ev, if names.len() > 1 { Some(name) } else { None });
-            print_cell_errors(&shown, &ev);
+            let label = if names.len() > 1 {
+                Some(name.as_str())
+            } else {
+                None
+            };
+            printed.push((true, show_value(&v, &ev, label)));
+            printed.push((false, cell_errors_text(&shown, &ev)));
         }
     }
     let warning = stale_warning(&doc, &ev, &file);
+    if let Some(code) = ran_out(Some(&file.display), json) {
+        return code;
+    }
     if json {
         print_json(
             &json!({"ok": code == 0, "values": values, "errors": errors, "warnings": warning.iter().collect::<Vec<_>>()}),
         );
-    } else if let Some(w) = warning {
+        return code;
+    }
+    for (to_stdout, text) in printed {
+        if to_stdout {
+            print!("{text}");
+        } else {
+            eprint!("{text}");
+        }
+    }
+    if let Some(w) = warning {
         eprintln!("warning: {w}");
     }
     code
@@ -822,7 +895,11 @@ fn cmd_set(
             Err(c) => return c,
         };
         let new_ev = Evaluator::new(&new_doc);
-        if let Err(m) = read_back(&doc, &ev, &new_doc, &new_ev, &targets) {
+        let back = read_back(&doc, &ev, &new_doc, &new_ev, &targets);
+        if let Some(code) = ran_out(Some(&file.display), json) {
+            return code;
+        }
+        if let Err(m) = back {
             return fail(m);
         }
         Some(text)
@@ -836,13 +913,8 @@ fn cmd_set(
     };
     // `set - --write` prints the document to stdout; the values go to stderr.
     let to_stdout = write && path.as_os_str() == "-";
-    let say = |line: String| {
-        if to_stdout {
-            eprintln!("{line}");
-        } else {
-            println!("{line}");
-        }
-    };
+    // What is printed, in order: (to stdout, text).
+    let mut printed: Vec<(bool, String)> = Vec::new();
     let mut code = 0;
     let mut out = serde_json::Map::new();
     for name in &shown {
@@ -869,16 +941,28 @@ fn cmd_set(
         } else {
             let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
             let name = esc(name);
-            if o == n {
-                say(format!("{name} = {n}"));
+            let line = if o == n {
+                format!("{name} = {n}\n")
             } else {
-                say(format!("{name} = {n}    (was {o})"));
-            }
-            if new.is_error() {
-                eprint!("{}", render_expr_error(&new, &ev, None));
+                format!("{name} = {n}    (was {o})\n")
+            };
+            printed.push((!to_stdout, line));
+            let errs = if new.is_error() {
+                render_expr_error(&new, &ev, None)
             } else {
-                print_cell_errors(&shown_errs, &ev);
-            }
+                cell_errors_text(&shown_errs, &ev)
+            };
+            printed.push((false, errs));
+        }
+    }
+    if let Some(code) = ran_out(Some(&file.display), json) {
+        return code;
+    }
+    for (to_stdout, text) in printed {
+        if to_stdout {
+            print!("{text}");
+        } else {
+            eprint!("{text}");
         }
     }
     let mut report = json!({"ok": code == 0, "values": out, "written": write && !to_stdout});
@@ -1023,6 +1107,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             }
             exit
         };
+        vinex::limits::start_file();
         let file = match files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)) {
             Ok(f) => f,
             Err(e) => {
@@ -1105,6 +1190,23 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 }
             }
             edits.extend(a.edits.into_iter().filter(|e| !unmapped(e.line)));
+        }
+        // Out of a resource: the file fails with that one error, unwritten.
+        if let Some(x) = vinex::limits::exceeded() {
+            let msg = x.message(&format!("`{}`", file.display));
+            if json {
+                reports.push(json!({
+                    "file": file.display,
+                    "errors": [resource_json(&msg, Some(&file.display))],
+                    "warnings": [],
+                    "changes": [],
+                    "written": false,
+                }));
+            } else {
+                eprintln!("error[resource]: {}", esc(&msg));
+            }
+            code = combine(code, 2);
+            continue;
         }
         let stale = changes.iter().filter(|c| !c["old"].is_null()).count();
         let mut file_code = if n_errors > 0 { 1 } else { 0 };
@@ -1218,6 +1320,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     print_static_errors(&doc, &file.display);
     let ev = Evaluator::new(&doc);
     let mut items = Vec::new();
+    let mut out = String::new();
     let mut section: Option<&String> = None;
     for (i, d) in doc.values.iter().enumerate() {
         if !d.is_input() {
@@ -1236,7 +1339,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         }
         if d.section.as_ref() != section {
             if let Some(s) = &d.section {
-                println!("## {}", esc(s));
+                out.push_str(&format!("## {}\n", esc(s)));
             }
             section = d.section.as_ref();
         }
@@ -1245,10 +1348,15 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         } else {
             format!("  # {}", esc(&d.desc.join(" ")))
         };
-        println!("{} = {}{desc}", d.name, display(&v, &ev.reg));
+        out.push_str(&format!("{} = {}{desc}\n", d.name, display(&v, &ev.reg)));
+    }
+    if let Some(code) = ran_out(Some(&file.display), json) {
+        return code;
     }
     if json {
         print_json(&json!({"ok": true, "inputs": items}));
+    } else {
+        print!("{out}");
     }
     0
 }

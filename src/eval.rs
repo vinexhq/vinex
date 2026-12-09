@@ -12,8 +12,6 @@ use std::cell::{Cell as StdCell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-pub const MAX_STEPS: u64 = 10_000_000;
-
 /// Something evaluated once and memoised: a value, a table cell, a grid
 /// cell or a column. (A whole table is a view, read cell by cell.)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -60,7 +58,6 @@ pub struct Evaluator<'d> {
     pub doc: &'d Doc,
     pub reg: Registry,
     memo: RefCell<HashMap<Key, Slot>>,
-    steps: StdCell<u64>,
     /// Each declared table's column names and indexes, shared by its views.
     columns: Vec<Columns>,
     /// Shared lists known to hold no table or row within so many levels,
@@ -127,7 +124,6 @@ impl<'d> Evaluator<'d> {
             doc,
             reg: doc.reg.clone(),
             memo: RefCell::new(HashMap::new()),
-            steps: StdCell::new(0),
             columns: doc
                 .tables
                 .iter()
@@ -591,9 +587,13 @@ impl<'d> Evaluator<'d> {
         m.pop()
     }
 
-    /// Runs tasks until the work stack is empty.
+    /// Runs tasks until the work stack is empty, or a resource limit is
+    /// exceeded.
     fn drain<'e>(&'e self, m: &mut Machine<'e>) {
         while let Some(task) = m.tasks.pop() {
+            if crate::limits::exceeded().is_some() {
+                return self.stop(m);
+            }
             match task {
                 Task::Eval(f, id) => self.start(m, f, id),
                 Task::Cont(f, id, step) => self.resume(m, f, id, step),
@@ -616,6 +616,24 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// Stops the machine once a resource limit is exceeded (§14.6): the
+    /// keys it was evaluating and its result are `resource` errors. Nothing
+    /// evaluated after that is a result: the command fails.
+    fn stop(&self, m: &mut Machine) {
+        let err = Value::err("resource", "a resource limit was exceeded");
+        let mut memo = self.memo.borrow_mut();
+        let keys = m.active.iter().filter_map(|a| a.key);
+        for k in keys.chain(m.pending.iter().map(|p| p.key)) {
+            memo.insert(k, Slot::Done(err.clone()));
+        }
+        m.tasks.clear();
+        m.frames.clear();
+        m.pending.clear();
+        m.active.truncate(1);
+        crate::value::drop_flat(std::mem::take(&mut m.vals));
+        m.vals.push(err);
+    }
+
     /// Reads the keys of a column, a range or a view's cells one by one,
     /// then builds the value.
     fn gather<'e>(&'e self, m: &mut Machine<'e>, mut g: Box<Gather>) {
@@ -627,6 +645,9 @@ impl<'d> Evaluator<'d> {
             g.waiting = false;
         }
         while g.i < g.n {
+            if !crate::limits::step(1) {
+                return self.stop(m);
+            }
             let key = g.key(g.i);
             match self.read(m, key) {
                 Read::Now(v) => {
@@ -1051,12 +1072,8 @@ impl<'d> Evaluator<'d> {
     /// Starts evaluating node `id`: computes a leaf, or schedules the first
     /// child and the node's continuation.
     fn start<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId) {
-        let s = self.steps.get() + 1;
-        self.steps.set(s);
-        if s > MAX_STEPS {
-            m.vals
-                .push(Value::err("limit", "evaluation step limit exceeded"));
-            return;
+        if !crate::limits::step(1) {
+            return self.stop(m);
         }
         let ast = m.frames[f as usize].ast;
         let scope = m.frames[f as usize].scope.clone();
@@ -1516,6 +1533,10 @@ impl<'d> Evaluator<'d> {
             }
             "XLOOKUP" => {
                 let vals = m.vals.split_off(m.vals.len() - 3);
+                if !crate::limits::step(work(&vals)) {
+                    self.stop(m);
+                    return None;
+                }
                 match self.xlookup(&vals[0], &vals[1], &vals[2], excel) {
                     Ok(Some(v)) => Some(v),
                     Ok(None) if args.len() == 4 => {
@@ -1534,6 +1555,11 @@ impl<'d> Evaluator<'d> {
             }
             upper => {
                 let vals = m.vals.split_off(m.vals.len() - args.len());
+                // Aggregates work through every value they are given.
+                if !crate::limits::step(work(&vals)) {
+                    self.stop(m);
+                    return None;
+                }
                 let ctx = m.frames[f as usize].scope.ctx;
                 Some(self.builtin(upper, vals, ctx))
             }
@@ -2142,6 +2168,17 @@ fn settle(v: Value, taint: Option<Value>) -> Value {
         Some(t) if !is_taint(&v) => t,
         _ => v,
     }
+}
+
+/// The steps a built-in takes over `args`: one per value in them.
+fn work(args: &[Value]) -> u64 {
+    let size = |v: &Value| match v {
+        Value::List(items) => items.len(),
+        Value::Table(t) => t.rows.len() * t.cols.len(),
+        Value::Row(r) => r.cols.len(),
+        _ => 1,
+    };
+    args.iter().map(|v| size(v) as u64).sum()
 }
 
 fn as_table(v: Value) -> Result<Rc<TableVal>, Value> {
@@ -2944,5 +2981,38 @@ mod tests {
         assert_eq!(shown("z"), "0");
         assert_eq!(shown("t"), "!limit");
         assert_eq!(shown("w"), "3");
+    }
+
+    /// Whether evaluating `srcs` in `decls`, in order, runs out of `steps`
+    /// evaluation steps.
+    fn runs_out_of_steps(decls: &str, srcs: &[&str], steps: u64) -> bool {
+        let (decls, srcs): (String, Vec<String>) =
+            (decls.into(), srcs.iter().map(|s| s.to_string()).collect());
+        std::thread::spawn(move || {
+            let lines: Vec<SrcLine> = decls
+                .lines()
+                .enumerate()
+                .map(|(no, text)| SrcLine::new(no, text))
+                .collect();
+            let doc = parse_doc(&lines);
+            let ev = Evaluator::new(&doc);
+            crate::limits::set(crate::limits::Limits { steps });
+            for src in srcs {
+                let e = parse_expression(&src, &ev.reg).unwrap();
+                ev.eval(&e, Ctx::top(0));
+            }
+            crate::limits::exceeded().is_some()
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[test]
+    fn aggregates_count_a_step_per_value() {
+        let decls = format!("l = [{}1]\n", "1, ".repeat(999));
+        let sums = ["SUM(l)"; 10].join(" + ");
+        assert!(!runs_out_of_steps(&decls, &["l"], 3_000));
+        assert!(runs_out_of_steps(&decls, &[&sums], 3_000));
+        assert!(!runs_out_of_steps(&decls, &[&sums], 20_000));
     }
 }
