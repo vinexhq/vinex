@@ -45,5 +45,12 @@ push; move cases out of `PENDING`.
 - [ ] a function parameter is visible inside a `where` in the function's body:
       `fn rowfn(x) = customers where seats > x` reads the parameter `x` (pre-existing; case 12
       covers it; phase 1 review)
+- [ ] case 9 also asserts readers of the whole table: with `t`'s `top` column, `y = ROWS(t)`
+      gives `2` and `z = ROWS(t where a > 1)` gives `1`, in every order, never `!cycle`
+      (phase 2 review N6: until lazy tables, a whole-table read takes any cell's cycle)
+- [ ] the fixed stack also covers values nested across dependencies: `v0 = 1`,
+      `v{i} = [v{i-1}]` for 50,000 values, `get` of the last one displays on the CLI stack
+      (or display is made iterative), and `check` on 300,000 such values finishes in
+      seconds, not minutes (phase 2 review N4: display recursion, quadratic annotations)
 - [ ] gates green; SPEC §9.5, §9.6, Appendix A updated
 - [ ] user-visible deviations listed for the human at the end of the phase

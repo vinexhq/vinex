@@ -156,4 +156,10 @@ cyclic files are large.
    formula): good, and order-independent in every test.
 
 ## Resolution
-Pending author response.
+- **S1** fixed in `19eb92d`: SPEC §4, §12.1 and §13.1 say TODAY/NOW/RAND/RANDBETWEEN and unknown functions are `unknown-name` (uncatchable), with a `vinex skip` example; unit test `refused_and_unknown_functions_are_unknown_names_nothing_can_catch` (`IFERROR(TODAY(), 0)`, `ISERROR(RAND())`, `IFERROR(FOO(1), 0)`), seen failing with `unknown-name` removed from the taints.
+- **N1** fixed in `78dcc1a`: `tests/order.rs` adds a grid with ranges, a self-calling function, IFS/SWITCH and a reader `rK = IFERROR(vK, 0)` per value checked to be the cycle; it now fails with `cycle` removed from the taints. Design §1 sentence corrected (abort makes reads order-independent; the taint rule is the specified result).
+- **N2** fixed in `19eb92d`: §12.2 lists conditions, SWITCH subject and cases, IFERROR/IFNA, XLOOKUP's fallback, `prev(col, k)`, user-function arguments (all evaluated) and unknown functions (none).
+- **N3** fixed in `19eb92d`: §6.6 says resource limits aside, until counted per file; phase 5's acceptance gains the two-orders step-budget case and the removal of the caveat.
+- **N4** deferred to phase 3: its acceptance gains the nested-list display and 300,000-value `check` cases.
+- **N5** fixed in `765f507`: `affects` lists the first 20 values, then "and N more values"; JSON `name` keeps the full list; unit test `affects_lists_at_most_20_values`.
+- **N6** deferred to phase 3: its acceptance requires case 9 to assert `y = ROWS(t)` = 2 and a `where` reader, never `!cycle`.

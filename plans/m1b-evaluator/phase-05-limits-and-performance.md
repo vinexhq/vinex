@@ -44,5 +44,8 @@ push.
 - [ ] a 50 MB one-declaration chain (`x = 1+1+…+1`, 25,000,000 terms) gives its value under
       the default `--max-memory` (2 GB), release build (phase 1 review S1: 10 MB peaks at
       577 MB after the S1 fixes, design §7)
+- [ ] running out of steps doesn't depend on the order: two values each needing more than half
+      the budget give the same `error[resource]` for `get f.vx a b` and `get f.vx b a`; remove
+      the "resource limits aside" caveat from SPEC §6.6 (phase 2 review N3)
 - [ ] gates green; SPEC §14.1, §14.6, §12.1 updated
 - [ ] user-visible deviations listed for the human at the end of the phase
