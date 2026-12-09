@@ -156,7 +156,7 @@ CSV import/export (§16.5 rewritten in full), resource-limit configuration,
 | §14.6: threat model (§7); input rules and the `--markdown` flag for stdin; safe writes; output sanitising; structural vs resource limits (§2), structural limit values fixed; new request-level error code `path` (outside the root, not an allowed input) and tool-level `resource` | M1a (limits: M1b) |
 | §10: grids and Excel mode marked "unstable in 0.1" | M1a |
 | §4.1: UTF-8 with optional BOM; UTF-16 and invalid UTF-8 rejected with a clear error | M2 |
-| §4.3: confusable / mixed-script identifier warnings (UTS #39 skeletons); bidi controls rejected outside strings, warned inside | M2 |
+| §4.3: confusable / mixed-script identifier warnings (UTS #39 skeletons); bidi controls rejected everywhere (strings use `\u{…}`; amended at M2 sign-off) | M2 |
 | §10.2 / §4.3: `TRUE` / `FALSE` accepted in Excel mode | M3b |
 | §11.2: compact display for huge and tiny magnitudes (scientific form beyond a threshold) | M3a |
 | §14.3: JSON schema v1 for every command; error `cause` chain | M3a |

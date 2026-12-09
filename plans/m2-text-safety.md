@@ -1,7 +1,9 @@
 # M2 — Text safety
 
-- **Status:** draft 3 — revised after two adversarial review rounds in
-  `reviews/m2-text-safety/design.md`; awaiting human sign-off
+- **Status:** signed off 2026-12-09 (draft 3, after two adversarial review rounds in
+  `reviews/m2-text-safety/design.md`), including D1 (reordering controls in strings are
+  errors, amending roadmap §6's M2 row), NFKC names with ASCII-only keywords, and RTL
+  identifier reordering as a non-goal
 - **Date:** 2026-12-09
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M2
 - **Audit findings owned:** A23 (names differing only by case), A28 (identifier characters per
