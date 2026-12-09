@@ -785,10 +785,62 @@ fn text_with_control_characters_displays_escaped_and_reads_back() {
     );
 }
 
-/// No raw C0 (but tab), DEL or C1 control character anywhere in `s`.
+/// No raw control (but tab and line feed), reordering, tag or invisible
+/// character anywhere in `s` (SPEC §14.6).
 fn no_raw_controls(s: &str) -> bool {
-    !s.chars()
-        .any(|c| (c.is_control() && c != '\t' && c != '\n') || ('\u{80}'..='\u{9f}').contains(&c))
+    use vinex::text::{class, Class};
+    !s.chars().any(|c| {
+        c != '\t'
+            && c != '\n'
+            && matches!(
+                class(c),
+                Some(Class::Reordering | Class::LineStructure | Class::Tag | Class::Invisible)
+            )
+    })
+}
+
+#[test]
+fn json_output_never_carries_dangerous_characters_raw() {
+    // JSON escapes them (`\u202e`, a surrogate pair for a tag character),
+    // so the decoded text is exact and the bytes on a terminal are safe.
+    let name = if cfg!(unix) {
+        "j\u{202e}son.vx"
+    } else {
+        "json.vx"
+    };
+    let p = temp_copy(
+        name,
+        "# vinex 0.1\n# The \u{200b}price\nprice = 1\ns = \"a\\u{202e}b\\u{2028}c\\u{e0041}\\u{200b}\"\ntotal = price + 1 # => 9\u{200b}\ntable tb\n| name |\n| x\\u{200b} |\n",
+    );
+    let f = p.to_str().unwrap();
+    for args in [
+        vec!["get", f, "s", "tb", "--json"],
+        vec!["get", f, "\"x\u{200b}\" & price", "--json"],
+        vec!["get", f, "price + 1 \u{202e}", "--json"],
+        vec!["eval", "\"\\u{202e}x\"", "--json"],
+        vec!["inputs", f, "--json"],
+        vec!["check", f, "--json"],
+        vec!["calc", "--check", f, "--json"],
+        vec!["calc", "-", "--json"],
+        vec!["set", f, "pr\u{202e}ice=3", "--json"],
+        vec!["set", f, "--rate", "EUR=1.20 USD\u{202e}", "--json"],
+        vec!["set", f, "s=\"\\u{200b}\"", "--json"],
+        vec!["--max-steps", "1", "check", f, "--json"],
+    ] {
+        let (_, out, err) = vinex(&args);
+        assert!(no_raw_controls(&out), "{args:?}: {out:?}");
+        assert!(no_raw_controls(&err), "{args:?}: {err:?}");
+    }
+    let (_, out, _) = vinex(&["get", f, "s", "--json"]);
+    assert!(
+        out.contains("\\u202eb\\u2028c\\udb40\\udc41\\u200b"),
+        "{out}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["values"]["s"]["value"],
+        "a\u{202e}b\u{2028}c\u{e0041}\u{200b}"
+    );
 }
 
 #[test]

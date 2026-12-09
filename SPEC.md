@@ -1460,9 +1460,14 @@ added row 4 to customers (mrr = 145 USD/month)
 - `fraction` is authoritative when present (exact values only). `value` is a
   decimal string with at most 34 significant digits and may be rounded.
 - `display_hint` is `"percent"` or `null`.
-- Text fields (`display`, `message`, `hint`, `file`, `description`, …) show
-  control and invisible characters as `\u{…}` escapes, as text output does
-  ([§14.6](#146-limits-and-safety)); a text `value` is the exact text.
+- Every JSON string, keys included, in every command writes control,
+  reordering, tag and invisible characters as JSON escapes (`\u001b`,
+  `\u202e`, `\u200d`, a surrogate pair `\udb40\udc41` above U+FFFF), so the
+  output's bytes are safe on a terminal and decode to the exact text. Text
+  fields meant for reading (`display`, `message`, `hint`, `description`,
+  `section`, a change's `old` and `new`) also show them as `\u{…}` escapes,
+  as text output does ([§14.6](#146-limits-and-safety)); a text `value` is the
+  exact text.
 - Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
   Warnings have the same fields. In `check` and `calc`, `name` lists the
   declarations involved, comma-separated (`total, t[2].c`): those whose formula
@@ -1652,11 +1657,12 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   `\u{1b}`-style escapes, and the caret under a source line lines up with
   the escaped text. A source line longer than 200 characters is shown as a
   200-character window around the caret, with `…` where text was left out.
-  JSON text fields (`display`, `message`, `hint`, `file`, `description`,
-  `section`, a change's `old` and `new`) show the same escapes; a JSON
-  `value` keeps the exact text (JSON escapes it as `\u001b`, `\u200b`). The
-  document `calc -` and `set - --write` print is the file's content and is
-  not escaped.
+  JSON text fields (`display`, `message`, `hint`, `description`, `section`,
+  a change's `old` and `new`) show the same escapes; a JSON `value` keeps the
+  exact text. In all JSON output these characters are written as JSON
+  escapes (`\u001b`, `\u202e`, `\u200b`; [§14.3](#143-json-output)), never
+  raw. The document `calc -` and `set - --write` print to stdout as text is
+  the file's content and is not escaped.
 
   ```
   esc.vx:2:5: error[type]: cannot multiply text and number

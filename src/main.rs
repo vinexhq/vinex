@@ -249,8 +249,10 @@ fn esc_lines(s: &str) -> String {
     s.split('\n').map(esc).collect::<Vec<_>>().join("\n")
 }
 
-/// Prints JSON with DEL and C1 characters escaped too (`\u009b`); JSON
-/// already escapes C0. Both read back as the same text.
+/// Prints JSON with every control, reordering, tag and invisible character
+/// escaped as JSON escapes it (`\u009b`, `\u202e`, a surrogate pair above
+/// U+FFFF), so the bytes are safe on a terminal and the text reads back
+/// exactly (SPEC §14.3). Such characters only occur inside JSON strings.
 fn print_json(v: &serde_json::Value) {
     print_json_text(&v.to_string());
 }
@@ -263,10 +265,16 @@ fn print_json_text(s: &str) {
     let mut w = std::io::BufWriter::new(stdout.lock());
     let mut rest = s;
     // A write error (a closed pipe) ends the output; there's nothing to tell.
-    while let Some(at) = rest.find(|c: char| c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c)) {
+    while let Some(at) = rest.find(vinex::text::is_json_escaped) {
         let c = rest[at..].chars().next().unwrap_or_default();
-        if write!(w, "{}\\u{:04x}", &rest[..at], c as u32).is_err() {
+        if write!(w, "{}", &rest[..at]).is_err() {
             return;
+        }
+        let mut units = [0; 2];
+        for u in c.encode_utf16(&mut units) {
+            if write!(w, "\\u{:04x}", u).is_err() {
+                return;
+            }
         }
         rest = &rest[at + c.len_utf8()..];
     }

@@ -147,6 +147,16 @@ pub fn is_escaped(c: char) -> bool {
     }
 }
 
+/// Whether JSON output writes `c` as a `\uXXXX` escape: every control,
+/// reordering, tag and invisible character, emoji joiners included (the
+/// escape reads back as the same text).
+pub fn is_json_escaped(c: char) -> bool {
+    matches!(
+        class(c),
+        Some(Class::Reordering | Class::LineStructure | Class::Tag | Class::Invisible)
+    )
+}
+
 /// Whether `c` in text gets a warning: an invisible character other than
 /// the zero width joiner and variation selectors, which join and select
 /// visible emoji.
