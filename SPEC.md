@@ -1591,9 +1591,11 @@ Any other attribute (` ```vinex isolate `) is a `fence-attribute` error and the
 block is not evaluated, so a typo can't silently turn a block off. So is a lone
 carriage return on a ` ```vinex ` fence line: Markdown doesn't end the line
 there, so the next line would join the info string and the block would vanish.
-A first word that is `vinex` in another case (` ```Vinex `) or with invisible
-characters in it (`vinex` + U+200B) is a vinex fence with an unknown
-attribute, the same error, never prose. A reordering, line-structure or tag character on a vinex fence line is
+A first word that reads as `vinex` — in another case (` ```Vinex `), with
+invisible characters or marks in it (`vinex` + U+200B), or a look-alike of it
+(its UTS #39 skeleton after NFKC: `vіnex` with a Cyrillic `і`, `ｖｉｎｅｘ`,
+`vınex`) — is a vinex fence with an unknown attribute, the same error, never
+prose. A reordering, line-structure or tag character on a vinex fence line is
 the `parse` error of [§4.2](#42-comments-headings-and-descriptions), and the
 block is not evaluated. Markdown prose outside vinex blocks is not checked
 for these characters.

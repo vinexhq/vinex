@@ -82,16 +82,11 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
                         == Some("vinex");
                 let mut words = info.splitn(2, char::is_whitespace);
                 let first = words.next().unwrap_or("");
-                // `vinex` in another case or with an invisible or reordering
-                // character in it looks like a vinex fence: it is one, with a
+                // `vinex` in another case, with an invisible or reordering
+                // character in it, or a look-alike of it looks like a vinex fence: it is one, with a
                 // bad attribute (its whole info string), never prose (§4.2,
                 // §14.5).
-                let disguised = first != "vinex"
-                    && first
-                        .chars()
-                        .filter(|&c| crate::text::class(c).is_none())
-                        .map(|c| c.to_ascii_lowercase())
-                        .eq("vinex".chars());
+                let disguised = first != "vinex" && looks_like_vinex(first);
                 if cr || first == "vinex" || disguised {
                     let attr = if cr {
                         raw.trim_start()["vinex".len()..].to_string()
@@ -145,6 +140,31 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
         }
     }
     out
+}
+
+/// Whether an info string's first word reads as `vinex`: in another
+/// case, with invisible or reordering characters or marks in it, or as a
+/// look-alike (UTS #39 skeleton after NFKC: `vіnex` with a Cyrillic `і`,
+/// `ｖｉｎｅｘ`, `vınex`).
+fn looks_like_vinex(word: &str) -> bool {
+    use unicode_normalization::char::canonical_combining_class;
+    use unicode_normalization::UnicodeNormalization;
+    // A long word can't be one: no work for it.
+    if word.chars().nth(64).is_some() {
+        return false;
+    }
+    let bare: String = word
+        .chars()
+        .filter(|&c| crate::text::class(c).is_none())
+        .nfkc()
+        .nfd()
+        .filter(|&c| canonical_combining_class(c) == 0)
+        .collect();
+    let skeleton = |s: &str| unicode_security::skeleton(s).collect::<String>();
+    let lower = bare.to_lowercase();
+    lower == "vinex"
+        || skeleton(&lower) == skeleton("vinex")
+        || skeleton(&bare.to_uppercase()) == skeleton("VINEX")
 }
 
 #[cfg(test)]

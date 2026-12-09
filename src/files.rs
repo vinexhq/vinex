@@ -1214,6 +1214,17 @@ mod tests {
             // So is `vinex` in another case.
             ("```Vinex\nz = 1\n```\n", "fence-attribute", 3),
             ("~~~VINEX isolated\nz = 1\n~~~\n", "fence-attribute", 3),
+            // And a look-alike of it (UTS #39, after NFKC and case).
+            ("```v\u{456}nex\nz = 1\n```\n", "fence-attribute", 3),
+            ("```v\u{131}nex\nz = 1\n```\n", "fence-attribute", 3),
+            ("```vin\u{435}x\nz = 1\n```\n", "fence-attribute", 3),
+            (
+                "```\u{ff56}\u{ff49}\u{ff4e}\u{ff45}\u{ff58}\nz = 1\n```\n",
+                "fence-attribute",
+                3,
+            ),
+            ("```\u{2174}inex\nz = 1\n```\n", "fence-attribute", 3),
+            ("```V\u{130}NEX\nz = 1\n```\n", "fence-attribute", 3),
             ("```vinex \u{202e}isolated\nz = 1\n```\n", "parse", 9),
             ("```vinex\u{202e}\nz = 1\n```\n", "parse", 8),
         ] {
