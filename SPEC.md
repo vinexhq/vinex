@@ -135,6 +135,10 @@ show up immediately as a nonsensical unit.
   ```
   data.vx:2:5: error[parse]: invalid UTF-8: byte 0xFF
   ```
+- Character properties (which characters make a name, NFKC, the invisible
+  characters of [§4.2](#42-comments-headings-and-descriptions)) are those of
+  **Unicode 18.0**. A later Unicode version is adopted deliberately, as a
+  language change.
 - Version pragma on the first line: `# vinex 0.1`. If it is missing, tools
   assume the latest version and warn, and `vinex fmt` and `vinex calc` insert
   it. Files should always carry it, so results stay reproducible when
@@ -184,10 +188,26 @@ show up immediately as a nonsensical unit.
 
 ### 4.3 Identifiers and keywords
 
-- Identifiers: `[\p{XID_Start}_][\p{XID_Continue}]*`. Unicode letters are allowed
-  (`preço`, `receita_total`). Convention: `snake_case`.
+- Identifiers ([UAX #31](https://www.unicode.org/reports/tr31/)): a run of
+  letters, digits, marks, `_` and compatibility characters (`²`, `ｐ`,
+  `𝑝`) is normalised to **NFKC** first; the result must then be
+  `[\p{XID_Start}_][\p{XID_Continue}]*` with no invisible character or
+  middle dot ([§4.2](#42-comments-headings-and-descriptions); `a·b` would read
+  as `a` times `b`), otherwise it is a `parse` error. Unicode letters are
+  allowed (`preço`, `receita_total`). Convention: `snake_case`.
+- **A name is its NFKC form**, wherever it is written — declarations,
+  references, `$name` and `@name`, column headers, parameters, units, CLI
+  name arguments: `café` written precomposed or as `cafe` and a combining
+  accent is one name; fullwidth `ｐｒｉｃｅ` and math italic `𝑝𝑟𝑖𝑐𝑒` are
+  `price`; `x²` is `x2`; the micro sign `µ` is Greek `μ`; the ohm sign `Ω`
+  is the letter `Ω`, so declaring both is a `duplicate-name` error. Output
+  shows the normalised name; `calc` and `set` never rewrite how a name is
+  written. Text values are never normalised.
+
 - Case-sensitive. `vinex check` warns when two names differ only by case.
 - **Reserved words** (never usable as names): `and or not true false blank`.
+- Keywords, reserved or contextual, are ASCII: a name whose NFKC form is one
+  (`𝐭𝐫𝐮𝐞`, `ｔｏ`) is a `parse` error ("looks like the keyword `true`").
 - **Contextual keywords** are ordinary identifiers everywhere else:
   - `table grid fn import unit rate` start a declaration only at the start of
     a line and only when the next token is not `=`. So `rate = 5%` and
@@ -200,6 +220,13 @@ show up immediately as a nonsensical unit.
   `vinex fmt` writes built-in functions in uppercase.
 - Names shaped like cell references (`Q1`, `FY27`, `H2`) are ordinary
   identifiers outside grids. Inside grids see [§10](#10-grids).
+
+```vinex isolated
+# vinex 0.1
+ｐｒｉｃｅ = 10
+x² = 3
+total = price * x2   # => 30
+```
 
 ### 4.4 Literals
 

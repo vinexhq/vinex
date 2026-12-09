@@ -2,7 +2,7 @@
 //! because units must follow a number after a space and contain no spaces.
 
 use crate::dates;
-use crate::text::{refused, Place};
+use crate::text::{ident, is_name_char, is_name_start, refused, Place};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -204,27 +204,26 @@ impl<'s> Lexer<'s> {
                 }
                 break (Tok::Num(src[start..j].to_string()), start, j);
             }
-            if c.is_alphabetic() || c == '_' || c == '$' || c == '@' {
+            if c == '$' || c == '@' || is_name_start(c) {
                 let dollar = c == '$' || c == '@';
-                let mut j = if dollar { i + 1 } else { i };
-                if dollar
-                    && !at(j)
-                        .map(|c| c.is_alphabetic() || c == '_')
-                        .unwrap_or(false)
-                {
+                let name_start = if dollar { i + 1 } else { start };
+                if dollar && !at(name_start).is_some_and(is_name_start) {
                     return Some(Err(LexError::at(
                         format!("expected a name after `{c}`"),
                         start,
                         start + 1,
                     )));
                 }
-                while let Some(c) = at(j).filter(|&c| {
-                    (c.is_alphanumeric() || c == '_') && crate::text::class(c).is_none()
-                }) {
+                let mut j = name_start;
+                while let Some(c) = at(j).filter(|&c| is_name_char(c)) {
                     j += c.len_utf8();
                 }
-                let name_start = if dollar { i + 1 } else { start };
-                let name = src[name_start..j].to_string();
+                // The name is the run's NFKC form (§4.3); the span is the
+                // text as written.
+                let name = match ident(&src[name_start..j]) {
+                    Ok(name) => name.into_owned(),
+                    Err(msg) => return Some(Err(LexError::at(msg, name_start, j))),
+                };
                 let tok = match c {
                     '$' => Tok::Dollar(name),
                     '@' => Tok::At(name),
@@ -520,5 +519,30 @@ mod tests {
             text("\"a\u{200b}\u{b7}\u{200d}\""),
             "a\u{200b}\u{b7}\u{200d}"
         );
+    }
+
+    #[test]
+    fn names_are_lexed_as_their_nfkc_form() {
+        let toks =
+            |src: &str| -> Vec<Tok> { lex(src).unwrap().into_iter().map(|t| t.tok).collect() };
+        assert_eq!(
+            toks("x\u{b2} + $\u{ff50}\u{ff52}\u{ff49}\u{ff43}\u{ff45} * @\u{3371}"),
+            [
+                Tok::Ident("x2".into()),
+                Tok::Sym("+"),
+                Tok::Dollar("price".into()),
+                Tok::Sym("*"),
+                Tok::At("hPa".into()),
+            ]
+        );
+        let t = &lex("cafe\u{301} ").unwrap()[0];
+        assert_eq!((t.start, t.end), (0, 6), "the span is the text as written");
+        let e = lex_err("1 + \u{1d42d}\u{1d42b}\u{1d42e}\u{1d41e}");
+        assert!(e.msg.contains("looks like the keyword `true`"), "{}", e.msg);
+        assert_eq!((e.pos, e.end), (4, 20));
+        let e = lex_err("y = \u{bd}");
+        assert!(e.msg.starts_with("`\u{bd}` is not a name"), "{}", e.msg);
+        // A space is not part of a name, whatever its form.
+        assert_eq!(toks("x\u{a0}y").len(), 2);
     }
 }

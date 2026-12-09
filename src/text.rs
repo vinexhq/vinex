@@ -199,6 +199,75 @@ pub fn invisible_warning(c: char) -> (String, String) {
     )
 }
 
+/// Whether `c` belongs to the run of characters read as a name, before
+/// it is normalised (§4.3): letters, digits, marks, `_` and characters NFKC
+/// changes (`²`, `ｐ`), but no space and none of the dangerous classes.
+pub fn is_name_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
+    use unicode_normalization::{is_nfkc_quick, IsNormalized};
+    (c.is_alphanumeric()
+        || unicode_ident::is_xid_continue(c)
+        || (!c.is_whitespace() && is_nfkc_quick(std::iter::once(c)) != IsNormalized::Yes))
+        && class(c).is_none()
+}
+
+/// Whether a name can start with `c`: a name character other than an ASCII
+/// digit, which starts a number.
+pub fn is_name_start(c: char) -> bool {
+    !c.is_ascii_digit() && is_name_char(c)
+}
+
+/// Reserved words and contextual keywords (§4.3). They are ASCII: a name
+/// that only normalises to one is refused.
+const KEYWORDS: &[&str] = &[
+    "and", "or", "not", "true", "false", "blank", "table", "grid", "fn", "import", "unit", "rate",
+    "to", "where", "sort", "by", "asc", "desc", "select", "limit",
+];
+
+/// The name `raw` stands for (§4.3): its NFKC form, which must be
+/// `XID_Start` or `_` followed by `XID_Continue`, with no invisible
+/// character or middle dot; a non-ASCII spelling of a keyword is refused.
+/// The error says why `raw` isn't a name.
+pub fn ident(raw: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+    if raw.is_ascii() {
+        let mut chars = raw.chars();
+        let ok = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        return if ok {
+            Ok(raw.into())
+        } else {
+            Err(format!(
+                "`{raw}` is not a name: a name starts with a letter or `_`"
+            ))
+        };
+    }
+    use unicode_normalization::UnicodeNormalization;
+    let name: String = raw.nfkc().collect();
+    let mut chars = name.chars();
+    let ok = chars
+        .next()
+        .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
+        && chars.all(unicode_ident::is_xid_continue)
+        && name.chars().all(|c| class(c).is_none());
+    if !ok {
+        return Err(if name == raw {
+            format!("`{raw}` is not a name: a name starts with a letter or `_`")
+        } else {
+            format!("`{raw}` is not a name: as NFKC it is `{name}`, which isn't an identifier")
+        });
+    }
+    if KEYWORDS.contains(&name.as_str()) {
+        return Err(format!(
+            "`{raw}` looks like the keyword `{name}`; keywords are ASCII"
+        ));
+    }
+    Ok(name.into())
+}
+
 /// `\u{202e}`: how `c` is written escaped.
 pub fn escaped_char(c: char) -> String {
     format!("\\u{{{:x}}}", c as u32)
@@ -386,5 +455,48 @@ mod tests {
         );
         let (msg, _) = refused('\u{2065}', Place::Code).unwrap();
         assert!(msg.starts_with("U+2065 is invisible"), "{msg}");
+    }
+
+    #[test]
+    fn unicode_versions_match_the_spec() {
+        // Upgrading Unicode changes which names are valid and equal: it is
+        // a deliberate change, made in SPEC §4.1 and here together.
+        assert_eq!(unicode_ident::UNICODE_VERSION, (18, 0, 0));
+        assert_eq!(unicode_normalization::UNICODE_VERSION, (18, 0, 0));
+        let spec = include_str!("../SPEC.md");
+        assert!(
+            spec.contains("Unicode 18.0"),
+            "SPEC §4.1 names Unicode 18.0"
+        );
+    }
+
+    #[test]
+    fn a_name_is_normalised_to_nfkc_then_checked() {
+        for (raw, name) in [
+            ("price", "price"),
+            ("cafe\u{301}", "caf\u{e9}"),
+            ("\u{ff50}\u{ff52}\u{ff49}\u{ff43}\u{ff45}", "price"),
+            ("\u{1d45d}\u{1d45f}\u{1d456}\u{1d450}\u{1d452}", "price"),
+            ("x\u{b2}", "x2"),
+            ("\u{24d0}", "a"),
+            ("\u{3371}", "hPa"),
+            ("\u{b5}m", "\u{3bc}m"),
+            ("\u{2126}", "\u{3a9}"),
+            ("_1", "_1"),
+            ("TRUE", "TRUE"),
+        ] {
+            assert_eq!(ident(raw).as_deref(), Ok(name), "{raw:?}");
+        }
+        let e = ident("\u{bd}").unwrap_err();
+        assert_eq!(
+            e,
+            "`\u{bd}` is not a name: as NFKC it is `1\u{2044}2`, which isn't an identifier"
+        );
+        let e = ident("\u{1d42d}\u{1d42b}\u{1d42e}\u{1d41e}").unwrap_err();
+        assert_eq!(e, "`\u{1d42d}\u{1d42b}\u{1d42e}\u{1d41e}` looks like the keyword `true`; keywords are ASCII");
+        assert!(ident("\u{ff54}\u{ff4f}")
+            .unwrap_err()
+            .contains("keyword `to`"));
+        assert!(ident("1x").is_err());
     }
 }
