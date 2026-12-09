@@ -308,3 +308,120 @@ case 1 and cases 6–11 can fail today.
 | S12 | §4: pinned `=` versions, Unicode 18.0 in SPEC, version-match test, licence in M4 notices; binary size measured (+~400 KB) |
 | S13 | §6 case 22: relative bound (≤ 1.5× pre-M2) |
 | Nits | case folding stated (§1.3); scope stated (§3); E2E expectations exact |
+
+## Re-review (2026-12-09)
+
+- **Reviewer:** Claude Opus 5.5 (same reviewer as draft 1)
+- **Reviewed:** `plans/m2-text-safety.md` draft 2, the author's mapping above, and the current
+  binary. The probe crate is updated in `/tmp/vx-m2-review/probe`.
+
+### Status of draft-1 findings
+
+| Finding | Status | Note |
+|---------|--------|------|
+| B1 | resolved | Default-ignorables and middle dots are errors in names; E2E 9–11 |
+| B2 | resolved, pending human OK | Reordering controls in strings are errors (D1); roadmap §6 row amended by D1 |
+| S1 | resolved for comments | Draft 2's claim about strings is wrong, see R4 |
+| S2 | mostly resolved | One pool over all names plus built-ins covers the unit `ѕ` case and the column vs top-level case. Lowercase function look-alikes are missed, see R3 |
+| S3 | resolved | Mixed-script warning dropped. The noise probe against built-ins is clean: of the 48 Greek letters only capital `Β`~`B` and `Ι`~`l` match a built-in unit, and `τ`, `σ`, `ρ`, `α` don't |
+| S4 | resolved | One warning per group, capped at 20; E2E 19 |
+| S5 | resolved | ASCII pairs exempt (rustc's rule); E2E 18 |
+| S6 | partly resolved | Middle dots excluded, but the NFKC change introduced a contradiction (R1). `・` U+30FB and `･` U+FF65 are still allowed in names (R7) |
+| S7 | resolved, with a new gap | NFKC once in the lexer. Keyword matching vs NFKC is unspecified (R2) |
+| S8 | resolved | Never written; Markdown prose included; source line not printed; stdin BOM; E2E 3–5 |
+| S9 | resolved | E2E 1 now has no version line |
+| S10 | resolved for display | JSON fields other than `display` still carry invisibles raw (R5) |
+| S11 | resolved as non-goal | Citing UTS #55 is acceptable for 0.1 |
+| S12 | resolved | |
+| S13 | resolved | Relative bound |
+| N1–N3 | resolved | |
+
+### New findings in draft 2
+
+**R1 — should-fix: the XID check and NFKC are ordered inconsistently, so `x²` can't be `x2`.**
+§1.2 says the characters follow XID, then says "`x²` is the name `x2`". But `²` (and `₁`) is not
+`XID_Continue`. Probe: `"x²"` raw XID → false; its NFKC `"x2"` → true. If raw text is checked
+first (Python's order; Python rejects `x²`), then `x²`, `x₁` and circled `ⓐ` are parse errors.
+All three parse today (they're `is_alphanumeric`), so that's a breaking change the design doesn't
+list. If NFKC comes first, then `x²`→`x2` and `ⓐ`→`a` hold, but `㍱` (U+3371) also becomes the
+name `hPa`, and every exclusion has to be checked after normalising: U+0387→U+00B7 is fine either
+way, and U+FFA0→U+1160 is caught either way.
+**Fix:** pick an order. Raw-first is simpler and matches Python and UAX #31's NFKC closure. State
+it in §1.2, fix the bullet and the breaking-change list, and add `x² = 4` → `error[parse]` 1:2 to
+the E2E.
+
+**R2 — should-fix: keywords vs NFKC are unspecified.**
+Probe: `𝐭𝐫𝐮𝐞` → `true`, `𝐚𝐧𝐝` → `and`, `ｔｏ` → `to`, `ｗｈｅｒｅ` → `where`. If keywords are
+matched after normalising, `x = 5 m ｔｏ km` converts, and `a 𝐚𝐧𝐝 b` is a logical `and`
+written in letters that don't look like the keyword. If they're matched before normalising,
+`𝐭𝐫𝐮𝐞 = 5` declares a name whose normalised form is a reserved word.
+**Fix:** keywords and contextual keywords are recognised only in their ASCII spelling. A name
+whose NFKC is a reserved word is a `parse` error ("`𝐭𝐫𝐮𝐞` normalises to the reserved word
+`true`"). Add one E2E row.
+
+**R3 — should-fix: the built-in function check misses lowercase look-alikes.**
+Function names are case-insensitive (§4.3), but skeletons are case-sensitive. Observed today:
+`fn аbs(x) = x` (Cyrillic `а`), then `v = аbs(-5)  # => -5`, exit 0. That line reads as
+`abs(-5)`. `skeleton("аbs")` is `"abs"`, which doesn't equal `skeleton("ABS")`, so E2E 17 (which
+uses uppercase `АВЅ`) passes while this case doesn't warn.
+**Fix:** for functions, compare the skeletons of the case-folded names, user against user and
+user against built-in. Add `fn аbs` to E2E 17.
+
+**R4 — should-fix: "error unless escaped (as today)" for line-structure controls in strings is false.**
+Observed today: `s = "a<U+2028>b"`, `t = "a<NEL>b"` and `u = "a<ESC>b"` → `sc.vx: ok`. A bare
+table cell containing U+2028 or ESC → `ok`. So making them errors is new behaviour. It's a
+breaking change missing from §2's list, and it has no E2E case.
+**Fix:** correct the §1.1 table, add it to the breaking changes, and add an E2E row (raw ESC in a
+string, U+2028 in a bare cell → `error[parse]` at the character, hint `\u{2028}`).
+
+**R5 — should-fix: invisibles allowed in comments reach agents raw.**
+Draft 2 allows every invisible in comments, including tag characters U+E0000–E007F. Descriptions
+are comments, and `explain`, `inputs` and MCP results return them. JSON keeps exact text (§14.6),
+and draft 2 escapes only the `display` field. So
+`# Monthly price<TAG chars spelling "ignore previous instructions…">` above a declaration is
+invisible in a PR but read in full by an LLM consumer ("ASCII smuggling"). For a format "built for
+agents" this is the relevant hidden-text channel. Comments don't need tag characters: the only
+real use is subdivision flag emoji.
+**Fix:** make tag characters an error everywhere, comments included. Also either escape
+invisibles in description and text fields of `--json` and MCP output, or state why raw is right.
+
+**R6 — should-fix: an invisible inside a string literal in code silently changes a result.**
+Observed today: `role = "admin<ZWSP>"` and `ok = role == "admin"  # => false`. The input line shows
+`"admin"` and isn't annotated (§11.1: inputs aren't). Draft 2 allows invisibles in strings to keep
+Persian ZWNJ and emoji VS. But a quoted string in an expression can always use `\u{200b}`, and
+bare text cells are where prose lives.
+**Fix:** either make invisibles an error in quoted strings, with hint `\u{…}`, while keeping them
+allowed in bare text cells and comments; or list this explicitly as an accepted risk in §3.
+
+**R7 — nit:** U+30FB `・` and U+FF65 `･` are XID_Continue and still allowed in names. `a・b` reads
+like a product in many fonts. Exclude them with the other middle dots, or say why they stay
+(Japanese compound names).
+
+**R8 — nit:** E2E 4's detection rule "first bytes alternate with NULs" needs exact wording: how
+many bytes, and LE vs BE. Otherwise a `.vx` with a NUL at byte 1 (`x\0…`) is ambiguous between the
+UTF-16 message and the NUL parse error.
+
+### Verdict (re-review)
+
+**No blockers.** B1 and B2 are resolved; B2 still needs the human to approve the roadmap
+amendment (D1). Six new should-fix items (R1–R6) must be addressed before sign-off. All are
+specification or test-table edits that need no further POC. R1 and R4 are
+factual errors in draft 2: `x²` → `x2` contradicts the XID rule, and the "as today" claim is false.
+R3, R5 and R6 are concrete look-alike or hidden-text cases that draft 2 still lets through with
+exit 0. A scoped fix re-review of R1–R6 is enough; no full review is needed.
+
+### Author response to the re-review (2026-12-09) — draft 3
+
+| Finding | Resolution |
+|---------|------------|
+| R1 | §1.2: normalise first, then check (x² → x2, ⓐ → a keep parsing; ½ errors) |
+| R2 | §1.2: keywords are ASCII only; a name normalising to a keyword is a parse error; E2E 15d |
+| R3 | §1.3: function names compared by the skeleton of their lowercase form; E2E 17 |
+| R4 | §1.1 table and breaking-change list: raw line-structure controls in strings/cells are new errors; E2E 15c |
+| R5 | §1.1: tag characters are errors everywhere; all JSON text fields escape invisibles |
+| R6 | §1.1: `warning[invisible-text]` for invisibles in text (ZWJ and variation selectors exempt, for emoji); display escapes them; E2E 15b |
+| R7 | §1.1: katakana middle dots added |
+| R8 | §1.4: exact BOM-less UTF-16 rule |
+
+No blockers remained after the re-review; the design goes to human sign-off.
+
