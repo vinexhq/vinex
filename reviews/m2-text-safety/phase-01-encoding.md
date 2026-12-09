@@ -138,4 +138,8 @@ Built at 2a19126 and run in `/tmp/vx-m2-p1/`:
 rule, S2 and S3 are test-harness fixes).
 
 ## Resolution
-Pending author response.
+- S1: fixed in f07d02e — NUL in the first four bytes (or a UTF-16 BOM) → 1:1 "UTF-16 or UTF-32"; NUL elsewhere → located `parse` naming U+0000; SPEC §4.1/§14.6 and design §1.4/§3 updated; unit tests + case 4 (UTF-32 LE/BE, located NUL).
+- S2: fixed in 8c41261 — `run_case` returns `Run::{Passed, Failed, Crashed}` and a crash fails the test even for a pending case (unit test `a_crash_fails_the_test_even_in_a_pending_case`). Not changed in `tests/safety.rs`/`tests/evaluator.rs`: their `PENDING` lists are empty (M1a/M1b done), and there a pending case's expected failure was a crash by design.
+- S3: fixed in 8c41261 — case 22 runs alone after the parallel pool and always prints its ratio on stderr (uncaptured); phase file notes that the first CI run records per-OS ratios and the bound is adjusted then if needed.
+- N1: fixed in f07d02e — §14.6 leaves the location rule to §4.1.
+- N2: fixed in 8c41261 — case 1 pins `1:5` after a BOM (seen failing with `1:6`); pending case 15c pins a second BOM and a mid-file U+FEFF (`error[parse]` naming U+FEFF, shown `\u{feff}`), added to phase 2's plan.
