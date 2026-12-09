@@ -892,20 +892,19 @@ impl<'d> Evaluator<'d> {
             }
         }
         if let Some(v) = scope.params.as_ref().and_then(|l| l.get(name)) {
-            self.note_shadow(name, span, scope, Found::Param);
             return Err(v.clone());
         }
         self.lookup_top(name, span, scope)
     }
 
-    /// Notes `name`, found as `found` in a condition in a function body, if
-    /// it hides a parameter or a top-level name: what the static pass can't
-    /// know there (§9.5).
+    /// Notes `name`, a column found as `found` in a condition in a function
+    /// body, if it hides a parameter or a top-level name: what the static
+    /// pass can't know there (§9.5).
     fn note_shadow(&self, name: &str, span: Span, scope: &Scope, found: Found) {
         let (Some(params), Some(_)) = (&scope.params, &scope.tested) else {
             return;
         };
-        let param = found != Found::Param && params.contains_key(name);
+        let param = params.contains_key(name);
         let d = self.doc;
         let top = d.value_idx.contains_key(name)
             || d.table_idx.contains_key(name)

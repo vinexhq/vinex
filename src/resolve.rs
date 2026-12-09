@@ -12,7 +12,7 @@
 //! be one of its columns either; any other name there is left to
 //! evaluation.
 
-use crate::ast::{Expr, Node, NodeId, Span};
+use crate::ast::{BinOp, Expr, Node, NodeId, Span};
 use crate::doc::{CellContent, Diag, Doc, Sev};
 use crate::util::{closest, is_cell_ref};
 use crate::value::Value;
@@ -92,7 +92,9 @@ pub enum Found {
     Enclosing,
     /// A column of the current row.
     Current,
-    Param,
+    /// Both sides of a comparison (`==`, `<`, …) are the same column of the
+    /// row being tested, which an enclosing row also has: a forgotten `@`.
+    Compared(&'static str),
 }
 
 /// A name that hides a parameter or a top-level name (`shadowed-name`).
@@ -114,14 +116,19 @@ impl Shadow {
             Found::Tested => "a column of the row being tested",
             Found::Enclosing => "a column of an enclosing row",
             Found::Current => "a column of the current row",
-            Found::Param => "a parameter",
+            Found::Compared(op) => {
+                return (
+                    format!("`{n} {op} {n}` compares the row being tested with itself"),
+                    format!("write `@{n}` for the enclosing row's `{n}`"),
+                )
+            }
         };
         // `@name` keeps a column of the current or an enclosing row, and
         // says so; the tested row's column has no such form.
         let at = match self.found {
             Found::Current => Some("this row's column"),
             Found::Enclosing => Some("the enclosing row's column"),
-            Found::Tested | Found::Param => None,
+            Found::Tested | Found::Compared(_) => None,
         };
         let (msg, other) = if self.param {
             (
@@ -169,6 +176,8 @@ struct Resolver<'d> {
     /// The columns of each value that is a table.
     values: HashMap<usize, Shape>,
     diags: Vec<Diag>,
+    /// The names each formula writes as `$name`, by source.
+    dollars: HashMap<usize, HashSet<String>>,
     /// Names hiding another one, with the formulas (or cells) they are in,
     /// and the table column they compute.
     shadows: Vec<Noted>,
@@ -199,6 +208,7 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
         values: HashMap::new(),
         diags: Vec::new(),
         shadows: Vec::new(),
+        dollars: HashMap::new(),
         hints: 0,
     };
     for v in &doc.values {
@@ -270,6 +280,13 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
     }
     let mut shadows = std::mem::take(&mut r.shadows);
     shadows.extend(seen.into_iter().map(|sh| (sh, Vec::new(), None)));
+    let dollars = std::mem::take(&mut r.dollars);
+    // A formula that writes `$name` knows the bare name is the column.
+    shadows.retain(|(sh, _, _)| {
+        sh.param
+            || matches!(sh.found, Found::Compared(_))
+            || !dollars.get(&sh.src).is_some_and(|d| d.contains(&sh.name))
+    });
     r.diags.extend(warnings(doc, shadows));
     r.diags.sort_by_key(|d| (d.line, d.col));
     r.diags
@@ -350,10 +367,11 @@ impl<'d> Resolver<'d> {
                         self.error(place, sp.get(), msg, hint);
                     }
                     Res::Column(found) => self.hides(n, sp.get(), found, place),
-                    Res::Param => self.hides(n, sp.get(), Found::Param, place),
                     _ => {}
                 },
                 Node::Top(n, sp) => {
+                    let dollars = self.dollars.entry(place.src).or_default();
+                    dollars.insert(n.clone());
                     if !self.is_top(n) && !self.doc.fns.contains_key(n) {
                         let (msg, hint) = self.not_top(n, scope, &tested, place);
                         self.error(place, sp.get(), msg, hint);
@@ -364,6 +382,10 @@ impl<'d> Resolver<'d> {
                     if let Some((msg, hint)) = self.enclosing(n, outer, &tested, place) {
                         self.error(place, sp.get(), msg, hint);
                     }
+                }
+                Node::Bin(op, a, b, sp) if op.is_compare() && scope.is_some() => {
+                    self.self_comparison(e, (*op, *a, *b), sp.get(), scope, &tested, place);
+                    stack.extend([(*a, scope), (*b, scope)]);
                 }
                 Node::Where(a, p, _) => {
                     let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
@@ -521,11 +543,11 @@ impl<'d> Resolver<'d> {
         unknown_name(name, self.top_names().chain(names.iter()))
     }
 
-    /// Notes `name`, found as `found`, if it hides a parameter or a
-    /// top-level name.
+    /// Notes `name`, a column found as `found`, if it hides a parameter or
+    /// a top-level name. (A parameter hiding a top-level name is declared
+    /// right there: no warning.)
     fn hides(&mut self, name: &str, span: Span, found: Found, place: &Place) {
-        let param =
-            found != Found::Param && place.params.is_some_and(|p| p.iter().any(|x| x == name));
+        let param = place.params.is_some_and(|p| p.iter().any(|x| x == name));
         if param || self.is_top(name) {
             let sh = Shadow {
                 src: place.src,
@@ -534,6 +556,62 @@ impl<'d> Resolver<'d> {
                 found,
                 param,
             };
+            self.note(sh, place);
+        }
+    }
+
+    /// Warns about `left op right` in the row condition `scope` if both
+    /// sides are the same column of the row being tested and an enclosing
+    /// row has that column too (a forgotten `@`, §9.5).
+    fn self_comparison(
+        &mut self,
+        e: &Expr,
+        (op, left, right): (BinOp, NodeId, NodeId),
+        span: Span,
+        scope: Option<usize>,
+        tested: &[Tested],
+        place: &Place,
+    ) {
+        let (Node::Name(a, _), Node::Name(b, _)) = (&e[left], &e[right]) else {
+            return;
+        };
+        if a != b || self.resolve(a, scope, tested, place) != Res::Column(Found::Tested) {
+            return;
+        }
+        let mut outer = scope.and_then(|i| tested[i].outer);
+        let mut around = place
+            .row
+            .is_some_and(|t| self.doc.tables[t].col(a).is_some());
+        while let Some(i) = outer {
+            if let Shape::Known(cols) = &tested[i].shape {
+                around |= cols.iter().any(|c| c == a);
+            }
+            outer = tested[i].outer;
+        }
+        if !around {
+            return;
+        }
+        let op = match op {
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            _ => ">=",
+        };
+        let sh = Shadow {
+            src: place.src,
+            span,
+            name: a.clone(),
+            found: Found::Compared(op),
+            param: false,
+        };
+        self.note(sh, place);
+    }
+
+    /// Records warning `sh`, with the formulas or cells it is in.
+    fn note(&mut self, sh: Shadow, place: &Place) {
+        {
             let labels = match place.column {
                 // A computed column: every cell it computes.
                 Some((t, c)) if place.src == self.column_src(t, c) => {
@@ -955,16 +1033,16 @@ mod tests {
     }
 
     #[test]
-    fn parameters_hiding_names_warn_once_per_function_and_name() {
-        // `n` and `seats`: once each in `f`, at the first place; `k` is a
-        // column of `c` hiding the parameter.
+    fn a_function_body_warns_once_per_function_and_name() {
+        // `seats`: once in `f`, at the first place; `k` is a column of `c`
+        // hiding the parameter. A parameter named like a top-level value is
+        // no warning: it is declared right there (sign-off, review S1).
         let src = "n = 1\nseats = 2\ntable c\n| seats | k |\n| - | - |\n| 1 | 2 |\n\
-                   fn f(n, k) = n + n + ROWS(c where seats > n and k > 0)\n";
+                   fn f(n, k) = n + n + ROWS(c where seats > n and k > 0 and seats > 0)\n\
+                   fn tax(n) = n * 2\n";
         assert_eq!(
             shadowed(src),
             [
-                "7:14: `n` here is a parameter, not the top-level `n` \
-                 (write `$n` for the top-level `n`)",
                 "7:35: `seats` here is a column of the row being tested, not the top-level `seats` \
                  (write `$seats` for the top-level `seats`)",
                 "7:49: `k` here is a column of the row being tested, not the parameter `k` \
@@ -992,8 +1070,6 @@ mod tests {
         assert_eq!(
             shadowed(src),
             [
-                "6:13: `qty` here is a parameter, not the top-level `qty` \
-                 (write `$qty` for the top-level `qty`)",
                 "6:42: `qty` here is a column of the row being tested, not the parameter `qty` \
                  (rename the parameter or the column)",
             ]
@@ -1022,5 +1098,39 @@ mod tests {
             .replace("m = n", "m = @n")
             .replace("o where n", "o where @n");
         assert_eq!(shadowed(&silenced), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_formula_writing_dollar_name_is_no_warning_for_that_name() {
+        // Its author knows the bare name is the column (sign-off, review S1).
+        let src = "price = 3\ntable items\n| price |\n| - |\n| 2 |\n\
+                   big = items where price > $price\nsmall = items where price < 1\n";
+        assert_eq!(
+            shadowed(src),
+            ["7:21: `price` here is a column of the row being tested, not the top-level `price` \
+              (write `$price` for the top-level `price`)"]
+        );
+    }
+
+    #[test]
+    fn a_condition_comparing_a_column_with_itself_where_a_row_around_has_it_warns() {
+        // A forgotten `@` (sign-off, review N3): always true, so the total
+        // sums every order.
+        let src = "table orders\n| customer | amount |\n| - | - |\n| a | 1 |\n\
+                   table customers\n\
+                   | customer | total = SUM((orders where customer == customer).amount) |\n\
+                   | - | - |\n| a | |\n\
+                   x = customers where ROWS(orders where customer != customer) > 0\n\
+                   ok = orders where customer == customer\n\
+                   fine = customers where ROWS(orders where customer == @customer) > 0\n";
+        assert_eq!(
+            shadowed(src),
+            [
+                "6:40: `customer == customer` compares the row being tested with itself \
+                 (write `@customer` for the enclosing row's `customer`)",
+                "9:39: `customer != customer` compares the row being tested with itself \
+                 (write `@customer` for the enclosing row's `customer`)",
+            ]
+        );
     }
 }
