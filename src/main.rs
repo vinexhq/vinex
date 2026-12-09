@@ -25,7 +25,7 @@ struct Cli {
     #[arg(long, global = true)]
     markdown: bool,
     /// Most evaluation steps per file [default: 10,000,000,000]
-    #[arg(long, global = true, value_name = "N")]
+    #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     max_steps: Option<u64>,
     /// Most memory in use, e.g. 512M or 4G [default: 2G]
     #[arg(long, global = true, value_name = "SIZE", value_parser = vinex::limits::parse_size)]

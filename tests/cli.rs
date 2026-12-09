@@ -1511,3 +1511,12 @@ fn a_command_that_takes_longer_than_its_timeout_stops_and_every_file_left_fails(
         "{err}"
     );
 }
+
+#[test]
+fn a_zero_resource_limit_is_a_usage_error() {
+    for flag in ["--max-steps=0", "--max-memory=0", "--timeout=0s"] {
+        let (code, out, err) = vinex(&["eval", flag, "1"]);
+        assert_eq!(code, 2, "{flag}: {out}{err}");
+        assert!(err.starts_with("error: invalid value"), "{flag}: {err}");
+    }
+}
