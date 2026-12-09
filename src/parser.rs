@@ -928,7 +928,10 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
     let sugg = reg.suggest(name);
     // `m2`, also how `m²` reads (NFKC): a known unit and a power.
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    let power = base.len() < name.len() && !base.is_empty() && reg.resolve(base).is_some();
+    let power = base.len() < name.len()
+        && reg
+            .resolve(base)
+            .is_some_and(|canon| !reg.is_currency(canon));
     ParseError {
         code: "unknown-unit",
         msg: format!("unknown unit `{}`", crate::text::brief(name)),
@@ -1230,5 +1233,8 @@ mod tests {
             assert_eq!(e.msg, "unknown unit `m2`", "{src}");
             assert_eq!(e.hint.as_deref(), Some("for a power, write `m^2`"), "{src}");
         }
+        // A currency and a number is more likely a missing space.
+        let e = parse_expression("2 USD5", &reg).unwrap_err();
+        assert!(e.hint.unwrap().starts_with("did you mean"));
     }
 }
