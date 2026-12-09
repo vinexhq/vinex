@@ -1072,10 +1072,7 @@ impl<'d> Evaluator<'d> {
                     Some(i) => {
                         return self.read_at(m, f, id, Key::Cell(r.table, r.row, r.col_idx[i]))
                     }
-                    None => Value::err(
-                        "ref",
-                        format!("no column `{name}`; columns are {}", r.cols.join(", ")),
-                    ),
+                    None => self.no_column(&r.cols, name),
                 },
                 Value::Error(e) => Value::Error(e),
                 other => Value::err(
@@ -2239,6 +2236,44 @@ mod tests {
                 "[\"a\"]",
                 "!unknown-name: row 1: no enclosing row has a column `nosuch` @ 12:37"
             ]
+        );
+    }
+
+    #[test]
+    fn a_missing_column_of_a_row_suggests_the_closest() {
+        let decls = "table t\n| name | seats |\n| - | - |\n| a | 1 |\n\
+                     x = t[1].nme\ny = FIRST(t).seat\nz = t[1].qqqq\n";
+        let got = results_in_small_stack(decls.into(), vec!["[x, y, z]".into()]);
+        assert_eq!(got, ["[!ref, !ref, !ref]"]);
+        let doc = parse_doc(
+            &decls
+                .lines()
+                .enumerate()
+                .map(|(no, l)| SrcLine::new(no, l))
+                .collect::<Vec<_>>(),
+        );
+        let ev = Evaluator::new(&doc);
+        let hint = |i| match ev.value(i) {
+            Value::Error(e) => (e.msg.clone(), e.hint.clone()),
+            v => panic!("{v:?}"),
+        };
+        assert_eq!(
+            hint(0),
+            (
+                "no column `nme`".into(),
+                Some("did you mean `name`?".into())
+            )
+        );
+        assert_eq!(
+            hint(1),
+            (
+                "no column `seat`".into(),
+                Some("did you mean `seats`?".into())
+            )
+        );
+        assert_eq!(
+            hint(2),
+            ("no column `qqqq`; columns are name, seats".into(), None)
         );
     }
 
