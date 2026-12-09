@@ -475,18 +475,21 @@ impl<'d> Evaluator<'d> {
         let scope = m.frames[f as usize].scope.clone();
         let ctx = scope.ctx();
         let v = match &ast[id] {
-            Node::Num { v, unit, pct, .. } => Value::Num(crate::value::Num {
-                v: v.clone(),
-                unit: unit.clone(),
-                pct: *pct,
-                exact: true,
-            }),
+            Node::Num(k, _) => {
+                let n = ast.num(*k);
+                Value::Num(crate::value::Num {
+                    v: n.v.clone(),
+                    unit: n.unit.clone(),
+                    pct: n.pct,
+                    exact: true,
+                })
+            }
             Node::Str(s, _) => Value::Text(s.clone()),
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
             Node::Blank(_) => Value::Blank,
-            Node::Name(n, span) => self.lookup(n, *span, ctx),
-            Node::Top(n, span) => self.lookup_top(n, *span, ctx),
+            Node::Name(n, span) => self.lookup(n, span.get(), ctx),
+            Node::Top(n, span) => self.lookup_top(n, span.get(), ctx),
             Node::List(items, _) => return m.then_all(f, id, 0, items),
             Node::Neg(a, _)
             | Node::Not(a, _)
@@ -495,13 +498,15 @@ impl<'d> Evaluator<'d> {
             | Node::And(a, _, _)
             | Node::Or(a, _, _)
             | Node::Coalesce(a, _, _)
-            | Node::Range(Some(a), _, _, _)
             | Node::Where(a, _, _)
             | Node::Sort(a, _, _)
             | Node::Select(a, _, _)
             | Node::Limit(a, _, _) => return m.then(f, id, 0, *a),
-            Node::Range(None, a, b, _) => match ctx.grid {
-                Some(g) => self.range(g, a, b),
+            Node::Range(r, _) if r.grid.is_some() => {
+                return m.then(f, id, 0, r.grid.expect("checked"))
+            }
+            Node::Range(r, _) => match ctx.grid {
+                Some(g) => self.range(g, &r.from, &r.to),
                 None => Value::err_hint(
                     "ref",
                     "cell ranges only work inside grids",
@@ -534,7 +539,8 @@ impl<'d> Evaluator<'d> {
                     return m.then(f, id, 0, *base);
                 }
             },
-            Node::Call(name, args, span) => {
+            Node::Call(call, span) => {
+                let (name, args) = (&call.name, &call.args);
                 let doc: &'d Doc = self.doc;
                 if let Some(func) = doc.fns.get(name) {
                     if self.fn_stack.borrow().iter().any(|n| n == name) {
@@ -566,7 +572,7 @@ impl<'d> Evaluator<'d> {
                     match arity {
                         Some(Some(e)) => e,
                         Some(None) => return m.then(f, id, 0, args[0]),
-                        None => self.builtin(&upper, ast, args, ctx, *span),
+                        None => self.builtin(&upper, ast, args, ctx, span.get()),
                     }
                 }
             }
@@ -638,8 +644,8 @@ impl<'d> Evaluator<'d> {
                 Value::Blank => return m.tail(f, id, *b),
                 v => v,
             },
-            (Node::Range(_, a, b, _), _) => match m.pop() {
-                Value::Grid(g) => self.range(g, a, b),
+            (Node::Range(r, _), _) => match m.pop() {
+                Value::Grid(g) => self.range(g, &r.from, &r.to),
                 Value::Error(e) => Value::Error(e),
                 other => Value::err(
                     "type",
@@ -740,7 +746,7 @@ impl<'d> Evaluator<'d> {
                     (_, Err(e)) => e,
                 }
             }
-            (Node::Call(name, args, _), step) => match self.call_step(m, f, id, name, args, step) {
+            (Node::Call(c, _), step) => match self.call_step(m, f, id, &c.name, &c.args, step) {
                 Some(v) => v,
                 None => return,
             },

@@ -39,53 +39,91 @@ impl NodeId {
     }
 }
 
+/// A node's span, stored compactly (declarations are far below 4 GB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sp(u32, u32);
+
+impl From<Span> for Sp {
+    fn from((a, b): Span) -> Sp {
+        let c = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+        Sp(c(a), c(b))
+    }
+}
+
+impl Sp {
+    pub fn get(self) -> Span {
+        (self.0 as usize, self.1 as usize)
+    }
+}
+
+/// A number literal, stored once per expression however often it appears.
+#[derive(Clone, Debug)]
+pub struct NumLit {
+    pub v: R,
+    pub unit: Unit,
+    pub pct: bool,
+}
+
+/// A function call's name and arguments.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub name: String,
+    pub args: Vec<NodeId>,
+}
+
+/// `B1:B3` inside a grid, or `grid.B1:B3`.
+#[derive(Clone, Debug)]
+pub struct Range {
+    pub grid: Option<NodeId>,
+    pub from: String,
+    pub to: String,
+}
+
 /// One node of an expression. Children are indices into the same arena, so
 /// no node owns another: dropping, cloning and printing an expression never
-/// recurse, however long its operator chains are.
+/// recurse, however long its operator chains are. Nodes are small (a long
+/// chain costs two per operator): rare large payloads are boxed and number
+/// literals live in the expression's literal table.
 #[derive(Clone, Debug)]
 pub enum Node {
-    Num {
-        v: R,
-        unit: Unit,
-        pct: bool,
-        span: Span,
-    },
-    Str(String, Span),
-    Bool(bool, Span),
-    Date(i64, Span),
-    Blank(Span),
-    List(Vec<NodeId>, Span),
-    Name(String, Span),
+    /// Index into the expression's number literals.
+    Num(u32, Sp),
+    Str(String, Sp),
+    Bool(bool, Sp),
+    Date(i64, Sp),
+    Blank(Sp),
+    List(Vec<NodeId>, Sp),
+    Name(String, Sp),
     /// `$name`
-    Top(String, Span),
-    Neg(NodeId, Span),
-    Not(NodeId, Span),
-    Bin(BinOp, NodeId, NodeId, Span),
-    And(NodeId, NodeId, Span),
-    Or(NodeId, NodeId, Span),
-    Coalesce(NodeId, NodeId, Span),
+    Top(String, Sp),
+    Neg(NodeId, Sp),
+    Not(NodeId, Sp),
+    Bin(BinOp, NodeId, NodeId, Sp),
+    And(NodeId, NodeId, Sp),
+    Or(NodeId, NodeId, Sp),
+    Coalesce(NodeId, NodeId, Sp),
     To {
         e: NodeId,
         unit: Unit,
         pct: bool,
-        span: Span,
+        span: Sp,
     },
-    Call(String, Vec<NodeId>, Span),
-    Member(NodeId, String, Span),
-    /// `B1:B3` inside a grid, or `grid.B1:B3`.
-    Range(Option<NodeId>, String, String, Span),
-    Index(NodeId, NodeId, Span),
-    Where(NodeId, NodeId, Span),
-    Sort(NodeId, Vec<(String, bool)>, Span),
-    Select(NodeId, Vec<String>, Span),
-    Limit(NodeId, NodeId, Span),
+    Call(Box<Call>, Sp),
+    Member(NodeId, String, Sp),
+    Range(Box<Range>, Sp),
+    Index(NodeId, NodeId, Sp),
+    Where(NodeId, NodeId, Sp),
+    Sort(NodeId, Vec<(String, bool)>, Sp),
+    Select(NodeId, Vec<String>, Sp),
+    Limit(NodeId, NodeId, Sp),
 }
 
 impl Node {
     pub fn span(&self) -> Span {
         match self {
-            Node::Num { span, .. } | Node::To { span, .. } => *span,
-            Node::Str(_, s)
+            Node::To { span: s, .. }
+            | Node::Num(_, s)
+            | Node::Str(_, s)
             | Node::Bool(_, s)
             | Node::Date(_, s)
             | Node::Blank(s)
@@ -98,35 +136,36 @@ impl Node {
             | Node::And(_, _, s)
             | Node::Or(_, _, s)
             | Node::Coalesce(_, _, s)
-            | Node::Call(_, _, s)
+            | Node::Call(_, s)
             | Node::Member(_, _, s)
-            | Node::Range(_, _, _, s)
+            | Node::Range(_, s)
             | Node::Index(_, _, s)
             | Node::Where(_, _, s)
             | Node::Sort(_, _, s)
             | Node::Select(_, _, s)
-            | Node::Limit(_, _, s) => *s,
+            | Node::Limit(_, _, s) => s.get(),
         }
     }
 
     /// The node's children, in evaluation order.
     pub fn children(&self) -> Vec<NodeId> {
         match self {
-            Node::Num { .. }
+            Node::Num(..)
             | Node::Str(..)
             | Node::Bool(..)
             | Node::Date(..)
             | Node::Blank(_)
             | Node::Name(..)
             | Node::Top(..) => vec![],
-            Node::List(items, _) | Node::Call(_, items, _) => items.clone(),
+            Node::List(items, _) => items.clone(),
+            Node::Call(c, _) => c.args.clone(),
             Node::Neg(a, _)
             | Node::Not(a, _)
             | Node::To { e: a, .. }
             | Node::Member(a, _, _)
             | Node::Sort(a, _, _)
             | Node::Select(a, _, _) => vec![*a],
-            Node::Range(a, _, _, _) => a.iter().copied().collect(),
+            Node::Range(r, _) => r.grid.iter().copied().collect(),
             Node::Bin(_, a, b, _)
             | Node::And(a, b, _)
             | Node::Or(a, b, _)
@@ -139,10 +178,11 @@ impl Node {
 }
 
 /// A parsed expression: an arena of nodes, children before their parents,
-/// and the root.
+/// its number literals, and the root.
 #[derive(Clone, Debug)]
 pub struct Expr {
     nodes: Vec<Node>,
+    nums: Vec<NumLit>,
     root: NodeId,
 }
 
@@ -157,6 +197,9 @@ impl std::ops::Index<NodeId> for Expr {
 #[derive(Default)]
 pub struct Builder {
     nodes: Vec<Node>,
+    nums: Vec<NumLit>,
+    /// Literal by the text it was written as (number, then units).
+    num_idx: std::collections::HashMap<String, u32>,
 }
 
 impl Builder {
@@ -166,19 +209,50 @@ impl Builder {
         id
     }
 
+    /// A number literal written as `key`, built by `make` the first time.
+    pub fn num<E>(
+        &mut self,
+        key: &str,
+        span: Span,
+        make: impl FnOnce() -> Result<NumLit, E>,
+    ) -> Result<NodeId, E> {
+        let k = match self.num_idx.get(key) {
+            Some(&k) => k,
+            None => {
+                let k = u32::try_from(self.nums.len()).expect("fewer than 2^32 literals");
+                self.nums.push(make()?);
+                self.num_idx.insert(key.to_string(), k);
+                k
+            }
+        };
+        Ok(self.add(Node::Num(k, span.into())))
+    }
+
     pub fn span(&self, id: NodeId) -> Span {
         self.nodes[id.index()].span()
     }
 
-    pub fn finish(self, root: NodeId) -> Expr {
+    pub fn finish(mut self, root: NodeId) -> Expr {
+        self.nodes.shrink_to_fit();
         Expr {
             nodes: self.nodes,
+            nums: self.nums,
             root,
         }
     }
 }
 
 impl Expr {
+    /// The number literal of a `Num` node.
+    pub fn num(&self, k: u32) -> &NumLit {
+        &self.nums[k as usize]
+    }
+
+    /// How many distinct number literals the expression holds.
+    pub fn literal_count(&self) -> usize {
+        self.nums.len()
+    }
+
     pub fn root(&self) -> NodeId {
         self.root
     }
@@ -206,10 +280,10 @@ impl Expr {
     /// A single literal (possibly negated): not annotated by `calc`.
     pub fn is_literal(&self) -> bool {
         match self.root_node() {
-            Node::Num { .. } | Node::Str(..) | Node::Bool(..) | Node::Date(..) | Node::Blank(_) => {
+            Node::Num(..) | Node::Str(..) | Node::Bool(..) | Node::Date(..) | Node::Blank(_) => {
                 true
             }
-            Node::Neg(e, _) => matches!(self[*e], Node::Num { .. }),
+            Node::Neg(e, _) => matches!(self[*e], Node::Num(..)),
             _ => false,
         }
     }
@@ -219,7 +293,7 @@ impl Expr {
         self.reachable(self.root).all(|n| {
             matches!(
                 n,
-                Node::Num { .. }
+                Node::Num(..)
                     | Node::Str(..)
                     | Node::Bool(..)
                     | Node::Date(..)
@@ -244,7 +318,7 @@ impl Expr {
         for n in self.reachable(self.root) {
             match n {
                 Node::Name(n, _) | Node::Top(n, _) => out.push(n.as_str()),
-                Node::Call(f, _, _) => fns.push(f.as_str()),
+                Node::Call(c, _) => fns.push(c.name.as_str()),
                 _ => {}
             }
         }
@@ -265,6 +339,19 @@ impl Expr {
 mod tests {
     use crate::parser::parse_expression;
     use crate::units::Registry;
+
+    #[test]
+    fn nodes_are_small() {
+        // A long chain costs about two nodes per operator (design §7).
+        assert!(std::mem::size_of::<super::Node>() <= 40);
+    }
+
+    #[test]
+    fn identical_number_literals_are_stored_once() {
+        let reg = Registry::new();
+        let e = parse_expression("1 + 1 + 2 USD + 2 USD + 2 + 1%", &reg).unwrap();
+        assert_eq!(e.literal_count(), 4);
+    }
 
     #[test]
     fn names_lists_every_name_and_function_an_expression_refers_to() {

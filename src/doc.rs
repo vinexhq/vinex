@@ -379,14 +379,14 @@ pub fn literal_value(e: &Expr) -> Value {
 
 fn literal_at(e: &Expr, id: NodeId) -> Value {
     match &e[id] {
-        Node::Num { v, unit, pct, .. } => Value::Num(Num {
-            v: v.clone(),
-            unit: unit.clone(),
-            pct: *pct,
+        Node::Num(k, _) => Value::Num(Num {
+            v: e.num(*k).v.clone(),
+            unit: e.num(*k).unit.clone(),
+            pct: e.num(*k).pct,
             exact: true,
         }),
         Node::Neg(inner, _) => match &e[*inner] {
-            Node::Num { .. } => match literal_at(e, *inner) {
+            Node::Num(..) => match literal_at(e, *inner) {
                 Value::Num(mut n) => {
                     n.v = -n.v;
                     Value::Num(n)
@@ -683,11 +683,11 @@ impl<'a> Builder<'a> {
                 retry: true,
             })?;
             let num = |id: NodeId| match &e[id] {
-                Node::Num { v, unit, .. } => Some((v.clone(), unit.clone())),
+                Node::Num(k, _) => Some((e.num(*k).v.clone(), e.num(*k).unit.clone())),
                 _ => None,
             };
             match e.root_node() {
-                Node::Num { .. } => num(e.root()),
+                Node::Num(..) => num(e.root()),
                 // `-2 m`: parsed so that the sign can be refused (§6.3).
                 Node::Neg(inner, _) if num(*inner).is_some() => num(*inner).map(|(v, u)| (-v, u)),
                 _ => {

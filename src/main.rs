@@ -3,7 +3,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vinex::ast::{Expr, Node};
+use vinex::ast::{Expr, Node, NumLit};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
 use vinex::eval::{Ctx, Evaluator};
 use vinex::files::{self, Edit, File, FileError, Mode};
@@ -646,12 +646,16 @@ fn cmd_set(
         // `-2 USD` reads as a negation; its sign is refused like a zero.
         let negative =
             matches!(&parsed, Ok(e) if e.is_literal() && matches!(e.root_node(), Node::Neg(..)));
-        match parsed.as_ref().map(|e| e.root_node()) {
-            Ok(Node::Num { v, .. }) if !num_traits::Signed::is_positive(v) => {
+        let lit = parsed.as_ref().map(|e| match e.root_node() {
+            Node::Num(k, _) => Some(e.num(*k)),
+            _ => None,
+        });
+        match lit {
+            Ok(Some(NumLit { v, .. })) if !num_traits::Signed::is_positive(v) => {
                 return fail_with("domain", vinex::units::RATE_ERROR.into())
             }
             _ if negative => return fail_with("domain", vinex::units::RATE_ERROR.into()),
-            Ok(Node::Num { v, unit, .. })
+            Ok(Some(NumLit { v, unit, .. }))
                 if unit.0.len() == 1
                     && ev.reg.is_currency(&unit.0[0].0)
                     && ev.reg.is_currency(code) =>
