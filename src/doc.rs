@@ -664,7 +664,11 @@ impl<'a> Builder<'a> {
     /// reported, by (line, column).
     fn refused_characters(&mut self) -> HashMap<(usize, usize), usize> {
         let mut at = HashMap::new();
-        for l in self.lines {
+        for (k, l) in self.lines.iter().enumerate() {
+            // Reading stops once a resource limit is exceeded (§14.6).
+            if k % 1024 == 0 && !crate::limits::check() {
+                break;
+            }
             if let Some((col, c)) = crate::text::refused_anywhere(&l.text) {
                 if let Some((msg, hint)) = crate::text::refused(c, crate::text::Place::Text) {
                     at.insert((l.no, col), self.doc.diags.len());

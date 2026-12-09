@@ -18,27 +18,6 @@ pub enum Class {
     MiddleDot,
 }
 
-/// `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, Unicode 18.0).
-const DEFAULT_IGNORABLE: &[(char, char)] = &[
-    ('\u{ad}', '\u{ad}'),
-    ('\u{34f}', '\u{34f}'),
-    ('\u{61c}', '\u{61c}'),
-    ('\u{115f}', '\u{1160}'),
-    ('\u{17b4}', '\u{17b5}'),
-    ('\u{180b}', '\u{180f}'),
-    ('\u{200b}', '\u{200f}'),
-    ('\u{202a}', '\u{202e}'),
-    ('\u{2060}', '\u{206f}'),
-    ('\u{3164}', '\u{3164}'),
-    ('\u{fe00}', '\u{fe0f}'),
-    ('\u{feff}', '\u{feff}'),
-    ('\u{ffa0}', '\u{ffa0}'),
-    ('\u{fff0}', '\u{fff8}'),
-    ('\u{1bca0}', '\u{1bca3}'),
-    ('\u{1d173}', '\u{1d17a}'),
-    ('\u{e0000}', '\u{e0fff}'),
-];
-
 /// The class of `c`, if it is one of the dangerous code points.
 pub fn class(c: char) -> Option<Class> {
     if c.is_ascii() {
@@ -54,18 +33,30 @@ pub fn class(c: char) -> Option<Class> {
     }
 }
 
+/// `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, Unicode
+/// 18.0), as a `match` the compiler turns into a few comparisons: every
+/// character of a file is classified.
 fn is_default_ignorable(c: char) -> bool {
-    DEFAULT_IGNORABLE
-        .binary_search_by(|&(lo, hi)| {
-            if hi < c {
-                std::cmp::Ordering::Less
-            } else if lo > c {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 /// Where a character is: code (names, numbers, operators), a comment
@@ -82,6 +73,9 @@ pub enum Place {
 /// allowed (an invisible character in text is, with a warning).
 pub fn refused(c: char, place: Place) -> Option<(String, String)> {
     let class = class(c)?;
+    if matches!(class, Class::Invisible | Class::MiddleDot) && place != Place::Code {
+        return None;
+    }
     let n = char_name(c);
     let escape = || {
         format!(
@@ -114,18 +108,32 @@ pub fn refused(c: char, place: Place) -> Option<(String, String)> {
 /// The first character of `line` that is refused wherever it is (a
 /// reordering, line-structure or tag character), with its byte offset.
 pub fn refused_anywhere(line: &str) -> Option<(usize, char)> {
-    if line
-        .bytes()
-        .all(|b| (b' '..0x7f).contains(&b) || b == b'\t')
-    {
-        return None;
-    }
-    line.char_indices().find(|&(_, c)| {
+    candidates(line).find(|&(_, c)| {
         matches!(
             class(c),
             Some(Class::Reordering | Class::LineStructure | Class::Tag)
         )
     })
+}
+
+/// Whether a character whose UTF-8 encoding starts with `lead` can have a
+/// [`Class`]: an ASCII control, or one of the lead bytes of the dangerous
+/// code points. Lets a scan skip every other character without decoding it.
+pub fn may_be_classed(lead: u8) -> bool {
+    lead < 0x20
+        || lead == 0x7f
+        || matches!(
+            lead,
+            0xc2 | 0xcd | 0xce | 0xd8 | 0xe1 | 0xe2 | 0xe3 | 0xef | 0xf0 | 0xf3
+        )
+}
+
+/// The characters of `s` that [`may_be_classed`], with their byte offsets.
+fn candidates(s: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    s.bytes()
+        .enumerate()
+        .filter(|&(_, b)| may_be_classed(b) && b != b'\t')
+        .filter_map(|(i, _)| s[i..].chars().next().map(|c| (i, c)))
 }
 
 /// Whether output shows `c` as its `\u{…}` escape: a reordering,
@@ -161,27 +169,27 @@ fn joins_or_selects(c: char) -> bool {
 /// The first character of `text` that [`warned_in_text`], with its byte
 /// offset.
 pub fn invisible_in(text: &str) -> Option<(usize, char)> {
-    if text.is_ascii() {
-        return None;
-    }
-    text.char_indices().find(|&(_, c)| warned_in_text(c))
+    candidates(text).find(|&(_, c)| warned_in_text(c))
 }
 
 /// Like [`invisible_in`], in the strings of an expression only.
 pub fn invisible_in_strings(code: &str) -> Option<(usize, char)> {
-    if code.is_ascii() {
-        return None;
-    }
     let (mut in_str, mut escape) = (false, false);
-    for (i, c) in code.char_indices() {
-        if in_str && !escape && warned_in_text(c) {
-            return Some((i, c));
+    // Quotes and backslashes are ASCII, never part of another character.
+    for (i, b) in code.bytes().enumerate() {
+        if in_str && !escape && may_be_classed(b) {
+            if let Some(c) = code[i..].chars().next().filter(|&c| warned_in_text(c)) {
+                return Some((i, c));
+            }
+        }
+        if b & 0xc0 == 0x80 {
+            continue;
         }
         if escape {
             escape = false;
-        } else if in_str && c == '\\' {
+        } else if in_str && b == b'\\' {
             escape = true;
-        } else if c == '"' {
+        } else if b == b'"' {
             in_str = !in_str;
         }
     }
@@ -498,5 +506,16 @@ mod tests {
             .unwrap_err()
             .contains("keyword `to`"));
         assert!(ident("1x").is_err());
+    }
+
+    #[test]
+    fn every_classed_character_has_a_lead_byte_that_may_be_classed() {
+        let mut buf = [0; 4];
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            if class(c).is_some() {
+                let lead = c.encode_utf8(&mut buf).as_bytes()[0];
+                assert!(may_be_classed(lead), "{c:?}");
+            }
+        }
     }
 }

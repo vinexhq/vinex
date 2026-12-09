@@ -2,7 +2,7 @@
 //! because units must follow a number after a space and contain no spaces.
 
 use crate::dates;
-use crate::text::{ident, is_name_char, is_name_start, refused, Place};
+use crate::text::{ident, is_name_char, is_name_start, may_be_classed, refused, Place};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -237,8 +237,18 @@ impl<'s> Lexer<'s> {
                 loop {
                     // Raw text that reorders, breaks or hides what is shown
                     // is refused; its `\u{…}` escape is not (§4.4).
-                    let raw = if at(j) == Some('\\') { j + 1 } else { j };
-                    if let Some(c) = at(raw).filter(|c| !matches!(c, '\n' | '\r')) {
+                    let bytes = src.as_bytes();
+                    let raw = if bytes.get(j) == Some(&b'\\') {
+                        j + 1
+                    } else {
+                        j
+                    };
+                    if let Some(c) = bytes
+                        .get(raw)
+                        .filter(|&&b| may_be_classed(b))
+                        .and_then(|_| at(raw))
+                        .filter(|c| !matches!(c, '\n' | '\r'))
+                    {
                         if let Some((msg, hint)) = refused(c, Place::Text) {
                             return Some(Err(LexError {
                                 msg,
