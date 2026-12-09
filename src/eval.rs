@@ -419,9 +419,11 @@ impl<'d> Evaluator<'d> {
 
     /// Evaluates the sub-expression `id` of `ast` with an explicit work stack:
     /// operator chains, short-circuiting functions, user-function calls and
-    /// table operators never recurse on the Rust stack. Name lookups and the
-    /// arguments of the other built-ins still call back into evaluation, as
-    /// deep as the expression nests (at most 256, §4.5).
+    /// table operators never recurse on the Rust stack. Two paths still call
+    /// back into evaluation: name lookups recurse once per dependency (a value,
+    /// cell or column reading another; phase 2 moves them onto the stack), and
+    /// the arguments of the other built-ins once per nesting level (at most
+    /// 256, §4.5; about 96 KB of stack per level in a debug build).
     pub fn eval_at(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> Value {
         let mut m = Machine {
             frames: vec![Frame {
@@ -1331,15 +1333,22 @@ fn resolve_index(i: i64, n: i64) -> Result<usize, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::parse_doc;
+    use crate::doc::{parse_doc, SrcLine};
     use crate::parser::parse_expression;
 
-    /// Evaluates `src` on its own, on a thread with a 2 MB stack.
-    fn eval_small_stack(src: String) -> String {
+    /// Evaluates `src` in a document holding `decls`, on a thread with a
+    /// 2 MB stack: far less than any chain below would need if evaluating it
+    /// recursed once per operator.
+    fn eval_in_small_stack(decls: String, src: String) -> String {
         std::thread::Builder::new()
             .stack_size(2 << 20)
             .spawn(move || {
-                let doc = parse_doc(&[]);
+                let lines: Vec<SrcLine> = decls
+                    .lines()
+                    .enumerate()
+                    .map(|(no, text)| SrcLine::new(no, text))
+                    .collect();
+                let doc = parse_doc(&lines);
                 let mut ev = Evaluator::new(&doc);
                 let id = ev.add_source(Source {
                     text: src.clone(),
@@ -1351,6 +1360,10 @@ mod tests {
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    fn eval_small_stack(src: String) -> String {
+        eval_in_small_stack(String::new(), src)
     }
 
     #[test]
@@ -1377,6 +1390,39 @@ mod tests {
             (format!("SUM([{}])", chain("1, ", "1")), "100,001"),
         ] {
             assert_eq!(eval_small_stack(src.clone()), shown, "{}", &src[..30]);
+        }
+    }
+
+    #[test]
+    fn chains_of_table_operators_members_indexes_and_calls_evaluate_on_a_small_stack() {
+        let n = 50_000;
+        let chain = |op: &str| op.repeat(n);
+        let sum = format!("1{}", chain(" + 1"));
+        let decls = format!(
+            "table t\n| a |\n| - |\n| 1 |\n| 2 |\n\
+             r = t[1]\nl = [1, 2]\nfn f(p) = p\nfn g(p) = p{}\n",
+            chain(" + p")
+        );
+        for (src, shown) in [
+            (format!("ROWS(t{})", chain(" where a > 0")), "2"),
+            (format!("ROWS(t{})", chain(" sort by a")), "2"),
+            (format!("ROWS(t{})", chain(" select a")), "2"),
+            (format!("ROWS(t{})", chain(" limit 5")), "2"),
+            (format!("r{}", chain(".a")), "!type"),
+            (format!("l{}", chain("[1]")), "!type"),
+            (format!("[{}1][1]", chain("1, ")), "1"),
+            (format!("f({sum})"), "50,001"),
+            ("g(1)".to_string(), "50,001"),
+            (format!("{sum} == 1"), "false"),
+            (format!("({}1 km) to m", chain("1 km + ")), "50,001,000 m"),
+            (format!("{sum} ?? 0"), "50,001"),
+        ] {
+            assert_eq!(
+                eval_in_small_stack(decls.clone(), src.clone()),
+                shown,
+                "{}",
+                &src[..30]
+            );
         }
     }
 }
