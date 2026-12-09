@@ -5,11 +5,17 @@ use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
-use crate::value::{to_text, Num, RowVal, Value};
+use crate::value::{to_text, Num, Value};
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::rc::Rc;
+
+/// Built-ins that look only at the shape of a table or row (its rows, or
+/// whether it is one), not at its cells: given one, they don't read it.
+pub const SHAPE_ONLY: &[&str] = &[
+    "ROWS", "FIRST", "LAST", "ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT",
+];
 
 pub const BUILTINS: &[&str] = &[
     "SUM",
@@ -157,7 +163,7 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
         match v {
             Value::List(items) => out.extend(items.iter().cloned().map(|x| (x, true))),
             Value::Table(t) => {
-                for r in &t.rows {
+                for r in t.loaded() {
                     out.extend(r.iter().cloned().map(|x| (x, true)));
                 }
             }
@@ -746,19 +752,12 @@ impl<'d> Evaluator<'d> {
             "FIRST" | "LAST" => {
                 ar(1, 1)?;
                 match ev(0) {
+                    Value::Table(t) if t.rows.is_empty() => {
+                        Value::err("not-found", "the table is empty")
+                    }
                     Value::Table(t) => {
-                        let row = if name == "FIRST" {
-                            t.rows.first()
-                        } else {
-                            t.rows.last()
-                        };
-                        match row {
-                            Some(r) => Value::Row(Rc::new(RowVal {
-                                cols: t.cols.clone(),
-                                vals: r.clone(),
-                            })),
-                            None => Value::err("not-found", "the table is empty"),
-                        }
+                        let i = if name == "FIRST" { 0 } else { t.rows.len() - 1 };
+                        Value::Row(Rc::new(t.row(i)))
                     }
                     Value::List(l) => {
                         let x = if name == "FIRST" { l.first() } else { l.last() };

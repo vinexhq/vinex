@@ -6,39 +6,38 @@ use crate::ops;
 use crate::parser::ParseError;
 use crate::units::Registry;
 use crate::util::{cell_name, closest, is_cell_ref, parse_cell_ref};
-use crate::value::{to_text, RowVal, TableVal, Value, VxError};
-use std::cell::{Cell as StdCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use crate::value::{to_text, RowVal, Rows, TableVal, Value, VxError, SHOWN_DEPTH};
+use std::cell::{Cell as StdCell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const MAX_STEPS: u64 = 10_000_000;
 
 /// Something evaluated once and memoised: a value, a table cell, a grid
-/// cell, a whole table or a column.
+/// cell or a column. (A whole table is a view, read cell by cell.)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
     Val(usize),
     Cell(usize, usize, usize),
     GCell(usize, usize, usize),
-    Table(usize),
     Col(usize, usize),
 }
 
+/// Where a formula is evaluated: its source, the row of a computed column
+/// or cell formula, its grid, and whether Excel rules apply.
 #[derive(Clone, Copy)]
-pub struct Ctx<'a> {
+pub struct Ctx {
     pub src: usize,
-    pub locals: Option<&'a Rc<Locals>>,
     /// Declared table and row being computed.
     pub row: Option<(usize, usize)>,
     pub grid: Option<usize>,
     pub excel: bool,
 }
 
-impl<'a> Ctx<'a> {
-    pub fn top(src: usize) -> Ctx<'static> {
+impl Ctx {
+    pub fn top(src: usize) -> Ctx {
         Ctx {
             src,
-            locals: None,
             row: None,
             grid: None,
             excel: false,
@@ -61,11 +60,15 @@ pub struct Evaluator<'d> {
     pub reg: Registry,
     memo: RefCell<HashMap<Key, Slot>>,
     steps: StdCell<u64>,
-    warmed: RefCell<HashSet<(usize, usize)>>,
+    /// Each declared table's column names and indexes, shared by its views.
+    columns: Vec<Columns>,
     extra: Vec<Source>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
 }
+
+/// Column names, and each one's column in a declared table.
+type Columns = (Rc<Vec<String>>, Rc<Vec<usize>>);
 
 pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
     Value::Error(Rc::new(VxError {
@@ -89,7 +92,14 @@ impl<'d> Evaluator<'d> {
             reg: doc.reg.clone(),
             memo: RefCell::new(HashMap::new()),
             steps: StdCell::new(0),
-            warmed: RefCell::new(HashSet::new()),
+            columns: doc
+                .tables
+                .iter()
+                .map(|t| {
+                    let names = t.cols.iter().map(|c| c.name.clone()).collect();
+                    (Rc::new(names), Rc::new((0..t.cols.len()).collect()))
+                })
+                .collect(),
             extra: Vec::new(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
@@ -111,7 +121,6 @@ impl<'d> Evaluator<'d> {
 
     pub fn reset(&self) {
         self.memo.borrow_mut().clear();
-        self.warmed.borrow_mut().clear();
     }
 
     fn key_name(&self, k: &Key) -> String {
@@ -122,7 +131,6 @@ impl<'d> Evaluator<'d> {
                 format!("{}[{}].{}", t.name, r + 1, t.cols[*c].name)
             }
             Key::GCell(g, r, c) => format!("{}.{}", self.doc.grids[*g].name, cell_name(*c, *r)),
-            Key::Table(t) => self.doc.tables[*t].name.clone(),
             Key::Col(t, c) => format!(
                 "{}.{}",
                 self.doc.tables[*t].name, self.doc.tables[*t].cols[*c].name
@@ -156,6 +164,18 @@ impl<'d> Evaluator<'d> {
         None
     }
 
+    /// A view of all of declared table `t`.
+    fn view(&self, t: usize) -> TableVal {
+        let (cols, col_idx) = &self.columns[t];
+        TableVal {
+            table: t,
+            cols: cols.clone(),
+            col_idx: col_idx.clone(),
+            rows: Rows::First(self.doc.tables[t].rows.len()),
+            cells: OnceCell::new(),
+        }
+    }
+
     fn cell_content(&self, t: usize, r: usize, c: usize) -> &CellContent {
         self.cell_overrides
             .get(&(t, r, c))
@@ -170,8 +190,11 @@ impl<'d> Evaluator<'d> {
         self.demand(Key::Col(t, c))
     }
 
+    /// Declared table `t`, its cells read.
     pub fn table(&self, t: usize) -> Value {
-        self.demand(Key::Table(t))
+        let mut m = Machine::new();
+        m.vals.push(Value::Table(Rc::new(self.view(t))));
+        self.output(m)
     }
 
     pub fn grid_cell(&self, g: usize, row: usize, col: usize) -> Value {
@@ -179,8 +202,7 @@ impl<'d> Evaluator<'d> {
     }
 
     /// The expression a key evaluates and its source, or `None` for keys
-    /// built from other keys (tables and columns) and cells that hold no
-    /// formula.
+    /// built from other keys (columns) and cells that hold no formula.
     fn key_expr(&self, key: Key) -> Option<(&Result<Expr, ParseError>, usize)> {
         match key {
             Key::Val(i) => Some(match self.value_overrides.get(&i) {
@@ -202,7 +224,7 @@ impl<'d> Evaluator<'d> {
                 },
                 None => None,
             },
-            Key::Table(_) | Key::Col(..) => None,
+            Key::Col(..) => None,
         }
     }
 
@@ -216,7 +238,7 @@ impl<'d> Evaluator<'d> {
             };
         }
         match key {
-            Key::Val(_) | Key::Table(_) | Key::Col(..) => None,
+            Key::Val(_) | Key::Col(..) => None,
             Key::Cell(t, r, c) => Some(match self.cell_content(t, r, c) {
                 CellContent::Lit(v) => v.clone(),
                 _ => Value::Blank,
@@ -235,13 +257,11 @@ impl<'d> Evaluator<'d> {
     fn demand(&self, key: Key) -> Value {
         let mut m = Machine::new();
         match self.read(&mut m, key) {
-            Read::Now(v) => v,
-            Read::Later(k) => {
-                self.enter(&mut m, k);
-                self.run(m)
-            }
-            Read::Stop => self.run(m),
+            Read::Now(v) => m.vals.push(v),
+            Read::Later(k) => self.enter(&mut m, k),
+            Read::Stop => {}
         }
+        self.run(m)
     }
 
     /// Reads `key` for the key being evaluated (the top of `m.active`).
@@ -251,21 +271,6 @@ impl<'d> Evaluator<'d> {
     fn read(&self, m: &mut Machine, key: Key) -> Read {
         if let Some(v) = self.immediate(key) {
             return Read::Now(v);
-        }
-        // Evaluate a computed column top to bottom the first time a cell of
-        // it is read with nothing else being evaluated, so `prev()` chains
-        // stay short. Only then: warming rows up while other keys are being
-        // evaluated could read them and see a cycle that isn't there.
-        if let Key::Cell(t, r, c) = key {
-            if r > 0
-                && m.active.len() == 1
-                && self.doc.tables[t].cols[c].formula.is_some()
-                && self.warmed.borrow_mut().insert((t, c))
-            {
-                for k in 0..r {
-                    self.cell(t, k, c);
-                }
-            }
         }
         let found = match self.memo.borrow().get(&key) {
             None => None,
@@ -333,60 +338,43 @@ impl<'d> Evaluator<'d> {
             last: None,
             taint: None,
         });
-        let many = match key {
-            Key::Col(t, c) => Many::Col(t, c),
-            Key::Table(t) => Many::Table(t),
-            _ => {
-                let (Some((Ok(ast), src)), Some(scope)) = (self.key_expr(key), self.key_scope(key))
-                else {
-                    unreachable!("keys without a formula are immediate")
-                };
-                m.frames.push(Frame {
-                    ast,
-                    scope: Scope { src, ..scope },
-                });
-                let f = (m.frames.len() - 1) as u32;
-                m.tasks.push(Task::Eval(f, ast.root()));
-                return;
-            }
+        if let Key::Col(t, c) = key {
+            let n = self.doc.tables[t].rows.len();
+            m.tasks.push(Task::Gather(Box::new(Gather::new(
+                Many::Col(t, c),
+                n,
+                None,
+            ))));
+            return;
+        }
+        let (Some((Ok(ast), src)), Some(mut ctx)) = (self.key_expr(key), self.key_ctx(key)) else {
+            unreachable!("keys without a formula are immediate")
         };
-        let n = match many {
-            Many::Table(t) => self.doc.tables[t].rows.len() * self.doc.tables[t].cols.len(),
-            Many::Col(t, _) => self.doc.tables[t].rows.len(),
-            _ => unreachable!("only tables and columns are gathered keys"),
-        };
-        m.tasks.push(Task::Gather(Box::new(Gather {
-            many,
-            i: 0,
-            n,
-            out: Vec::new(),
-            at: None,
-            waiting: false,
-        })));
+        ctx.src = src;
+        m.frames.push(Frame {
+            ast,
+            scope: Scope::of(ctx),
+        });
+        let f = (m.frames.len() - 1) as u32;
+        m.tasks.push(Task::Eval(f, ast.root()));
     }
 
-    /// The scope a key's formula is evaluated in (its source is set apart).
-    fn key_scope(&self, key: Key) -> Option<Scope> {
-        let scope = Scope {
-            src: 0,
-            locals: None,
-            row: None,
-            grid: None,
-            excel: false,
-        };
+    /// Where a key's formula is evaluated (its source is set apart).
+    fn key_ctx(&self, key: Key) -> Option<Ctx> {
+        let ctx = Ctx::top(0);
         match key {
-            Key::Val(_) => Some(scope),
-            Key::Cell(t, r, _) => Some(Scope {
+            Key::Val(_) => Some(ctx),
+            Key::Cell(t, r, _) => Some(Ctx {
                 row: Some((t, r)),
                 excel: self.doc.tables[t].excel,
-                ..scope
+                ..ctx
             }),
-            Key::GCell(g, _, _) => Some(Scope {
+            Key::GCell(g, _, _) => Some(Ctx {
                 grid: Some(g),
                 excel: true,
-                ..scope
+                ..ctx
             }),
-            Key::Table(_) | Key::Col(..) => None,
+            Key::Col(..) => None,
         }
     }
 
@@ -498,15 +486,34 @@ impl<'d> Evaluator<'d> {
         self.apply_col_spec(v, &col.spec)
     }
 
-    /// Runs the machine until its work stack is empty: the root's value.
+    /// Runs the machine until its work stack is empty: the root's value,
+    /// with the cells of the tables and rows in it read (for output).
     fn run<'e>(&'e self, mut m: Machine<'e>) -> Value {
+        self.drain(&mut m);
+        let v = m.pop();
+        let taint = m.active.last_mut().expect("the root").taint.take();
+        let v = settle(v, taint);
+        m.vals.push(v);
+        self.output(m)
+    }
+
+    /// Reads the cells of the tables and rows in the value on `m`'s value
+    /// stack, for output: what they read is not a dependency of anything.
+    fn output<'e>(&'e self, mut m: Machine<'e>) -> Value {
+        m.tasks.push(Task::LoadTop(1));
+        self.drain(&mut m);
+        m.pop()
+    }
+
+    /// Runs tasks until the work stack is empty.
+    fn drain<'e>(&'e self, m: &mut Machine<'e>) {
         while let Some(task) = m.tasks.pop() {
             match task {
-                Task::Eval(f, id) => self.start(&mut m, f, id),
-                Task::Cont(f, id, step) => self.resume(&mut m, f, id, step),
+                Task::Eval(f, id) => self.start(m, f, id),
+                Task::Cont(f, id, step) => self.resume(m, f, id, step),
                 Task::Locate(f, id) => {
                     let v = m.pop();
-                    self.done(&mut m, f, id, v);
+                    self.done(m, f, id, v);
                 }
                 Task::Leave { call } => {
                     m.frames.pop();
@@ -514,17 +521,16 @@ impl<'d> Evaluator<'d> {
                         m.active.last_mut().expect("a caller").fns.pop();
                     }
                 }
-                Task::Rows(f, id, rows) => self.row_checked(&mut m, f, id, rows),
-                Task::Finish => self.finish(&mut m),
-                Task::Gather(g) => self.gather(&mut m, g),
+                Task::Rows(f, id, rows) => self.row_checked(m, f, id, rows),
+                Task::Finish => self.finish(m),
+                Task::Gather(g) => self.gather(m, g),
+                Task::LoadTop(n) => self.load_top(m, n as usize),
+                Task::Load(l) => self.load(m, l),
             }
         }
-        let root = m.active.pop().expect("the root");
-        let v = m.pop();
-        settle(v, root.taint)
     }
 
-    /// Reads the keys of a column, a table, a row or a range one by one,
+    /// Reads the keys of a column, a range or a view's cells one by one,
     /// then builds the value.
     fn gather<'e>(&'e self, m: &mut Machine<'e>, mut g: Box<Gather>) {
         if g.waiting {
@@ -535,7 +541,7 @@ impl<'d> Evaluator<'d> {
             g.waiting = false;
         }
         while g.i < g.n {
-            let key = g.key(self.doc, g.i);
+            let key = g.key(g.i);
             match self.read(m, key) {
                 Read::Now(v) => {
                     self.saw(m, &v);
@@ -551,10 +557,89 @@ impl<'d> Evaluator<'d> {
                 Read::Stop => return,
             }
         }
-        let v = g.build(self.doc);
+        let v = g.build();
         match g.at {
             Some((f, id)) => self.done(m, f, id, v),
             None => m.vals.push(v),
+        }
+    }
+
+    /// Reads the cells of the tables and rows among the top `n` values on
+    /// the value stack (see [`Load`]), then leaves them there.
+    fn load_top<'e>(&'e self, m: &mut Machine<'e>, n: usize) {
+        let todo: Vec<(Value, usize)> = m.vals[m.vals.len() - n..]
+            .iter()
+            .filter(|v| is_container(v))
+            .map(|v| (v.clone(), 0))
+            .collect();
+        if !todo.is_empty() {
+            self.load(
+                m,
+                Box::new(Load {
+                    todo,
+                    filling: None,
+                }),
+            );
+        }
+    }
+
+    /// Walks [`Load::todo`]: reads the cells of each table and row not read
+    /// yet (one gather at a time), and notes the errors in those that are.
+    fn load<'e>(&'e self, m: &mut Machine<'e>, mut l: Box<Load>) {
+        if let Some((v, depth)) = l.filling.take() {
+            let Value::List(cells) = m.pop() else {
+                unreachable!("a view's cells are gathered as a list")
+            };
+            let cells = Rc::unwrap_or_clone(cells);
+            match &v {
+                Value::Table(t) => {
+                    let w = t.cols.len();
+                    let mut it = cells.into_iter();
+                    let rows = (0..t.rows.len())
+                        .map(|_| it.by_ref().take(w).collect())
+                        .collect();
+                    let _ = t.cells.set(rows);
+                }
+                Value::Row(r) => {
+                    let _ = r.vals.set(cells);
+                }
+                _ => unreachable!("only tables and rows are read"),
+            }
+            // Its cells are walked like any other's.
+            l.todo.push((v, depth));
+        }
+        while let Some((v, depth)) = l.todo.pop() {
+            let (cells, many): (Vec<&Value>, _) = match &v {
+                Value::List(items) => (items.iter().collect(), None),
+                Value::Table(t) => match t.cells.get() {
+                    Some(rows) => (rows.iter().flatten().collect(), None),
+                    None => {
+                        let many = Many::Cells(t.clone(), t.col_idx.clone());
+                        (Vec::new(), Some((many, t.rows.len() * t.cols.len())))
+                    }
+                },
+                Value::Row(r) => match r.vals.get() {
+                    Some(vals) => (vals.iter().collect(), None),
+                    None => (Vec::new(), Some((Many::RowCells(r.clone()), r.cols.len()))),
+                },
+                _ => unreachable!("only containers are walked"),
+            };
+            if let Some((many, n)) = many {
+                l.filling = Some((v.clone(), depth));
+                m.tasks.push(Task::Load(l));
+                return self.gather(m, Box::new(Gather::new(many, n, None)));
+            }
+            let is_list = matches!(v, Value::List(_));
+            for c in cells {
+                // A table's or row's cells were read; a list's items are
+                // values already seen.
+                if !is_list {
+                    self.saw(m, c);
+                }
+                if is_container(c) && depth < SHOWN_DEPTH {
+                    l.todo.push((c.clone(), depth + 1));
+                }
+            }
         }
     }
 
@@ -595,44 +680,57 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    /// A declared table named `name` that isn't shadowed in this context.
-    fn declared_table(&self, name: &str, ctx: Ctx) -> Option<usize> {
-        if ctx.locals.map(|l| l.contains_key(name)).unwrap_or(false) {
+    /// The column and parameter names in scope, innermost first.
+    fn scope_names<'s>(&'s self, scope: &'s Scope) -> impl Iterator<Item = &'s String> {
+        let tested = tested_rows(scope.tested.as_ref()).flat_map(|t| t.view.cols.iter());
+        let row = scope
+            .ctx
+            .row
+            .into_iter()
+            .flat_map(|(t, _)| self.doc.tables[t].cols.iter().map(|c| &c.name));
+        let params = scope.params.iter().flat_map(|l| l.keys());
+        tested.chain(row).chain(params)
+    }
+
+    /// A declared table named `name` that isn't shadowed in this scope.
+    fn declared_table(&self, name: &str, scope: &Scope) -> Option<usize> {
+        if self.scope_names(scope).any(|n| n == name) {
             return None;
-        }
-        if let Some((t, _)) = ctx.row {
-            if self.doc.tables[t].col(name).is_some() {
-                return None;
-            }
         }
         self.doc.table_idx.get(name).copied()
     }
 
-    /// What a name means here: a key to read, or a value.
-    fn lookup(&self, name: &str, span: Span, ctx: Ctx) -> Result<Key, Value> {
-        if let Some(v) = ctx.locals.and_then(|l| l.get(name)) {
-            return Err(v.clone());
+    /// What a name means here (§9.5): a key to read, or a value. In order:
+    /// a column of the tested rows, innermost first; of the current row;
+    /// a grid cell; a parameter; a top-level name.
+    fn lookup(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
+        if let Some(k) = tested_rows(scope.tested.as_ref()).find_map(|t| t.col(name)) {
+            return Ok(k);
         }
-        if let Some((t, r)) = ctx.row {
+        if let Some((t, r)) = scope.ctx.row {
             if let Some(c) = self.doc.tables[t].col(name) {
                 return Ok(Key::Cell(t, r, c));
             }
         }
-        if let Some(g) = ctx.grid {
+        if let Some(g) = scope.ctx.grid {
             if is_cell_ref(name) {
                 let (col, row) = parse_cell_ref(name).unwrap();
                 return Ok(Key::GCell(g, row, col));
             }
         }
-        self.lookup_top(name, span, ctx)
+        if let Some(v) = scope.params.as_ref().and_then(|l| l.get(name)) {
+            return Err(v.clone());
+        }
+        self.lookup_top(name, span, scope)
     }
 
-    fn lookup_top(&self, name: &str, span: Span, ctx: Ctx) -> Result<Key, Value> {
+    fn lookup_top(&self, name: &str, span: Span, scope: &Scope) -> Result<Key, Value> {
+        let src = scope.ctx.src;
         if let Some(&i) = self.doc.value_idx.get(name) {
             return Ok(Key::Val(i));
         }
         if let Some(&t) = self.doc.table_idx.get(name) {
-            return Ok(Key::Table(t));
+            return Err(Value::Table(Rc::new(self.view(t))));
         }
         if let Some(&g) = self.doc.grid_idx.get(name) {
             return Err(Value::Grid(g));
@@ -644,26 +742,18 @@ impl<'d> Evaluator<'d> {
                     format!("`{name}` is a function"),
                     format!("call it: `{name}(…)`"),
                 ),
-                ctx.src,
+                src,
                 span,
             ));
         }
-        let mut names: Vec<&String> = self
+        let names = self
             .doc
             .value_idx
             .keys()
             .chain(self.doc.table_idx.keys())
             .chain(self.doc.grid_idx.keys())
-            .collect();
-        let mut cols = Vec::new();
-        if let Some((t, _)) = ctx.row {
-            cols.extend(self.doc.tables[t].cols.iter().map(|c| &c.name));
-        }
-        if let Some(l) = ctx.locals {
-            cols.extend(l.keys());
-        }
-        names.extend(cols);
-        let sugg = closest(name, names.into_iter());
+            .chain(self.scope_names(scope));
+        let sugg = closest(name, names);
         let v = if sugg.is_empty() {
             Value::err("unknown-name", format!("unknown name `{name}`"))
         } else {
@@ -679,7 +769,7 @@ impl<'d> Evaluator<'d> {
                 ),
             )
         };
-        Err(self.locate(v, ctx.src, span))
+        Err(self.locate(v, src, span))
     }
 
     /// Evaluates a whole expression.
@@ -692,11 +782,12 @@ impl<'d> Evaluator<'d> {
     /// table operators and the values, cells and columns read along the way
     /// never recurse on the Rust stack.
     pub fn eval_at<'e>(&'e self, ast: &'e Expr, id: NodeId, ctx: Ctx) -> Value {
+        self.eval_in(ast, id, Scope::of(ctx))
+    }
+
+    fn eval_in<'e>(&'e self, ast: &'e Expr, id: NodeId, scope: Scope) -> Value {
         let mut m = Machine::new();
-        m.frames.push(Frame {
-            ast,
-            scope: Scope::of(ctx),
-        });
+        m.frames.push(Frame { ast, scope });
         m.tasks.push(Task::Eval(0, id));
         self.run(m)
     }
@@ -704,7 +795,7 @@ impl<'d> Evaluator<'d> {
     /// Pushes node `id`'s value, located at the node.
     fn done(&self, m: &mut Machine, f: u32, id: NodeId, v: Value) {
         let frame = &m.frames[f as usize];
-        let v = self.locate(v, frame.scope.src, frame.ast[id].span());
+        let v = self.locate(v, frame.scope.ctx.src, frame.ast[id].span());
         self.saw(m, &v);
         m.vals.push(v);
     }
@@ -721,7 +812,7 @@ impl<'d> Evaluator<'d> {
         }
         let ast = m.frames[f as usize].ast;
         let scope = m.frames[f as usize].scope.clone();
-        let ctx = scope.ctx();
+        let ctx = scope.ctx;
         let v = match &ast[id] {
             Node::Num(k, _) => {
                 let n = ast.num(*k);
@@ -736,11 +827,11 @@ impl<'d> Evaluator<'d> {
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
             Node::Blank(_) => Value::Blank,
-            Node::Name(n, span) => match self.lookup(n, span.get(), ctx) {
+            Node::Name(n, span) => match self.lookup(n, span.get(), &scope) {
                 Ok(key) => return self.read_at(m, f, id, key),
                 Err(v) => v,
             },
-            Node::Top(n, span) => match self.lookup_top(n, span.get(), ctx) {
+            Node::Top(n, span) => match self.lookup_top(n, span.get(), &scope) {
                 Ok(key) => return self.read_at(m, f, id, key),
                 Err(v) => v,
             },
@@ -768,31 +859,17 @@ impl<'d> Evaluator<'d> {
                 ),
             },
             Node::Member(base, name, _) => {
-                // table.col without materialising the whole table.
-                if let Some(t) = self.declared_name(ast, *base, ctx) {
+                // A declared column is a key of its own (memoised).
+                if let Some(t) = self.declared_name(ast, *base, &scope) {
                     match self.doc.tables[t].col(name) {
                         Some(c) => return self.read_at(m, f, id, Key::Col(t, c)),
-                        None => self.no_column_decl(t, name),
-                    }
-                } else if let Some((t, idx)) = self.declared_row(ast, *base, ctx) {
-                    // table[i].col reads one cell.
-                    match self.doc.tables[t].col(name) {
-                        Some(_) => return m.then(f, id, 1, idx),
                         None => self.no_column_decl(t, name),
                     }
                 } else {
                     return m.then(f, id, 0, *base);
                 }
             }
-            Node::Index(..) => match self.declared_row(ast, id, ctx) {
-                Some((_, idx)) => return m.then(f, id, 1, idx),
-                None => {
-                    let Node::Index(base, ..) = &ast[id] else {
-                        unreachable!()
-                    };
-                    return m.then(f, id, 0, *base);
-                }
-            },
+            Node::Index(base, ..) => return m.then(f, id, 0, *base),
             Node::Call(call, _) => {
                 let (name, args) = (&call.name, &call.args);
                 let doc: &'d Doc = self.doc;
@@ -829,7 +906,7 @@ impl<'d> Evaluator<'d> {
                         "IFS" => Some(None),
                         "XLOOKUP" => match self.arity(&upper, args.len(), 3, 4) {
                             Some(e) => Some(Some(e)),
-                            None => return m.then_all(f, id, 0, &args[..3]),
+                            None => return m.then_all_loaded(f, id, 0, &args[..3]),
                         },
                         "PREV" => return self.prev(m, f, id, args),
                         _ => None,
@@ -837,10 +914,15 @@ impl<'d> Evaluator<'d> {
                     match arity {
                         Some(Some(e)) => e,
                         Some(None) => return m.then(f, id, 0, args[0]),
-                        // Other built-ins evaluate all their arguments first;
-                        // unknown and refused ones none.
-                        None if crate::functions::BUILTINS.contains(&upper.as_str()) => {
+                        // Other built-ins evaluate all their arguments first
+                        // (and read the tables and rows in them, unless they
+                        // only look at their shape); unknown and refused
+                        // ones none.
+                        None if crate::functions::SHAPE_ONLY.contains(&upper.as_str()) => {
                             return m.then_all(f, id, 0, args)
+                        }
+                        None if crate::functions::BUILTINS.contains(&upper.as_str()) => {
+                            return m.then_all_loaded(f, id, 0, args)
                         }
                         None => self.builtin(&upper, Vec::new(), ctx),
                     }
@@ -854,8 +936,7 @@ impl<'d> Evaluator<'d> {
     /// stack.
     fn resume<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, step: u32) {
         let ast = m.frames[f as usize].ast;
-        let scope = m.frames[f as usize].scope.clone();
-        let ctx = scope.ctx();
+        let ctx = m.frames[f as usize].scope.ctx;
         let reg = &self.reg;
         let v = match (&ast[id], step) {
             (Node::List(items, _), _) => {
@@ -879,8 +960,15 @@ impl<'d> Evaluator<'d> {
                 ),
             },
             (Node::Bin(op, _, b, _), 0) => {
-                // `&` reports either side's error; the others stop at the left.
-                if *op == BinOp::Cat || !m.vals.last().is_some_and(Value::is_error) {
+                // `&` reports either side's error, and shows rows read; the
+                // others stop at the left.
+                if *op == BinOp::Cat {
+                    m.tasks.push(Task::Cont(f, id, 1));
+                    m.tasks.push(Task::LoadTop(2));
+                    m.tasks.push(Task::Eval(f, *b));
+                    return;
+                }
+                if !m.vals.last().is_some_and(Value::is_error) {
                     return m.then(f, id, 1, *b);
                 }
                 m.pop()
@@ -919,42 +1007,35 @@ impl<'d> Evaluator<'d> {
                     format!("ranges need a grid, found {}", other.type_name()),
                 ),
             },
-            (Node::Member(_, name, _), 0) => match m.pop() {
+            (Node::Member(_, name, _), _) => match m.pop() {
                 Value::Grid(g) => match parse_cell_ref(name) {
                     Some((c, r)) => return self.read_at(m, f, id, Key::GCell(g, r, c)),
                     None => Value::err("ref", format!("`{name}` is not a cell reference")),
                 },
-                base => self.member_of(base, name),
-            },
-            (Node::Member(base, name, _), _) => {
-                let (t, _) = self
-                    .declared_row(ast, *base, ctx)
-                    .expect("checked when the member started");
-                let c = self.doc.tables[t].col(name).expect("checked too");
-                match self.row_of(t, &m.pop()) {
-                    Ok(r) => return self.read_at(m, f, id, Key::Cell(t, r, c)),
-                    Err(e) => e,
-                }
-            }
-            (Node::Index(..), 1) => {
-                let (t, _) = self
-                    .declared_row(ast, id, ctx)
-                    .expect("checked when the index started");
-                match self.row_of(t, &m.pop()) {
-                    Ok(r) => {
-                        let gather = Gather {
-                            many: Many::Row(t, r),
-                            i: 0,
-                            n: self.doc.tables[t].cols.len(),
-                            out: Vec::new(),
-                            at: Some((f, id)),
-                            waiting: false,
-                        };
-                        return self.gather(m, Box::new(gather));
+                // A view's column reads its cells in the view's rows.
+                Value::Table(t) => match t.cols.iter().position(|c| c == name) {
+                    Some(i) => {
+                        let n = t.rows.len();
+                        let many = Many::Cells(t.clone(), Rc::new(vec![t.col_idx[i]]));
+                        return self.gather(m, Box::new(Gather::new(many, n, Some((f, id)))));
                     }
-                    Err(e) => e,
-                }
-            }
+                    None => self.no_column(&t.cols, name),
+                },
+                Value::Row(r) => match r.cols.iter().position(|c| c == name) {
+                    Some(i) => {
+                        return self.read_at(m, f, id, Key::Cell(r.table, r.row, r.col_idx[i]))
+                    }
+                    None => Value::err(
+                        "ref",
+                        format!("no column `{name}`; columns are {}", r.cols.join(", ")),
+                    ),
+                },
+                Value::Error(e) => Value::Error(e),
+                other => Value::err(
+                    "type",
+                    format!("cannot read `.{name}` from {}", other.type_name()),
+                ),
+            },
             (Node::Index(_, idx, _), 0) => match m.pop() {
                 Value::Table(t) if ast.is_predicate(*idx) => {
                     let rows = RowLoop {
@@ -966,7 +1047,7 @@ impl<'d> Evaluator<'d> {
                 }
                 b @ (Value::Table(_) | Value::List(_)) => {
                     m.vals.push(b);
-                    return m.then(f, id, 2, *idx);
+                    return m.then(f, id, 1, *idx);
                 }
                 b @ Value::Error(_) => b,
                 other => Value::err("type", format!("cannot index {}", other.type_name())),
@@ -977,10 +1058,7 @@ impl<'d> Evaluator<'d> {
                     Value::Table(t) => match ops::as_int(&iv, "a row index")
                         .and_then(|i| resolve_index(i, t.rows.len() as i64))
                     {
-                        Ok(r) => Value::Row(Rc::new(RowVal {
-                            cols: t.cols.clone(),
-                            vals: t.rows[r].clone(),
-                        })),
+                        Ok(r) => Value::Row(Rc::new(t.row(r))),
                         Err(e) => e,
                     },
                     Value::List(items) => match ops::as_int(&iv, "a list index")
@@ -1003,12 +1081,41 @@ impl<'d> Evaluator<'d> {
                 }
                 Err(e) => e,
             },
-            (Node::Sort(_, keys, _), _) => match as_table(m.pop()) {
-                Ok(t) => self.sort(&t, keys, ctx.excel),
+            (Node::Sort(_, keys, _), 0) => match as_table(m.pop()) {
+                // Reads the key columns, then sorts.
+                Ok(t) => match self.columns_of(&t, keys.iter().map(|(k, _)| k)) {
+                    Ok(cols) => {
+                        let n = t.rows.len() * cols.len();
+                        let cols = cols.iter().map(|&i| t.col_idx[i]).collect();
+                        let many = Many::Cells(t.clone(), Rc::new(cols));
+                        m.vals.push(Value::Table(t));
+                        m.tasks.push(Task::Cont(f, id, 1));
+                        return self.gather(m, Box::new(Gather::new(many, n, None)));
+                    }
+                    Err(e) => e,
+                },
                 Err(e) => e,
             },
+            (Node::Sort(_, keys, _), _) => {
+                let Value::List(cells) = m.pop() else {
+                    unreachable!("the sort keys are gathered as a list")
+                };
+                let Value::Table(t) = m.pop() else {
+                    unreachable!("the sorted table stays below its keys")
+                };
+                self.sort(&t, &cells, keys, ctx.excel)
+            }
             (Node::Select(_, cols, _), _) => match as_table(m.pop()) {
-                Ok(t) => self.select(&t, cols),
+                Ok(t) => match self.columns_of(&t, cols.iter()) {
+                    Ok(idx) => Value::Table(Rc::new(TableVal {
+                        table: t.table,
+                        cols: Rc::new(cols.to_vec()),
+                        col_idx: Rc::new(idx.iter().map(|&i| t.col_idx[i]).collect()),
+                        rows: t.rows.clone(),
+                        cells: OnceCell::new(),
+                    })),
+                    Err(e) => e,
+                },
                 Err(e) => e,
             },
             (Node::Limit(_, n, _), 0) => match as_table(m.pop()) {
@@ -1021,10 +1128,14 @@ impl<'d> Evaluator<'d> {
             (Node::Limit(..), _) => {
                 let n = m.pop();
                 match (m.pop(), ops::as_int(&n, "`limit`")) {
-                    (Value::Table(t), Ok(n)) if n >= 0 => Value::Table(Rc::new(TableVal {
-                        cols: t.cols.clone(),
-                        rows: t.rows.iter().take(n as usize).cloned().collect(),
-                    })),
+                    (Value::Table(t), Ok(n)) if n >= 0 => {
+                        let n = (n as usize).min(t.rows.len());
+                        let rows = match &t.rows {
+                            Rows::First(_) => Rows::First(n),
+                            Rows::Picked(r) => Rows::Picked(Rc::new(r[..n].to_vec())),
+                        };
+                        Value::Table(Rc::new(t.with_rows(rows)))
+                    }
                     (_, Ok(_)) => Value::err("arg", "`limit` must not be negative"),
                     (_, Err(e)) => e,
                 }
@@ -1051,7 +1162,7 @@ impl<'d> Evaluator<'d> {
         step: u32,
     ) -> Option<Value> {
         let doc: &'d Doc = self.doc;
-        let excel = m.frames[f as usize].scope.excel;
+        let excel = m.frames[f as usize].scope.ctx.excel;
         if let Some(func) = doc.fns.get(name) {
             let at = m.vals.len() - args.len();
             let vals = m.vals.split_off(at);
@@ -1064,11 +1175,8 @@ impl<'d> Evaluator<'d> {
             m.frames.push(Frame {
                 ast: body,
                 scope: Scope {
-                    src: func.src,
-                    locals: Some(Rc::new(locals)),
-                    row: None,
-                    grid: None,
-                    excel: false,
+                    params: Some(Rc::new(locals)),
+                    ..Scope::of(Ctx::top(func.src))
                 },
             });
             let body_frame = (m.frames.len() - 1) as u32;
@@ -1171,7 +1279,7 @@ impl<'d> Evaluator<'d> {
             }
             upper => {
                 let vals = m.vals.split_off(m.vals.len() - args.len());
-                let ctx = m.frames[f as usize].scope.ctx();
+                let ctx = m.frames[f as usize].scope.ctx;
                 Some(self.builtin(upper, vals, ctx))
             }
         }
@@ -1180,26 +1288,24 @@ impl<'d> Evaluator<'d> {
     /// Tests the next row of a `where` or `t[pred]`, or finishes.
     fn next_row(&self, m: &mut Machine, f: u32, id: NodeId, rows: Box<RowLoop>) {
         let frame = &m.frames[f as usize];
-        let (ast, src, excel) = (frame.ast, frame.scope.src, frame.scope.excel);
+        let ast = frame.ast;
         let (Node::Where(_, pred, _) | Node::Index(_, pred, _)) = &ast[id] else {
             unreachable!("rows are tested for `where` and `t[pred]` only")
         };
-        let t = &rows.t;
-        let Some(row) = t.rows.get(rows.i) else {
-            let v = self.rows_found(ast, id, src, &rows);
+        if rows.i == rows.t.rows.len() {
+            let v = self.rows_found(ast, id, frame.scope.ctx.src, &rows);
             return self.done(m, f, id, v);
+        }
+        // The row's columns come first, then what the predicate is in.
+        let scope = Scope {
+            tested: Some(Rc::new(Tested {
+                view: rows.t.clone(),
+                row: rows.t.rows.get(rows.i),
+                outer: frame.scope.tested.clone(),
+            })),
+            ..frame.scope.clone()
         };
-        let locals: Locals = t.cols.iter().cloned().zip(row.iter().cloned()).collect();
-        m.frames.push(Frame {
-            ast,
-            scope: Scope {
-                src,
-                locals: Some(Rc::new(locals)),
-                row: None,
-                grid: None,
-                excel,
-            },
-        });
+        m.frames.push(Frame { ast, scope });
         let row_frame = (m.frames.len() - 1) as u32;
         let pred = *pred;
         m.tasks.push(Task::Rows(f, id, rows));
@@ -1210,8 +1316,8 @@ impl<'d> Evaluator<'d> {
     /// A row's condition is on the value stack.
     fn row_checked(&self, m: &mut Machine, f: u32, id: NodeId, mut rows: Box<RowLoop>) {
         let frame = &m.frames[f as usize];
-        let (src, excel) = (frame.scope.src, frame.scope.excel);
-        let what = match frame.ast[id] {
+        let (ast, src, excel) = (frame.ast, frame.scope.ctx.src, frame.scope.ctx.excel);
+        let what = match ast[id] {
             Node::Where(..) => "the `where` condition",
             _ => "the row condition",
         };
@@ -1235,10 +1341,7 @@ impl<'d> Evaluator<'d> {
             Node::Index(_, idx, _) => {
                 let text = self.source(src).slice(ast[*idx].span()).trim().to_string();
                 match rows.found.len() {
-                    1 => Value::Row(Rc::new(RowVal {
-                        cols: t.cols.clone(),
-                        vals: t.rows[rows.found[0]].clone(),
-                    })),
+                    1 => Value::Row(Rc::new(t.row(rows.found[0]))),
                     0 => Value::err("not-found", format!("no row matches `{text}`")),
                     k => Value::err_hint(
                         "ambiguous",
@@ -1247,10 +1350,10 @@ impl<'d> Evaluator<'d> {
                     ),
                 }
             }
-            _ => Value::Table(Rc::new(TableVal {
-                cols: t.cols.clone(),
-                rows: rows.found.iter().map(|&i| t.rows[i].clone()).collect(),
-            })),
+            _ => {
+                let picked = rows.found.iter().map(|&i| t.rows.get(i)).collect();
+                Value::Table(Rc::new(t.with_rows(Rows::Picked(Rc::new(picked)))))
+            }
         }
     }
 
@@ -1298,23 +1401,34 @@ impl<'d> Evaluator<'d> {
         r
     }
 
-    fn sort(&self, t: &TableVal, keys: &[(String, bool)], excel: bool) -> Value {
-        let mut idx: Vec<(usize, bool)> = Vec::new();
-        for (k, desc) in keys {
-            match t.cols.iter().position(|c| c == k) {
-                Some(i) => idx.push((i, *desc)),
-                None => return self.no_column(t, k),
-            }
-        }
+    /// The positions of columns `names` in `t`.
+    fn columns_of<'n>(
+        &self,
+        t: &TableVal,
+        names: impl Iterator<Item = &'n String>,
+    ) -> Result<Vec<usize>, Value> {
+        names
+            .map(|k| {
+                t.cols
+                    .iter()
+                    .position(|c| c == k)
+                    .ok_or_else(|| self.no_column(&t.cols, k))
+            })
+            .collect()
+    }
+
+    /// `t` sorted by `keys`, given the key columns' cells row by row.
+    fn sort(&self, t: &TableVal, cells: &[Value], keys: &[(String, bool)], excel: bool) -> Value {
+        let k = keys.len();
         // Keys are built and checked up front, so the sort itself never
         // meets a failing or inconsistent comparison.
-        let mut keys: Vec<Vec<Option<ops::SortKey>>> = vec![Vec::new(); t.rows.len()];
-        for &(i, _) in &idx {
-            let column: Vec<&Value> = t.rows.iter().map(|r| &r[i]).collect();
+        let mut sk: Vec<Vec<Option<ops::SortKey>>> = vec![Vec::new(); t.rows.len()];
+        for j in 0..k {
+            let column: Vec<&Value> = cells.iter().skip(j).step_by(k).collect();
             match ops::sort_keys(&column, &self.reg, excel) {
                 Ok(ks) => {
-                    for (row, k) in keys.iter_mut().zip(ks) {
-                        row.push(k);
+                    for (row, key) in sk.iter_mut().zip(ks) {
+                        row.push(key);
                     }
                 }
                 Err(e) => return e,
@@ -1322,13 +1436,13 @@ impl<'d> Evaluator<'d> {
         }
         let mut order: Vec<usize> = (0..t.rows.len()).collect();
         order.sort_by(|&x, &y| {
-            for (k, &(_, desc)) in idx.iter().enumerate() {
+            for (j, (_, desc)) in keys.iter().enumerate() {
                 // Blanks sort last either way.
-                let o = match (&keys[x][k], &keys[y][k]) {
+                let o = match (&sk[x][j], &sk[y][j]) {
                     (None, None) => std::cmp::Ordering::Equal,
                     (None, _) => return std::cmp::Ordering::Greater,
                     (_, None) => return std::cmp::Ordering::Less,
-                    (Some(a), Some(b)) if desc => b.cmp(a),
+                    (Some(a), Some(b)) if *desc => b.cmp(a),
                     (Some(a), Some(b)) => a.cmp(b),
                 };
                 if o != std::cmp::Ordering::Equal {
@@ -1337,30 +1451,8 @@ impl<'d> Evaluator<'d> {
             }
             std::cmp::Ordering::Equal
         });
-        let rows: Vec<_> = order.into_iter().map(|i| t.rows[i].clone()).collect();
-        Value::Table(Rc::new(TableVal {
-            cols: t.cols.clone(),
-            rows,
-        }))
-    }
-
-    fn select(&self, t: &TableVal, cols: &[String]) -> Value {
-        let mut idx = Vec::new();
-        for c in cols {
-            match t.cols.iter().position(|x| x == c) {
-                Some(i) => idx.push(i),
-                None => return self.no_column(t, c),
-            }
-        }
-        let rows = t
-            .rows
-            .iter()
-            .map(|r| idx.iter().map(|&i| r[i].clone()).collect())
-            .collect();
-        Value::Table(Rc::new(TableVal {
-            cols: Rc::new(cols.to_vec()),
-            rows,
-        }))
+        let rows = order.into_iter().map(|i| t.rows.get(i)).collect();
+        Value::Table(Rc::new(t.with_rows(Rows::Picked(Rc::new(rows)))))
     }
 
     /// Names the row when a row condition itself fails; errors that started
@@ -1376,12 +1468,12 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn no_column(&self, t: &TableVal, name: &str) -> Value {
-        let sugg = closest(name, t.cols.iter());
+    fn no_column(&self, cols: &[String], name: &str) -> Value {
+        let sugg = closest(name, cols.iter());
         if sugg.is_empty() {
             Value::err(
                 "ref",
-                format!("no column `{name}`; columns are {}", t.cols.join(", ")),
+                format!("no column `{name}`; columns are {}", cols.join(", ")),
             )
         } else {
             Value::err_hint(
@@ -1408,15 +1500,8 @@ impl<'d> Evaluator<'d> {
         if n > 1_000_000 {
             return self.done(m, f, id, Value::err("limit", "range too large"));
         }
-        let gather = Gather {
-            many: Many::Range(g, r1, c1, c2 - c1 + 1),
-            i: 0,
-            n,
-            out: Vec::new(),
-            at: Some((f, id)),
-            waiting: false,
-        };
-        self.gather(m, Box::new(gather));
+        let many = Many::Range(g, r1, c1, c2 - c1 + 1);
+        self.gather(m, Box::new(Gather::new(many, n, Some((f, id)))));
     }
 
     /// `prev(col)` or `prev(col, k)`: checks it, then evaluates the lag (if
@@ -1427,7 +1512,7 @@ impl<'d> Evaluator<'d> {
         }
         let frame = &m.frames[f as usize];
         let ast = frame.ast;
-        let Some((t, _)) = frame.scope.row else {
+        let Some((t, _)) = frame.scope.ctx.row else {
             let e = crate::functions::arg_err("prev() only works inside a table's computed column");
             return self.done(m, f, id, e);
         };
@@ -1458,7 +1543,7 @@ impl<'d> Evaluator<'d> {
         lag: &Value,
     ) {
         let frame = &m.frames[f as usize];
-        let (t, r) = frame.scope.row.expect("checked by prev()");
+        let (t, r) = frame.scope.ctx.row.expect("checked by prev()");
         let Node::Name(col, _) = &frame.ast[args[0]] else {
             unreachable!("checked by prev()")
         };
@@ -1478,56 +1563,15 @@ impl<'d> Evaluator<'d> {
     }
 
     /// The declared table that node `id` names, unless shadowed here.
-    fn declared_name(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> Option<usize> {
+    fn declared_name(&self, ast: &Expr, id: NodeId, scope: &Scope) -> Option<usize> {
         match &ast[id] {
-            Node::Name(t, _) => self.declared_table(t, ctx),
+            Node::Name(t, _) => self.declared_table(t, scope),
             _ => None,
-        }
-    }
-
-    /// `t[i]` on a declared table with a row number (not a condition): the
-    /// table and the index expression.
-    fn declared_row(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> Option<(usize, NodeId)> {
-        match &ast[id] {
-            Node::Index(base, idx, _) if !ast.is_predicate(*idx) => {
-                Some((self.declared_name(ast, *base, ctx)?, *idx))
-            }
-            _ => None,
-        }
-    }
-
-    /// `.name` read from a value.
-    fn member_of(&self, base: Value, name: &str) -> Value {
-        match base {
-            Value::Row(r) => match r.cols.iter().position(|c| c == name) {
-                Some(i) => r.vals[i].clone(),
-                None => Value::err(
-                    "ref",
-                    format!("no column `{name}`; columns are {}", r.cols.join(", ")),
-                ),
-            },
-            Value::Table(t) => match t.cols.iter().position(|c| c == name) {
-                Some(i) => Value::List(Rc::new(t.rows.iter().map(|r| r[i].clone()).collect())),
-                None => self.no_column(&t, name),
-            },
-            Value::Error(e) => Value::Error(e),
-            other => Value::err(
-                "type",
-                format!("cannot read `.{name}` from {}", other.type_name()),
-            ),
         }
     }
 
     fn no_column_decl(&self, t: usize, name: &str) -> Value {
-        let table = &self.doc.tables[t];
-        let cols: Vec<String> = table.cols.iter().map(|c| c.name.clone()).collect();
-        self.no_column(
-            &TableVal {
-                cols: Rc::new(cols),
-                rows: vec![],
-            },
-            name,
-        )
+        self.no_column(&self.columns[t].0, name)
     }
 
     /// The row of declared table `t` that index value `i` selects.
@@ -1537,37 +1581,46 @@ impl<'d> Evaluator<'d> {
     }
 }
 
-/// Variables in scope: function parameters, or the columns of a tested row.
+/// A function's parameters.
 pub type Locals = HashMap<String, Value>;
 
-/// What a frame evaluates in: an owned [`Ctx`].
+/// A row being tested by `where` or `t[pred]`, and the rows tested around
+/// it (correlated predicates, §9.6).
+struct Tested {
+    view: Rc<TableVal>,
+    /// The declared row.
+    row: usize,
+    outer: Option<Rc<Tested>>,
+}
+
+impl Tested {
+    /// Column `name` of this row, if the table has it.
+    fn col(&self, name: &str) -> Option<Key> {
+        let i = self.view.cols.iter().position(|c| c == name)?;
+        Some(Key::Cell(self.view.table, self.row, self.view.col_idx[i]))
+    }
+}
+
+/// The tested rows from `first` outwards.
+fn tested_rows(first: Option<&Rc<Tested>>) -> impl Iterator<Item = &Tested> {
+    std::iter::successors(first.map(|t| &**t), |t| t.outer.as_deref())
+}
+
+/// What a frame evaluates in: where (its [`Ctx`]), the rows being tested
+/// and the parameters of the function whose body it is.
 #[derive(Clone)]
 struct Scope {
-    src: usize,
-    locals: Option<Rc<Locals>>,
-    row: Option<(usize, usize)>,
-    grid: Option<usize>,
-    excel: bool,
+    ctx: Ctx,
+    tested: Option<Rc<Tested>>,
+    params: Option<Rc<Locals>>,
 }
 
 impl Scope {
     fn of(ctx: Ctx) -> Scope {
         Scope {
-            src: ctx.src,
-            locals: ctx.locals.cloned(),
-            row: ctx.row,
-            grid: ctx.grid,
-            excel: ctx.excel,
-        }
-    }
-
-    fn ctx(&self) -> Ctx<'_> {
-        Ctx {
-            src: self.src,
-            locals: self.locals.as_ref(),
-            row: self.row,
-            grid: self.grid,
-            excel: self.excel,
+            ctx,
+            tested: None,
+            params: None,
         }
     }
 }
@@ -1593,8 +1646,12 @@ enum Task {
     Rows(u32, NodeId, Box<RowLoop>),
     /// The key on top of the active stack has its value on the value stack.
     Finish,
-    /// Read the next keys of a column, table, row or range.
+    /// Read the next keys of a column, a range or a view.
     Gather(Box<Gather>),
+    /// Read the cells of the tables and rows among the top `n` values.
+    LoadTop(u32),
+    /// Continue reading cells.
+    Load(Box<Load>),
 }
 
 /// The state of a `where` or `t[pred]` over a table.
@@ -1604,69 +1661,73 @@ struct RowLoop {
     found: Vec<usize>,
 }
 
-/// What a [`Gather`] reads and builds.
-#[derive(Clone, Copy)]
+/// What a [`Gather`] reads.
 enum Many {
     /// A declared column, as a list.
     Col(usize, usize),
-    /// A declared table, row by row.
-    Table(usize),
-    /// A row of a declared table.
-    Row(usize, usize),
     /// A grid range: grid, first row, first column, columns per row.
     Range(usize, usize, usize, usize),
+    /// These declared columns of a view's rows, row by row, as a list.
+    Cells(Rc<TableVal>, Rc<Vec<usize>>),
+    /// A row's cells, as a list.
+    RowCells(Rc<RowVal>),
 }
 
+/// Reads `n` keys one by one into a list.
 struct Gather {
     many: Many,
     /// The next item to read, and how many there are.
     i: usize,
     n: usize,
     out: Vec<Value>,
-    /// The node whose value this is, or `None` for a key's own value.
+    /// The node whose value this is, or `None` to push the list.
     at: Option<(u32, NodeId)>,
     /// Item `i` is being evaluated; its value will be on the value stack.
     waiting: bool,
 }
 
 impl Gather {
-    fn key(&self, doc: &Doc, i: usize) -> Key {
-        match self.many {
-            Many::Col(t, c) => Key::Cell(t, i, c),
-            Many::Table(t) => {
-                let w = doc.tables[t].cols.len();
-                Key::Cell(t, i / w, i % w)
-            }
-            Many::Row(t, r) => Key::Cell(t, r, i),
-            Many::Range(g, r1, c1, w) => Key::GCell(g, r1 + i / w, c1 + i % w),
+    fn new(many: Many, n: usize, at: Option<(u32, NodeId)>) -> Gather {
+        Gather {
+            many,
+            i: 0,
+            n,
+            out: Vec::new(),
+            at,
+            waiting: false,
         }
     }
 
-    fn build(&mut self, doc: &Doc) -> Value {
-        let out = std::mem::take(&mut self.out);
-        let cols = |t: usize| -> Rc<Vec<String>> {
-            Rc::new(doc.tables[t].cols.iter().map(|c| c.name.clone()).collect())
-        };
-        match self.many {
-            Many::Col(..) | Many::Range(..) => Value::List(Rc::new(out)),
-            Many::Row(t, _) => Value::Row(Rc::new(RowVal {
-                cols: cols(t),
-                vals: out,
-            })),
-            Many::Table(t) => {
-                let w = doc.tables[t].cols.len().max(1);
-                let mut rows = Vec::with_capacity(out.len() / w);
-                let mut it = out.into_iter();
-                for _ in 0..doc.tables[t].rows.len() {
-                    rows.push(it.by_ref().take(w).collect());
-                }
-                Value::Table(Rc::new(TableVal {
-                    cols: cols(t),
-                    rows,
-                }))
+    fn key(&self, i: usize) -> Key {
+        match &self.many {
+            Many::Col(t, c) => Key::Cell(*t, i, *c),
+            Many::Range(g, r1, c1, w) => Key::GCell(*g, r1 + i / w, c1 + i % w),
+            Many::Cells(t, cols) => {
+                let w = cols.len();
+                Key::Cell(t.table, t.rows.get(i / w), cols[i % w])
             }
+            Many::RowCells(r) => Key::Cell(r.table, r.row, r.col_idx[i]),
         }
     }
+
+    fn build(&mut self) -> Value {
+        Value::List(Rc::new(std::mem::take(&mut self.out)))
+    }
+}
+
+/// Reads the cells of the tables and rows in some values, and in the
+/// lists, tables and rows they hold (to [`SHOWN_DEPTH`]), so that what
+/// shows or computes with them sees their cells; notes the cycles and
+/// unknown names among the cells, as any read does.
+struct Load {
+    /// Lists, tables and rows still to walk, with their depth.
+    todo: Vec<(Value, usize)>,
+    /// The table or row whose cells are being gathered.
+    filling: Option<(Value, usize)>,
+}
+
+fn is_container(v: &Value) -> bool {
+    matches!(v, Value::List(_) | Value::Table(_) | Value::Row(_))
 }
 
 /// A key being evaluated (or, at the bottom, the expression a command
@@ -1754,6 +1815,15 @@ impl Machine<'_> {
             .extend(children.iter().rev().map(|&c| Task::Eval(f, c)));
     }
 
+    /// Like [`Machine::then_all`], reading the cells of the tables and rows
+    /// among the children's values before continuing.
+    fn then_all_loaded(&mut self, f: u32, id: NodeId, step: u32, children: &[NodeId]) {
+        self.tasks.push(Task::Cont(f, id, step));
+        self.tasks.push(Task::LoadTop(children.len() as u32));
+        self.tasks
+            .extend(children.iter().rev().map(|&c| Task::Eval(f, c)));
+    }
+
     /// `id`'s value is `child`'s.
     fn tail(&mut self, f: u32, id: NodeId, child: NodeId) {
         self.tasks.push(Task::Locate(f, id));
@@ -1794,20 +1864,18 @@ impl<'d> Evaluator<'d> {
         if !ast.is_predicate(sel) {
             return self.row_of(t, &self.eval_at(ast, sel, ctx));
         }
-        let Value::Table(tv) = self.table(t) else {
-            return Err(Value::err("ref", "table did not evaluate"));
-        };
+        let view = Rc::new(self.view(t));
         let mut found = Vec::new();
-        for (i, row) in tv.rows.iter().enumerate() {
-            let locals = Rc::new(tv.cols.iter().cloned().zip(row.iter().cloned()).collect());
-            let rctx = Ctx {
-                src,
-                locals: Some(&locals),
-                row: None,
-                grid: None,
-                excel: false,
+        for i in 0..view.rows.len() {
+            let scope = Scope {
+                tested: Some(Rc::new(Tested {
+                    view: view.clone(),
+                    row: i,
+                    outer: None,
+                })),
+                ..Scope::of(ctx)
             };
-            if ops::as_bool(&self.eval_at(ast, sel, rctx), false, "the row condition")? {
+            if ops::as_bool(&self.eval_in(ast, sel, scope), false, "the row condition")? {
                 found.push(i);
             }
         }
@@ -2105,6 +2173,54 @@ mod tests {
                 "!cycle: circular dependency: t[1].a → t[2].a → t[1].a @ 1:10",
                 "!cycle: circular dependency: t[2].c → t[2].c @ 1:51",
                 "[1, 2]",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_table_operator_reads_only_the_rows_and_columns_it_uses() {
+        let decls = "table s\n| v | bigger = ROWS(s where v > 1) |\n| - | - |\n| 1 | |\n| 2 | |\n\
+                     y = ROWS(s)\nz = (s where v > 1).v\n";
+        assert_eq!(
+            in_any_order(decls, &["s.bigger", "s[1].bigger", "y", "z"]),
+            ["[1, 1]", "1", "2", "[2]"]
+        );
+    }
+
+    #[test]
+    fn sort_index_select_limit_and_first_read_only_the_columns_they_use() {
+        let decls = "table t\n\
+                     | a | top = (t sort by a desc)[1].a | n = ROWS(t select a limit 1) | f = FIRST(t).a |\n\
+                     | - | - | - | - |\n| 1 | | | |\n| 2 | | | |\n";
+        assert_eq!(
+            in_any_order(decls, &["t.top", "t[2].n", "t.f", "t[1].top"]),
+            ["[2, 2]", "1", "[1, 1]", "2"]
+        );
+    }
+
+    #[test]
+    fn what_shows_or_computes_with_a_table_or_row_reads_its_cells() {
+        let decls = "table t\n| a | b = a * 10 |\n| - | - |\n| 1 | |\n| 2 | |\n";
+        let got = results_in_small_stack(
+            decls.into(),
+            [
+                "SUM(t where a > 1)",
+                "\"x \" & FIRST(t)",
+                "[t[2], [t[1]]]",
+                "COUNT(t select b)",
+                "(t sort by b desc).b",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert_eq!(
+            got,
+            [
+                "22",
+                "\"x row (a: 1, b: 10)\"",
+                "[row (a: 2, b: 20), [row (a: 1, b: 10)]]",
+                "2",
+                "[20, 10]"
             ]
         );
     }

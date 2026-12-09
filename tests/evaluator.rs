@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M1b is done when this is empty.
-const PENDING: &[&str] = &["9", "11", "12", "13", "14", "16", "18", "19", "20"];
+const PENDING: &[&str] = &["11", "13", "16", "18", "19", "20"];
 
 /// "No hang": a delivered case's commands each finish within this (debug build).
 const NO_HANG: Duration = Duration::from_secs(30);
@@ -523,7 +523,12 @@ fn cases() -> Vec<Case> {
                     "| v | bigger = ROWS(s where v > 1) |",
                     ["| 1 | |".to_string(), "| 2 | |".to_string()],
                 );
-                cx.write("ts.vx", &format!("{PRAGMA}table t\n{t}\ntable s\n{s}"));
+                // Readers of the whole table (phase 2 review N6).
+                let readers = "y = ROWS(t)\nz = ROWS(t where a > 1)\n";
+                cx.write(
+                    "ts.vx",
+                    &format!("{PRAGMA}{readers}table t\n{t}\ntable s\n{s}"),
+                );
                 let expected = [
                     ("t.run", "[1, 3]"),
                     ("t.share", "[0.333333, 0.666667]"),
@@ -532,6 +537,8 @@ fn cases() -> Vec<Case> {
                     ("t[2].run", "3"),
                     ("t[1].top", "2"),
                     ("s[2].bigger", "1"),
+                    ("y", "2"),
+                    ("z", "1"),
                 ];
                 // Every column first, then cells before columns.
                 for first in 0..expected.len() {

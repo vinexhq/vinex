@@ -5,6 +5,7 @@ use crate::num::{self, R};
 use crate::units::{Registry, Unit};
 use num_traits::{Signed, Zero};
 use serde_json::{json, Value as Json};
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,16 +55,108 @@ pub struct VxError {
     pub origin: Origin,
 }
 
+/// How deep values nested in lists, rows and tables are shown and read for
+/// output: the nesting limit of an expression (§4.5). Deeper values come
+/// only from declarations that nest each other.
+pub const SHOWN_DEPTH: usize = 256;
+
+/// The rows of a declared table a table value shows, in order.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TableVal {
-    pub cols: Rc<Vec<String>>,
-    pub rows: Vec<Vec<Value>>,
+pub enum Rows {
+    /// The first `n` rows.
+    First(usize),
+    /// These rows.
+    Picked(Rc<Vec<usize>>),
 }
 
+impl Rows {
+    pub fn len(&self) -> usize {
+        match self {
+            Rows::First(n) => *n,
+            Rows::Picked(r) => r.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The declared row shown at position `i`.
+    pub fn get(&self, i: usize) -> usize {
+        match self {
+            Rows::First(_) => i,
+            Rows::Picked(r) => r[i],
+        }
+    }
+}
+
+/// A table value: a view of some rows and columns of a declared table
+/// (§9.6). Its cells are read only when something uses them; once read,
+/// they are kept in `cells`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableVal {
+    /// The declared table.
+    pub table: usize,
+    /// Column names, and each one's column in the declared table.
+    pub cols: Rc<Vec<String>>,
+    pub col_idx: Rc<Vec<usize>>,
+    pub rows: Rows,
+    /// The cells, row by row, once read.
+    pub cells: OnceCell<Vec<Vec<Value>>>,
+}
+
+impl TableVal {
+    /// The row at position `i`, as a row value (its cells not read yet).
+    pub fn row(&self, i: usize) -> RowVal {
+        RowVal {
+            table: self.table,
+            row: self.rows.get(i),
+            cols: self.cols.clone(),
+            col_idx: self.col_idx.clone(),
+            vals: OnceCell::new(),
+        }
+    }
+
+    /// The same columns over other rows.
+    pub fn with_rows(&self, rows: Rows) -> TableVal {
+        TableVal {
+            table: self.table,
+            cols: self.cols.clone(),
+            col_idx: self.col_idx.clone(),
+            rows,
+            cells: OnceCell::new(),
+        }
+    }
+
+    /// The cells once read; none before (the evaluator reads them before
+    /// anything that shows or computes with them).
+    pub fn loaded(&self) -> &[Vec<Value>] {
+        debug_assert!(
+            self.cells.get().is_some(),
+            "table cells used before reading"
+        );
+        self.cells.get().map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
+/// A row value: one row of a declared table, with some of its columns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowVal {
+    pub table: usize,
+    /// The declared row.
+    pub row: usize,
     pub cols: Rc<Vec<String>>,
-    pub vals: Vec<Value>,
+    pub col_idx: Rc<Vec<usize>>,
+    /// The cells, once read.
+    pub vals: OnceCell<Vec<Value>>,
+}
+
+impl RowVal {
+    /// The cells once read (see [`TableVal::loaded`]).
+    pub fn loaded(&self) -> &[Value] {
+        debug_assert!(self.vals.get().is_some(), "row cells used before reading");
+        self.vals.get().map(Vec::as_slice).unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -254,7 +347,7 @@ pub fn display(v: &Value, reg: &Registry) -> String {
             let parts: Vec<String> = r
                 .cols
                 .iter()
-                .zip(&r.vals)
+                .zip(r.loaded())
                 .map(|(c, v)| format!("{c}: {}", display(v, reg)))
                 .collect();
             format!("row ({})", parts.join(", "))
@@ -339,13 +432,13 @@ pub fn to_json(v: &Value, reg: &Registry) -> Json {
         Value::Row(r) => json!({
             "type": "row",
             "columns": *r.cols,
-            "values": r.vals.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>(),
+            "values": r.loaded().iter().map(|x| to_json(x, reg)).collect::<Vec<_>>(),
             "display": display(v, reg),
         }),
         Value::Table(t) => json!({
             "type": "table",
             "columns": *t.cols,
-            "rows": t.rows.iter().map(|row| row.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            "rows": t.loaded().iter().map(|row| row.iter().map(|x| to_json(x, reg)).collect::<Vec<_>>()).collect::<Vec<_>>(),
             "display": display(v, reg),
         }),
         Value::Grid(_) => json!({"type": "grid", "display": "grid"}),
@@ -354,17 +447,16 @@ pub fn to_json(v: &Value, reg: &Registry) -> Json {
 
 /// Renders a table value as a Markdown table (for `vinex query`/`get`).
 pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
-    let cells: Vec<Vec<String>> = t
-        .rows
+    let rows = t.loaded();
+    let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|r| r.iter().map(|v| display_cell(v, reg)).collect())
         .collect();
     let numeric: Vec<bool> = (0..t.cols.len())
         .map(|i| {
-            t.rows
-                .iter()
+            rows.iter()
                 .all(|r| matches!(r[i], Value::Num(_) | Value::Blank))
-                && !t.rows.is_empty()
+                && !rows.is_empty()
         })
         .collect();
     let widths: Vec<usize> = (0..t.cols.len())
