@@ -122,7 +122,18 @@ show up immediately as a nonsensical unit.
   A leading byte order mark (`EF BB BF`, which editors on Windows write) is
   accepted in `.vx` files, Markdown and stdin: it is not part of the first
   line, and a write keeps it at the start of the file, before a version line
-  `calc` inserts.
+  `calc` inserts. Text that isn't UTF-8 is a `parse` error, and nothing else from
+  the file is printed (not even the line it is on); the file is never written
+  (`calc`, `set --write`):
+  - UTF-16 — a byte order mark `FF FE` or `FE FF`, or no mark but first four
+    bytes `x 00 y 00` or `00 x 00 y` with `x` and `y` not NUL — at 1:1:
+    `this file is UTF-16; vinex reads UTF-8`, hint `save it as UTF-8`;
+  - bytes that aren't UTF-8, anywhere (Markdown prose included), at the line
+    and column of the first such byte: `invalid UTF-8: byte 0xFF`.
+
+  ```
+  data.vx:2:5: error[parse]: invalid UTF-8: byte 0xFF
+  ```
 - Version pragma on the first line: `# vinex 0.1`. If it is missing, tools
   assume the latest version and warn, and `vinex fmt` and `vinex calc` insert
   it. Files should always carry it, so results stay reproducible when
@@ -1097,7 +1108,7 @@ exact value.
 
 | Code             | Kind    | When |
 |------------------|---------|------|
-| `parse`          | static  | Syntax error. |
+| `parse`          | static  | Syntax error, or a file that isn't UTF-8 text ([§4.1](#41-files)). |
 | `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
 | `duplicate-name` | static  | Name, unit or rate defined twice with different definitions. |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
@@ -1529,6 +1540,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   ```
   error[path]: vinex reads .vx and Markdown files; refusing `secrets.env`
   ```
+
+  A file that is read but isn't UTF-8 text is not a `path` error: it is
+  `error[parse]` at the first byte that isn't (exit 1, [§4.1](#41-files)).
 
 - **Writing** (`calc`, `set --write`). vinex writes only files it may read,
   never `-` (stdin goes to stdout instead, [§14.1](#141-commands)). It refuses,

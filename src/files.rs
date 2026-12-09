@@ -58,6 +58,14 @@ pub enum FileError {
     Path(String),
     /// Larger than [`MAX_INPUT`]: `error[limit]` at line 1, exit 1.
     TooLarge,
+    /// Not UTF-8 text: `error[parse]` at `line`:`col` (1-based, in
+    /// characters), exit 1. Nothing else from the file is printed.
+    Encoding {
+        line: usize,
+        col: usize,
+        msg: String,
+        hint: Option<&'static str>,
+    },
     /// Missing or unreadable: exit 2.
     Io(std::io::Error),
     /// Can't be written: exit 2.
@@ -78,8 +86,45 @@ fn read_bounded(r: impl std::io::Read) -> Result<String, FileError> {
     if buf.len() as u64 > MAX_INPUT {
         return Err(FileError::TooLarge);
     }
-    String::from_utf8(buf)
-        .map_err(|e| FileError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+    decode(buf)
+}
+
+/// The text of a file's bytes, which must be UTF-8 (SPEC §4.1).
+fn decode(buf: Vec<u8>) -> Result<String, FileError> {
+    // A byte order mark, or text whose first two characters are ASCII (or
+    // Latin-1) with a NUL beside each: `x 00 y 00` or `00 x 00 y`.
+    let utf16 = match buf.get(..4) {
+        Some(&[a, b, c, d]) => {
+            (b == 0 && d == 0 && a != 0 && c != 0) || (a == 0 && c == 0 && b != 0 && d != 0)
+        }
+        _ => false,
+    };
+    if utf16 || buf.starts_with(b"\xFF\xFE") || buf.starts_with(b"\xFE\xFF") {
+        return Err(FileError::Encoding {
+            line: 1,
+            col: 1,
+            msg: "this file is UTF-16; vinex reads UTF-8".into(),
+            hint: Some("save it as UTF-8"),
+        });
+    }
+    String::from_utf8(buf).map_err(|e| {
+        let at = e.utf8_error().valid_up_to();
+        let bytes = e.as_bytes();
+        // Valid up to `at`; a byte order mark isn't in the first line.
+        let start = if bytes.starts_with(b"\xEF\xBB\xBF") {
+            3
+        } else {
+            0
+        };
+        let before = std::str::from_utf8(&bytes[start..at]).unwrap_or_default();
+        let line_start = before.rfind('\n').map_or(0, |k| k + 1);
+        FileError::Encoding {
+            line: before.matches('\n').count() + 1,
+            col: before[line_start..].chars().count() + 1,
+            msg: format!("invalid UTF-8: byte 0x{:02X}", bytes[at]),
+            hint: None,
+        }
+    })
 }
 
 /// For a name ending in `.vx`, `.md` or `.markdown` (in any case), whether
@@ -966,6 +1011,40 @@ mod tests {
         assert_eq!(apply(&f, &[pragma.clone()]).unwrap(), "# vinex 0.1\n");
         let f = from_text(Path::new("x.vx"), "x = 1", false);
         assert_eq!(apply(&f, &[pragma]).unwrap(), "# vinex 0.1\nx = 1");
+    }
+
+    /// Where `bytes` fail to decode, as `line:col message`.
+    fn decode_error(bytes: &[u8]) -> String {
+        match read_bounded(bytes) {
+            Err(FileError::Encoding { line, col, msg, .. }) => format!("{line}:{col} {msg}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_is_located_at_its_first_bad_byte() {
+        assert_eq!(
+            decode_error(b"x = 1\ny = \xFF\n"),
+            "2:5 invalid UTF-8: byte 0xFF"
+        );
+    }
+
+    #[test]
+    fn utf16_is_named_at_the_start() {
+        let utf16 = "1:1 this file is UTF-16; vinex reads UTF-8";
+        assert_eq!(decode_error(b"\xFF\xFEx\0"), utf16);
+        assert_eq!(decode_error(b"\xFE\xFF\0x"), utf16);
+    }
+
+    #[test]
+    fn utf16_without_a_byte_order_mark_is_told_by_its_first_four_bytes() {
+        let utf16 = "1:1 this file is UTF-16; vinex reads UTF-8";
+        assert_eq!(decode_error(b"x\0=\0"), utf16);
+        assert_eq!(decode_error(b"\0x\0="), utf16);
+        // Not that pattern: UTF-8 (with NULs, which aren't text anyway).
+        for ok in [&b"x\0\0\0"[..], b"\0\0x\0", b"x\0="] {
+            assert!(read_bounded(ok).is_ok(), "{ok:?}");
+        }
     }
 
     #[test]

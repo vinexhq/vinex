@@ -189,9 +189,19 @@ fn load(path: &Path, json: bool) -> Result<File, u8> {
 /// (§14.3) and its text.
 fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
     let file = path.display().to_string();
-    let (code, exit, msg, line) = match e {
+    let mut hint = None;
+    let (code, exit, msg, at) = match e {
         FileError::Path(msg) => ("path", 2, msg, None),
-        FileError::TooLarge => ("limit", 1, files::TOO_LARGE.to_string(), Some(1)),
+        FileError::TooLarge => ("limit", 1, files::TOO_LARGE.to_string(), Some((1, 1))),
+        FileError::Encoding {
+            line,
+            col,
+            msg,
+            hint: h,
+        } => {
+            hint = h;
+            ("parse", 1, msg, Some((line, col)))
+        }
         FileError::Io(e) => ("path", 2, format!("cannot read `{file}`: {e}"), None),
         FileError::Write(e) => ("path", 2, format!("cannot write `{file}`: {e}"), None),
         FileError::Internal(m) => (
@@ -201,12 +211,16 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
             None,
         ),
     };
-    let text = match line {
-        Some(_) => format!("{}:1:1: error[{code}]: {}", esc(&file), esc(&msg)),
+    let mut text = match at {
+        Some((l, c)) => format!("{}:{l}:{c}: error[{code}]: {}", esc(&file), esc(&msg)),
         None => format!("error[{code}]: {}", esc(&msg)),
     };
-    let j = json!({"code": code, "message": msg, "hint": null, "file": file,
-                   "line": line, "col": line, "name": null});
+    if let Some(h) = hint {
+        text.push_str(&format!("\n  hint: {h}"));
+    }
+    let (line, col) = at.unzip();
+    let j = json!({"code": code, "message": msg, "hint": hint, "file": file,
+                   "line": line, "col": col, "name": null});
     (exit, j, text)
 }
 

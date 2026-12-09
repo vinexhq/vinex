@@ -16,8 +16,8 @@ and §7. This phase handles how files are decoded. Rules: `CLAUDE.md`, `.claude/
    `SPEC.md` §4.1, §14.6.
 
 ## Phase acceptance
-- [ ] cases 1–5 and 23 delivered; others pending
-- [ ] gates green; SPEC updated; deviations listed
+- [x] cases 1–5 and 23 delivered; others pending (14, 15, 18, 21, 22 delivered as guards)
+- [x] gates green; SPEC updated; deviations listed
 
 ## Notes (implementation)
 
@@ -37,3 +37,18 @@ and §7. This phase handles how files are decoded. Rules: `CLAUDE.md`, `.claude/
   `set --write`) gets it from one place, and columns on line 1 don't count it. Files: not
   `src/report.rs`/`src/main.rs` as planned (no change needed there) but `src/markdown.rs`,
   whose own BOM skip became dead code and was removed (internal).
+- **Task 3 done.** `files::decode` replaces `String::from_utf8`: a new `FileError::Encoding`
+  (line, column in characters, message, hint) is rendered by `file_error` as
+  `file:line:col: error[parse]: …` (plus `hint:`), JSON with `line`/`col`/`hint`, exit 1, no
+  source line; `check`/`calc` go on to the other files. The old `path` (exit 2) report is gone.
+  SPEC §4.1 (rules and an example), §12.1 (`parse` row), §14.6 (not `path`). Files:
+  `src/files.rs`, `src/main.rs`, `SPEC.md`, `tests/text.rs` (not `src/report.rs`: no change
+  needed).
+- **Timing** (`check`, Apple M1 Pro, debug / release): 50 MB of `x = 1` lines with `0xFF` at
+  the end (line 8,738,132) 0.27 s / 0.44 s (cold cache); one 50 MB line of `é` with `0xFF` at
+  the end (column 26,214,396) 0.07 s / 0.07 s; a 50 MB file with a BOM 0.13 s / 0.07 s.
+  UTF-16 is decided on the first four bytes.
+- **Deviation (user-visible, minor):** a UTF-32 little-endian file (`FF FE 00 00`) starts
+  like UTF-16's byte order mark and is reported as UTF-16 (hint still "save it as UTF-8");
+  the design's non-goal said encodings other than UTF-8/16 are reported as invalid UTF-8.
+  UTF-32 big-endian is reported as invalid UTF-8 (`byte 0xFE` at 1:3).
