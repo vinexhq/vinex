@@ -231,3 +231,34 @@ second file argument (S2).
 - N3: fixed in `0dbb375` — `--max-steps 0` is a usage error (test with all three flags).
 - N4: fixed in `7ce8d9f` — memory and time checked once more at each file's end.
 - N5: fixed in `7ce8d9f` — 200,000-row file plus a second file; bound is half the unlimited time.
+
+## Fix re-review (2026-12-09)
+
+Scoped to `git diff 998c73f..23cdfb0`. I ran it against the release build at 23cdfb0 and
+compared it with the release build of `b22dfaa`. Gates re-run: `cargo test` green, clippy
+clean, fmt clean. `perf.py --enforce aarch64-apple-darwin`: every case ok, including the
+new `get --json t` case at 7.93 s.
+
+| Finding | Check | Before → after | Status |
+|---|---|---|---|
+| B1 | `check --max-memory=500M slow.vx` (1M-row balance) | 4.2 s / 2.83 GB → 0.42 s / 557 MB | fixed |
+| B1 | `check --timeout=1ms slow.vx` | 4.1 s / 2.8 GB → 0.19 s / 251 MB | fixed |
+| B1 | `check --max-steps=1000 slow.vx` | 4.2 s / 2.82 GB → 0.64 s / 865 MB | fixed |
+| B1/S1 | `check rows4m.vx` (default 2G) | 21.7 s / 5.95 GB → 1.9 s / 2.21 GB | fixed (≈ limit + allocator overhead) |
+| S1 | `get --timeout=1s chain.vx x` (50 MB) | 10.9 s → 1.22 s | fixed |
+| S1 | `get --max-memory=300M chain.vx x` | 2.06 GB → 315 MB (2.9 s) | fixed |
+| S2 | `calc --timeout 300ms slow.vx tiny.vx` | `tiny.vx` written → both `error[resource]`, exit 2, `tiny.vx` unchanged | fixed |
+| S3 | `get --json wide.vx t` (16 MB, 500k×4), default limits | `error[resource]` → exit 0, 1.19 GB, **byte-identical to `b22dfaa`**; same for `get --json slow.vx t` | fixed |
+| S3 | JSON text writer regressions | byte-identical to `b22dfaa` for tables shown inside rows (`b = t`, `c = t[1]`), errors with hints (`XLOOKUP` not found, `/0`), control/emoji/quote/backslash text, `1e10000`, `-3%`, `5 m/s`, nested lists, `examples/pricing.vx` (all names), the hand files; output parses as JSON | no regression found |
+| S4 | `eval --timeout=18446744073709551615s '1'` | panic → `1`, exit 0 | fixed |
+| S5 | `perf.py` | exit ≠ 0 now fails a case (`run_case` line 148); laptop baselines removed, so the ceilings apply until CI baselines are recorded | fixed; **open before merge:** record the CI baselines (the 3× rule is not enforced until then) |
+| N3 | `eval --max-steps=0 '1'` | resource error → usage error, exit 2 | fixed |
+| Regression | `get exp.vx v0` (stale check runs out) | still prints `1` with `warning: annotations not checked`, exit 0; JSON likewise | ok |
+| Regression | `calc --json --max-steps=30 mid.vx tiny.vx` | `mid.vx` is a resource error, unwritten; `tiny.vx` is written (the step budget is per file) | ok |
+
+Code read: `limits.rs` (time up stays up across files; `start_file` reads the clock;
+`checked_add`), the `exceeded` guards in `eval.rs`, `analyze`'s early returns. I found no
+path where a placeholder is shown or written once a limit is exceeded.
+
+**Verdict: APPROVE.** No blockers or should-fix items remain. The one open item is
+S5's CI baselines, which must be recorded before merge.
