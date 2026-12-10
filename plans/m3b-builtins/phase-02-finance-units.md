@@ -289,10 +289,10 @@ quantity); `convention` warnings on payment conversions. Everything else identic
 each class and list it in Notes.
 
 ## Phase acceptance
-- [ ] cases 3–12 and 4a delivered
-- [ ] full gate green on every commit (`git rebase --exec`)
-- [ ] SPEC §8.3 rule 6, §12.1, §13.2 updated; `calc --check SPEC.md` passes
-- [ ] per-group mutants (`--re 'finance'`) run; survivors listed in the review
+- [x] cases 3–12 and 4a delivered
+- [x] full gate green on every commit (`git rebase --exec`)
+- [x] SPEC §8.3 rule 6, §12.1, §13.2 updated; `calc --check SPEC.md` passes
+- [x] per-group mutants (`--re 'finance'`) run; survivors listed in the review
 - [ ] review in `reviews/m3b-builtins/phase-02-finance-units.md`, blockers and should-fix
       resolved; timings, differential and deviations reported
 
@@ -386,3 +386,98 @@ each class and list it in Notes.
 - A list's values are classified and converted once per unit (the last unit's factor is
   kept), so a 100,000-value list per week costs one conversion and one `convention`
   note, not 100,000.
+
+### Timings (release, aarch64-apple-darwin, 10-core laptop)
+
+- `PMT(5%, 1000000, 100)`: `limit` (beyond 10^10000), 0.03 s.
+  `FV(0.5%/month, 1000000000, -12000 USD/year)`: `arg` ("1,000,000,000 months is not a
+  whole number of yearly payments"), 0.03 s; with `1200000000` (N whole): `limit`,
+  0.03 s; `FV(0%/month, 1200000000, -12000 USD/year)`: `1,200,000,000,000 USD`, instant.
+  `FV(1%/ms, 1 year, -1 USD/year)` (`k` = 31,556,952,000): `limit`, 0.03 s;
+  `FV(0.0000001%/ms, 12 months, -1 USD/month)`: a value, 0.03 s.
+- **N × M**, 10,000 cells each `NPV(i * 0.001%, big.v)` over a 100,000-row column (no
+  two calls alike, so the built-in cache doesn't help): **549 s**, finishes under the
+  default limits (10⁹ steps of the 10¹⁰ allowed). Before task 4 it was 1.43 s a call
+  (100 cells: 143 s at `771b437`), about 4 hours for the 10,000. Now 59 ms a call
+  (100 cells: 5.9 s); the same shape with `SUM(big.v, i)` takes 20 ms a call.
+  Values per week (`v: USD/week`, a `%/month` rate): 105 ms a call (100 cells: 10.5 s;
+  `771b437`: 158.5 s). One reader of 100,000 `USD/week` values: 0.6 s (1.7 s before).
+- `scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every case
+  within its limit (50 s).
+
+### Mutants (`cargo mutants -f src/functions.rs --re 'finance' --test-tool nextest`)
+
+- At `608370b` (task 1, the code before this phase's behaviour): 53 mutants, 34 caught,
+  4 unviable, **15 missed**: `NPV`'s range-error direction (`base > 1` → `==`, `<`,
+  `>=`) and its `exact` field; `finance_rate`'s time guard → `true` (`5%/kg` taken as a
+  period); `finance_payment`'s `||` → `&&` and `ratio > 1` → `==`/`>=` (code since
+  rewritten); the `year`/`week`/`day`/`h` arms of the start-of-period message (only
+  `month` is tested); `1 + r` → `1 - r`/`1 * r` in the non-integer power (no fractional
+  `nper` is tested); `delete -` in `PMT`'s zero-rate branch (no zero-rate `PMT` is
+  tested). For the review.
+- At `692cc33` (task 4): 89 mutants, 66 caught, 6 unviable, **17 missed**:
+  `finance_rate`'s time guard → `true` (as before); the `month`/`week`/`day`/`h` arms of
+  "payments at the start of each …" and the `year`/`week`/`day`/`h` arms of "… is not a
+  whole number of yearly payments" (only one adjective of each is tested);
+  `finance_money`'s `v` and `unit` fields of the converted `Num` (only told apart by a
+  per-time payment in a unit compatible with, but not equal to, the first one's);
+  `finance_npv`'s `v.exact && f_exact` → `||` and the cache's `!v.unit.is_none()` →
+  `v.unit.is_none()` (the cache result is the same; no test reads `exact` there); the
+  non-integer power's `1 + r` (`+` → `-`, `*`); `finance_annuity`'s `q_exact && r_exact`
+  → `||` (no test checks an inexact `R`'s `exact`); `PMT`'s zero-rate `delete -`. For
+  the review.
+- `num::discounted_sum` and the `SDec` helpers are in `src/num.rs`, outside the
+  `finance` filter; their tests are `num::tests::a_short_discounted_sum_is_exact` and
+  `a_long_discounted_sum_keeps_30_digits_and_never_builds_a_power`.
+
+### Differential (`771b437` vs phase build, release)
+
+`calc - --json` (Markdown for SPEC.md and README.md) on SPEC.md, README.md,
+`examples/pricing.vx`, `tests/builtins/finance.vx` and every fuzz-corpus file calling
+`FV`, `PV`, `PMT` or `NPV` (66,365 scanned; the `eval`, `expr` and `lexer` corpora also
+through `eval --json`): 1,567 runs, **12 differ**, each in an expected class:
+
+- SPEC.md: the new example lines (`due` was `unit-mismatch`, `yearly` `12,054,180.51 USD`).
+- `finance.vx`: the new rows (the old build: 24 stale results and the old errors).
+- 10 fuzz expressions, all `PMT`:
+  - a plain `0` present value beside a `USD` future value is now a value
+    (`PMT(4.5%/12, 3,0, 200000 USD)` → `-66,417.29 USD`, was `unit-mismatch`): 2;
+  - a plain non-zero present value beside a `USD` future value: `unit-mismatch` both
+    times, the message now names them ("the present value is a plain number, the future
+    value is in USD"): 4;
+  - `type` with a unit (`00 USD`, `221615 USD`): `arg` "the payment timing must be 0 …,
+    found 0 USD" (was `unit-mismatch`): 3;
+  - `type` 30300 (plain): `arg` (was the value `-0.00000990099`): 1.
+- README.md and `examples/` are identical.
+
+Classes the corpora don't reach were checked by hand (each is a test here): the longer
+payment direction (`FV(0.5%/month, 30 years, -12000 USD/year)` 12,054,180.51 →
+977,189.38 USD), result units (`years`, `USD*month`, `NPV`'s `/month` gone), per-time
+amounts, the plain-rate and other-exponent `arg`s, mixed currencies (`-13.83 USD` →
+`unit-mismatch`), `NPV` longer periods, and long `NPV` series (`limit` → a value).
+
+### Deviations
+
+User-visible:
+- `type` must be dimensionless and 0 or 1: a quantity (`0 USD`) is `arg` "the payment
+  timing must be 0 (end of period) or 1 (start of period), found 0 USD" (it was
+  `unit-mismatch`). Excel mode reads `type` the same way (`arg` for 2) until phase 6
+  writes §13.6's "non-zero is 1".
+- `NPV` sums by Horner's rule (task 4): a long series at a positive rate whose discount
+  passes 10⁻¹⁰⁰⁰⁰ is a value (it was `limit`); a negative rate whose terms pass 10¹⁰⁰⁰⁰
+  says "beyond 10^10000" (it said "below 10^-10000"); inexact results may differ past
+  the 30th digit. SPEC §8.1 says how `NPV` computes.
+- Messages the plan left open: "the payment must be an amount or an amount per time,
+  found USD/month^2"; "an NPV value is one month's cash flow, found USD/year"; "an NPV
+  value per time needs a rate with a period"; "value 2 is a plain number, value 1 is in
+  USD"; "FV cannot mix kg and USD" (no hint unless both are currencies); "366 months is
+  not a whole number of yearly payments" for a plain count.
+- Counting a longer payment's periods between calendar and fixed time (`k` whole, e.g.
+  `USD/month` with a `%/s` rate) warns `convention`, as §8.3 rule 6's "payments" reads.
+
+Internal:
+- Task 4 changed a fifth file, `src/num.rs` (`discounted_sum`).
+- Unit tests live in `functions::tests` (the plan's filter); `tests/builtins.rs` gained
+  four `the_oracle_*` tests (task 3).
+- The oracle reads exponents and a file's `unit X` lines (needed for the verified
+  table's `USD/seat` and the `USD/month^2` rule).
