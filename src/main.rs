@@ -229,7 +229,7 @@ fn clap_error(e: &clap::Error, json: bool) -> u8 {
 fn usage_error(msg: &str, hint: Option<&str>, json: bool) -> u8 {
     if json {
         let j = diagnostic("usage", msg, hint, None, None, None);
-        print_json_text(&envelope(&[j], &[], &[]));
+        print_envelope(&[j], &[], &[]);
     } else {
         eprintln!("error[usage]: {}", esc(msg));
     }
@@ -285,7 +285,7 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
 fn load_failed(path: &Path, e: FileError, json: bool) -> u8 {
     let (exit, j, text) = file_error(path, e);
     if json {
-        print_json_text(&envelope(&[j], &[], &[]));
+        print_envelope(&[j], &[], &[]);
     } else {
         eprintln!("{text}");
     }
@@ -323,6 +323,12 @@ fn diagnostic(
 /// Something written in a JSON array: a value, or its text.
 trait JsonItem {
     fn write_to(&self, out: &mut String);
+    /// Prints it; `scratch` holds a value's text meanwhile.
+    fn write_part(&self, out: &mut JsonOut, scratch: &mut String) {
+        scratch.clear();
+        self.write_to(scratch);
+        out.part(scratch);
+    }
 }
 
 impl JsonItem for Json {
@@ -334,6 +340,9 @@ impl JsonItem for Json {
 impl JsonItem for std::rc::Rc<str> {
     fn write_to(&self, out: &mut String) {
         out.push_str(self);
+    }
+    fn write_part(&self, out: &mut JsonOut, _: &mut String) {
+        out.part(self);
     }
 }
 
@@ -350,32 +359,33 @@ fn list_text(items: &[impl JsonItem]) -> String {
     out
 }
 
-/// The JSON envelope (§14.3) as text: `schema`, `ok` (no errors),
-/// `errors`, `warnings`, then each `(key, JSON text)` of `fields`.
-fn envelope(errors: &[impl JsonItem], warnings: &[Json], fields: &[(&str, String)]) -> String {
-    let mut out = format!(
-        "{{\"schema\":1,\"ok\":{},\"errors\":{},\"warnings\":{}",
-        errors.is_empty(),
-        list_text(errors),
-        list_text(warnings)
-    );
-    // A value's text may be gigabytes: copied once, into a string of the
-    // right size.
-    out.reserve(
-        fields
-            .iter()
-            .map(|(k, v)| k.len() + v.len() + 4)
-            .sum::<usize>()
-            + 1,
-    );
-    for (k, v) in fields {
-        out.push(',');
-        out.push_str(&Json::from(*k).to_string());
-        out.push(':');
-        out.push_str(v);
+/// Prints the JSON envelope (§14.3): `schema`, `ok` (no errors), `errors`,
+/// `warnings`, then each field, its JSON text in parts. Written part by
+/// part as [`JsonOut`] writes text: nothing is copied first, so
+/// the memory checked while the parts were built is what printing needs.
+fn print_envelope(errors: &[impl JsonItem], warnings: &[Json], fields: &[(&str, Vec<&str>)]) {
+    let mut out = JsonOut::new();
+    out.part(&format!(
+        "{{\"schema\":1,\"ok\":{},\"errors\":[",
+        errors.is_empty()
+    ));
+    let mut item = String::new();
+    for (i, e) in errors.iter().enumerate() {
+        if i > 0 {
+            out.part(",");
+        }
+        e.write_part(&mut out, &mut item);
     }
-    out.push('}');
-    out
+    out.part("],\"warnings\":");
+    out.part(&list_text(warnings));
+    for (k, parts) in fields {
+        out.part(&format!(",{}:", Json::from(*k)));
+        for p in parts {
+            out.part(p);
+        }
+    }
+    out.part("}");
+    out.end();
 }
 
 /// Where an error value started (§14.3): `(file, line, col)`, 1-based. In
@@ -565,31 +575,50 @@ fn value_json_text(ev: &Evaluator, v: &Value, file: Option<&str>) -> String {
     vinex::value::json_text_at(v, &ev.reg, &|o| at.at(o))
 }
 
-/// Prints JSON text with every control, reordering, tag and invisible
-/// character escaped as JSON escapes it (`\u009b`, `\u202e`, a surrogate
-/// pair above U+FFFF), so the bytes are safe on a terminal and the text
-/// reads back exactly (SPEC §14.3). Such characters only occur inside JSON
-/// strings. Written as it goes: a large value's text isn't copied.
-fn print_json_text(s: &str) {
-    use std::io::Write;
-    let stdout = std::io::stdout();
-    let mut w = std::io::BufWriter::new(stdout.lock());
-    let mut rest = s;
-    // A write error (a closed pipe) ends the output; there's nothing to tell.
-    while let Some(at) = rest.find(vinex::text::is_json_escaped) {
-        let c = rest[at..].chars().next().unwrap_or_default();
-        if write!(w, "{}", &rest[..at]).is_err() {
-            return;
+/// Standard output for JSON text, written in parts as it goes, with every
+/// control, reordering, tag and invisible character escaped as JSON escapes
+/// it (`\u009b`, `\u202e`, a surrogate pair above U+FFFF), so the bytes are
+/// safe on a terminal and the text reads back exactly (SPEC §14.3). Such
+/// characters only occur inside JSON strings. A write error (a closed pipe)
+/// ends the output; there's nothing to tell.
+struct JsonOut {
+    w: std::io::BufWriter<std::io::StdoutLock<'static>>,
+    failed: bool,
+}
+
+impl JsonOut {
+    fn new() -> JsonOut {
+        JsonOut {
+            w: std::io::BufWriter::new(std::io::stdout().lock()),
+            failed: false,
         }
-        let mut units = [0; 2];
-        for u in c.encode_utf16(&mut units) {
-            if write!(w, "\\u{:04x}", u).is_err() {
-                return;
-            }
-        }
-        rest = &rest[at + c.len_utf8()..];
     }
-    let _ = writeln!(w, "{rest}");
+
+    fn part(&mut self, s: &str) {
+        use std::io::Write;
+        let mut rest = s;
+        while !self.failed {
+            let Some(at) = rest.find(vinex::text::is_json_escaped) else {
+                self.failed = write!(self.w, "{rest}").is_err();
+                return;
+            };
+            let c = rest[at..].chars().next().unwrap_or_default();
+            self.failed = write!(self.w, "{}", &rest[..at]).is_err();
+            let mut units = [0; 2];
+            for u in c.encode_utf16(&mut units) {
+                self.failed = self.failed || write!(self.w, "\\u{:04x}", u).is_err();
+            }
+            rest = &rest[at + c.len_utf8()..];
+        }
+    }
+
+    /// Ends the output with a line break.
+    fn end(&mut self) {
+        use std::io::Write;
+        if !self.failed {
+            let _ = writeln!(self.w);
+        }
+    }
 }
 
 /// The namespace commands like `get` operate on.
@@ -600,7 +629,7 @@ fn main_doc(file: &File, json: bool) -> Result<Doc, u8> {
             let msg = format!("{} has no shared ```vinex blocks", file.display);
             if json {
                 let j = diagnostic("path", &msg, None, Some(&file.display), None, None);
-                print_json_text(&envelope(&[j], &[], &[]));
+                print_envelope(&[j], &[], &[]);
             } else {
                 eprintln!("error[path]: {}", esc(&msg));
             }
@@ -815,6 +844,8 @@ fn errors_json(
             // Keys in order, as everywhere: `cause` first.
             Some(format!("{{\"cause\":{cause},{}", &rest[1..]).into())
         })
+        // Out of memory, the command fails (`ran_out`): stop building.
+        .take_while(|_| vinex::limits::check())
         .collect()
 }
 
@@ -893,7 +924,7 @@ fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
     };
     let msg = vinex::limits::exceeded()?.message(&what);
     if json {
-        print_json_text(&envelope(&[resource_json(&msg, file)], &[], &[]));
+        print_envelope(&[resource_json(&msg, file)], &[], &[]);
     } else {
         eprintln!("error[resource]: {}", esc(&msg));
     }
@@ -944,9 +975,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
         None => Default::default(),
     };
     match report {
-        Some((errors, value)) => {
-            print_json_text(&envelope(&errors, &warnings, &[("value", value)]))
-        }
+        Some((errors, value)) => print_envelope(&errors, &warnings, &[("value", vec![&value])]),
         None => {
             print!("{out}");
             eprint!("{err}{warning}");
@@ -1040,17 +1069,20 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     // checked instead.
     let (warnings, warning) = stale_warnings(&file, &doc, &ev);
     if json {
-        let mut out = String::from("{");
-        for (i, (name, v)) in std::mem::take(&mut values).into_iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            out.push_str(&json!(name).to_string());
-            out.push(':');
-            out.push_str(&v);
+        let keys: Vec<String> = values
+            .keys()
+            .enumerate()
+            .map(|(i, name)| format!("{}{}:", if i > 0 { "," } else { "{" }, json!(name)))
+            .collect();
+        let mut parts: Vec<&str> = Vec::with_capacity(2 * values.len() + 1);
+        for (k, v) in keys.iter().zip(values.values()) {
+            parts.extend([k.as_str(), v.as_str()]);
         }
-        out.push('}');
-        print_json_text(&envelope(&errors, &warnings, &[("values", out)]));
+        if values.is_empty() {
+            parts.push("{");
+        }
+        parts.push("}");
+        print_envelope(&errors, &warnings, &[("values", parts)]);
         return code;
     }
     for (to_stdout, text) in printed {
@@ -1104,7 +1136,7 @@ fn cmd_set(
     let fail_with = |code: &str, msg: String| {
         if json {
             let j = diagnostic(code, &msg, None, None, None, None);
-            print_json_text(&envelope(&[j], &[], &[]));
+            print_envelope(&[j], &[], &[]);
         } else {
             eprintln!("error[{code}]: {}", esc(&msg));
         }
@@ -1126,7 +1158,7 @@ fn cmd_set(
         if json {
             let mut j = diagnostic("limit", &msg, None, None, Some(line), Some(col));
             j["names"] = json!([target]);
-            print_json_text(&envelope(&[j], &[], &[]));
+            print_envelope(&[j], &[], &[]);
         } else {
             let label = format!("<value of {target}>");
             let at = report::Place {
@@ -1610,7 +1642,9 @@ fn cmd_set(
         }
     }
     if json {
-        print_json_text(&envelope(&errors, &warnings, &fields));
+        let fields: Vec<(&str, Vec<&str>)> =
+            fields.iter().map(|(k, v)| (*k, vec![v.as_str()])).collect();
+        print_envelope(&errors, &warnings, &fields);
     }
     code
 }
@@ -1943,7 +1977,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
     }
     if json {
         let files = Json::from(reports).to_string();
-        print_json_text(&envelope(&all_errors, &all_warnings, &[("files", files)]));
+        print_envelope(&all_errors, &all_warnings, &[("files", vec![&files])]);
     }
     code
 }
@@ -2035,7 +2069,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     let (warnings, warning) = stale_warnings(&file, &doc, &ev);
     if json {
         let inputs = Json::from(items).to_string();
-        print_json_text(&envelope(&errors, &warnings, &[("inputs", inputs)]));
+        print_envelope(&errors, &warnings, &[("inputs", vec![&inputs])]);
     } else {
         err.push_str(&errors_text(
             &new_errors,

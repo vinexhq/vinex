@@ -972,3 +972,43 @@ fn running_out_of_a_resource_stops_the_work_at_once() {
     );
     let _ = std::fs::remove_dir_all(&cx.dir);
 }
+
+/// The memory limit holds while output is built (§14.6): `get t --json` on a
+/// chain of 20,000 errors (each diagnostic with 20 `cause` frames, 37 MB of
+/// JSON) either prints it all within the limit or fails with `resource`
+/// alone (phase 3 review B1).
+#[test]
+fn the_memory_limit_holds_while_json_output_is_built() {
+    let cx = Cx {
+        dir: case_dir("output-memory"),
+        limit: NO_HANG,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    };
+    let rows =
+        std::iter::once("| 0 |  |".to_string()).chain((1..20_000).map(|_| "| 1 |  |".to_string()));
+    let t = table("| a | run = (prev(run) ?? 0) + 1 / a |", rows);
+    cx.write("c.vx", &format!("{PRAGMA}table t\n{t}"));
+    for limit_mb in [50, 80] {
+        let limit = format!("{limit_mb}M");
+        let Some((out, mb)) =
+            peak_rss_mb(&cx, &["get", "c.vx", "t", "--json", "--max-memory", &limit])
+        else {
+            return; // memory can't be measured here
+        };
+        match out.code {
+            Some(2) => assert!(
+                out.stdout.contains("\"code\":\"resource\"") && out.stdout.len() < 1_000,
+                "{limit}: {}",
+                &out.stdout[..out.stdout.len().min(300)]
+            ),
+            Some(1) => assert!(
+                mb <= limit_mb * 115 / 100 + 16,
+                "{limit}: printed {} bytes with a peak of {mb} MB",
+                out.stdout.len()
+            ),
+            c => panic!("{limit}: exit {c:?}: {}", out.stderr),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&cx.dir);
+}
