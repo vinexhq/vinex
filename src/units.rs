@@ -584,6 +584,20 @@ impl Registry {
         Ok((scale, exact, Unit(out)))
     }
 
+    /// A literal's unit with repeated dimensions combined left to right,
+    /// the first unit of each dimension winning (§8.3): `km*m` is `km^2`
+    /// scaled by 0.001. Returns the scale, whether it is exact, and the unit.
+    pub fn combine(&self, u: Unit) -> Result<(R, bool, Unit), NumError> {
+        let (mut scale, mut exact, mut acc) = (R::one(), true, Unit::none());
+        for f in u.0 {
+            let (s, e, out) = self.mul(&acc, &Unit(vec![f]), 1)?;
+            exact = exact && e;
+            scale = crate::num::mul(&scale, &s, exact)?;
+            acc = out;
+        }
+        Ok((scale, exact, acc))
+    }
+
     pub fn currencies(&self, u: &Unit) -> Vec<(String, i32)> {
         u.0.iter()
             .filter(|(n, _)| self.is_currency(n))

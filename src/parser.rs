@@ -2,7 +2,7 @@
 
 use crate::ast::{BinOp, Builder, Call, Expr, Node, NodeId, Range, Span};
 use crate::lexer::{LexError, Lexer, Tok, Token};
-use crate::num::{int, parse_decimal_parts, NumError};
+use crate::num::{parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
 use crate::util::{is_range, is_row_ref};
 use crate::value::{Hint, Num};
@@ -1041,8 +1041,19 @@ impl<'a> Parser<'a> {
             if let Some(n) = key.as_deref().and_then(shared_literal) {
                 return Ok(n);
             }
+            let (scale, _, unit) = reg
+                .combine(Unit(unit))
+                .map_err(|e| number_error(e, text, span))?;
+            if !unit.in_bounds() {
+                return Err(ParseError {
+                    code: "limit",
+                    msg: UNIT_EXP_ERROR.into(),
+                    hint: None,
+                    span,
+                });
+            }
             let (factor, unit, _) = reg
-                .normalize(int(1), Unit(unit))
+                .normalize(scale, unit)
                 .map_err(|e| number_error(e, text, span))?;
             let v = digits
                 .build(shift, &factor)
@@ -1135,6 +1146,7 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::num::int;
 
     fn p(s: &str) -> Node {
         let e = parse_expression(s, &Registry::new()).unwrap_or_else(|e| panic!("{s}: {}", e.msg));
@@ -1262,6 +1274,34 @@ mod tests {
         // With a space, or a number after the operator, it is arithmetic.
         assert!(matches!(p("100 USD / users"), Node::Bin(BinOp::Div, ..)));
         assert!(matches!(p("20 days/2"), Node::Bin(BinOp::Div, ..)));
+    }
+
+    #[test]
+    fn repeated_dimensions_in_a_literal_combine_into_the_first_unit() {
+        let reg = Registry::new();
+        let lit = |s: &str| {
+            let e = parse_expression(s, &reg).unwrap();
+            match e.root_node() {
+                Node::Num(k, _) => e.num(*k).clone(),
+                n => panic!("{n:?}"),
+            }
+        };
+        let lit = |s: &str| {
+            let n = lit(s);
+            (n.v.clone(), n.unit.clone())
+        };
+        let n = lit("1 km*m");
+        assert_eq!(
+            n,
+            (
+                crate::num::parse_decimal("0.001").unwrap(),
+                Unit(vec![("km".into(), 2)])
+            )
+        );
+        let n = lit("3 h/min");
+        assert_eq!(n, (int(180), Unit::none()));
+        let n = lit("2 USD/month*year");
+        assert_eq!(n, (int(24), Unit::single("USD")));
     }
 
     fn perr_of(s: &str) -> ParseError {

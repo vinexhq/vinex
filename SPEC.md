@@ -824,7 +824,15 @@ may appear in it, plus integer exponents after `^`. It continues across every
 a unit: `100 USD/users` is an `unknown-unit` error at `users`, with the hint
 "to divide by the value `users`, write `100 USD / users`" when `users` is a
 value. With spaces (`100 USD / users`), or a number after the operator
-(`20 days/2`), it is arithmetic.
+(`20 days/2`), it is arithmetic. Repeated dimensions in a literal's unit
+combine left to right, the first unit of each dimension winning as in `*`
+(below): `1 km*m` is `0.001 km^2`, `3 h/min` is `180`.
+
+```vinex isolated
+# vinex 0.1
+area = 2 * 1 km*m       # => 0.002 km^2
+side = SQRT(4 km*m)     # => 0.0632456 km
+```
 
 A unit's exponent, in a literal (`m^2`, `m^60*m^60` counts as `m^120`) or in
 any result (`(1 m)^200`, `1 m^100 * 1 m`), is within ±100; beyond that is a
