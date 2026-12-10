@@ -5,7 +5,9 @@ use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::{Registry, Unit};
-use crate::value::{text_limit_error, to_text_around, too_long, Hint, Num, Value, MAX_TEXT};
+use crate::value::{
+    text_limit_error, to_text_around, too_long, Hint, Num, Value, VxError, MAX_TEXT,
+};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -420,7 +422,7 @@ fn flatten_text(vals: &[Value]) -> Vec<(Value, Vec<usize>)> {
 /// large (unchanged value, or a date out of range) instead of an `arg` error.
 /// A fraction is `arg` (§13.4); [`arg_whole`] marks the argument, so the
 /// evaluator hints to round it as written.
-pub(crate) fn whole(v: &Value, what: &str, _reg: &Registry) -> Result<i64, Value> {
+pub(crate) fn whole(v: &Value, what: &str, reg: &Registry) -> Result<i64, Value> {
     match v {
         Value::Num(n) if n.unit.is_none() && num::is_integer(&n.v) => {
             Ok(n.v.numer().to_i64().unwrap_or(if n.v.is_negative() {
@@ -429,9 +431,20 @@ pub(crate) fn whole(v: &Value, what: &str, _reg: &Registry) -> Result<i64, Value
                 i64::MAX
             }))
         }
-        Value::Num(n) if n.unit.is_none() => Err(arg_err(format!(
-            "{what} must be a whole number, found {}",
-            not_whole(&n.v)
+        Value::Num(n) if n.unit.is_none() => {
+            let mut e = VxError::new(
+                "arg",
+                format!("{what} must be a whole number, found {}", not_whole(&n.v)),
+                None,
+                None,
+            );
+            // A fraction, to round: which argument, [`round_arg`] says.
+            e.round_arg = Some(usize::MAX);
+            Err(Value::Error(Rc::new(e)))
+        }
+        Value::Num(n) => Err(arg_err(format!(
+            "{what} must be a whole number, found a quantity in {}",
+            ops::unit_text(n, reg)
         ))),
         _ => as_int(v, what),
     }
@@ -443,11 +456,12 @@ fn arg_whole(args: &[Value], i: usize, what: &str, reg: &Registry) -> Result<i64
     whole(&args[i], what, reg).map_err(|e| round_arg(e, i))
 }
 
-/// `e` naming argument `i` as the one to round, when it is a fraction's.
+/// `e` naming argument `i` as the one to round, when it is a fraction's
+/// ([`whole`]).
 pub(crate) fn round_arg(mut e: Value, i: usize) -> Value {
     if let Value::Error(err) = &mut e {
-        if err.code == "arg" && err.msg.contains("must be a whole number, found ") {
-            std::rc::Rc::make_mut(err).round_arg = Some(i);
+        if err.round_arg.is_some() {
+            Rc::make_mut(err).round_arg = Some(i);
         }
     }
     e
@@ -3559,6 +3573,18 @@ mod tests {
             "!arg: `limit` must be a whole number, found 1.5 \
              (hint: round it first: `ROUNDDOWN(1.5)` (toward zero, as Excel does) \
              or `ROUND(1.5)`)"
+        );
+    }
+
+    #[test]
+    fn a_quantity_where_a_whole_number_is_needed_names_its_unit() {
+        assert_eq!(
+            eval("LEFT(\"abc\", 2 m)"),
+            "!arg: the length must be a whole number, found a quantity in m"
+        );
+        assert_eq!(
+            eval("DATE(2026, 1, 4%/month)"),
+            "!arg: the day must be a whole number, found a quantity in %/month"
         );
     }
 
