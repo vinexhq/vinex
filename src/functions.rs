@@ -853,7 +853,14 @@ impl<'d> Evaluator<'d> {
             )),
             "UPPER" | "LOWER" | "TRIM" | "PROPER" => {
                 let t = raw_text_arg(name, &ev(0), self, ctx.excel)?;
-                // At most three characters for one: checked once built.
+                // At most three characters for one, so a text of up to a
+                // third of the limit fits; a longer one is counted first.
+                if name != "TRIM"
+                    && t.len().saturating_mul(3) > MAX_TEXT
+                    && case_mapped_len(name, &t) > MAX_TEXT
+                {
+                    return Err(text_limit_error());
+                }
                 let t = match name {
                     "UPPER" => t.to_uppercase(),
                     "LOWER" => t.to_lowercase(),
@@ -862,11 +869,8 @@ impl<'d> Evaluator<'d> {
                         .filter(|w| !w.is_empty())
                         .collect::<Vec<_>>()
                         .join(" "),
-                    _ => proper(&t),
+                    _ => proper(&t).collect(),
                 };
-                if too_long(&[&t]) {
-                    return Err(text_limit_error());
-                }
                 Value::Text(t)
             }
             "LEFT" | "RIGHT" => {
@@ -1675,22 +1679,33 @@ impl<'d> Evaluator<'d> {
 
 /// `PROPER` (§13.3): a letter that follows a non-letter (or starts the
 /// text) is capitalised, every other letter lowercased.
-fn proper(t: &str) -> String {
-    let mut out = String::with_capacity(t.len());
-    let mut after_letter = false;
-    for c in t.chars() {
-        if c.is_alphabetic() {
-            if after_letter {
-                out.extend(c.to_lowercase());
-            } else {
-                out.extend(c.to_uppercase());
-            }
-        } else {
-            out.push(c);
-        }
-        after_letter = c.is_alphabetic();
+fn proper(t: &str) -> impl Iterator<Item = char> + '_ {
+    t.chars()
+        .scan(false, |after_letter, c| {
+            let letter = c.is_alphabetic();
+            let first = letter && !*after_letter;
+            *after_letter = letter;
+            Some((c, letter, first))
+        })
+        .flat_map(|(c, letter, first)| {
+            let (upper, lower) = (c.to_uppercase(), c.to_lowercase());
+            let kept = (!letter).then_some(c);
+            upper
+                .filter(move |_| first)
+                .chain(lower.filter(move |_| letter && !first))
+                .chain(kept)
+        })
+}
+
+/// The characters `UPPER`, `LOWER` or `PROPER` of `t` holds, counted
+/// without building it (§14.6). `LOWER`'s final sigma is one character
+/// either way.
+fn case_mapped_len(name: &str, t: &str) -> usize {
+    match name {
+        "UPPER" => t.chars().map(|c| c.to_uppercase().count()).sum(),
+        "LOWER" => t.chars().map(|c| c.to_lowercase().count()).sum(),
+        _ => proper(t).count(),
     }
-    out
 }
 
 /// `a` or `an` before `word`.
@@ -3090,5 +3105,32 @@ mod tests {
             "!type: TEXT's format is text, found number \
              (hint: write the format in quotes, such as `\"0.00\"`)"
         );
+    }
+
+    #[test]
+    fn a_case_mapped_length_is_known_before_the_text_is_built() {
+        for (name, t, chars) in [
+            ("UPPER", "Straße", 7),
+            ("UPPER", "\u{390}", 3),
+            ("LOWER", "\u{130}", 2),
+            ("LOWER", "ΣΑΣ", 3),
+            ("PROPER", "ßa", 3),
+            ("PROPER", "ab", 2),
+        ] {
+            assert_eq!(super::case_mapped_len(name, t), chars, "{name}({t})");
+        }
+    }
+
+    #[test]
+    fn case_mapping_past_the_text_limit_is_a_limit_error() {
+        let limit = "!limit: text longer than 10,000,000 characters";
+        // U+0390 uppercases to 3 characters, U+0130 lowercases to 2.
+        let decls = repeated("t", "\u{390}", 3_333_333);
+        assert_eq!(eval_in(&decls, "LEN(UPPER(t & \"a\"))"), "10,000,000");
+        assert_eq!(eval_in(&decls, "UPPER(t & \"ab\")"), limit);
+        let decls = repeated("t", "\u{130}", 5_000_001);
+        assert_eq!(eval_in(&decls, "LOWER(t)"), limit);
+        let decls = repeated("t", " \u{390}", 2_500_001);
+        assert_eq!(eval_in(&decls, "PROPER(t)"), limit);
     }
 }
