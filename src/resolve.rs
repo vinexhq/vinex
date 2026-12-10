@@ -194,7 +194,12 @@ struct Resolver<'d> {
     /// The text of a source the document doesn't hold (a command-line
     /// expression): its index and text.
     extra: Option<(usize, &'d str)>,
+    /// Formulas that replace values' (`set`'s what-if overrides).
+    overrides: Overrides<'d>,
 }
+
+/// Values' formulas replaced for an evaluation, by value index.
+pub type Overrides<'d> = HashMap<usize, &'d Expr>;
 
 /// A column a known shape lacks (§12.1): where, and the error.
 pub struct StaticRef {
@@ -236,17 +241,27 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
     r.diags
 }
 
-/// Every static `ref` error of the document's formulas (§12.1).
-pub fn static_refs(doc: &Doc) -> Vec<StaticRef> {
+/// Every static `ref` error of the document's formulas (§12.1), with
+/// `overrides` in place of the values' formulas they replace.
+pub fn static_refs<'d>(doc: &'d Doc, overrides: Overrides<'d>) -> Vec<StaticRef> {
     let mut r = Resolver::new(doc, None);
+    r.overrides = overrides;
     r.walk();
     r.refs
 }
 
 /// The static `ref` errors of `e`, a top-level expression the document
-/// doesn't hold, with source index `src` and text `text`.
-pub fn static_refs_in(doc: &Doc, e: &Expr, src: usize, text: &str) -> Vec<StaticRef> {
+/// doesn't hold (a command-line expression or an override), with source
+/// index `src` and text `text`.
+pub fn static_refs_in<'d>(
+    doc: &'d Doc,
+    overrides: Overrides<'d>,
+    e: &Expr,
+    src: usize,
+    text: &'d str,
+) -> Vec<StaticRef> {
     let mut r = Resolver::new(doc, Some((src, text)));
+    r.overrides = overrides;
     let place = Place {
         src,
         row: None,
@@ -275,6 +290,7 @@ impl<'d> Resolver<'d> {
             hints: 0,
             refs: Vec::new(),
             extra,
+            overrides: HashMap::new(),
         }
     }
 
@@ -900,8 +916,12 @@ impl<'d> Resolver<'d> {
     /// Where value `i`'s expression leads, through its table operators and
     /// rows, and the columns of the outermost `select` on the way.
     fn value_end(&self, i: usize) -> (End, Option<Rc<Vec<String>>>) {
-        let Ok(e) = &self.doc.values[i].expr else {
-            return (End::Shape(Shape::Unknown), None);
+        let e = match self.overrides.get(&i) {
+            Some(&e) => e,
+            None => match &self.doc.values[i].expr {
+                Ok(e) => e,
+                Err(_) => return (End::Shape(Shape::Unknown), None),
+            },
         };
         let mut select = None;
         let mut at = e.root();

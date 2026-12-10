@@ -241,6 +241,8 @@ impl<'d> Evaluator<'d> {
         values.extend(self.invariant.borrow_mut().drain().map(|(_, v)| v));
         // Formulas are known by address: overrides added later may reuse one.
         self.invariant_parts.borrow_mut().clear();
+        // Static `ref` errors follow the overrides, which may change.
+        *self.static_refs.borrow_mut() = StaticRefs::default();
         crate::value::drop_flat(values);
     }
 
@@ -2083,14 +2085,21 @@ impl<'d> Evaluator<'d> {
     /// read (§12.2).
     fn static_ref(&self, ast: &Expr, src: usize, id: NodeId) -> Option<Value> {
         let mut s = self.static_refs.borrow_mut();
+        // What-if overrides replace values' formulas: shapes follow them.
+        let overrides = || -> crate::resolve::Overrides {
+            (self.value_overrides.iter())
+                .filter_map(|(i, (e, _))| e.as_ref().ok().map(|e| (*i, e)))
+                .collect()
+        };
         let found = if src < self.doc.sources.len() {
             if std::mem::replace(&mut s.doc_done, true) {
                 Vec::new()
             } else {
-                crate::resolve::static_refs(self.doc)
+                crate::resolve::static_refs(self.doc, overrides())
             }
         } else if s.done.insert(src) {
-            crate::resolve::static_refs_in(self.doc, ast, src, &self.source(src).text)
+            let text = &self.source(src).text;
+            crate::resolve::static_refs_in(self.doc, overrides(), ast, src, text)
         } else {
             Vec::new()
         };

@@ -2505,3 +2505,17 @@ fn set_splits_an_assignment_at_its_first_plain_equals_sign() {
         "{err}"
     );
 }
+
+#[test]
+fn a_what_if_override_has_the_static_errors_of_the_file_it_describes() {
+    let p = temp_copy(
+        "ovr.vx",
+        "# vinex 0.1\ntable items\n| name | qty |\n| - | - |\n| x | 1 |\n\
+         table other\n| qtty |\n| - |\n| 5 |\nv = other\nr = IFERROR(SUM(v.qtty), 0)\n",
+    );
+    let f = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", f, "--force", "v=items", "--get", "r"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("r = !ref"), "{out}");
+    assert!(err.contains("no column `qtty` in `v`"), "{err}");
+}
