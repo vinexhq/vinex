@@ -338,20 +338,26 @@ impl Registry {
             .ratio(&Unit::single(cal), &Unit::single(fixed))
             .unwrap_or((R::one(), false));
         let size = crate::value::fmt_decimal(&size, 6, true);
-        let why = match cal {
-            "month" => "1/12 of a 365.2425-day year",
-            "year" => "a 365.2425-day year",
-            _ => "a month is 1/12 of a 365.2425-day year",
+        // What the size rests on, unless the size says it (a year in days).
+        let why = match (cal, fixed) {
+            ("year", "day") => "",
+            ("month", _) => " (1/12 of a 365.2425-day year)",
+            ("year", _) => " (a 365.2425-day year)",
+            _ => " (a month is 1/12 of a 365.2425-day year)",
+        };
+        let hint = match cal {
+            "year" => "for calendar years, use EDATE(date, 12 * n)",
+            _ => "for calendar months, use EDATE(date, n)",
         };
         let many = |n: &str| self.display_plural(&Unit::single(n), false);
         (
             format!(
-                "{} to {} uses 1 {cal} = {size} {} ({why})",
+                "{} to {} uses 1 {cal} = {size} {}{why}",
                 many(cal),
                 many(fixed),
                 many(fixed)
             ),
-            "for calendar months, use EDATE(date, n)".into(),
+            hint.into(),
         )
     }
 
@@ -1272,5 +1278,21 @@ mod tests {
         assert_eq!(reg.suggest("EUX"), ["EUR"]);
         assert!(reg.suggest("qqqqqq").is_empty());
         assert!(reg.suggest("UAX").len() <= 3);
+    }
+
+    #[test]
+    fn the_convention_text_for_years_says_what_a_year_is_once() {
+        let reg = Registry::new();
+        assert_eq!(
+            reg.convention_text("year", "day"),
+            (
+                "years to days uses 1 year = 365.2425 days".to_string(),
+                "for calendar years, use EDATE(date, 12 * n)".to_string()
+            )
+        );
+        assert_eq!(
+            reg.convention_text("year", "h").0,
+            "years to h uses 1 year = 8,765.82 h (a 365.2425-day year)"
+        );
     }
 }
