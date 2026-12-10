@@ -1002,7 +1002,18 @@ impl<'d> Evaluator<'d> {
             }
             "TEXT" => {
                 let v = ev(0);
-                let fmt = text_arg(&ev(1), self)?;
+                // A format is written as text, never read from a display.
+                let fmt = match ev(1) {
+                    Value::Text(t) => t,
+                    e @ Value::Error(_) => return Err(e),
+                    other => {
+                        return Err(Value::err_hint(
+                            "type",
+                            format!("TEXT's format is text, found {}", other.type_name()),
+                            "write the format in quotes, such as `\"0.00\"`",
+                        ))
+                    }
+                };
                 Value::Text(text_format(&v, &fmt)?)
             }
             _ => return Ok(None),
@@ -2632,6 +2643,7 @@ mod tests {
             ("TEXT({}, \"0\")", "\"5\""),
             ("TEXT({}, \"0\")", "true"),
             ("TEXT(5, {})", "\"yyyy-mm-dd\""),
+            ("TEXT(1234.5, {})", "0.00"),
             ("TEXT(2026-03-05, {})", "\"0\""),
         ];
         for (call, given) in hinted {
@@ -3069,5 +3081,14 @@ mod tests {
                 format!("!type: VALUE takes text, a number or a date, found {kind}")
             );
         }
+    }
+
+    #[test]
+    fn a_format_that_is_not_text_is_a_type_error() {
+        assert_eq!(
+            eval("TEXT(1234.5, 0.00)"),
+            "!type: TEXT's format is text, found number \
+             (hint: write the format in quotes, such as `\"0.00\"`)"
+        );
     }
 }
