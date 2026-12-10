@@ -431,7 +431,7 @@ fn cases() -> Vec<Case> {
                 cx.write("model.vx", src);
                 cx.vinex(&["set", "model.vx", "--rate", "EUR=0 USD"])
                     .exit(2)?
-                    .stderr_has("error[domain]")?;
+                    .stderr_has("error[usage]: a rate must be positive")?;
                 cx.unchanged("model.vx", src)?;
                 Ok(Done::Passed)
             },

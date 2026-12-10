@@ -70,11 +70,11 @@ In this phase `affects` for `get`/`eval`/`set` names the requested value only
 - `SPEC.md` §12.1 (request-level table: `usage`; `limit` for CLI values), §14.1
 
 **Acceptance criteria:**
-- [ ] `vinex set p.vx nosuch=1 --json` → exit 2, `errors[0].code == "usage"`; text
+- [x] `vinex set p.vx nosuch=1 --json` → exit 2, `errors[0].code == "usage"`; text
       `error[usage]: \`nosuch\` is not a value in p.vx`
-- [ ] `vinex check --bogus x.vx --json` → exit 2, request-error envelope, code `usage`
-- [ ] `vinex set p.vx x=1e999999 --json` → exit 2, code `limit`
-- [ ] `vinex get --help --json` → exit 0, help text — case 8 delivered
+- [x] `vinex check --bogus x.vx --json` → exit 2, request-error envelope, code `usage`
+- [x] `vinex set p.vx x=1e999999 --json` → exit 2, code `limit`
+- [x] `vinex get --help --json` → exit 0, help text — case 8 delivered
 
 ### Task 3: `inputs`
 **Files:**
@@ -140,4 +140,24 @@ codes. `calc` documents byte-identical.
 - Files: 7 (process exception) — `tests/evaluator.rs`, `tests/safety.rs` and
   `tests/contract.rs` pinned the old text (`affects 20 cells`, `  | ^`, `error[parse]` at
   the start of stderr) and had to change with it.
+
+### Task 2: request-level codes
+- `run` pre-scans the arguments for `--json` and uses `Cli::try_parse_from`: clap's errors
+  print `error[usage]: <clap's text>` (its tip and usage lines kept); with `--json`, the
+  request-error envelope with clap's first line as the message. Help and version print as
+  clap prints them, exit 0.
+- `set`'s refusals are `usage` (`arg` is gone from the request-error codes in
+  `schema/v1.json`; `usage` joined the `Code` enum and §12.1's request-level table). A
+  CLI value beyond the literal limits is `limit` with `line`/`col` in the value (text keeps
+  `error[limit]: …` without a place).
+- A Markdown file with no shared block prints `error[path]: …` (was `error: …`).
+- `tests/common`: `check`/`calc` may print the request-error envelope when every error is
+  `usage` (a wrong command line stops them before any file).
+- `schema_codes_are_the_codes_spec_lists` dedups §12.1's list: `limit` is in both tables.
+- **Deviation (user-visible):** `set --rate "EUR=0 USD"` (a rate that isn't positive) is
+  `error[usage]: a rate must be positive` (was `error[domain]`): it is a `--rate` refusal,
+  and `domain` isn't a request-level code (the request-error schema refused it).
+  `tests/safety.rs` case 15 updated.
+- Files: 7 (process exception): `schema/v1.json`, `tests/common/mod.rs`, `tests/safety.rs`
+  changed with the codes.
 

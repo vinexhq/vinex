@@ -17,10 +17,10 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3a is done when this is empty.
 const PENDING: &[&str] = &[
-    "8", "9", "11", "13", "14", "15", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26",
-    "27", "28", "29", "30", "31", "32", "33", "34", "36", "37", "38", "39", "40", "41", "42", "43",
-    "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59",
-    "60", "61", "62", "63",
+    "9", "11", "13", "14", "15", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27",
+    "28", "29", "30", "31", "32", "33", "34", "36", "37", "38", "39", "40", "41", "42", "43", "44",
+    "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60",
+    "61", "62", "63",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -1591,7 +1591,9 @@ fn schema_codes_are_the_codes_spec_lists() {
         .iter()
         .map(|c| c.as_str().unwrap().to_string())
         .collect();
+    // `limit` is in both tables: static, and request-level for a CLI value.
     listed.sort();
+    listed.dedup();
     known.sort();
     assert_eq!(known, listed);
 }

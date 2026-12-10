@@ -93,7 +93,7 @@
       "required": ["schema", "ok", "errors", "warnings", "inputs"]
     },
     "request-error": {
-      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, a usage error) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`). The command's own fields are absent; such errors name nothing. (check and calc always give each file its entry in `files`.)",
+      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing. (Otherwise check and calc always give each file its entry in `files`.)",
       "type": "object",
       "properties": {
         "schema": { "$ref": "#/$defs/SchemaVersion" },
@@ -105,9 +105,9 @@
             "allOf": [{ "$ref": "#/$defs/Diagnostic" }],
             "properties": {
               "code": {
-                "description": "An open set. `arg`: set's usage errors (to become `usage`)",
+                "description": "An open set",
                 "anyOf": [
-                  { "enum": ["path", "resource", "internal", "usage", "arg", "limit", "parse"] },
+                  { "enum": ["path", "resource", "internal", "usage", "limit", "parse"] },
                   { "type": "string" }
                 ]
               },
@@ -174,7 +174,7 @@
             "parse", "unknown-name", "duplicate-name", "cycle", "unknown-unit",
             "rate-conflict", "import", "fence-attribute", "type", "unit-mismatch",
             "div-zero", "blank", "not-found", "ambiguous", "ref", "arg", "domain", "limit",
-            "path", "internal", "resource",
+            "path", "internal", "resource", "usage",
             "pragma", "short-row", "confusable-name", "case-name", "invisible-text",
             "shadowed-name", "fence-indent", "unclosed-fence", "fence-container",
             "stale-annotation", "annotations-unchecked"

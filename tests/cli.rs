@@ -342,7 +342,7 @@ fn set_refuses_a_formula_cell_that_does_not_parse() {
     let file = p.to_str().unwrap();
     for (assignment, code) in [
         ("t[1].d=1e999999", "error[limit]: "),
-        ("t[1].d=1 +", "error: "),
+        ("t[1].d=1 +", "error[usage]: "),
     ] {
         let (exit, out, err) = vinex(&["set", file, assignment, "--force", "--write"]);
         assert_eq!(exit, 2, "{assignment}: {out}{err}");
@@ -569,7 +569,7 @@ fn the_markdown_flag_needs_stdin() {
         let (code, _, err) = vinex_stdin(&args, "x = 1\n");
         assert_eq!(code, 2, "{args:?}: {err}");
         assert!(
-            err.contains("--markdown applies to stdin (`-`) only"),
+            err.starts_with("error[usage]: --markdown applies to stdin (`-`) only"),
             "{args:?}: {err}"
         );
     }
@@ -782,7 +782,7 @@ fn set_write_refuses_a_joiner_outside_an_emoji() {
         (code, err.as_str()),
         (
             2,
-            "error: the value must not contain control or invisible characters\n"
+            "error[usage]: the value must not contain control or invisible characters\n"
         )
     );
     let flag = "role=\"\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}\"";
@@ -1137,7 +1137,7 @@ fn set_write_refuses_two_assignments_to_one_target() {
     let (code, _, err) = vinex(&["set", path, "churn=5%/month", "churn=3%/month", "--write"]);
     assert_eq!(
         (code, err.as_str()),
-        (2, "error: `churn` is assigned more than once\n")
+        (2, "error[usage]: `churn` is assigned more than once\n")
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
     let src = "# vinex 0.1\ntable c\n| plan | seats |\n| ---- | ----- |\n| pro  | 3     |\n";
@@ -1153,7 +1153,7 @@ fn set_write_refuses_two_assignments_to_one_target() {
     assert_eq!(code, 2, "{err}");
     assert_eq!(
         err,
-        "error: `c[plan == \"pro\"].seats` and `c[1].seats` are the same cell\n"
+        "error[usage]: `c[plan == \"pro\"].seats` and `c[1].seats` are the same cell\n"
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
 }
@@ -1218,14 +1218,14 @@ fn set_write_writes_what_was_typed_as_a_data_cell() {
     let (code, _, err) = vinex(&["set", path, "t[1].v=\"a\nb\"", "--write"]);
     assert_eq!(
         (code, err.as_str()),
-        (2, "error: the value must be a single line\n")
+        (2, "error[usage]: the value must be a single line\n")
     );
     let (code, _, err) = vinex(&["set", path, "price=\"a\u{1b}\"", "--write"]);
     assert_eq!(
         (code, err.as_str()),
         (
             2,
-            "error: the value must not contain control or invisible characters\n"
+            "error[usage]: the value must not contain control or invisible characters\n"
         )
     );
 }
@@ -1240,7 +1240,7 @@ fn set_rate_write_edits_the_declared_rate_only() {
         (code, err.as_str()),
         (
             2,
-            "error: only the reverse rate is declared (line 2); edit it by hand\n"
+            "error[usage]: only the reverse rate is declared (line 2); edit it by hand\n"
         )
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
@@ -1252,7 +1252,7 @@ fn set_rate_write_edits_the_declared_rate_only() {
         (code, err.as_str()),
         (
             2,
-            "error: `rate EUR` is declared more than once (lines 2, 3)\n"
+            "error[usage]: `rate EUR` is declared more than once (lines 2, 3)\n"
         )
     );
     let src = "# vinex 0.1\nrate EUR = 1.08 USD  # ECB\n";
@@ -1269,7 +1269,7 @@ fn set_rate_write_edits_the_declared_rate_only() {
     ]);
     assert_eq!(
         (code, err.as_str()),
-        (2, "error: --rate `EUR` is given more than once\n")
+        (2, "error[usage]: --rate `EUR` is given more than once\n")
     );
     let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.10 USD", "--write"]);
     assert_eq!(code, 0, "{err}");
@@ -1318,7 +1318,7 @@ fn set_rate_targets_the_declared_pair() {
         (code, err.as_str()),
         (
             2,
-            "error: `rate EUR` converts to USD (line 2); edit it by hand\n"
+            "error[usage]: `rate EUR` converts to USD (line 2); edit it by hand\n"
         )
     );
     for write in [true, false] {
@@ -1329,7 +1329,7 @@ fn set_rate_targets_the_declared_pair() {
         let (code, _, err) = vinex(&args);
         assert_eq!(
             (code, err.as_str()),
-            (2, "error: a rate converts one currency to another\n")
+            (2, "error[usage]: a rate converts one currency to another\n")
         );
     }
     assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
@@ -1409,7 +1409,7 @@ fn set_refuses_duplicate_targets_even_without_write() {
         let (code, _, err) = vinex(&all);
         assert_eq!(
             (code, err.as_str()),
-            (2, format!("error: {msg}\n").as_str())
+            (2, format!("error[usage]: {msg}\n").as_str())
         );
     }
     let (code, _, err) = vinex(&["set", path, "--rate", "EUR=1.1\u{1b} USD", "--write"]);
@@ -1417,7 +1417,7 @@ fn set_refuses_duplicate_targets_even_without_write() {
         (code, err.as_str()),
         (
             2,
-            "error: the value must not contain control or invisible characters\n"
+            "error[usage]: the value must not contain control or invisible characters\n"
         )
     );
 }
@@ -1445,7 +1445,9 @@ fn set_does_not_write_into_a_block_it_cannot_map_back() {
     let (code, _, err) = vinex(&["set", path, "x=4", "--write"]);
     assert_eq!(code, 2, "{err}");
     assert!(
-        err.contains("error: line 2 is in a block vinex can't write into (see `vinex check`)"),
+        err.contains(
+            "error[usage]: line 2 is in a block vinex can't write into (see `vinex check`)"
+        ),
         "{err}"
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), md);
@@ -1687,7 +1689,16 @@ fn a_zero_resource_limit_is_a_usage_error() {
     for flag in ["--max-steps=0", "--max-memory=0", "--timeout=0s"] {
         let (code, out, err) = vinex(&["eval", flag, "1"]);
         assert_eq!(code, 2, "{flag}: {out}{err}");
-        assert!(err.starts_with("error: invalid value"), "{flag}: {err}");
+        assert!(
+            err.starts_with("error[usage]: invalid value"),
+            "{flag}: {err}"
+        );
+        assert!(err.contains("try '--help'"), "{flag}: {err}");
+        let (code, out, _) = vinex(&["eval", flag, "1", "--json"]);
+        assert_eq!(code, 2, "{flag}: {out}");
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(j["errors"][0]["code"], "usage", "{out}");
+        assert!(j["errors"][0]["file"].is_null(), "{out}");
     }
 }
 
@@ -1763,7 +1774,10 @@ fn markdown_with_no_shared_block_is_a_json_error_under_json() {
     }
     let (code, _, err) = vinex(&["get", f, "x"]);
     assert_eq!(code, 2);
-    assert!(err.contains("has no shared ```vinex blocks"), "{err}");
+    assert_eq!(
+        err,
+        format!("error[path]: {f} has no shared ```vinex blocks\n")
+    );
 }
 
 #[test]
@@ -1942,5 +1956,41 @@ fn an_error_in_a_value_given_to_set_is_named_by_its_target() {
         err,
         "<value of churn>:1:1: error[div-zero]: division by zero\n \
          1 | 2 / 0\n   | ^^^^^\n  affects: ltv\n"
+    );
+}
+
+#[test]
+fn a_set_refusal_is_a_usage_error() {
+    let p = temp_copy("set-usage.vx", "# vinex 0.1\nx = 1\n");
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["set", path, "nosuch=1"]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        err,
+        format!("error[usage]: `nosuch` is not a value in {path}\n")
+    );
+    let (code, out, _) = vinex(&["set", path, "nosuch=1", "--json"]);
+    assert_eq!(code, 2, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["errors"][0]["code"], "usage", "{out}");
+}
+
+#[test]
+fn a_set_value_beyond_the_literal_limits_is_a_limit_error_in_the_value() {
+    let p = temp_copy("set-limit.vx", "# vinex 0.1\nx = 1\n");
+    let path = p.to_str().unwrap();
+    let (code, out, _) = vinex(&["set", path, "x=2 * 1e999999", "--json"]);
+    assert_eq!(code, 2, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &j["errors"][0];
+    assert_eq!(
+        (&e["code"], &e["file"], &e["line"], &e["col"]),
+        (
+            &"limit".into(),
+            &serde_json::Value::Null,
+            &1.into(),
+            &5.into()
+        ),
+        "{out}"
     );
 }

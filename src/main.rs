@@ -141,7 +141,14 @@ fn main() -> ExitCode {
 }
 
 fn run() -> u8 {
-    let cli = Cli::parse();
+    // A usage error is JSON whenever `--json` is on the command line, even
+    // where clap can't read it.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let json = args.iter().skip(1).any(|a| a == "--json");
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(e) => return clap_error(&e, json),
+    };
     if cli.markdown {
         let paths: Vec<&PathBuf> = match &cli.cmd {
             Cmd::Eval { file, .. } => file.iter().collect(),
@@ -151,10 +158,10 @@ fn run() -> u8 {
             Cmd::Check { files, .. } | Cmd::Calc { files, .. } => files.iter().collect(),
         };
         if paths.is_empty() || paths.iter().any(|p| p.as_os_str() != "-") {
-            eprintln!(
-                "error: --markdown applies to stdin (`-`) only; a file's extension decides how it is read"
+            return usage_error(
+                "--markdown applies to stdin (`-`) only; a file's extension decides how it is read",
+                json,
             );
-            return 2;
         }
     }
     STDIN_MARKDOWN.store(cli.markdown, Ordering::Relaxed);
@@ -180,6 +187,34 @@ fn run() -> u8 {
         Cmd::Inputs { file, json } => cmd_inputs(&file, json),
     };
     code
+}
+
+/// Clap's own errors are `usage` errors (§12.1), followed by its usage
+/// lines; `--help` and `--version` print as clap prints them, exit 0.
+fn clap_error(e: &clap::Error, json: bool) -> u8 {
+    if e.exit_code() == 0 {
+        let _ = e.print();
+        return 0;
+    }
+    let text = e.render().to_string();
+    let text = text.strip_prefix("error: ").unwrap_or(&text);
+    if json {
+        let msg = text.lines().next().unwrap_or_default();
+        return usage_error(msg, true);
+    }
+    eprint!("error[usage]: {}", esc_lines(text));
+    2
+}
+
+/// A `usage` error (§12.1): exit 2.
+fn usage_error(msg: &str, json: bool) -> u8 {
+    if json {
+        let j = diagnostic("usage", msg, None, None, None, None);
+        print_json_text(&envelope(&[j], &[], &[]));
+    } else {
+        eprintln!("error[usage]: {}", esc(msg));
+    }
+    2
 }
 
 fn load(path: &Path, json: bool) -> Result<File, u8> {
@@ -477,7 +512,7 @@ fn main_doc(file: &File, json: bool) -> Result<Doc, u8> {
                 let j = diagnostic("path", &msg, None, Some(&file.display), None, None);
                 print_json_text(&envelope(&[j], &[], &[]));
             } else {
-                eprintln!("error: {}", esc(&msg));
+                eprintln!("error[path]: {}", esc(&msg));
             }
             Err(2)
         }
@@ -869,18 +904,25 @@ fn cmd_set(
         Ok(d) => d,
         Err(c) => return c,
     };
-    let fail_with = |code: &str, msg: String| {
+    // `at`: the 1-based line and column in the value given.
+    let fail_at = |code: &str, msg: String, at: Option<(usize, usize)>| {
         if json {
-            let j = diagnostic(code, &msg, None, None, None, None);
+            let (line, col) = at.unzip();
+            let j = diagnostic(code, &msg, None, None, line, col);
             print_json_text(&envelope(&[j], &[], &[]));
-        } else if code == "arg" {
-            eprintln!("error: {}", esc(&msg));
         } else {
             eprintln!("error[{code}]: {}", esc(&msg));
         }
         2u8
     };
-    let fail = |msg: String| fail_with("arg", msg);
+    let fail = |msg: String| fail_at("usage", msg, None);
+    // A number beyond the literal limits at byte `off` of `text` (§12.1).
+    let too_big = |text: &str, off: usize, msg: String| {
+        let before = text.get(..off).unwrap_or(text);
+        let line = before.matches('\n').count() + 1;
+        let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        fail_at("limit", msg, Some((line, col)))
+    };
     if assignments.is_empty() && rates.is_empty() {
         return fail("nothing to set: give `name=value` or --rate".into());
     }
@@ -922,7 +964,7 @@ fn cmd_set(
             });
             let e = parse_expression(&value, &ev.reg);
             match &e {
-                Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+                Err(pe) if pe.code == "limit" => return too_big(&value, pe.span.0, pe.msg.clone()),
                 Err(pe) => return fail(format!("cannot parse `{value}`: {}", pe.msg)),
                 Ok(_) => {}
             }
@@ -1021,14 +1063,14 @@ fn cmd_set(
                 Ok(e) if !typed.is_empty() && (e.is_constant() || names_known(&e)) => {
                     Some(typed.to_string())
                 }
-                Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+                Err(pe) if pe.code == "limit" => return too_big(typed, pe.span.0, pe.msg.clone()),
                 _ => None,
             },
         };
         let (content, shown) = match (literal, formula) {
             // A number beyond the literal limits: refuse, as for a value.
             (Some(Value::Error(e)), _) if e.code == "limit" => {
-                return fail_with("limit", e.msg.clone())
+                return too_big(typed, 0, e.msg.clone())
             }
             // Read back the way the file reader reads the cell, so memory
             // and the file agree and a column's type error is the real one.
@@ -1047,7 +1089,7 @@ fn cmd_set(
                 }
                 let parsed = parse_in_row(&f, &ev.reg);
                 match &parsed {
-                    Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+                    Err(pe) if pe.code == "limit" => return too_big(&f, pe.span.0, pe.msg.clone()),
                     Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
                     Ok(_) => {}
                 }
@@ -1097,9 +1139,9 @@ fn cmd_set(
         });
         match lit {
             Ok(Some(n)) if !num_traits::Signed::is_positive(&n.v) => {
-                return fail_with("domain", vinex::units::RATE_ERROR.into())
+                return fail(vinex::units::RATE_ERROR.into())
             }
-            _ if negative => return fail_with("domain", vinex::units::RATE_ERROR.into()),
+            _ if negative => return fail(vinex::units::RATE_ERROR.into()),
             Ok(Some(n))
                 if n.unit.0.len() == 1
                     && ev.reg.is_currency(&n.unit.0[0].0)
@@ -1157,7 +1199,7 @@ fn cmd_set(
                     }
                 }
             }
-            Err(pe) if pe.code == "limit" => return fail_with("limit", pe.msg.clone()),
+            Err(pe) if pe.code == "limit" => return too_big(value, pe.span.0, pe.msg.clone()),
             _ => return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`")),
         }
     }

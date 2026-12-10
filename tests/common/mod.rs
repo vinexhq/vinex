@@ -380,8 +380,12 @@ pub mod schema {
                     _ => return Err("stdout is not one JSON value".into()),
                 };
                 let closed = closed()?;
-                // check and calc always list their files (§14.3).
-                let stoppable = !matches!(cmd.as_str(), "check" | "calc");
+                // check and calc always list their files (§14.3), unless
+                // the command line itself is wrong.
+                let usage = j["errors"]
+                    .as_array()
+                    .is_some_and(|es| !es.is_empty() && es.iter().all(|e| e["code"] == "usage"));
+                let stoppable = usage || !matches!(cmd.as_str(), "check" | "calc");
                 validate(closed, &cmd, &j).or_else(|e| match stoppable {
                     true => validate(closed, "request-error", &j).map_err(|_| e),
                     false => Err(e),
