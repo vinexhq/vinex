@@ -137,6 +137,20 @@ def values_reading_one_error(count):
     return "\n".join(out) + "\n"
 
 
+def grid_column(cells):
+    """A grid column of `cells` cells summed with `A:A` (M3a phase 5)."""
+    out = ["# vinex 0.1", "grid g"] + [f"  A{i}: 1" for i in range(1, cells + 1)]
+    out += ["  B1: = SUM(A:A)", "total = g.B1"]
+    return "\n".join(out) + "\n"
+
+
+def overrides(rows):
+    """A computed column with a per-row override in each of `rows` rows."""
+    out = ["# vinex 0.1", "table t", "| a | b = a * 2 |", "| - | - |"]
+    out += [f"| {i} | = {i} |" for i in range(rows)]
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -179,6 +193,12 @@ CASES = [
      '{"schema":1,"ok":false,', TIMEOUT_S, 1),
     ("100,000-row prev() chain of an error, `get t` (text)", "errchain_text.vx",
      lambda: error_chain(100_000), ["get", "{file}", "t"], None, TIMEOUT_S, 1),
+    # M3a phase 5: whole-column ranges and `check --overrides`.
+    ("1,000,000-cell grid column, `get total` of `SUM(A:A)`", "gridcol.vx",
+     lambda: grid_column(1_000_000), ["get", "{file}", "total"], "1,000,000", TIMEOUT_S),
+    ("100,000 per-row overrides, `check --overrides --json`", "overrides.vx",
+     lambda: overrides(100_000), ["check", "--overrides", "--json", "{file}"],
+     '{"schema":1,"ok":true,', TIMEOUT_S),
     ("50,000 values reading one error, `get --json` of all", "readers.vx",
      lambda: values_reading_one_error(50_000),
      ["get", "--json", "{file}"] + [f"v{i}" for i in range(50_000)],
