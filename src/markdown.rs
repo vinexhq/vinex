@@ -73,6 +73,12 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
                 // it from the info string: keep it in the attribute so a
                 // `vinex` fence written that way is an error, not lost.
                 let raw = src[range.start..].split('\n').next().unwrap_or("");
+                // A CR before the line's LF is its CRLF ending, not a lone CR.
+                let ended = src[range.start + raw.len()..].starts_with('\n');
+                let raw = match raw.strip_suffix('\r') {
+                    Some(r) if ended => r,
+                    _ => raw,
+                };
                 let raw = raw.trim_start_matches(['`', '~']);
                 let cr = raw.contains('\r')
                     && raw

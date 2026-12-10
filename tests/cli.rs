@@ -2289,3 +2289,18 @@ fn the_stale_hint_is_one_command_to_paste() {
         out.stderr
     );
 }
+
+#[test]
+fn a_crlf_markdown_file_is_evaluated() {
+    let p = temp_copy("crlf.md", "# Doc\r\n\r\n```vinex\r\na = 1 + 1\r\n```\r\n");
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["get", path, "a"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "2\n", ""));
+    let (code, _, err) = vinex(&["check", path]);
+    assert_eq!(code, 0, "{err}");
+    // A lone carriage return on the fence line is still refused.
+    let p = temp_copy("lone-cr.md", "```vinex\risolated\na = 1\n```\n");
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error[fence-attribute]"), "{err}");
+}
