@@ -272,9 +272,9 @@ pub fn subcommand(args: &[OsString]) -> Option<&str> {
     None
 }
 
-/// Validates stdout of a `--json` run against the schema, when it applies:
-/// a finished run (no crash, no timeout) of a converted command, other than
-/// `--help` and `--version`.
+/// Validates stdout of a `--json` run against the schema, and that stderr
+/// is empty, when it applies: a finished run (no crash, no timeout) of a
+/// converted command, other than `--help` and `--version`.
 pub fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
     let has = |f: &str| args.iter().any(|a| a == f);
     if !has("--json") || has("--help") || has("-h") || has("--version") || has("-V") {
@@ -282,6 +282,13 @@ pub fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
     }
     if out.timed_out || out.crashed() {
         return Ok(());
+    }
+    // Under --json, stdout is the whole report: `2>&1` must still parse.
+    if !out.stderr.is_empty() {
+        return Err(format!(
+            "stderr is not empty under --json: {:?}",
+            out.stderr
+        ));
     }
     match subcommand(args) {
         Some(cmd) if VALIDATED.contains(&cmd) => schema::check_output(cmd, &out.stdout),

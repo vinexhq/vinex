@@ -2098,3 +2098,22 @@ fn the_stale_summary_lists_at_most_20_lines() {
     );
     assert!(err.contains(", 21 and 980 more)\n"), "{err}");
 }
+
+#[test]
+fn nothing_goes_to_stderr_under_json_with_stale_annotations() {
+    let p = temp_copy("stale-json.vx", "# vinex 0.1\na = 1\nb = a + 1  # => 3\n");
+    let path = p.to_str().unwrap();
+    // tests/common fails any --json run that writes to stderr.
+    for args in [
+        &["get", path, "b"][..],
+        &["eval", "b", "-f", path],
+        &["set", path, "a=2"],
+        &["inputs", path],
+        &["check", path],
+        &["calc", "--check", path],
+    ] {
+        let mut args = args.to_vec();
+        args.push("--json");
+        vinex(&args);
+    }
+}

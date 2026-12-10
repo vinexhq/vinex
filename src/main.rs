@@ -1371,7 +1371,9 @@ fn cmd_set(
     }
     // The file's own annotations, as it is.
     let (warnings, warning) = stale_warnings(&file, &doc, &base);
-    printed.push((false, warning));
+    if !json {
+        printed.push((false, warning));
+    }
     for (to_stdout, text) in printed {
         if to_stdout {
             print!("{text}");
