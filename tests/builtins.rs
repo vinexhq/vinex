@@ -1254,43 +1254,79 @@ fn cases() -> Vec<Case> {
         Case {
             id: "36",
             run: |cx| {
-                // Evaluated lazily, each counting its own arguments (below);
-                // every other built-in has an `arity_of` entry, so deleting
-                // one fails here, naming it.
-                const LAZY: &[&str] =
-                    &["IF", "IFS", "SWITCH", "IFERROR", "IFNA", "XLOOKUP", "PREV"];
-                let mut calls = vec![
-                    "IF(true)".to_string(),
-                    "IF(true, 1, 2, 3)".into(),
-                    "SWITCH(1, 1)".into(),
-                    "IFERROR(1)".into(),
-                    "IFERROR(1, 2, 3)".into(),
-                    "IFNA(1)".into(),
-                    "IFNA(1, 2, 3)".into(),
-                    "XLOOKUP(1, [1])".into(),
-                    "XLOOKUP(1, [1], [1], 1, 1)".into(),
+                // Each built-in's argument counts, written here from SPEC §13
+                // and Excel's signatures, not read from `functions::arity_of`:
+                // a count one below the least and one above the most is an
+                // `arg` error naming the counts; the least and the most (a
+                // few more past the least for "any") are not.
+                const ANY: usize = usize::MAX;
+                #[rustfmt::skip]
+                const ARITY: &[(&str, usize, usize)] = &[
+                    ("ROW", 0, 0), ("PI", 0, 0),
+                    ("ISERROR", 1, 1), ("ISBLANK", 1, 1), ("ISNUMBER", 1, 1), ("ISTEXT", 1, 1),
+                    ("NOT", 1, 1), ("ABS", 1, 1), ("SIGN", 1, 1), ("INT", 1, 1), ("SQRT", 1, 1),
+                    ("EXP", 1, 1), ("LN", 1, 1), ("LOG10", 1, 1), ("LEN", 1, 1),
+                    ("UPPER", 1, 1), ("LOWER", 1, 1), ("TRIM", 1, 1), ("PROPER", 1, 1),
+                    ("VALUE", 1, 1), ("YEAR", 1, 1), ("MONTH", 1, 1), ("DAY", 1, 1),
+                    ("WEEKDAY", 1, 1), ("ROWS", 1, 1), ("FIRST", 1, 1), ("LAST", 1, 1),
+                    ("UNITOF", 1, 1),
+                    ("ROUND", 1, 2), ("ROUNDUP", 1, 2), ("ROUNDDOWN", 1, 2), ("ROUNDBANK", 1, 2),
+                    ("LOG", 1, 2), ("LEFT", 1, 2), ("RIGHT", 1, 2), ("PREV", 1, 2),
+                    ("MOD", 2, 2), ("FLOOR", 2, 2), ("CEILING", 2, 2), ("POWER", 2, 2),
+                    ("TEXT", 2, 2), ("EDATE", 2, 2), ("EOMONTH", 2, 2), ("DAYS", 2, 2),
+                    ("NUMBER", 2, 2), ("IFERROR", 2, 2), ("IFNA", 2, 2),
+                    ("IF", 2, 3), ("FIND", 2, 3),
+                    ("MID", 3, 3), ("DATE", 3, 3),
+                    ("XLOOKUP", 3, 4), ("SUBSTITUTE", 3, 4),
+                    ("PMT", 3, 5), ("PV", 3, 5), ("FV", 3, 5),
+                    ("AND", 1, ANY), ("OR", 1, ANY), ("XOR", 1, ANY), ("SUM", 1, ANY),
+                    ("PRODUCT", 1, ANY), ("AVERAGE", 1, ANY), ("MEDIAN", 1, ANY),
+                    ("MIN", 1, ANY), ("MAX", 1, ANY), ("COUNT", 1, ANY), ("COUNTA", 1, ANY),
+                    ("COUNTBLANK", 1, ANY), ("CONCAT", 1, ANY),
+                    ("NPV", 2, ANY), ("IFS", 2, ANY), ("SWITCH", 3, ANY), ("TEXTJOIN", 3, ANY),
                 ];
-                for name in vinex::functions::BUILTINS {
-                    let Some((min, max)) = vinex::functions::arity_of(name) else {
-                        check(LAZY.contains(name), || {
-                            format!("{name} has no entry in functions::arity_of")
-                        })?;
-                        continue;
-                    };
+                let mut written: Vec<&str> = ARITY.iter().map(|a| a.0).collect();
+                let mut builtins = vinex::functions::BUILTINS.to_vec();
+                written.sort_unstable();
+                builtins.sort_unstable();
+                check(written == builtins, || {
+                    format!("the table here and functions::BUILTINS differ: {written:?}")
+                })?;
+                // (call, whether it is an argument-count error)
+                let mut calls: Vec<(String, bool)> = Vec::new();
+                for &(name, min, max) in ARITY {
                     let call = |n: usize| format!("{name}({})", vec!["1"; n].join(", "));
                     if min > 0 {
-                        calls.push(call(min - 1));
+                        calls.push((call(min - 1), true));
                     }
-                    if max != usize::MAX {
-                        calls.push(call(max + 1));
+                    calls.push((call(min), false));
+                    if max == ANY {
+                        // An even number more: `IFS` takes pairs.
+                        calls.push((call(min + 4), false));
+                    } else {
+                        calls.push((call(max), false));
+                        calls.push((call(max + 1), true));
                     }
                 }
-                check(calls.len() > 40, || format!("only {} calls", calls.len()))?;
-                for call in &calls {
-                    let e = cx.eval_err(call, "arg")?;
-                    has(&e, "message", " takes ")
-                        .and_then(|_| has(&e, "message", ", got "))
-                        .map_err(|m| format!("{call}: {m}"))?;
+                let body: String = calls
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (call, _))| format!("c{i} = {call}\n"))
+                    .collect();
+                cx.vx("arity.vx", &format!("# vinex 0.1\n{body}"));
+                let names: Vec<String> = (0..calls.len()).map(|i| format!("c{i}")).collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let j = cx.get_json("arity.vx", &names, 1)?;
+                for (i, (call, counts)) in calls.iter().enumerate() {
+                    let msg = j["values"][format!("c{i}")]["error"]["message"]
+                        .as_str()
+                        .unwrap_or("");
+                    let is_count = msg.contains(" takes ")
+                        && (msg.contains(", got ") || msg.contains("condition, value pairs"));
+                    check(is_count == *counts, || match counts {
+                        true => format!("{call}: not an argument-count error: {msg:?}"),
+                        false => format!("{call}: an argument-count error: {msg}"),
+                    })?;
                 }
                 for call in ["IFS(true)", "IFS(true, 1, false)"] {
                     let e = cx.eval_err(call, "arg")?;
