@@ -968,6 +968,13 @@ mod tests {
     }
 
     #[test]
+    fn a_line_holding_only_a_comment_has_no_annotation() {
+        // Inside a declaration, or after it: an ordinary comment.
+        let src = "x = SUM([1,\n  # => 5\n  2])  # => 3\ny = 1 +\n    2  # => 3\n    # => 9";
+        assert_eq!(changes_of(src), []);
+    }
+
+    #[test]
     fn removing_an_annotation_leaves_no_annotation_behind_it() {
         // Cut only at the last marker, the earlier `# =>` would become the
         // annotation, and a second calc would remove it too.

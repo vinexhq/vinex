@@ -747,6 +747,28 @@ impl<'a> Parser<'a> {
             if self.is_sym(".") {
                 self.bump();
                 let at = self.here();
+                // `g.1:1`: a whole row, which only its grid's cells write.
+                let row = |t: Option<&Token>| matches!(t, Some(Token { tok: Tok::Num(n), .. }) if is_row_ref(n));
+                let colon = matches!(
+                    self.peek_at(1),
+                    Some(Token {
+                        tok: Tok::Sym(":"),
+                        ..
+                    })
+                );
+                if row(self.peek()) && colon {
+                    let end = self.peek_at(1).map_or(at.1, |t| t.end);
+                    return Err(ParseError {
+                        code: "parse",
+                        msg: "expected a name after `.`".into(),
+                        hint: Some(
+                            "a whole row is written only inside its grid; from outside, \
+                             name its cells, e.g. `grid.A1:D1`"
+                                .into(),
+                        ),
+                        span: (at.0, end),
+                    });
+                }
                 let name = self.expect_ident("a name after `.`")?;
                 let is_range = self.is_sym(":")
                     && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_range(&name, n));
@@ -1164,6 +1186,20 @@ mod tests {
 
     fn perr_of(s: &str) -> ParseError {
         parse_expression(s, &Registry::new()).expect_err(s)
+    }
+
+    #[test]
+    fn a_whole_row_after_a_grid_name_says_where_it_is_written() {
+        let e = perr_of("SUM(g.1:1)");
+        assert_eq!(e.msg, "expected a name after `.`");
+        assert_eq!(
+            e.hint.as_deref(),
+            Some(
+                "a whole row is written only inside its grid; from outside, name its \
+                 cells, e.g. `grid.A1:D1`"
+            )
+        );
+        assert_eq!(e.span, (6, 8));
     }
 
     #[test]

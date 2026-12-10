@@ -1050,8 +1050,9 @@ A cell in a data column is parsed, in order, as:
 7. otherwise **bare text** (`pro`, `São Paulo`, `Item #3`)
 
 A data cell is a literal ([§4.4](#44-literals)), never an expression:
-`(500)` is the text `(500)`, and in a typed column a `type` error with the
-hint "for a negative number write -500". In a `: text` column every
+`(500)` is the text `(500)`, and in a typed column a `type` error, with the
+hint "for a negative number write -500" in a column of numbers (one with a
+unit, or `number`). In a `: text` column every
 non-empty cell is text as written (`02134` is `"02134"`, `true` is
 `"true"`), a quoted cell is the text inside the quotes (`""` is the empty
 text), and an empty cell is still `blank`.
@@ -1342,7 +1343,8 @@ column_a = SUM(g.A:A)   # => 3
 ```
 
 - From outside: `forecast.B4`, `SUM(forecast.B1:B12)`, `SUM(forecast.A:A)`.
-  A whole row (`1:1`) is written only inside its grid.
+  A whole row (`1:1`) is written only inside its grid: `forecast.1:1` is a
+  `parse` error whose hint says so.
 - `$` absolute markers (`$B$1`) are removed on import; they mean nothing
   without copy-paste.
 
@@ -1409,7 +1411,9 @@ big = customers where seats > 20   # => table (2 rows)
   two spaces after the code (and after a comment). It never realigns other
   lines.
 - An annotation belongs on the last line of a declaration. One on another of
-  its lines is stale, and `calc` removes it with the spaces before it.
+  its lines is stale, and `calc` removes it with the spaces before it. A
+  line holding only a comment has no annotation: `# =>` there, inside a
+  declaration or after it, is an ordinary comment.
 - Annotations are **never parsed as input**. Deleting them all changes nothing.
 - Every command that reads a file (`get`, `eval -f`, `set`, `inputs`,
   `query`, `explain`, `check`, and their MCP equivalents) reports an
@@ -1767,7 +1771,7 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex get <file> <name\|expr>…` | Print values. |
 | `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name]… [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). `--get` takes one name or expression, as `get` accepts them (`customers[1].mrr`, `ltv * 2`), and may be repeated (`--get ltv --get payback`). |
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
-| `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. `--overrides` also lists every per-row override ([§9.4](#94-computed-columns-and-overrides)), one line each, `pricing.vx:25:50: override: customers[3].mrr = 3000 USD/month (the column formula gives 3,600 USD/month)`, and counts them in the summary (`pricing.vx: ok, 1 override(s)`); it doesn't change the exit code. |
+| `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. `--overrides` also lists every per-row override ([§9.4](#94-computed-columns-and-overrides)), one line each, `pricing.vx:25:50: override: customers[3].mrr = 3000 USD/month (the column formula gives 3,600 USD/month)`, and counts them in the summary (`pricing.vx: ok, 1 override(s)`); like the rest of `check`'s report, these lines go to stderr (`--json` puts them in `overrides` on stdout). It doesn't change the exit code. |
 | `vinex inputs <file>` | List inputs with their values, sections and descriptions. Every input declaration is listed, one with a static error as that error (`b = !parse`); the file's static errors, the inputs' errors and its stale annotations are reported as `get` reports them. |
 | `vinex explain <file> <name>` | Show how a value is computed, step by step. |
 | `vinex add <file> <table> col=value…` | Append a row. |

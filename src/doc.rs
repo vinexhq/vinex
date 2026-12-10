@@ -667,8 +667,9 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
     };
     let v = apply_spec(v, &col.spec, reg, &col.name, written_bare(t));
     CellContent::Lit(match v {
-        Value::Error(mut e) if e.code == "type" && e.hint.is_none() => {
-            // An accounting negative, `(500)`.
+        // An accounting negative, `(500)`, where a number would do: a
+        // column with a unit, or `number`.
+        Value::Error(mut e) if e.code == "type" && e.hint.is_none() && takes_numbers(&col.spec) => {
             let inner = t.strip_prefix('(').and_then(|x| x.strip_suffix(')'));
             if let Some(n) = inner.filter(|x| written_bare(x) && !x.trim().starts_with('-')) {
                 std::rc::Rc::make_mut(&mut e).hint =
@@ -678,6 +679,16 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
         }
         v => v,
     })
+}
+
+/// Whether a column with `spec` holds numbers: it has a unit, or is
+/// `number`.
+fn takes_numbers(spec: &Option<ColSpec>) -> bool {
+    match spec {
+        Some(ColSpec::Unit(..)) => true,
+        Some(ColSpec::Type(k)) => k == "number",
+        None => false,
+    }
 }
 
 /// Whether a data cell's text is a number with no unit or `%` (`5`,
@@ -1534,7 +1545,8 @@ impl<'a> Builder<'a> {
         let stray = idx[..idx.len() - 1]
             .iter()
             .map(|&k| annot_for(&self.lines[k].text, self.lines[k].no))
-            .filter(|a| a.at.is_some())
+            // A line holding only a comment has no annotation (§11.1).
+            .filter(|a| a.at.is_some() && a.code_end > 0)
             .collect();
         let no = self.lines[i].no;
         let toks = match lex_head(&src.text) {
@@ -2598,6 +2610,14 @@ mod tests {
             assert_eq!(e.hint.as_deref(), Some(want[c]));
         }
         assert_eq!(cell_value(&doc, 0, 2), Value::Text("(500)".into()));
+        // Where a number isn't valid either, there is no such hint.
+        let doc = doc_of("table t\n| d: date | b: bool |\n| - | - |\n| (500) | (500) |");
+        for c in [0, 1] {
+            let Value::Error(e) = cell_value(&doc, 0, c) else {
+                panic!("{c}")
+            };
+            assert_eq!((e.code, e.hint.as_deref()), ("type", None), "{c}");
+        }
     }
 
     #[test]
