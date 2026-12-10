@@ -5,7 +5,7 @@ use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
-use crate::value::{text_limit_error, to_text_around, too_long, Num, Value, MAX_TEXT};
+use crate::value::{text_limit_error, to_text_around, too_long, Hint, Num, Value, MAX_TEXT};
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -454,23 +454,30 @@ impl<'d> Evaluator<'d> {
                 let mut order: Vec<usize> = (0..nums.len()).collect();
                 order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
                 let nums: Vec<Rc<Num>> = order.into_iter().map(|i| nums[i].clone()).collect();
+                // A percent only when every value is one (§8.2).
+                let hint = nums.iter().map(|n| n.hint).reduce(Hint::join);
                 let m = nums.len() / 2;
-                if nums.len() % 2 == 1 {
-                    Value::Num(nums[m].clone())
+                let mut mid = if nums.len() % 2 == 1 {
+                    (*nums[m]).clone()
                 } else {
                     let s = ops::add(&nums[m - 1], &nums[m], reg, false)?;
-                    Value::from(ops::mul(&s, &Num::plain(int(2)), reg, true)?)
-                }
+                    ops::mul(&s, &Num::plain(int(2)), reg, true)?
+                };
+                mid.hint = hint.unwrap_or(Hint::None);
+                Value::from(mid)
             }
             "MIN" | "MAX" => {
                 ar(1, usize::MAX)?;
                 let mut best: Option<Value> = None;
+                // A percent only when every number is one (§8.2).
+                let mut hint: Option<Hint> = None;
                 for (v, coll) in flatten(args.to_vec()) {
                     match &v {
                         Value::Error(_) => return Err(v),
                         Value::Blank => continue,
                         Value::Text(_) | Value::Bool(_) if ctx.excel && coll => continue,
-                        Value::Num(_) | Value::Date(_) => {}
+                        Value::Num(n) => hint = Some(hint.map_or(n.hint, |h| h.join(n.hint))),
+                        Value::Date(_) => {}
                         other => {
                             return Err(Value::err(
                                 "type",
@@ -493,7 +500,15 @@ impl<'d> Evaluator<'d> {
                         }
                     });
                 }
-                best.unwrap_or_else(|| Value::num(int(0)))
+                match best {
+                    Some(Value::Num(n)) if hint.is_some_and(|h| h != n.hint) => {
+                        let mut n = (*n).clone();
+                        n.hint = hint.unwrap_or(Hint::None);
+                        Value::from(n)
+                    }
+                    Some(b) => b,
+                    None => Value::num(int(0)),
+                }
             }
             "COUNT" | "COUNTA" | "COUNTBLANK" => {
                 ar(1, usize::MAX)?;

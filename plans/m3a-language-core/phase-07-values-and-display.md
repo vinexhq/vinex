@@ -157,8 +157,12 @@ description.
 7. **The small-value rule's three digits carry into scientific form**: `1.23e-7 USD` (the
    design: "the small-value rule applies first"). A value that rounds up to `10^(1-d)` at
    three digits isn't small: `0.09996 USD` is `0.10 USD`.
-8. **AVERAGE keeps the percent hint** (per-function work assigned to M3b's B-N1): SPEC
-   §8.2 now states the rule and `AVERAGE` was the one listed function breaking it.
+8. **The aggregates follow §8.2's percent rule** (per-function work assigned to M3b's
+   B-N1, done here because §8.2 now states the rule): `AVERAGE` and `MEDIAN` (either
+   count) keep the percent, and `MIN`, `MAX` and `MEDIAN` keep it only when every number
+   they read is a percent, so `MIN(5%, 1)` is `0.05` (it was `5%`) and
+   `MEDIAN(1, 5%, 10%)` is `0.1`. Functions that pick one value (`FIRST`, `IF`, …) keep
+   that value's hint, as §8.2 now says.
 9. **An error argument wins over a wrong argument count** for built-ins whose count is
    checked inside the function: `LEN("a", 1/0)` is `div-zero`, not `arg`.
 

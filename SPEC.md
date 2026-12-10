@@ -809,10 +809,11 @@ c = ROUND(1234.5678, -2)                   # => 1,200
 ### 8.2 Percent
 
 `7%` is the number `0.07` with a percent **display hint**. The hint is kept by
-`+`/`-` between two percent values, by `to %`, and by functions that return
-one of their arguments or a mean of them (`SUM`, `MIN`, `MAX`, `AVERAGE`,
-`MEDIAN`, `ABS`, `ROUND` and its kin, `FIRST`, `LAST`, `XLOOKUP`, `IF`) when
-every numeric argument is a percent; any other operation drops it.
+`+`/`-` between two percent values, by `to %`, by the aggregates `SUM`,
+`MIN`, `MAX`, `AVERAGE` and `MEDIAN` when every number they read is a percent
+(`MIN(5%, 1)` is `0.05`), and by functions that change or pick one value
+(`ABS`, `ROUND` and its kin, `FIRST`, `LAST`, `XLOOKUP`, `IF`), which keep that
+value's hint; any other operation drops it.
 
 Per mille works the same way: `5‰` is `0.005` shown as per mille, `to ‰`
 converts, and a `‰` column scales bare numbers by 1/1000 ([§9.2](#92-header-cells)).
@@ -824,6 +825,9 @@ side is a percent.
 share = 0.005 to ‰      # => 5‰
 sum   = 5‰ + 2‰         # => 7‰
 mix   = 5‰ + 1%         # => 1.5%
+low   = MIN(5%, 2%)     # => 2%
+mixed = MIN(5%, 1)      # => 0.05
+mid   = MEDIAN(5%, 10%) # => 7.5%
 ```
 
 ```vinex skip

@@ -3372,6 +3372,22 @@ fn the_mean_of_percents_is_a_percent() {
 }
 
 #[test]
+fn the_median_of_percents_is_a_percent_for_either_count() {
+    assert_eq!(eval("MEDIAN(5%, 10%, 20%)"), "10%");
+    assert_eq!(eval("MEDIAN(5%, 10%)"), "7.5%");
+}
+
+#[test]
+fn min_max_and_median_keep_the_percent_only_when_every_number_is_one() {
+    assert_eq!(eval("MIN(5%, 1)"), "0.05");
+    assert_eq!(eval("MAX(5%, 0)"), "0.05");
+    assert_eq!(eval("MEDIAN(1, 5%, 10%)"), "0.1");
+    assert_eq!(eval("MEDIAN(1, 5%, 10%, 20%)"), "0.15");
+    assert_eq!(eval("MIN(5%, 2%)"), "2%");
+    assert_eq!(eval("MAX([5%, 2%])"), "5%");
+}
+
+#[test]
 fn text_made_from_a_list_counts_its_items_against_max_steps() {
     let items = vec!["1"; 200_000].join(",");
     let p = temp_copy(
