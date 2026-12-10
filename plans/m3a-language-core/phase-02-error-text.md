@@ -1,0 +1,125 @@
+# Phase 2: Error text and request errors
+
+## Context
+
+Milestone M3a, signed-off design `plans/m3a-language-core.md` (draft 3, D1–D13 as
+recommended). Phase 1 gave every command the JSON v1 envelope and `tests/contract.rs` with
+every acceptance case in `PENDING`; `tests/common` validates every `--json` run against the
+closed overlay of `schema/v1.json`. This phase makes **every command print errors and
+warnings in one layout** (SPEC §12.3), adds the `usage`/`limit` request-level codes, fixes
+`inputs` (C21), and reports stale annotations as warnings everywhere (C32, C34), with cells
+named in `affects` (C35).
+
+Read in the design: **§1.1** "Request-level errors and their codes" and "Which errors",
+**§1.2** (the layout, `<expr>`/`<expr N>`, stale summary, `affects`, clap errors,
+`annotations-unchecked`), **§1.6** `inputs`, §2 rows C21, C32, C34, C35, §7 cases 6–12.
+
+**Rules.** `CLAUDE.md` and `.claude/rules/` (strict TDD, one test at a time; gates green
+before every commit: `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt
+--all -- --check`, plus `cargo run -q -- calc --check SPEC.md` and
+`cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings`). Commit body
+ends `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; don't push; never bare
+`git stash`. SPEC changes in the same phase. List user-visible deviations at the end.
+
+### The layout (design §1.2)
+
+```
+<file>:<line>:<col>: <severity>[<code>]: <message>
+ <line> | <source line>
+ <pad>  | <caret under the span>
+  hint: <hint>
+  affects: <names>
+```
+
+Source line and caret omitted without a position; `hint`/`affects` omitted when empty.
+Request-level errors: `error[<code>]: <message>` (+ hint). `check` already prints this
+layout; `get`, `eval -f` (`name: error[…]` / `--> line 4:7` / `| src`), `eval`
+(no location), `set` (`error: …`, no code) and the stale summary (`warning: 1 stale
+annotation(s) …`) don't. Command-line expressions are `<expr>` (one) or `<expr N>` (several,
+N = position among the requested names); `line`/`col` count within the expression.
+
+In this phase `affects` for `get`/`eval`/`set` names the requested value only
+(`affects: total`); the `(through …)` part comes with `cause` in phase 3.
+
+## Tasks
+
+### Task 1: one renderer for every diagnostic
+**Files:**
+- `src/report.rs` (renderer used by every command; `affects` names cells, at most 20 then
+  "and N more")
+- `src/main.rs` (`render_expr_error`, `cell_errors_text` replaced; `<expr>`/`<expr N>`)
+- `tests/cli.rs` (tests pinning the old `--> line` text updated)
+- `SPEC.md` §12.3 (exact gutter: one space, line number, ` | `)
+
+**Acceptance criteria:**
+- [ ] `vinex get c.vx total` (c.vx: design §1.1) → exit 1, stderr starts with
+      `c.vx:4:7: error[div-zero]: division by zero` / ` 4 | ltv = price / churn` /
+      `   |       ^^^^^^^^^^^^^` — case 6 (up to the `affects` line)
+- [ ] `vinex eval "29 USD + 7%"` → `<expr>:1:1: error[unit-mismatch]: …`, ` 1 | 29 USD + 7%`,
+      caret, `  hint: to increase by 7%, write  29 USD * (1 + 7%)`; `--json` → `file` null,
+      `line` 1, `col` 1; `get c.vx 'a/0' 'b/0'` → `<expr 1>`, `<expr 2>` — case 7
+- [ ] table `t` with `b = 1 / a` and rows `0`, `0`: `check` prints `affects: t[1].b, t[2].b`
+      — case 12
+
+### Task 2: request-level codes
+**Files:**
+- `src/main.rs` (pre-scan argv for `--json`; clap errors → `error[usage]`; `set` refusals →
+  `usage`; CLI values beyond literal limits → `limit` with `file` null; `--help`/`--version`
+  untouched)
+- `tests/cli.rs`
+- `SPEC.md` §12.1 (request-level table: `usage`; `limit` for CLI values), §14.1
+
+**Acceptance criteria:**
+- [ ] `vinex set p.vx nosuch=1 --json` → exit 2, `errors[0].code == "usage"`; text
+      `error[usage]: \`nosuch\` is not a value in p.vx`
+- [ ] `vinex check --bogus x.vx --json` → exit 2, request-error envelope, code `usage`
+- [ ] `vinex set p.vx x=1e999999 --json` → exit 2, code `limit`
+- [ ] `vinex get --help --json` → exit 0, help text — case 8 delivered
+
+### Task 3: `inputs`
+**Files:**
+- `src/main.rs` (`cmd_inputs`)
+- `src/report.rs` (static errors for the whole file)
+- `SPEC.md` §14.1, §14.4
+
+**What to implement:** list every input declaration, including those with a static error
+(their value is the error: `b = !parse`); report errors and stale annotations; exit 1 and
+`ok` false on any error; entries gain `file` and `col`.
+
+**Acceptance criteria:**
+- [ ] `in.vx` = `# vinex 0.1` / `a = 1 / 0` / `b = = 2` / `c = 3 foo`: `vinex inputs in.vx`
+      → exit 1, stdout `a = !div-zero`, `b = !parse`, `c = !unknown-unit`; `--json` → `ok`
+      false, 3 errors, 3 inputs — case 9
+
+### Task 4: stale annotations as warnings everywhere
+**Files:**
+- `src/report.rs` (stale warnings with column and source line; every Markdown block,
+  isolated ones included)
+- `src/main.rs` (`get`, `eval -f`, `set`, `inputs`: one summary line, at most 20 line
+  numbers then "and N more"; JSON one warning per stale annotation;
+  `warning[annotations-unchecked]`)
+- `SPEC.md` §11.1 (code `stale-annotation`), §12.1 (warnings table)
+
+**Acceptance criteria:**
+- [ ] `x = 1 + 1  # => 3`; `check --json` → `warnings[0]`: code `stale-annotation`, line 2,
+      col 12; `files[0].changes == [{"line": 2, "old": "3", "new": "2"}]` — case 10
+- [ ] an `.md` with a stale annotation in a `vinex isolated` block: `vinex get st.md a` →
+      stderr `warning[stale-annotation]` naming that line, exit 0 — case 11
+
+## Adversarial inputs to time (release; Notes, not assertions)
+- `check` on a file with 100,000 stale annotations.
+- `get` of one name on the same file: one capped summary line, time vs pre-phase.
+
+## Differential check
+Pre-phase vs phase build over SPEC.md, README.md, `examples/` and the fuzz corpora
+(`check`, `check --json`, `get` of every top-level name, text and JSON, `calc -`).
+Expected differences: diagnostic text layout for `get`/`eval`/`set`/`inputs`, stale
+warnings (text and JSON), `affects` naming cells, `inputs` exit codes, `usage`/`limit`
+codes. `calc` documents byte-identical.
+
+## Phase acceptance
+- [ ] cases 6–12 delivered (6 up to `affects`)
+- [ ] gates green; SPEC §11.1, §12.1, §12.3, §14.1, §14.4 updated
+- [ ] timings and differential run reported; user-visible deviations listed
+
+## Notes (implementation)

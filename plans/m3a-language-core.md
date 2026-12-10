@@ -1,8 +1,7 @@
 # M3a — Correct language core and JSON contract
 
-- **Status:** draft 3 — awaiting human sign-off (after two adversarial review rounds in
-  `reviews/m3a-language-core/design.md`: round 1 with 2 blockers, 19 should-fix, 12 nits;
-  the re-review with no blockers and 5 should-fix; all answered there)
+- **Status:** signed off 2026-12-10 (draft 3, after two adversarial review rounds in
+  `reviews/m3a-language-core/design.md`), with decisions D1–D13 as recommended
 - **Date:** 2026-12-10
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M3a (contract item 3: JSON schema v1;
   §6 rows for §11.2, §14.3 and §8.3)
