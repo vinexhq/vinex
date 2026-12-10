@@ -506,11 +506,20 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             Sev::Warning => warnings.push(d),
         }
     }
-    // Warnings evaluation raised (`convention`, §12.1), where each started.
+    // Warnings evaluation raised (`convention`, §12.1), where each started;
+    // the text is made once per unit pair.
+    let mut texts: HashMap<(String, String), (String, String)> = HashMap::new();
     for w in ev.warnings() {
         let (src, span) = w.origin;
         let (line, col) = ev.source(src).loc(span.0);
-        let (msg, hint) = ev.warning_text(&w);
+        let (msg, hint) = match texts.get(&(w.cal.clone(), w.fixed.clone())) {
+            Some(t) => t.clone(),
+            None => {
+                let t = ev.warning_text(&w);
+                texts.insert((w.cal.clone(), w.fixed.clone()), t.clone());
+                t
+            }
+        };
         warnings.push(Diag {
             sev: Sev::Warning,
             code: w.code.into(),

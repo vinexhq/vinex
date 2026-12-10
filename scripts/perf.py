@@ -16,7 +16,10 @@ TARGET when there is one. It then prints the times measured, to record as
 TARGET's baselines from a CI run. Standard library only.
 """
 
+import itertools
 import os
+import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +37,10 @@ CEILINGS = {
     # review S3; quadratic, they ran out of memory at 10,000 rows).
     "gridshare.vx": 2.0,
     "gridsparse.vx": 2.0,
+    # Not from the roadmap (M3a phase 6): the rate graph is built and checked
+    # in near-linear time, and a convention warning costs once per column.
+    "rates.vx": 2.0,
+    "convention.vx": 2.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -170,6 +177,36 @@ def overrides(rows):
     return "\n".join(out) + "\n"
 
 
+def iso_codes():
+    """The ISO 4217 codes vinex knows, read from its generated table."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "..", "src", "iso4217.rs"), encoding="utf-8") as f:
+        table = f.read().split("CURRENCIES", 1)[1].split("WITHDRAWN", 1)[0]
+    return sorted(set(re.findall(r'\("([A-Z]{3})"', table)))
+
+
+def rates(count):
+    """`count` consistent rates between distinct pairs of every ISO 4217
+    currency (loops everywhere), and two conversions that use them."""
+    codes = iso_codes()
+    pairs = list(itertools.combinations(codes, 2))
+    random.Random(1).shuffle(pairs)
+    size = {c: i + 2 for i, c in enumerate(codes)}
+    out = ["# vinex 0.1"]
+    out += [f"rate {a} = {size[a] / size[b]:.12f} {b}" for a, b in pairs[:count]]
+    out += [f"x = 1 {codes[0]} to {codes[-1]}", f"y = 1 {codes[5]} to {codes[100]}"]
+    return "\n".join(out) + "\n"
+
+
+def convention_column(rows):
+    """A computed column converting months to days in each of `rows` rows:
+    one `convention` warning."""
+    out = ["# vinex 0.1", "table t", "| m: months | d = m to days |", "| - | - |"]
+    out += ["| 1 | |"] * rows
+    out.append("s = SUM(t.d)")
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -226,6 +263,11 @@ CASES = [
      lambda: values_reading_one_error(50_000),
      ["get", "--json", "{file}"] + [f"v{i}" for i in range(50_000)],
      '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    # M3a phase 6: the rate graph and the `convention` warning.
+    ("10,000 rates between the 176 ISO 4217 currencies", "rates.vx",
+     lambda: rates(10_000), ["check"], None, TIMEOUT_S),
+    ("100,000-row column converting months to days", "convention.vx",
+     lambda: convention_column(100_000), ["check"], None, TIMEOUT_S),
 ]
 
 
