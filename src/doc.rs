@@ -373,11 +373,8 @@ enum TopLevel {
     Other,
 }
 
-fn top_level(code: &str) -> TopLevel {
-    top_level_named(code).0
-}
-
-/// [`top_level`], and for a value declaration the name it declares.
+/// What a column-0 code line starts ([`top_level_of`]), and for a value
+/// declaration the name it declares.
 fn top_level_named(code: &str) -> (TopLevel, Option<String>) {
     if code.starts_with('#') {
         return (TopLevel::Other, None);
@@ -1624,7 +1621,7 @@ impl<'a> Builder<'a> {
             // `table name`, `grid name`: a word after a space, whatever it is
             // (a name that isn't one is an error at it), but not `=`. The
             // same reading as `units_and_rates`.
-            let what = top_level(code.trim_end());
+            let what = top_level_of(&toks);
             i = match kw {
                 "table" if what == TopLevel::Table => self.table(i, d, section.clone()),
                 "grid" if what == TopLevel::Grid => self.grid(i),
