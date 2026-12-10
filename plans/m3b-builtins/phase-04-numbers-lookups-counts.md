@@ -242,9 +242,10 @@ CEILING LOG COUNT COUNTA COUNTBLANK AVERAGE MEDIAN AND OR XOR NUMBER UNITOF`; `l
 - `tests/builtins/maths.vx`, `tests/builtins/lookup.vx` (modified: cases for survivors)
 
 **Acceptance criteria:**
-- [ ] case 36 passes and leaves `PENDING` (or is not pending, if it passed on the base);
+- [x] case 36 passes and leaves `PENDING` (or is not pending, if it passed on the base);
       deleting any one `arity_of` entry makes it fail naming that function
 - [ ] `cargo mutants -f src/functions.rs --re 'maths|lookups|logic'` run; result in Notes
+      (deferred to phase 7 pending the human's decision)
 
 ## Timings (release; Notes, not assertions)
 
@@ -405,4 +406,18 @@ before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedl
   `XLOOKUP` compare the same way, so they give the hint too. SPEC §8.5 says so.
 - Files: also `src/eval.rs` (the `+` hint lives in the evaluator, which knows the
   source text) and `tests/builtins/maths.vx`: seven files.
+
+### Task 5
+
+- Case 36 was not pending (it passed on the base) but didn't do what N3 asks: it read
+  its calls from `arity_of`, so a deleted entry was skipped. Now every name in
+  `BUILTINS` must have an `arity_of` entry unless it is evaluated lazily (`IF`, `IFS`,
+  `SWITCH`, `IFERROR`, `IFNA`, `XLOOKUP`, `PREV`), else "ABS has no entry in
+  functions::arity_of" (seen: deleting `ABS`'s entry fails the case with that
+  message). The lazy ones' counts are checked with written calls (`IF(true)`,
+  `IF(true, 1, 2, 3)`, `SWITCH(1, 1)`, `IFERROR`/`IFNA` with 1 and 3, `XLOOKUP` with 2
+  and 5, `IFS` with an odd count). `PREV` counts are the row functions' and are left out.
+- **Mutation testing not run in this phase**, as the coordinator asked: the human is
+  deciding whether per-phase mutation runs stay, and phase 7 covers it. So the
+  "survivors" files change (`maths.vx`, `lookup.vx` cases for survivors) is not made.
 

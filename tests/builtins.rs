@@ -1254,9 +1254,27 @@ fn cases() -> Vec<Case> {
         Case {
             id: "36",
             run: |cx| {
-                let mut calls = Vec::new();
+                // Evaluated lazily, each counting its own arguments (below);
+                // every other built-in has an `arity_of` entry, so deleting
+                // one fails here, naming it.
+                const LAZY: &[&str] =
+                    &["IF", "IFS", "SWITCH", "IFERROR", "IFNA", "XLOOKUP", "PREV"];
+                let mut calls = vec![
+                    "IF(true)".to_string(),
+                    "IF(true, 1, 2, 3)".into(),
+                    "SWITCH(1, 1)".into(),
+                    "IFERROR(1)".into(),
+                    "IFERROR(1, 2, 3)".into(),
+                    "IFNA(1)".into(),
+                    "IFNA(1, 2, 3)".into(),
+                    "XLOOKUP(1, [1])".into(),
+                    "XLOOKUP(1, [1], [1], 1, 1)".into(),
+                ];
                 for name in vinex::functions::BUILTINS {
                     let Some((min, max)) = vinex::functions::arity_of(name) else {
+                        check(LAZY.contains(name), || {
+                            format!("{name} has no entry in functions::arity_of")
+                        })?;
                         continue;
                     };
                     let call = |n: usize| format!("{name}({})", vec!["1"; n].join(", "));
@@ -1272,6 +1290,11 @@ fn cases() -> Vec<Case> {
                     let e = cx.eval_err(call, "arg")?;
                     has(&e, "message", " takes ")
                         .and_then(|_| has(&e, "message", ", got "))
+                        .map_err(|m| format!("{call}: {m}"))?;
+                }
+                for call in ["IFS(true)", "IFS(true, 1, false)"] {
+                    let e = cx.eval_err(call, "arg")?;
+                    has(&e, "message", "IFS takes condition, value pairs")
                         .map_err(|m| format!("{call}: {m}"))?;
                 }
                 Ok(())
