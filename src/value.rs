@@ -613,10 +613,24 @@ pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> Result<Str
 /// [`SHOWN_DEPTH`] levels deep, are short: `{"type", "columns", "display",
 /// "truncated": true}` (as displayed).
 pub fn to_json(v: &Value, reg: &Registry) -> Json {
-    json_at(v, reg, 0, &mut Vec::new())
+    to_json_at(v, reg, &nowhere)
 }
 
-fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> Json {
+/// Where an error value started, for its JSON `error`: `(file, line,
+/// col)`, 1-based, each `null` when unknown (§14.3).
+pub type Locate<'a> = &'a dyn Fn(&Origin) -> (Json, Json, Json);
+
+/// Locates nothing: error values with `file`, `line` and `col` null.
+fn nowhere(_: &Origin) -> (Json, Json, Json) {
+    (Json::Null, Json::Null, Json::Null)
+}
+
+/// [`to_json`], with error values located by `at`.
+pub fn to_json_at(v: &Value, reg: &Registry, at: Locate) -> Json {
+    json_at(v, reg, at, 0, &mut Vec::new())
+}
+
+fn json_at(v: &Value, reg: &Registry, at: Locate, depth: usize, around: &mut Vec<usize>) -> Json {
     // Out of memory (§14.6): the command fails, whatever is built here.
     if !crate::limits::check() {
         return Json::Null;
@@ -633,7 +647,7 @@ fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> 
     around.extend(held);
     // Nested values recurse here, with a small frame; the rest is built
     // apart (`json!` needs a lot of stack in a debug build).
-    let mut inner = |x: &Value| json_at(x, reg, depth + 1, around);
+    let mut inner = |x: &Value| json_at(x, reg, at, depth + 1, around);
     let (kind, key, items): (_, _, Json) = match v {
         Value::List(items) => ("list", "items", items.iter().map(&mut inner).collect()),
         Value::Row(r) => ("row", "values", r.loaded().iter().map(&mut inner).collect()),
@@ -645,7 +659,7 @@ fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> 
                 .map(|row| row.iter().map(&mut inner).collect::<Json>())
                 .collect(),
         ),
-        _ => return scalar_json(v, reg),
+        _ => return scalar_json(v, reg, at),
     };
     if held.is_some() {
         around.pop();
@@ -726,16 +740,31 @@ fn nested_json(
     };
     o.insert(key.into(), items);
     o.insert("display".into(), display.into());
+    o.insert("truncated".into(), false.into());
     Json::Object(o)
 }
 
+/// The most digits a JSON `fraction`'s numerator or denominator has
+/// (§8.1's exactness bound); beyond it, `fraction` is `null`.
+const FRACTION_DIGITS: u64 = 1_000;
+
+/// A number's JSON `fraction`: `"n/d"` when it is exact and fits.
+fn fraction(n: &Num) -> Json {
+    let fits = |b: &num_bigint::BigInt| num::digits_at_most(b, FRACTION_DIGITS);
+    if n.exact && fits(n.v.numer()) && fits(n.v.denom()) {
+        Json::String(format!("{}/{}", n.v.numer(), n.v.denom()))
+    } else {
+        Json::Null
+    }
+}
+
 #[inline(never)]
-fn scalar_json(v: &Value, reg: &Registry) -> Json {
+fn scalar_json(v: &Value, reg: &Registry, at: Locate) -> Json {
     match v {
         Value::Num(n) => json!({
             "type": "number",
             "value": num::to_decimal_string(&n.v),
-            "fraction": if n.exact { Json::String(format!("{}/{}", n.v.numer(), n.v.denom())) } else { Json::Null },
+            "fraction": fraction(n),
             "unit": if n.unit.is_none() { Json::Null } else { Json::String(reg.display(&n.unit)) },
             "display_hint": if n.pct { Json::String("percent".into()) } else { Json::Null },
             "display": fmt_num(n, reg),
@@ -747,9 +776,21 @@ fn scalar_json(v: &Value, reg: &Registry) -> Json {
             json!({"type": "date", "value": dates::fmt_iso(*d), "display": dates::fmt_iso(*d)})
         }
         Value::Blank => json!({"type": "blank", "value": null, "display": "blank"}),
-        Value::Error(e) => json!({
-            "type": "error", "code": e.code, "message": e.msg, "hint": e.hint, "display": format!("!{}", e.code)
-        }),
+        Value::Error(e) => {
+            let (file, line, col) = at(&e.origin);
+            json!({
+                "type": "error",
+                "display": format!("!{}", e.code),
+                "error": {
+                    "code": e.code,
+                    "message": escape_controls(&e.msg),
+                    "hint": e.hint.as_deref().map(escape_controls),
+                    "file": file,
+                    "line": line,
+                    "col": col,
+                },
+            })
+        }
         Value::Grid(_) => json!({"type": "grid", "display": "grid"}),
         Value::List(_) | Value::Row(_) | Value::Table(_) => unreachable!("nested values recurse"),
     }
@@ -760,10 +801,15 @@ fn scalar_json(v: &Value, reg: &Registry) -> Json {
 /// take gigabytes as a `serde_json::Value`). Keys are in serde_json's
 /// order (sorted). Stops early once a resource limit is exceeded (§14.6).
 pub fn json_text(v: &Value, reg: &Registry) -> String {
+    json_text_at(v, reg, &nowhere)
+}
+
+/// [`json_text`], with error values located by `at`.
+pub fn json_text_at(v: &Value, reg: &Registry, at: Locate) -> String {
     let mut around = Vec::new();
     let shown = displays(v, reg, 0, &mut around);
     let mut out = String::new();
-    write_json(&mut out, v, reg, 0, &mut around, &shown);
+    write_json(&mut out, v, reg, at, 0, &mut around, &shown);
     out
 }
 
@@ -870,6 +916,7 @@ fn write_json(
     out: &mut String,
     v: &Value,
     reg: &Registry,
+    at: Locate,
     depth: usize,
     around: &mut Vec<usize>,
     shown: &Displays,
@@ -893,7 +940,7 @@ fn write_json(
         _ => None,
     };
     if !is_nested(v) {
-        out.push_str(&scalar_json(v, reg).to_string());
+        out.push_str(&scalar_json(v, reg, at).to_string());
         return;
     }
     out.push('{');
@@ -917,7 +964,7 @@ fn write_json(
             kids: Vec::new(),
         };
         let kid = if is_nested(x) { kids.next() } else { None };
-        write_json(out, x, reg, depth + 1, around, kid.unwrap_or(&none));
+        write_json(out, x, reg, at, depth + 1, around, kid.unwrap_or(&none));
     };
     match v {
         Value::List(items) => {
@@ -928,10 +975,10 @@ fn write_json(
                 }
                 item(out, x, around);
             }
-            out.push_str("],\"type\":\"list\"}");
+            out.push_str("],\"truncated\":false,\"type\":\"list\"}");
         }
         Value::Row(r) => {
-            out.push_str(",\"type\":\"row\",\"values\":[");
+            out.push_str(",\"truncated\":false,\"type\":\"row\",\"values\":[");
             for (i, x) in r.loaded().iter().enumerate() {
                 if i > 0 {
                     out.push(',');
@@ -955,7 +1002,7 @@ fn write_json(
                 }
                 out.push(']');
             }
-            out.push_str("],\"type\":\"table\"}");
+            out.push_str("],\"truncated\":false,\"type\":\"table\"}");
         }
         _ => {}
     }
@@ -1097,6 +1144,55 @@ mod tests {
             j,
             &json!({"type": "list", "display": "…", "truncated": true})
         );
+    }
+
+    #[test]
+    fn json_fraction_is_null_beyond_1000_digits() {
+        let reg = Registry::new();
+        let big = |e: u32| Value::num(R::from_integer(num::pow10(e)));
+        let j = to_json(&big(999), &reg);
+        assert_eq!(j["fraction"], format!("1{}/1", "0".repeat(999)));
+        let j = to_json(&big(1000), &reg);
+        assert_eq!(j["fraction"], Json::Null);
+        assert_eq!(j["exact"], true);
+        assert_eq!(j["value"], "1e1000");
+        let tiny = Value::num(R::new(1.into(), num::pow10(1000)));
+        assert_eq!(to_json(&tiny, &reg)["fraction"], Json::Null);
+    }
+
+    #[test]
+    fn json_lists_rows_and_tables_always_say_whether_they_are_truncated() {
+        let reg = Registry::new();
+        let list = Value::List(Rc::new(vec![Value::num(num::int(1))]));
+        assert_eq!(to_json(&list, &reg)["truncated"], false);
+        assert_eq!(json_text(&list, &reg), to_json(&list, &reg).to_string());
+    }
+
+    #[test]
+    fn json_error_values_say_where_they_started() {
+        let reg = Registry::new();
+        let mut e = VxError {
+            code: "div-zero",
+            msg: "division by zero\u{202e}".into(),
+            hint: None,
+            origin: Some((0, (6, 13))),
+        };
+        let at = |o: &Origin| match o {
+            Some((0, (6, _))) => (json!("f.vx"), json!(4), json!(7)),
+            _ => (Json::Null, Json::Null, Json::Null),
+        };
+        let v = Value::List(Rc::new(vec![Value::Error(Rc::new(e.clone()))]));
+        let j = to_json_at(&v, &reg, &at);
+        assert_eq!(
+            j["items"][0],
+            json!({"type": "error", "display": "!div-zero", "error": {"code": "div-zero",
+                   "message": "division by zero\\u{202e}", "hint": null, "file": "f.vx",
+                   "line": 4, "col": 7}})
+        );
+        assert_eq!(json_text_at(&v, &reg, &at), j.to_string());
+        e.origin = None;
+        let j = to_json_at(&Value::Error(Rc::new(e)), &reg, &at);
+        assert_eq!(j["error"]["line"], Json::Null);
     }
 
     #[test]

@@ -195,13 +195,13 @@ fn unreadable(cx: &Cx, name: &str, at: &str, says: &str, secret: &str) -> Outcom
         format!("a source line is printed: {}", out.describe())
     })?;
     let j = cx.vinex(&["check", name, "--json"]).json()?;
-    let e = &j["files"][0]["errors"][0];
+    let e = &j["errors"][0];
     let (line, col) = at.split_once(':').unwrap();
     check(
         e["code"] == "parse"
             && e["line"] == line.parse::<u64>().unwrap()
             && e["col"] == col.parse::<u64>().unwrap()
-            && j["files"][0]["errors"].as_array().map(Vec::len) == Some(1),
+            && j["errors"].as_array().map(Vec::len) == Some(1),
         || format!("JSON: {j}"),
     )?;
     cx.vinex(&["calc", name]).exit(1)?.all_lacks(secret)?;
@@ -615,12 +615,10 @@ fn cases() -> Vec<Case> {
                 let out = cx.vinex(&args);
                 out.exit(0)?;
                 let j = out.json()?;
-                for f in j["files"].as_array().into_iter().flatten() {
-                    check(
-                        f["errors"] == Json::Array(vec![]) && f["warnings"] == Json::Array(vec![]),
-                        || format!("{}: {f}", f["file"]),
-                    )?;
-                }
+                check(
+                    j["errors"] == Json::Array(vec![]) && j["warnings"] == Json::Array(vec![]),
+                    || format!("diagnostics: {j}"),
+                )?;
                 check(
                     j["files"].as_array().map(Vec::len) == Some(files.len()),
                     || format!("not every file checked: {j}"),

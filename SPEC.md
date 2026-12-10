@@ -1177,9 +1177,9 @@ big = customers where seats > 20   # => table (2 rows)
   code. It never realigns other lines.
 - Annotations are **never parsed as input**. Deleting them all changes nothing.
 - Every command that reads a file (`get`, `query`, `explain`, `inputs`,
-  `check`, and their MCP equivalents) reports a `stale-annotations` warning
+  `check`, and their MCP equivalents) reports a `stale-annotation` warning
   with the count and line numbers if any annotation differs from the current
-  value.
+  value (in JSON, one per stale annotation, at its `# =>`).
 - `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
   keep committed results up to date.
 - Inputs are not annotated (the value is already visible), unless the input
@@ -1251,8 +1251,7 @@ file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
 | `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
-Warnings don't change the exit code. Besides stale annotations
-([§11.1](#111-annotations)):
+Warnings don't change the exit code:
 
 | Code   | When |
 |--------|------|
@@ -1265,6 +1264,8 @@ Warnings don't change the exit code. Besides stale annotations
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
+| `stale-annotation` | An annotation that differs from its value ([§11.1](#111-annotations)), at its `# =>`. |
+| `annotations-unchecked` | `get` couldn't check the file's annotations: its check (which evaluates the whole file) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
 
 ### 12.2 Semantics
 
@@ -1497,63 +1498,137 @@ added row 4 to customers (mrr = 145 USD/month)
 
 ### 14.3 JSON output
 
+With `--json`, every command prints one JSON object, described by the JSON
+Schema (2020-12) [`schema/v1.json`](schema/v1.json): its `$defs` hold the
+envelope of each command (`eval`, `get`, `set`, `check`, `calc`, `inputs`,
+and `request-error`) and the shapes below.
+
+```console
+$ vinex eval "1 + 1" --json
+{"schema":1,"ok":true,"errors":[],"warnings":[],"value":{"type":"number","value":"2","fraction":"2/1","unit":null,"display_hint":null,"exact":true,"display":"2"}}
+```
+
+**Envelope.**
+
+| Field | Always | Meaning |
+|-------|--------|---------|
+| `schema` | yes | `1` |
+| `ok` | yes | `true` exactly when `errors` is empty, which is exactly when the exit code is 0 or 3 ([§14.4](#144-exit-codes)): "no errors", not "up to date" (`calc --check` with stale annotations exits 3 with `ok` true) |
+| `errors` | yes | diagnostics that make the exit code 1 or 2 (below) |
+| `warnings` | yes | diagnostics |
+| `value` | `eval` | the value |
+| `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
+| `written` | `set` | whether a file was written |
+| `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write) |
+| `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
+| `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
+
+When a request-level error (`path`, `resource`, `internal`, a usage error)
+stops a command before it produces its result, its own fields are absent
+(`check` and `calc` still give each file its entry in `files`).
+
+**Which errors.** `check` and `calc`: one diagnostic per origin, for every
+static error and every value or cell that is an error, with every affected
+name in `names`. `get`, `eval` and `set`: one per requested value that is an
+error, or that is a table or row holding one (one per erroring cell), the set
+[§14.4](#144-exit-codes) uses for the exit code. Static errors elsewhere in
+the file are not reported by `get` (only `check` sees the whole file).
+`inputs`: one per input whose value is an error, and every static error.
+
+**Diagnostic**: every error and warning has the same fields:
+
 ```json
 {
-  "ok": true,
-  "values": {
-    "ltv": {
-      "type": "number",
-      "value": "725",
-      "fraction": "725/1",
-      "unit": "USD",
-      "display_hint": null,
-      "display": "725 USD",
-      "exact": true
-    }
-  },
-  "errors": [],
-  "warnings": []
+  "severity": "error",
+  "code": "div-zero",
+  "message": "division by zero",
+  "hint": null,
+  "file": "c.vx",
+  "line": 4,
+  "col": 7,
+  "names": ["total"],
+  "cause": [],
+  "cause_omitted": 0
 }
 ```
 
-- `fraction` is authoritative when present (exact values only). `value` is a
-  decimal string with at most 34 significant digits and may be rounded.
-- `display_hint` is `"percent"` or `null`.
-- Every JSON string, keys included, in every command writes control,
-  reordering, tag and invisible characters as JSON escapes (`\u001b`,
-  `\u202e`, `\u200d`, a surrogate pair `\udb40\udc41` above U+FFFF), so the
-  output's bytes are safe on a terminal and decode to the exact text. Text
-  fields meant for reading (`display`, `message`, `hint`, `description`,
-  `section`, a change's `old` and `new`) also show them as `\u{…}` escapes,
-  as text output does ([§14.6](#146-limits-and-safety)); a text `value`, a
-  `file` and a `name` (and the keys of `values`) are exact, so a file or
-  name reads back as written.
-- Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
-  Warnings have the same fields. In `check` and `calc`, `name` lists the
-  declarations involved, comma-separated (`total, t[2].c`): those whose formula
-  contains the problem and those whose value is that error because they read
-  it. It doesn't mean each of them has an error value: `x = IF(false, nosuch,
-  1)` gives an `unknown-name` error named `x` while `x` is `1`. It is `null`
-  when the problem is only in a function body no value reads.
-- A file that can't be read or written (`path`, or `limit` for one over 50
-  MB), or whose work runs out of a resource limit (`resource`), is reported in
-  JSON too: `check` and `calc` give it an entry in `files` with that one
-  error; the other commands print `{ "ok": false, "errors": [ … ] }`. `line`
-  and `col` are `null` for `path` and `resource`.
-- Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
-  cell encoded like a value.
-- A row or table of a table already being shown around it (`c = t` in
-  table `t`), and a list, row or table nested more than 256 levels deep, is
-  shown short, as in its display ([§11.2](#112-display-rules)), and marked:
+- `severity` is `"error"` or `"warning"`; `code` is one of [§12.1](#121-codes).
+- `file`, `line`, `col` are where the problem **started**: the place to fix
+  it. `line` and `col` are 1-based, `col` counting Unicode scalar values.
+  `file` is the path as given whenever the problem is about a file, including
+  `path`, `resource` and the 50 MB `limit`; it is `null` only for usage and
+  `internal` errors and for command-line expressions, where `line` and `col`
+  are within the expression's text. `line` and `col` are `null` when there is
+  no position (`path`, `resource`, `internal`, `annotations-unchecked`, usage
+  errors); the 50 MB `limit` is at line 1, `col` `null`.
+- `names` is what the diagnostic is reported for: declarations and cells
+  (`t[2].b`), or, for a command-line expression, the expression as written.
+  In `check` and `calc`, every value whose formula holds the problem or whose
+  value is that error (`["ltv", "total"]`). It doesn't mean each of them has
+  an error value: `x = IF(false, nosuch, 1)` gives an `unknown-name` error
+  named `x` while `x` is `1`. `[]` when nothing names it (a problem only in a
+  function body no value reads).
+- `cause` lists the values, cells and function calls an error passed through
+  on its way to `names[0]`, as `{"kind", "name", "file", "line", "col"}`
+  frames; `cause_omitted` counts frames left out. (Both are `[]` and `0` for
+  now.)
+
+**Value**: every value has `type` and `display`:
+
+| `type` | Other fields |
+|--------|--------------|
+| `number` | `value`, `fraction`, `unit` (a unit, or `null`), `display_hint` (`"percent"` or `null`), `exact` |
+| `text` | `value` (the exact text) |
+| `bool` | `value` (`true`/`false`) |
+| `date` | `value` (`"YYYY-MM-DD"`) |
+| `blank` | `value` (`null`) |
+| `error` | `error`: `{"code", "message", "hint", "file", "line", "col"}`, where it started, located as diagnostics are |
+| `list` | `items`, `truncated` |
+| `row` | `columns`, `values`, `truncated` |
+| `table` | `columns`, `rows` (arrays of values), `truncated` |
+| `grid` | none |
+
+- A number's `value` is canonical: at most 34 significant digits (it may be
+  rounded), no trailing fractional zeros, no `-0`, no grouping; plain when
+  the decimal exponent is from −6 to 33 (`"0.000001"`, `"725"`, `"12.5"`),
+  otherwise scientific with a mantissa in [1, 10) (`"1e-7"`,
+  `"1.606938044258990275541962092341163e60"` for `2^200`).
+- `fraction` is authoritative when present: the exact value `"n/d"` in lowest
+  terms, when the value is exact and its numerator and denominator each have
+  at most 1,000 digits ([§8.1](#81-exact-arithmetic)); otherwise `null`, with
+  `exact` unchanged (`1e5000` is exact: `"value": "1e5000"`, `"fraction":
+  null`).
+- `truncated` is `true` for a list, row or table shown short, as in its
+  display ([§11.2](#112-display-rules)): a row or table of a table already
+  being shown around it (`c = t` in table `t`), or one nested more than 256
+  levels deep. It then has `display` and no `items`, `values` or `rows`:
   `{ "type": "row", "columns": [...], "display": "row (…)", "truncated": true }`,
   `{ "type": "list", "display": "…", "truncated": true }`.
+
+**Text.** Every JSON string, keys included, in every command writes control,
+reordering, tag and invisible characters as JSON escapes (`\u001b`,
+`‮`, `‍`, a surrogate pair `󠁁` above U+FFFF), so the
+output's bytes are safe on a terminal and decode to the exact text. Text
+fields meant for reading (`display`, `message`, `hint`, `description`,
+`section`, a change's `old` and `new`) also show them as `\u{…}` escapes, as
+text output does ([§14.6](#146-limits-and-safety)); a text `value`, a `file`
+and `names` (and the keys of `values`) are exact, so a file or name reads
+back as written.
+
+**An open schema.** The published schema allows properties it doesn't list,
+and its sets of codes, value types, display hints and `cause` kinds are open.
+Clients must ignore fields they don't know, show a value of an unknown `type`
+by its `display`, and treat an unknown `code` by its `severity`. A later
+vinex may add fields and values under `"schema": 1`; removing or renaming a
+field, or changing its type or meaning, needs `"schema": 2`. vinex's own
+tests validate every output against a closed version of the schema.
 
 ### 14.4 Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, with `name`, and `ok` is `false`). |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, each with its `names`, and `ok` is `false`). |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
@@ -1758,7 +1833,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 ## 15. MCP server and agent integration
 
 `vinex mcp` exposes the CLI as MCP tools. Each returns the same JSON as the
-CLI, including `stale-annotations` warnings.
+CLI, including `stale-annotation` warnings.
 
 | Tool | Arguments |
 |------|-----------|

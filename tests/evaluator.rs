@@ -152,14 +152,14 @@ impl Cx {
         Ok(())
     }
 
-    /// `vinex check file --json`: exit code and the report of the file.
+    /// `vinex check file --json`: exit code and the report.
     fn check_json(&self, file: &str) -> Result<(i32, Json), String> {
         let out = self.vinex(&["check", file, "--json"]);
         let code = out
             .code
             .filter(|c| (0..=1).contains(c) && !out.timed_out)
             .ok_or_else(|| format!("check {file}: {}", out.describe()))?;
-        Ok((code, out.json()?["files"][0].clone()))
+        Ok((code, out.json()?))
     }
 
     /// `check` passes with no errors and no warnings.
@@ -196,7 +196,7 @@ fn diag_at(report: &Json, kind: &str, code: &str, line: u64, col: u64) -> Result
 }
 
 fn is_cycle(v: &Json) -> bool {
-    v["type"] == "error" && v["code"] == "cycle"
+    v["type"] == "error" && v["error"]["code"] == "cycle"
 }
 
 fn table(header: &str, rows: impl IntoIterator<Item = String>) -> String {
@@ -370,7 +370,7 @@ fn cases() -> Vec<Case> {
                 );
                 let v = cx.get("rec.vx", &["x"])?;
                 check(is_cycle(&v["x"]), || format!("x should be !cycle: {v}"))?;
-                let msg = v["x"]["message"].as_str().unwrap_or_default();
+                let msg = v["x"]["error"]["message"].as_str().unwrap_or_default();
                 check(msg.contains("f → f"), || {
                     format!("the path should be f → f: {msg}")
                 })?;

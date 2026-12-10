@@ -10,7 +10,9 @@ use vinex::files::{self, Edit, File, FileError, Mode};
 use vinex::limits::Limits;
 use vinex::parser::{parse_expression, parse_in_row, ParseError};
 use vinex::report::{self, analyze};
-use vinex::value::{display, display_cell, escape_controls, table_markdown, Value};
+use vinex::value::{display, display_cell, escape_controls, table_markdown, Origin, Value};
+
+type Json = serde_json::Value;
 
 #[derive(Parser)]
 #[command(
@@ -219,8 +221,9 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
         text.push_str(&format!("\n  hint: {h}"));
     }
     let (line, col) = at.unzip();
-    let j = json!({"code": code, "message": esc(&msg), "hint": hint.map(esc), "file": file,
-                   "line": line, "col": col, "name": null});
+    // The 50 MB limit is about the whole file: at line 1, no column.
+    let col = col.filter(|_| code != "limit");
+    let j = diagnostic(code, &msg, hint, Some(&file), line, col);
     (exit, j, text)
 }
 
@@ -228,7 +231,7 @@ fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
 fn load_failed(path: &Path, e: FileError, json: bool) -> u8 {
     let (exit, j, text) = file_error(path, e);
     if json {
-        print_json(&json!({"ok": false, "errors": [j]}));
+        print_json_text(&envelope(&[j], &[], &[]));
     } else {
         eprintln!("{text}");
     }
@@ -249,16 +252,76 @@ fn esc_lines(s: &str) -> String {
     s.split('\n').map(esc).collect::<Vec<_>>().join("\n")
 }
 
-/// Prints JSON with every control, reordering, tag and invisible character
-/// escaped as JSON escapes it (`\u009b`, `\u202e`, a surrogate pair above
-/// U+FFFF), so the bytes are safe on a terminal and the text reads back
-/// exactly (SPEC §14.3). Such characters only occur inside JSON strings.
-fn print_json(v: &serde_json::Value) {
-    print_json_text(&v.to_string());
+/// An error diagnostic (§14.3) not reported for any value.
+fn diagnostic(
+    code: &str,
+    msg: &str,
+    hint: Option<&str>,
+    file: Option<&str>,
+    line: Option<usize>,
+    col: Option<usize>,
+) -> Json {
+    json!({"severity": "error", "code": code, "message": esc(msg), "hint": hint.map(esc),
+           "file": file, "line": line, "col": col, "names": [], "cause": [],
+           "cause_omitted": 0})
 }
 
-/// Prints JSON text as [`print_json`] does, as it goes: a large value's
-/// text isn't copied.
+/// The JSON envelope (§14.3) as text: `schema`, `ok` (no errors),
+/// `errors`, `warnings`, then each `(key, JSON text)` of `fields`.
+fn envelope(errors: &[Json], warnings: &[Json], fields: &[(&str, String)]) -> String {
+    let mut out = format!(
+        "{{\"schema\":1,\"ok\":{},\"errors\":{},\"warnings\":{}",
+        errors.is_empty(),
+        Json::from(errors.to_vec()),
+        Json::from(warnings.to_vec())
+    );
+    for (k, v) in fields {
+        out.push_str(&format!(",{}:{v}", Json::from(*k)));
+    }
+    out.push('}');
+    out
+}
+
+/// Where an error value started (§14.3): `(file, line, col)`, 1-based. In
+/// the document, `file` is the file shown as `file`; in a command-line
+/// expression, `file` is null and `line`/`col` are within the expression.
+fn locate(ev: &Evaluator, file: Option<&str>, origin: &Origin) -> (Json, Json, Json) {
+    let Some((src, span)) = *origin else {
+        return (Json::Null, Json::Null, Json::Null);
+    };
+    let source = ev.source(src);
+    if src < ev.doc.sources.len() {
+        let (line, col) = source.loc(span.0);
+        (
+            json!(file),
+            json!(line + 1),
+            json!(ev.doc.file_col(line, col)),
+        )
+    } else {
+        let before = source.text.get(..span.0).unwrap_or(&source.text);
+        let line = before.matches('\n').count() + 1;
+        let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        (Json::Null, json!(line), json!(col))
+    }
+}
+
+/// A value's JSON (§14.3), its error values located in `file`.
+fn value_json(ev: &Evaluator, v: &Value, file: Option<&str>) -> Json {
+    ev.load_cells(v);
+    vinex::value::to_json_at(v, &ev.reg, &|o| locate(ev, file, o))
+}
+
+/// [`value_json`] as text, written without building the tree.
+fn value_json_text(ev: &Evaluator, v: &Value, file: Option<&str>) -> String {
+    ev.load_cells(v);
+    vinex::value::json_text_at(v, &ev.reg, &|o| locate(ev, file, o))
+}
+
+/// Prints JSON text with every control, reordering, tag and invisible
+/// character escaped as JSON escapes it (`\u009b`, `\u202e`, a surrogate
+/// pair above U+FFFF), so the bytes are safe on a terminal and the text
+/// reads back exactly (SPEC §14.3). Such characters only occur inside JSON
+/// strings. Written as it goes: a large value's text isn't copied.
 fn print_json_text(s: &str) {
     use std::io::Write;
     let stdout = std::io::stdout();
@@ -361,23 +424,40 @@ fn show_value(v: &Value, ev: &Evaluator, label: Option<&str>) -> String {
     }
 }
 
-fn stale_warning(doc: &Doc, ev: &Evaluator, file: &File) -> Option<String> {
-    let a = analyze(doc, ev, file.markdown);
-    let lines: Vec<String> = a
-        .changes
-        .iter()
-        .filter(|c| c.1.is_some())
-        .map(|c| (c.0 + 1).to_string())
-        .collect();
-    if lines.is_empty() {
+/// The file's stale annotations (§11.1).
+fn stale(doc: &Doc, ev: &Evaluator, file: &File) -> Vec<report::Change> {
+    let mut changes = analyze(doc, ev, file.markdown).changes;
+    changes.retain(|c| c.old.is_some());
+    changes
+}
+
+/// The stale annotations as one line of text.
+fn stale_text(stale: &[report::Change], file: &File) -> Option<String> {
+    if stale.is_empty() {
         return None;
     }
+    let lines: Vec<String> = stale.iter().map(|c| (c.line + 1).to_string()).collect();
     Some(format!(
         "{} stale annotation(s) in {} (line {}); run `vinex calc`",
         lines.len(),
         esc(&file.display),
         lines.join(", ")
     ))
+}
+
+/// A `stale-annotation` warning (§14.3) for each change, at its `# =>`.
+fn stale_json(stale: &[report::Change], doc: &Doc, file: &str) -> Vec<Json> {
+    stale
+        .iter()
+        .map(|c| {
+            let old = c.old.as_deref().unwrap_or_default();
+            json!({"severity": "warning", "code": "stale-annotation",
+                   "message": format!("`{}` → `{}`", esc(old), esc(&c.new)),
+                   "hint": "run `vinex calc`", "file": file, "line": c.line + 1,
+                   "col": doc.file_col(c.line, c.col), "names": [], "cause": [],
+                   "cause_omitted": 0})
+        })
+        .collect()
 }
 
 /// The errors a requested value shows (§14.4): the value itself, or the
@@ -410,13 +490,19 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
     }
 }
 
-/// The errors as JSON objects.
-fn errors_json(errors: &[(String, Value)]) -> Vec<serde_json::Value> {
+/// The errors as diagnostics (§14.3), each located where it started.
+fn errors_json(errors: &[(String, Value)], ev: &Evaluator, file: Option<&str>) -> Vec<Json> {
     errors
         .iter()
         .filter_map(|(name, v)| match v {
-            Value::Error(e) => Some(json!({"name": name, "code": e.code, "message": esc(&e.msg),
-                            "hint": e.hint.as_deref().map(esc)})),
+            Value::Error(e) => {
+                let (file, line, col) = locate(ev, file, &e.origin);
+                Some(
+                    json!({"severity": "error", "code": e.code, "message": esc(&e.msg),
+                            "hint": e.hint.as_deref().map(esc), "file": file, "line": line,
+                            "col": col, "names": [name], "cause": [], "cause_omitted": 0}),
+                )
+            }
             _ => None,
         })
         .collect()
@@ -454,7 +540,7 @@ fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
     };
     let msg = vinex::limits::exceeded()?.message(&what);
     if json {
-        print_json(&json!({"ok": false, "errors": [resource_json(&msg, file)]}));
+        print_json_text(&envelope(&[resource_json(&msg, file)], &[], &[]));
     } else {
         eprintln!("error[resource]: {}", esc(&msg));
     }
@@ -462,9 +548,8 @@ fn ran_out(file: Option<&str>, json: bool) -> Option<u8> {
 }
 
 /// The JSON error of a file that ran out of a resource (§14.3).
-fn resource_json(msg: &str, file: Option<&str>) -> serde_json::Value {
-    json!({"code": "resource", "message": esc(msg), "hint": null, "file": file,
-           "line": null, "col": null, "name": null})
+fn resource_json(msg: &str, file: Option<&str>) -> Json {
+    diagnostic("resource", msg, None, file, None, None)
 }
 
 fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
@@ -485,11 +570,12 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let (mut out, mut err) = (String::new(), String::new());
     // JSON is written as text: a large table's tree wouldn't fit.
     let report = if json {
-        Some(format!(
-            "{{\"errors\":{},\"ok\":{},\"value\":{}}}",
-            json!(errors_json(&errors)),
-            errors.is_empty(),
-            ev.json_text(&v)
+        let file = loaded.as_ref().map(|f| f.display.as_str());
+        let errors = errors_json(&errors, &ev, file);
+        Some(envelope(
+            &errors,
+            &[],
+            &[("value", value_json_text(&ev, &v, file))],
         ))
     } else if v.is_error() {
         err = render_expr_error(&v, &ev, Some(src));
@@ -544,8 +630,8 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             code = 1;
         }
         if json {
-            errors.extend(errors_json(&shown));
-            values.insert(name.clone(), ev.json_text(&v));
+            errors.extend(errors_json(&shown, &ev, Some(&file.display)));
+            values.insert(name.clone(), value_json_text(&ev, &v, Some(&file.display)));
         } else if v.is_error() {
             let e = format!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
             printed.push((false, e));
@@ -565,20 +651,31 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     // Checking the file's annotations evaluates all of it: if that runs out
     // of a resource, the values asked for are still right; say what wasn't
     // checked instead.
-    let warning = stale_warning(&doc, &ev, &file);
-    let warning = match vinex::limits::forgive() {
-        Some(x) => Some(format!(
-            "annotations not checked: {}",
-            x.message(&format!("`{}`", esc(&file.display)))
-        )),
-        None => warning,
+    let stale = stale(&doc, &ev, &file);
+    let (warning, warnings) = match vinex::limits::forgive() {
+        Some(x) => {
+            let msg = format!(
+                "annotations not checked: {}",
+                x.message(&format!("`{}`", file.display))
+            );
+            let mut j = diagnostic(
+                "annotations-unchecked",
+                &msg,
+                None,
+                Some(&file.display),
+                None,
+                None,
+            );
+            j["severity"] = json!("warning");
+            (Some(esc(&msg).into_owned()), vec![j])
+        }
+        None => (
+            stale_text(&stale, &file),
+            stale_json(&stale, &doc, &file.display),
+        ),
     };
     if json {
-        let mut out = format!(
-            "{{\"errors\":{},\"ok\":{},\"values\":{{",
-            json!(errors),
-            code == 0
-        );
+        let mut out = String::from("{");
         for (i, (name, v)) in std::mem::take(&mut values).into_iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -587,9 +684,8 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             out.push(':');
             out.push_str(&v);
         }
-        let warnings = json!(warning.iter().collect::<Vec<_>>());
-        out.push_str(&format!("}},\"warnings\":{warnings}}}"));
-        print_json_text(&out);
+        out.push('}');
+        print_json_text(&envelope(&errors, &warnings, &[("values", out)]));
         return code;
     }
     for (to_stdout, text) in printed {
@@ -644,7 +740,8 @@ fn cmd_set(
     };
     let fail_with = |code: &str, msg: String| {
         if json {
-            print_json(&json!({"ok": false, "errors": [{"code": code, "message": esc(&msg)}]}));
+            let j = diagnostic(code, &msg, None, None, None, None);
+            print_json_text(&envelope(&[j], &[], &[]));
         } else if code == "arg" {
             eprintln!("error: {}", esc(&msg));
         } else {
@@ -1003,6 +1100,7 @@ fn cmd_set(
     let mut printed: Vec<(bool, String)> = Vec::new();
     let mut code = 0;
     let mut out = serde_json::Map::new();
+    let mut errors = Vec::new();
     for name in &shown {
         let lookup = |e: &Evaluator| -> Value {
             if let Some((_, t)) = targets.iter().find(|(n, _)| n == name) {
@@ -1020,9 +1118,11 @@ fn cmd_set(
             code = 1;
         }
         if json {
+            let at = Some(file.display.as_str());
+            errors.extend(errors_json(&shown_errs, &ev, at));
             out.insert(
                 name.clone(),
-                json!({"value": ev.json(&new), "was": base.json(&old)}),
+                json!({"value": value_json(&ev, &new, at), "was": value_json(&base, &old, at)}),
             );
         } else {
             let (o, n) = (display(&old, &ev.reg), display(&new, &ev.reg));
@@ -1051,11 +1151,14 @@ fn cmd_set(
             eprint!("{text}");
         }
     }
-    let mut report = json!({"ok": code == 0, "values": out, "written": write && !to_stdout});
+    let mut fields = vec![
+        ("values", Json::from(out).to_string()),
+        ("written", (write && !to_stdout).to_string()),
+    ];
     if let (true, Some(text)) = (to_stdout, &new_text) {
         if json {
-            report["content"] = json!(text);
-            report["stdout"] = json!(true);
+            fields.push(("content", Json::from(text.as_str()).to_string()));
+            fields.push(("stdout", "true".into()));
         } else {
             print!("{text}");
         }
@@ -1072,7 +1175,7 @@ fn cmd_set(
         }
     }
     if json {
-        print_json(&report);
+        print_json_text(&envelope(&errors, &[], &fields));
     }
     code
 }
@@ -1179,19 +1282,20 @@ fn display_err(v: &Value) -> String {
 fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
     let mut code = 0u8;
     let mut reports = Vec::new();
+    // Every file's diagnostics, each with its `file` (§14.3).
+    let mut all_errors: Vec<Json> = Vec::new();
+    let mut all_warnings: Vec<Json> = Vec::new();
+    // A file that failed before its work was done: its entry, unwritten.
+    let failed_entry =
+        |file: &str| json!({"file": file, "ok": false, "written": false, "changes": []});
     for path in paths {
-        // A file that can't be read (or, for `calc`, written) gets a report
-        // with that one error; the other files are still processed.
-        let refused = |e: FileError, reports: &mut Vec<serde_json::Value>| -> u8 {
+        // A file that can't be read (or, for `calc`, written) gets an entry
+        // and that one error; the other files are still processed.
+        let refused = |e: FileError, reports: &mut Vec<Json>, errors: &mut Vec<Json>| -> u8 {
             let (exit, j, text) = file_error(path, e);
             if json {
-                reports.push(json!({
-                    "file": path.display().to_string(),
-                    "errors": [j],
-                    "warnings": [],
-                    "changes": [],
-                    "written": false,
-                }));
+                reports.push(failed_entry(&path.display().to_string()));
+                errors.push(j);
             } else {
                 eprintln!("{text}");
                 if exit == 1 {
@@ -1204,13 +1308,13 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let file = match files::load(path, STDIN_MARKDOWN.load(Ordering::Relaxed)) {
             Ok(f) => f,
             Err(e) => {
-                code = combine(code, refused(e, &mut reports));
+                code = combine(code, refused(e, &mut reports, &mut all_errors));
                 continue;
             }
         };
         if calc == Some(false) && path.as_os_str() != "-" {
             if let Err(e) = files::check_writable(path) {
-                code = combine(code, refused(e, &mut reports));
+                code = combine(code, refused(e, &mut reports, &mut all_errors));
                 continue;
             }
         }
@@ -1261,13 +1365,18 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             let shown = a
                 .changes
                 .iter()
-                .filter(|c| calc != Some(false) || !unmapped(c.0));
-            for (line, old, new) in shown {
+                .filter(|c| calc != Some(false) || !unmapped(c.line));
+            for c in shown {
+                let (line, old, new) = (c.line, &c.old, &c.new);
                 n_changes += 1;
                 stale += usize::from(old.is_some());
                 if json {
                     let old = old.as_deref().map(esc);
                     changes.push(json!({"line": line + 1, "old": old, "new": esc(new)}));
+                    // Stale annotations are warnings, unless calc fixes them.
+                    if c.old.is_some() && calc != Some(false) {
+                        warnings.extend(stale_json(std::slice::from_ref(c), &doc, &file.display));
+                    }
                 }
                 if calc == Some(true) || (calc.is_none() && old.is_some()) {
                     let what = match old {
@@ -1297,13 +1406,8 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         if let Some(x) = vinex::limits::exceeded() {
             let msg = x.message(&format!("`{}`", file.display));
             if json {
-                reports.push(json!({
-                    "file": file.display,
-                    "errors": [resource_json(&msg, Some(&file.display))],
-                    "warnings": [],
-                    "changes": [],
-                    "written": false,
-                }));
+                reports.push(failed_entry(&file.display));
+                all_errors.push(resource_json(&msg, Some(&file.display)));
             } else {
                 eprintln!("error[resource]: {}", esc(&msg));
             }
@@ -1358,11 +1462,12 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         if json {
             let mut report = json!({
                 "file": file.display,
-                "errors": errors,
-                "warnings": warnings,
-                "changes": changes,
+                "ok": errors.is_empty(),
                 "written": wrote,
+                "changes": changes,
             });
+            all_errors.append(&mut errors);
+            all_warnings.append(&mut warnings);
             if let Some(d) = document {
                 report["content"] = json!(d);
                 report["stdout"] = json!(true);
@@ -1404,7 +1509,8 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         }
     }
     if json {
-        print_json(&json!({"ok": code == 0, "files": reports}));
+        let files = Json::from(reports).to_string();
+        print_json_text(&envelope(&all_errors, &all_warnings, &[("files", files)]));
     }
     code
 }
@@ -1418,9 +1524,19 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         Ok(d) => d,
         Err(c) => return c,
     };
-    print_static_errors(&doc, &file.display);
+    if !json {
+        print_static_errors(&doc, &file.display);
+    }
     let ev = Evaluator::new(&doc);
     let mut items = Vec::new();
+    // Every static error (it reports on the whole file), then each input
+    // whose value is an error that started elsewhere.
+    let mut errors: Vec<Json> = doc
+        .diags
+        .iter()
+        .filter(|d| d.sev == Sev::Error)
+        .map(|d| report::diag_json(d, &file.display, &doc))
+        .collect();
     let mut out = String::new();
     let mut section: Option<&String> = None;
     for (i, d) in doc.values.iter().enumerate() {
@@ -1429,12 +1545,21 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         }
         let v = ev.value(i);
         if json {
+            let at = Some(file.display.as_str());
+            for e in errors_json(&shown_errors(&d.name, &v, &ev), &ev, at) {
+                let same = |x: &Json| ["code", "line", "col"].iter().all(|k| x[k] == e[k]);
+                if !errors.iter().any(same) {
+                    errors.push(e);
+                }
+            }
             items.push(json!({
                 "name": d.name,
-                "value": ev.json(&v),
-                "section": d.section.as_deref().map(esc),
-                "description": if d.desc.is_empty() { serde_json::Value::Null } else { json!(esc(&d.desc.join(" "))) },
+                "file": file.display,
                 "line": d.line + 1,
+                "col": doc.file_col(d.line, 0),
+                "section": d.section.as_deref().map(esc),
+                "description": if d.desc.is_empty() { Json::Null } else { json!(esc(&d.desc.join(" "))) },
+                "value": value_json(&ev, &v, at),
             }));
             continue;
         }
@@ -1455,7 +1580,8 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         return code;
     }
     if json {
-        print_json(&json!({"ok": true, "inputs": items}));
+        let inputs = Json::from(items).to_string();
+        print_json_text(&envelope(&errors, &[], &[("inputs", inputs)]));
     } else {
         print!("{out}");
     }

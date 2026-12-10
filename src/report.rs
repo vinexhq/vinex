@@ -12,8 +12,18 @@ use std::collections::{HashMap, HashSet};
 pub struct Analysis {
     pub diags: Vec<Diag>,
     pub edits: Vec<Edit>,
-    /// (line, old, new) for annotations or computed cells that would change.
-    pub changes: Vec<(usize, Option<String>, String)>,
+    /// Annotations or computed cells that would change.
+    pub changes: Vec<Change>,
+}
+
+/// An annotation or computed cell `calc` writes: at 0-based `line`, byte
+/// `col` (its `# =>`, or the cell's text), `old` text (`None` when missing).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub line: usize,
+    pub col: usize,
+    pub old: Option<String>,
+    pub new: String,
 }
 
 impl Analysis {
@@ -21,7 +31,7 @@ impl Analysis {
         self.diags.iter().filter(|d| d.sev == Sev::Error).count()
     }
     pub fn stale(&self) -> usize {
-        self.changes.iter().filter(|c| c.1.is_some()).count()
+        self.changes.iter().filter(|c| c.old.is_some()).count()
     }
 }
 
@@ -110,8 +120,12 @@ fn annotate(a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
     if a.existing.as_deref() == Some(new) {
         return;
     }
-    out.changes
-        .push((a.line, a.existing.clone(), new.to_string()));
+    out.changes.push(Change {
+        line: a.line,
+        col: a.at.unwrap_or(a.code_end),
+        old: a.existing.clone(),
+        new: new.to_string(),
+    });
     match a.at {
         Some(k) => out.edits.push(Edit {
             line: a.line,
@@ -240,23 +254,24 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                 sink.report(&v, name, cell.line);
                 if let CellContent::Output(old) = &cell.content {
                     let new = display_cell(&v, &ev.reg, t);
+                    let raw = text(cell.line).get(cell.start..cell.end).unwrap_or("");
+                    let col = cell.start + raw.len() - raw.trim_start().len();
+                    let change = |old: Option<String>| Change {
+                        line: cell.line,
+                        col,
+                        old,
+                        new: new.clone(),
+                    };
                     if c >= present {
                         if !new.is_empty() {
-                            out.changes.push((cell.line, None, new.clone()));
+                            out.changes.push(change(None));
                             missing[c] = new;
                             written = true;
                         }
                     } else if old != &new {
                         written = true;
-                        out.changes.push((
-                            cell.line,
-                            if old.is_empty() {
-                                None
-                            } else {
-                                Some(old.clone())
-                            },
-                            new.clone(),
-                        ));
+                        out.changes
+                            .push(change((!old.is_empty()).then(|| old.clone())));
                         out.edits
                             .push(cell_edit(table, r, c, text(cell.line), &new));
                     }
@@ -323,9 +338,9 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             .or_insert_with(|| crate::text::refused_anywhere(text(l)).is_some())
     };
     out.edits.retain(|e| e.insert || !blocked(e.line));
-    out.changes.retain(|c| !blocked(c.0));
+    out.changes.retain(|c| !blocked(c.line));
     out.diags.sort_by_key(|d| (d.line, d.col));
-    out.changes.sort_by_key(|c| c.0);
+    out.changes.sort_by_key(|c| c.line);
     out
 }
 
@@ -561,14 +576,21 @@ pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
 /// control and invisible characters escaped, as text output does; the file
 /// name is exact (§14.3).
 pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
+    let names: Vec<&str> = d
+        .name
+        .as_deref()
+        .map_or(Vec::new(), |n| n.split(", ").collect());
     json!({
+        "severity": if d.sev == Sev::Error { "error" } else { "warning" },
         "code": d.code,
         "message": escape_controls(&d.msg),
         "hint": d.hint.as_deref().map(escape_controls),
         "file": file,
         "line": d.line + 1,
         "col": col,
-        "name": d.name,
+        "names": names,
+        "cause": [],
+        "cause_omitted": 0,
     })
 }
 
@@ -861,7 +883,7 @@ mod tests {
         let lines: Vec<usize> = analyze(&doc, &ev, false)
             .changes
             .iter()
-            .map(|c| c.0)
+            .map(|c| c.line)
             .collect();
         assert_eq!(lines, [2, 6], "only what is written is a change");
     }
@@ -884,6 +906,33 @@ mod tests {
         let a = analyze(&doc, &ev, false);
         let codes: Vec<(&str, usize)> = a.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
         assert!(codes.contains(&("type", 3)), "{codes:?}");
+    }
+
+    #[test]
+    fn json_diagnostics_have_one_shape() {
+        let d = Diag {
+            sev: Sev::Warning,
+            code: "confusable-name".into(),
+            msg: "m".into(),
+            hint: None,
+            line: 2,
+            col: 0,
+            len: 1,
+            name: Some("pr\u{456}ce, price".into()),
+        };
+        assert_eq!(
+            diag_json_on(&d, "f.vx", 1),
+            json!({"severity": "warning", "code": "confusable-name", "message": "m",
+                   "hint": null, "file": "f.vx", "line": 3, "col": 1,
+                   "names": ["pr\u{456}ce", "price"], "cause": [], "cause_omitted": 0})
+        );
+        let d = Diag {
+            name: None,
+            sev: Sev::Error,
+            ..d
+        };
+        let j = diag_json_on(&d, "f.vx", 1);
+        assert_eq!((&j["severity"], &j["names"]), (&json!("error"), &json!([])));
     }
 
     #[test]

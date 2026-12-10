@@ -247,7 +247,7 @@ fn vm_hwm_kb(status: &str) -> Option<u64> {
 
 /// The commands whose `--json` output is validated (all of them once
 /// converted to schema v1).
-pub const VALIDATED: &[&str] = &[];
+pub const VALIDATED: &[&str] = &["eval", "get", "set", "check", "calc", "inputs"];
 
 /// The subcommand of these arguments.
 fn subcommand(args: &[OsString]) -> Option<&str> {
@@ -349,9 +349,26 @@ pub mod schema {
     /// Validates the `--json` output of the command `cmd` against the
     /// closed overlay: its own definition, or the request-error envelope.
     pub fn check_output(cmd: &str, stdout: &str) -> Result<(), String> {
-        let j: Json =
-            serde_json::from_str(stdout).map_err(|e| format!("stdout is not JSON: {e}"))?;
-        let closed = closed()?;
-        validate(closed, cmd, &j).or_else(|e| validate(closed, "request-error", &j).map_err(|_| e))
+        // Values nest 256 levels deep: parse, validate and drop them on a
+        // stack of their own, with no recursion limit.
+        let (cmd, stdout) = (cmd.to_string(), stdout.to_string());
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                let mut de = serde_json::Deserializer::from_str(&stdout);
+                de.disable_recursion_limit();
+                let mut values = de.into_iter::<Json>();
+                let j = match (values.next(), values.next()) {
+                    (Some(Ok(j)), None) => j,
+                    (Some(Err(e)), _) => return Err(format!("stdout is not JSON: {e}")),
+                    _ => return Err("stdout is not one JSON value".into()),
+                };
+                let closed = closed()?;
+                validate(closed, &cmd, &j)
+                    .or_else(|e| validate(closed, "request-error", &j).map_err(|_| e))
+            })
+            .expect("start the validator")
+            .join()
+            .unwrap_or_else(|_| Err("the validator panicked".into()))
     }
 }

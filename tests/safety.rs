@@ -210,12 +210,9 @@ fn line(text: &str, n: usize) -> String {
     text.lines().nth(n - 1).unwrap_or_default().to_string()
 }
 
-/// The `errors` (or `warnings`) of the first file in a `check --json` report.
+/// The `errors` (or `warnings`) of a `check --json` report.
 fn diags(report: &Json, kind: &str) -> Vec<Json> {
-    report["files"][0][kind]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    report[kind].as_array().cloned().unwrap_or_default()
 }
 
 #[cfg(unix)]
@@ -275,7 +272,7 @@ fn cases() -> Vec<Case> {
             unsafe_while_pending: false,
             run: |cx| {
                 let v = cx.eval_json("2^5000")?;
-                starts_with(&v, "value", "1412467032139426")?;
+                starts_with(&v, "value", "1.412467032139426")?;
                 field_is(&v, "exact", Json::Bool(false))?;
                 Ok(Done::Passed)
             },
@@ -293,7 +290,7 @@ fn cases() -> Vec<Case> {
                 field_is(&cx.get_err_json("sq.vx", "a3")?, "type", "number".into())?;
                 for i in 4..=7 {
                     let v = cx.get_err_json("sq.vx", &format!("a{i}"))?;
-                    field_is(&v, "code", "limit".into())?;
+                    field_is(&v["error"], "code", "limit".into())?;
                 }
                 Ok(Done::Passed)
             },
@@ -356,7 +353,7 @@ fn cases() -> Vec<Case> {
             unsafe_while_pending: false,
             run: |cx| {
                 let v = cx.eval_json("SQRT(2 * 10^400)")?;
-                starts_with(&v, "value", "1414213562373")?;
+                starts_with(&v, "value", "1.414213562373")?;
                 field_is(&v, "exact", Json::Bool(false))?;
                 Ok(Done::Passed)
             },

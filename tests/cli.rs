@@ -252,8 +252,8 @@ fn data_cells_beyond_the_number_limits_are_limit_errors() {
     let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "t[1].price", "t[1].n", "--json"]);
     assert_eq!(code, 1);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["values"]["t[1].price"]["code"], "limit", "{out}");
-    assert_eq!(v["values"]["t[1].n"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["t[1].price"]["error"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["t[1].n"]["error"]["code"], "limit", "{out}");
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn excel_text_with_a_huge_number_is_a_limit_error() {
     let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "x", "--json"]);
     assert_eq!(code, 1);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["values"]["x"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["x"]["error"]["code"], "limit", "{out}");
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn a_percent_column_can_scale_a_cell_out_of_range() {
     );
     let (_, out, _) = vinex(&["get", p.to_str().unwrap(), "t[1].r", "t[2].r", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["values"]["t[1].r"]["code"], "limit", "{out}");
+    assert_eq!(v["values"]["t[1].r"]["error"]["code"], "limit", "{out}");
     assert_eq!(v["values"]["t[2].r"]["type"], "number", "{out}");
 }
 
@@ -853,7 +853,7 @@ fn json_fields_have_one_form_each() {
         let v = json(&args);
         let file = &v["files"][0]["file"];
         assert!(file.as_str().is_some_and(raw), "{args:?}: {v}");
-        let e = &v["files"][0]["errors"][0];
+        let e = &v["errors"][0];
         assert_eq!(&e["file"], file, "{args:?}: {v}");
         assert!(!e["message"].as_str().is_some_and(raw), "{args:?}: {v}");
     }
@@ -861,7 +861,7 @@ fn json_fields_have_one_form_each() {
     let m = v["errors"][0]["message"].as_str().unwrap();
     assert!(m.contains("pr\\u{202e}ice"), "{v}");
     let v = json(&["get", f, "pr\u{202e}ice", "--json"]);
-    assert_eq!(v["errors"][0]["name"], "pr\u{202e}ice", "{v}");
+    assert_eq!(v["errors"][0]["names"][0], "pr\u{202e}ice", "{v}");
     assert!(v["values"].get("pr\u{202e}ice").is_some(), "{v}");
 }
 
@@ -1079,7 +1079,9 @@ fn refusals_and_read_errors_are_json_under_json() {
         let v = json(&[cmd, bad, "--json"]);
         assert_eq!(v["ok"], false, "{v}");
         assert_eq!(v["files"][0]["file"], bad, "{v}");
-        assert_eq!(v["files"][0]["errors"][0]["code"], "path", "{v}");
+        assert_eq!(v["errors"][0]["code"], "path", "{v}");
+        assert_eq!(v["errors"][0]["file"], bad, "{v}");
+        assert_eq!(v["files"][0]["ok"], false, "{v}");
         assert!(!v.to_string().contains("hunter2"), "{v}");
     }
 }
@@ -1468,7 +1470,7 @@ fn columns_in_an_indented_fence_are_the_file_columns() {
     );
     let (_, out, _) = vinex(&["check", path, "--json"]);
     let report: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(report["files"][0]["errors"][0]["col"], 7, "{out}");
+    assert_eq!(report["errors"][0]["col"], 7, "{out}");
     let (_, _, err) = vinex(&["eval", "x", "-f", path]);
     assert!(err.contains("--> line 4:7"), "{err}");
 }
@@ -1508,7 +1510,7 @@ fn a_table_or_row_with_error_cells_fails_get_and_eval() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| e["name"].as_str().unwrap())
+        .map(|e| e["names"][0].as_str().unwrap())
         .collect();
     assert_eq!(names, ["t[1].b", "t[1].c"], "{j}");
     assert_eq!(j["errors"][0]["code"], "cycle", "{j}");
@@ -1516,7 +1518,11 @@ fn a_table_or_row_with_error_cells_fails_get_and_eval() {
     assert_eq!(code, 1, "{out}");
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(j["ok"], false, "{j}");
-    assert_eq!(j["errors"][0]["name"], "t[1].b", "{j}");
+    assert_eq!(
+        j["errors"][0]["names"],
+        serde_json::json!(["t[1].b"]),
+        "{j}"
+    );
     // The cells it doesn't hold don't count.
     let (code, out, err) = vinex(&["eval", "-f", p, "t select a"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -1575,8 +1581,8 @@ fn running_out_of_steps_in_a_computed_column_is_one_error() {
     let (code, out, err) = vinex(&["check", p, "--max-steps", "100000", "--json"]);
     assert_eq!(code, 2, "{err}");
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(j["files"][0]["errors"].as_array().unwrap().len(), 1, "{j}");
-    assert_eq!(j["files"][0]["errors"][0]["code"], "resource", "{j}");
+    assert_eq!(j["errors"].as_array().unwrap().len(), 1, "{j}");
+    assert_eq!(j["errors"][0]["code"], "resource", "{j}");
 }
 
 #[test]

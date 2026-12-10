@@ -160,7 +160,8 @@
             "div-zero", "blank", "not-found", "ambiguous", "ref", "arg", "domain", "limit",
             "path", "internal", "resource",
             "pragma", "short-row", "confusable-name", "case-name", "invisible-text",
-            "shadowed-name", "fence-indent", "unclosed-fence", "fence-container"
+            "shadowed-name", "fence-indent", "unclosed-fence", "fence-container",
+            "stale-annotation", "annotations-unchecked"
           ]
         },
         { "type": "string" }

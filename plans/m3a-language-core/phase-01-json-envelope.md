@@ -137,10 +137,10 @@ task; empty now — every command converts in task 4–5).
 `fraction` bounded at 1,000 digits; canonical `value`.
 
 **Acceptance criteria:**
-- [ ] `vinex eval "1e5000" --json` → `"fraction": null, "exact": true, "value": "1e5000"`
-- [ ] `vinex eval "2^200" --json` → `"value": "1.606938044258990275541962092341163e60"`
-- [ ] `vinex eval "12.50" --json` → `"value": "12.5"`; `eval "-0" --json` → `"value": "0"`
-- [ ] case 5 delivered
+- [x] `vinex eval "1e5000" --json` → `"fraction": null, "exact": true, "value": "1e5000"`
+- [x] `vinex eval "2^200" --json` → `"value": "1.606938044258990275541962092341163e60"`
+- [x] `vinex eval "12.50" --json` → `"value": "12.5"`; `eval "-0" --json` → `"value": "0"`
+- [x] case 5 delivered
 
 ### Task 5: the envelope for every command
 **Files:**
@@ -156,14 +156,14 @@ task; empty now — every command converts in task 4–5).
 validation on for every command in the helper.
 
 **Acceptance criteria:**
-- [ ] `vinex eval "1 + 1" --json` → exactly `{"schema":1,"ok":true,"errors":[],"warnings":[],"value":{"type":"number","value":"2","fraction":"2/1","unit":null,"display_hint":null,"exact":true,"display":"2"}}` (any key order) — case 2
-- [ ] `vinex check c.vx nosuch.vx missing.vx --json` (c.vx of design §1.1) → exit 2; two
+- [x] `vinex eval "1 + 1" --json` → exactly `{"schema":1,"ok":true,"errors":[],"warnings":[],"value":{"type":"number","value":"2","fraction":"2/1","unit":null,"display_hint":null,"exact":true,"display":"2"}}` (any key order) — case 2
+- [x] `vinex check c.vx nosuch.vx missing.vx --json` (c.vx of design §1.1) → exit 2; two
       top-level `path` errors, `file` `"nosuch.vx"` / `"missing.vx"`, `line`/`col` null;
       `files[1].ok == files[2].ok == false` — case 4
-- [ ] `vinex get c.vx total --json` → the §1.1 object except `cause`; `get c.vx ltv total`
+- [x] `vinex get c.vx total --json` → the §1.1 object except `cause`; `get c.vx ltv total`
       → two diagnostics — case 3
-- [ ] every `--json` run in the whole suite validates against the closed overlay — case 1
-- [ ] SPEC §14.3 rewritten from §1.1 and links `schema/v1.json`
+- [x] every `--json` run in the whole suite validates against the closed overlay — case 1
+- [x] SPEC §14.3 rewritten from §1.1 and links `schema/v1.json`
 
 ## Adversarial inputs to time (release; report in Notes, never as test assertions)
 - `get t --json` on a 100,000-row table with an error in every cell: time, output size and
@@ -179,8 +179,8 @@ refs, `truncated`, `value` notation, `fraction` null beyond 1,000 digits). Text 
 `calc` documents must be byte-identical. Report every other difference.
 
 ## Phase acceptance
-- [ ] cases 1–5 delivered (16 as a guard); others in `PENDING`
-- [ ] gates green (incl. Windows clippy, `calc --check SPEC.md`); SPEC §14.3/§14.4 updated
+- [x] cases 1–5 delivered (16 as a guard); others in `PENDING`
+- [x] gates green (incl. Windows clippy, `calc --check SPEC.md`); SPEC §14.3/§14.4 updated
 - [ ] timings and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
@@ -229,3 +229,42 @@ compiled once.
   `#[test]` there would run six times.
 - Each `--json` run is validated against the command's `$def`, or else against
   `request-error`.
+
+### Tasks 4–5: shapes and envelope
+- **One commit for tasks 4 and 5** (process deviation): the value and diagnostic shapes
+  change what `tests/cli.rs`, `safety.rs`, `text.rs` and `evaluator.rs` assert, so task 4
+  can't be green without the test updates task 5 lists; the library parts (`num.rs`,
+  `value.rs`, `report.rs`) came from their own failing unit tests
+  (`decimal_strings_are_canonical`, `json_fraction_is_null_beyond_1000_digits`,
+  `json_lists_rows_and_tables_always_say_whether_they_are_truncated`,
+  `json_error_values_say_where_they_started`, `json_diagnostics_have_one_shape`), the
+  commands from contract cases 1–5.
+- Error values are located by `main.rs::locate`: in the document, `file` is the file as
+  given, `line`/`col` its position (Markdown columns via `Doc::file_col`); in a
+  command-line expression `file` is `null` and `line`/`col` are within the expression.
+  An error with no origin (none today reach output without one) gets `null`s.
+  `Evaluator::json` stays location-free: `set`'s read-back compares values with it.
+- `report::Analysis::changes` became `Vec<Change {line, col, old, new}>`: the byte column
+  of the `# =>` (or the cell's text) for the `stale-annotation` warnings.
+- **Stale annotations in JSON** (design §3 items 3 and 5): `get` lists one
+  `stale-annotation` warning per stale annotation (at its `# =>`, hint ``run `vinex calc` ``)
+  and `annotations-unchecked` (line/col `null`) when that check ran out; `check` and
+  `calc --check` list them in `warnings` too (not `calc`, which fixes them). So case 10
+  (planned for phase 2) is delivered now; phase 2 keeps the text side and C32 (isolated
+  blocks). Both codes were added to SPEC §12.1's warning table (the schema's code set must
+  equal §12.1's, a test checks it), and §11.1's `stale-annotations` is now written
+  `stale-annotation`.
+- `inputs` entries gain `file` and `col` now (design §3 item 11 lists them with phase 2's
+  C21): the schema's `Input` has them, so there's one shape from the start. Its `errors`
+  are every static error and each input whose value is an error (deduplicated by code and
+  position); its exit code stays 0 until phase 2 (as planned), so until then `inputs`
+  can print `"ok": false` with exit 0.
+- `set`'s usage errors keep the code `arg` (phase 2 makes them `usage`) in the
+  request-error envelope, `file` `null`.
+- Case 64 passes now (SPEC, README and examples have no diagnostics), so it left `PENDING`
+  as a guard.
+- Test-only: `serde_json`'s `unbounded_depth` feature as a dev-dependency feature, and the
+  helper validates on a 256 MB-stack thread: a 256-level-deep value is ~520 JSON levels,
+  beyond serde_json's default limit of 128.
+- The 50 MB `limit` error's JSON `col` is `null` (design §1.1); its text keeps `:1:1`
+  (phase 2 owns text).
