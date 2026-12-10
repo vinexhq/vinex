@@ -67,6 +67,13 @@ CEILINGS = {
     # before, so about 70 s for these 10,000; 0.9 s after). CI baselines
     # pending, as above.
     "findneedle.vx": 10.0,
+    # M3b phase 4: XLOOKUP's lists of different lengths fail before an item
+    # is read (10,000 cells over a 1,000,000-row table: 2.3 s on a laptop,
+    # mostly reading the file; reading the lists, it would run out of
+    # steps). And a lookup near the end of a column costs a step per item
+    # (1,000 cells over 100,000 rows). CI baselines pending, as above.
+    "xlookuplengths.vx": 15.0,
+    "xlookupmany.vx": 15.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -295,6 +302,17 @@ def find_long_needle(rows, chars):
     return "\n".join(out) + "\n"
 
 
+def xlookup_readers(rows, readers, formula):
+    """A `rows`-row table `t` (`a`, `b`) and `readers` cells each computing
+    `formula` (with `k`, the reader's number) from it."""
+    out = ["# vinex 0.1", "table t", "| a | b |", "| - | - |"]
+    out += [f"| {i} | {2 * i} |" for i in range(rows)]
+    out += ["table r", f"| k | c = {formula} |", "| - | - |"]
+    out += [f"| {i} | |" for i in range(1, readers + 1)]
+    out.append("n = COUNT(r.c)")
+    return "\n".join(out) + "\n"
+
+
 def concat_multibyte(rows, chars):
     """`CONCAT` of a `rows`-row column of `chars` two-byte characters each:
     past 10 MB, every part counted against the text limit once."""
@@ -384,6 +402,14 @@ CASES = [
     ("10,000 cells each FIND a 1,000,000-character needle in a short text",
      "findneedle.vx", lambda: find_long_needle(10_000, 1_000_000), ["get", "{file}", "n"],
      "10,000", TIMEOUT_S),
+    # M3b phase 4: lookups walking a column, read by many cells.
+    ("10,000 cells each XLOOKUP with lists of different lengths (1,000,000 rows)",
+     "xlookuplengths.vx",
+     lambda: xlookup_readers(1_000_000, 10_000, "IFERROR(XLOOKUP(k, t.a, [k]), 0)"),
+     ["get", "{file}", "n"], "10,000", TIMEOUT_S),
+    ("1,000 cells each XLOOKUP near the end of a 100,000-row column", "xlookupmany.vx",
+     lambda: xlookup_readers(100_000, 1_000, "XLOOKUP(98999 + k, t.a, t.b)"),
+     ["get", "{file}", "n"], "1,000", TIMEOUT_S),
     ("CONCAT of 600,000 rows of 10 two-byte characters", "concatmany.vx",
      lambda: concat_multibyte(600_000, 10), ["get", "{file}", "n"], "6,000,000",
      TIMEOUT_S),

@@ -421,3 +421,28 @@ before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedl
   deciding whether per-phase mutation runs stay, and phase 7 covers it. So the
   "survivors" files change (`maths.vx`, `lookup.vx` cases for survivors) is not made.
 
+### Timings (release, aarch64-apple-darwin, 10-core laptop)
+
+- `MOD(1e9999, 1e-9999)` and `FLOOR(1e9999, 1e-9999)`: `limit`, under 0.01 s;
+  `MOD(-1e-9999, 1e9999)`, `CEILING(-1e-9999, 1e9999)`: values, instant.
+- **N × M**, 10,000 cells reading a 1,000,000-row table (`d` dates, `a`, `b`; a 33 MB
+  file):
+  - `COUNT(t.d) + k`: 3.1 s, the count computed once (row-invariant).
+  - `COUNT(t.d, k)`, a count per row: `resource` at the default 10^10 steps after
+    41.5 s (each count is 1,000,000 steps; about 4 ns a step).
+  - `XLOOKUP(k, t.a, t.b)`, found early: `resource` after 7.4 s (each call counts
+    2,000,000 steps, its two lists).
+  - `XLOOKUP(999990 + MOD(k, 10), t.a, t.b)`, found near the end: `resource` after
+    173 s (17 ns a step: each call compares 1,000,000 keys for its 2,000,000 steps;
+    within the ~90 ns a step the budget assumes).
+  - `IFERROR(XLOOKUP(k, t.a, [k]), 0)`, lists of different lengths: 2.3 s, all of it
+    reading the file; no item read.
+- `MATCH` and `COUNTIF` aren't vinex built-ins (`COUNTIF` is listed in §13.1 but not
+  provided); `COUNT` of a filtered table per row is the `COUNT(t.d, k)` shape above.
+- `scripts/perf.py` gains two enforced cases: `xlookuplengths.vx` (10,000 cells,
+  lists of 1,000,000 and 1 items; 1.7 s, ceiling 15 s; reading the lists, it would run
+  out of steps) and `xlookupmany.vx` (1,000 cells each finding a key near the end of
+  a 100,000-row column; 3.3 s, ceiling 15 s). `python3 scripts/perf.py
+  target/release/vinex --enforce aarch64-apple-darwin`: every case within its limit
+  (66 s).
+
