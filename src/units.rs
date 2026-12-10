@@ -377,12 +377,6 @@ impl Registry {
         name: &str,
         value: Option<(R, Unit)>,
     ) -> Result<(), (&'static str, String)> {
-        if KEYWORDS.contains(&name) {
-            return Err((
-                "parse",
-                format!("`{name}` is a keyword and cannot be a unit name"),
-            ));
-        }
         if value.as_ref().is_some_and(|(v, _)| !v.is_positive()) {
             return Err(("domain", "a unit's size must be positive".into()));
         }
@@ -424,8 +418,8 @@ impl Registry {
                 return Ok(());
             }
             return Err((
-                "parse",
-                format!("unit `{name}` is already defined differently"),
+                "duplicate-name",
+                format!("unit `{name}` is already declared differently"),
             ));
         }
         self.defs.insert(name.into(), def);
@@ -446,9 +440,13 @@ impl Registry {
                 if *v == n {
                     return Ok(());
                 }
+                let shown = crate::value::fmt_num(
+                    &crate::value::Num::with_unit(v.clone(), Unit::single(to)),
+                    self,
+                );
                 return Err((
-                    "parse",
-                    format!("rate {from} is already declared as {v} {to}"),
+                    "duplicate-name",
+                    format!("rate {from} is already declared as {shown}"),
                 ));
             }
         }

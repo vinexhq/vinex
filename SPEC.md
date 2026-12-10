@@ -291,7 +291,11 @@ show up immediately as a nonsensical unit.
   - `to where sort by asc desc select limit` are operators only in operator
     position, that is directly after a complete operand. In operand position
     they are names: `t where seats > limit limit 5` is legal, if unkind.
-  - Unit names may not be contextual keywords.
+  - Unit names may not be keywords, reserved or contextual (`unit table` is
+    a `parse` error at `table`); columns and parameters may not be reserved
+    words (a column `and`, `fn h(true)`).
+- Table and grid names must be identifiers: `table sales-2026` is a `parse`
+  error at the name, and the block is skipped.
 - Built-in function names are case-insensitive (`SUM`, `sum` and `Sum` are the
   same; a function you declare can't take one of them, [§6.2](#62-functions));
   `vinex fmt` writes built-in functions in uppercase.
@@ -459,6 +463,23 @@ fn with_tax(amount, rate) = amount * (1 + rate)
   `duplicate-name` error ("`abs` conflicts with the built-in function
   `ABS`"): built-in names are case-insensitive, so `abs(…)` and `ABS(…)`
   would call different functions.
+- Parameters are names separated by commas (`fn g(x y)` is a `parse` error
+  at `y`), each at most once (`fn f(a, a)` is `duplicate-name`), and none a
+  reserved word (`fn h(true)` is a `parse` error at `true`).
+- A call to a function whose declaration was rejected is that
+  declaration's error, never "unknown function":
+
+  ```console
+  $ cat f.vx
+  # vinex 0.1
+  fn f(a, a) = a
+  r = f(1, 2)
+  $ vinex get f.vx r
+  f.vx:2:9: error[duplicate-name]: parameter `a` appears twice in `f`
+   2 | fn f(a, a) = a
+     |         ^
+    affects: r
+  ```
 
 ### 6.3 Units and rates
 
@@ -481,6 +502,18 @@ its base units, is a number like any other: within 10⁻¹⁰⁰⁰⁰ … 10¹�
 conversion factor (between units, a rate to a power, or a chain of rates) is
 estimated before it is built: a factor or a result beyond 10^±10000 is a
 `limit` error, so `unit a = 1e9000 m` is valid but `1 a^100 to m^100` is not.
+
+A unit or rate declared twice must be declared the same way: identical
+duplicates are allowed (as across imports, [§6.5](#65-imports)), differing
+ones are a `duplicate-name` error at the second name, the hint naming the
+line of the first. A rate is shown as a value:
+
+```
+rates.vx:3:6: error[duplicate-name]: rate EUR is already declared as 1.08 USD
+ 3 | rate EUR = 1.10 USD
+   |      ^^^
+  hint: first declared on line 2
+```
 
 ```vinex isolated
 # vinex 0.1
@@ -1311,7 +1344,7 @@ same = t[1].f == freq  # => true
 |------------------|---------|------|
 | `parse`          | static  | Syntax error, a file that isn't UTF-8 text ([§4.1](#41-files)), or a character that changes how text displays ([§4.2](#42-comments-headings-and-descriptions)). |
 | `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
-| `duplicate-name` | static  | Name, unit or rate defined twice with different definitions, or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
+| `duplicate-name` | static  | Name defined twice, a unit or rate declared twice with differing definitions (identical ones are allowed, [§6.3](#63-units-and-rates)), or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
 | `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |

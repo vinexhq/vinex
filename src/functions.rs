@@ -32,6 +32,9 @@ pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
             },
         );
     }
+    if let Some(v) = doc.rejected_fns.get(name) {
+        return v.clone();
+    }
     let msg = format!("unknown function `{}`", crate::text::brief(name));
     if !suggest {
         return Value::err("unknown-name", msg);

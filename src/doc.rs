@@ -239,6 +239,9 @@ pub struct Doc {
     /// version, or its version line is malformed: nothing in it is read, and
     /// every request is this `parse` error (§4.1).
     pub refused: Option<Value>,
+    /// Functions whose declaration was rejected, by upper-case name: a call
+    /// to one is its declaration's error (§6.2).
+    pub rejected_fns: HashMap<String, Value>,
     /// Lines that are version lines: not descriptions.
     pub version_lines: std::collections::HashSet<usize>,
     pub line_text: HashMap<usize, String>,
@@ -311,6 +314,16 @@ impl Doc {
     }
 }
 
+const NAME_HINT: &str = "a name is letters, digits and `_`, and doesn't start with a digit";
+
+/// Reserved words, never usable as names (§4.3).
+fn is_reserved(name: &str) -> bool {
+    matches!(name, "and" | "or" | "not" | "true" | "false" | "blank")
+}
+
+/// Contextual keywords that start declarations (§4.3).
+const DECL_KEYWORDS: &[&str] = &["table", "grid", "fn", "import", "unit", "rate"];
+
 fn first_line_len(text: &str) -> usize {
     text.lines().next().map_or(0, str::len)
 }
@@ -370,6 +383,8 @@ struct DeclError {
     msg: String,
     hint: Option<String>,
     retry: bool,
+    /// Byte span in the declaration's first line, when not the whole line.
+    at: Option<(usize, usize)>,
 }
 
 impl DeclError {
@@ -379,6 +394,14 @@ impl DeclError {
             msg,
             hint: None,
             retry: false,
+            at: None,
+        }
+    }
+
+    fn at(self, span: (usize, usize)) -> DeclError {
+        DeclError {
+            at: Some(span),
+            ..self
         }
     }
 
@@ -678,6 +701,8 @@ fn bad_date(column_type: &str, v: &Value) -> Option<String> {
 struct Builder<'a> {
     lines: &'a [SrcLine],
     doc: Doc,
+    /// The first line declaring each unit, and each rate's pair.
+    decl_lines: HashMap<(String, String), usize>,
     /// Most rows a table may have ([`MAX_ROWS`]).
     max_rows: usize,
 }
@@ -704,6 +729,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         diags: Vec::new(),
         pragma: false,
         refused: None,
+        rejected_fns: HashMap::new(),
         version_lines: Default::default(),
         line_text: lines.iter().map(|l| (l.no, l.text.clone())).collect(),
         line_col: lines
@@ -718,6 +744,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
     let mut b = Builder {
         lines,
         doc,
+        decl_lines: HashMap::new(),
         max_rows,
     };
     if b.version() {
@@ -936,7 +963,7 @@ impl<'a> Builder<'a> {
                         errors.insert(no, e);
                         rest.push((no, text));
                     }
-                    Err(e) => self.error(no, 0, first_line_len(&text), e.code, e.msg, e.hint),
+                    Err(e) => self.decl_error(no, &text, e),
                 }
             }
             pending = rest;
@@ -945,8 +972,13 @@ impl<'a> Builder<'a> {
             let e = errors
                 .remove(&no)
                 .unwrap_or_else(|| DeclError::parse("invalid declaration".into(), None));
-            self.error(no, 0, first_line_len(&text), e.code, e.msg, e.hint);
+            self.decl_error(no, &text, e);
         }
+    }
+
+    fn decl_error(&mut self, no: usize, text: &str, e: DeclError) {
+        let (col, len) = e.at.map_or((0, first_line_len(text)), |(a, b)| (a, b - a));
+        self.error(no, col, len, e.code, e.msg, e.hint);
     }
 
     fn unit_or_rate(&mut self, no: usize, text: &str) -> Result<(), DeclError> {
@@ -976,6 +1008,7 @@ impl<'a> Builder<'a> {
                 msg: e.msg,
                 hint: e.hint,
                 retry: true,
+                at: None,
             })?;
             let num = |id: NodeId| match &e[id] {
                 Node::Num(k, _) => Some((e.num(*k).v.clone(), e.num(*k).unit.clone())),
@@ -995,11 +1028,33 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
+        // A differing duplicate is reported at its name, naming the first.
+        let key = match (&value, kw.as_str()) {
+            (Some((_, u)), "rate") => format!("{name} {u:?}"),
+            _ => name.clone(),
+        };
+        let first = self.decl_lines.get(&(kw.clone(), key.clone())).copied();
+        let duplicate = |(code, msg): (&'static str, String)| {
+            let mut e = DeclError::new(code, msg);
+            if code == "duplicate-name" {
+                e.hint = first.map(|l| format!("first declared on line {}", l + 1));
+                e.at = Some((toks[1].start, toks[1].end));
+            }
+            e
+        };
         if kw == "unit" {
-            self.doc
-                .reg
-                .define(&name, value)
-                .map_err(|(code, msg)| DeclError::new(code, msg))?;
+            // Unit names may not be keywords (§4.3).
+            if crate::units::KEYWORDS.contains(&name.as_str())
+                || DECL_KEYWORDS.contains(&name.as_str())
+            {
+                return Err(DeclError::parse(
+                    format!("`{name}` is a keyword and cannot be a unit name"),
+                    None,
+                )
+                .at((toks[1].start, toks[1].end)));
+            }
+            self.doc.reg.define(&name, value).map_err(duplicate)?;
+            self.decl_lines.entry((kw, key)).or_insert(no);
             self.site(&name, NameKind::Unit, no, toks[1].start, toks[1].end);
             Ok(())
         } else {
@@ -1032,7 +1087,9 @@ impl<'a> Builder<'a> {
             self.doc
                 .reg
                 .add_rate(&name, v, &target)
-                .map_err(|(code, msg)| DeclError::new(code, msg))
+                .map_err(duplicate)?;
+            self.decl_lines.entry((kw, key)).or_insert(no);
+            Ok(())
         }
     }
 
@@ -1063,7 +1120,7 @@ impl<'a> Builder<'a> {
             );
             return false;
         }
-        if matches!(name, "and" | "or" | "not" | "true" | "false" | "blank") {
+        if is_reserved(name) {
             self.error(
                 line,
                 0,
@@ -1142,9 +1199,18 @@ impl<'a> Builder<'a> {
             let second_is_ident = matches!(second, Some(Tok::Ident(_)));
             let d = std::mem::take(&mut desc);
             i = match kw {
-                "table" if second_is_ident => self.table(i, d, section.clone()),
-                "grid" if second_is_ident => self.grid(i),
-                "fn" if second_is_ident => self.function(i),
+                "table" if second.is_some() && second != Some(Tok::Sym("=")) => {
+                    self.table(i, d, section.clone())
+                }
+                "grid" if second.is_some() && second != Some(Tok::Sym("=")) => self.grid(i),
+                "fn" if second_is_ident => {
+                    let before = self.doc.diags.len();
+                    let next = self.function(i);
+                    if let Some(Tok::Ident(name)) = &second {
+                        self.reject_fn(name, before);
+                    }
+                    next
+                }
                 "unit" | "rate" if second.is_some() && second != Some(Tok::Sym("=")) => {
                     self.continuation(i).last().unwrap() + 1
                 }
@@ -1331,6 +1397,18 @@ impl<'a> Builder<'a> {
                     break;
                 }
                 Some(Tok::Ident(p)) => {
+                    if is_reserved(p) {
+                        let col = toks[k].start;
+                        self.error(
+                            no,
+                            col,
+                            toks[k].end - col,
+                            "parse",
+                            format!("`{p}` is a reserved word and cannot name a parameter"),
+                            None,
+                        );
+                        return next;
+                    }
                     // `ｘ` and `x` are one name (§4.3).
                     if params.contains(p) {
                         let col = toks[k].start;
@@ -1347,8 +1425,22 @@ impl<'a> Builder<'a> {
                     params.push(p.clone());
                     spans.push((toks[k].start, toks[k].end));
                     k += 1;
-                    if toks.get(k).map(|t| &t.tok) == Some(&Tok::Sym(",")) {
-                        k += 1;
+                    match toks.get(k).map(|t| &t.tok) {
+                        Some(Tok::Sym(",")) => k += 1,
+                        Some(Tok::Sym(")")) => {}
+                        _ => {
+                            let col = toks.get(k).map_or(src.text.len(), |t| t.start);
+                            let len = toks.get(k).map_or(1, |t| t.end - t.start);
+                            self.error(
+                                no,
+                                col,
+                                len,
+                                "parse",
+                                format!("expected `,` or `)` after the parameter `{p}`"),
+                                None,
+                            );
+                            return next;
+                        }
                     }
                 }
                 _ => {
@@ -1412,9 +1504,11 @@ impl<'a> Builder<'a> {
         let words: Vec<&str> = head.split_whitespace().collect();
         let name = normalised(words[1]);
         let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
+        let valid = self.valid_block_name(words[1], "table", no, at);
         let excel = match words.get(2) {
             None => false,
             Some(&"excel") if words.len() == 3 => true,
+            _ if !valid => false,
             _ => {
                 self.error(
                     no,
@@ -1436,7 +1530,7 @@ impl<'a> Builder<'a> {
             rows.push(j);
             j += 1;
         }
-        if !self.claim_name(&name, no) {
+        if !valid || !self.claim_name(&name, no) {
             return j;
         }
         if rows.is_empty() {
@@ -1655,6 +1749,17 @@ impl<'a> Builder<'a> {
             }
         };
         let name = name.as_ref();
+        if is_reserved(name) {
+            self.error(
+                line,
+                at.0,
+                at.1,
+                "parse",
+                format!("`{name}` is a reserved word and cannot name a column"),
+                None,
+            );
+            return Err(());
+        }
         let spec = match spec_text {
             None => None,
             Some(t) if ["number", "text", "date", "bool"].contains(&t) => {
@@ -1721,12 +1826,68 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Records `fn name` as rejected when it wasn't declared: its first
+    /// error since diagnostic `before` is what a call to it gives.
+    fn reject_fn(&mut self, name: &str, before: usize) {
+        if self.doc.fns.contains_key(name) {
+            return;
+        }
+        let Some(d) = self.doc.diags[before..]
+            .iter()
+            .find(|d| d.sev == Sev::Error)
+        else {
+            return;
+        };
+        let code = match d.code.as_str() {
+            "duplicate-name" => "duplicate-name",
+            "limit" => "limit",
+            _ => "parse",
+        };
+        let text = self.doc.line_text.get(&d.line).cloned().unwrap_or_default();
+        let e = ParseError {
+            code,
+            msg: d.msg.clone(),
+            hint: d.hint.clone(),
+            span: (d.col, d.col + d.len),
+        };
+        let line = d.line;
+        let src = self.add_source(Source::single(&text, line, 0));
+        let v = crate::eval::parse_error_value(&e, src);
+        self.doc
+            .rejected_fns
+            .entry(name.to_uppercase())
+            .or_insert(v);
+    }
+
+    /// A table or grid name must be an identifier (§4.3); otherwise a
+    /// `parse` error at it.
+    fn valid_block_name(&mut self, word: &str, kind: &str, no: usize, at: usize) -> bool {
+        let ok = ident(word).is_ok_and(|n| lex(&n).is_ok_and(|t| t.len() == 1));
+        if !ok {
+            self.error(
+                no,
+                at,
+                word.len(),
+                "parse",
+                format!("`{}` is not a valid {kind} name", crate::text::brief(word)),
+                Some(NAME_HINT.into()),
+            );
+        }
+        ok
+    }
+
     fn grid(&mut self, i: usize) -> usize {
         let no = self.lines[i].no;
         let head = split_comment(&self.lines[i].text).0.trim_end().to_string();
         let words: Vec<&str> = head.split_whitespace().collect();
         let name = normalised(words[1]);
-        if words.len() > 2 {
+        let valid = self.valid_block_name(
+            words[1],
+            "grid",
+            no,
+            words[1].as_ptr() as usize - head.as_ptr() as usize,
+        );
+        if words.len() > 2 && valid {
             self.error(no, 0, head.len(), "parse", "expected `grid name`", None);
         }
         let mut j = i + 1;
@@ -1851,7 +2012,7 @@ impl<'a> Builder<'a> {
             }
             j += 1;
         }
-        if self.claim_name(&name, no) {
+        if valid && self.claim_name(&name, no) {
             let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
             self.site(&name, NameKind::Grid, no, at, at + words[1].len());
             self.doc.grid_idx.insert(name.clone(), self.doc.grids.len());
@@ -2307,6 +2468,121 @@ mod tests {
             (1, "parse")
         );
         assert!(doc.refused.is_some());
+    }
+
+    #[test]
+    fn a_keyword_cannot_name_a_unit() {
+        for kw in [
+            "table", "grid", "fn", "import", "unit", "rate", "to", "where", "limit",
+        ] {
+            assert_eq!(
+                diags_of(&format!("unit {kw}")),
+                [(
+                    0,
+                    5,
+                    "parse".into(),
+                    format!("`{kw}` is a keyword and cannot be a unit name")
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_reserved_word_cannot_name_a_column_or_a_parameter() {
+        assert_eq!(
+            diags_of("table t\n| a | and |\n| --- | --- |\n| 1 | 2 |"),
+            [(
+                1,
+                6,
+                "parse".into(),
+                "`and` is a reserved word and cannot name a column".into()
+            )]
+        );
+        assert_eq!(
+            diags_of("fn g(x y) = x"),
+            [(
+                0,
+                7,
+                "parse".into(),
+                "expected `,` or `)` after the parameter `x`".into()
+            )]
+        );
+        assert_eq!(
+            diags_of("fn h(x, true) = 1"),
+            [(
+                0,
+                8,
+                "parse".into(),
+                "`true` is a reserved word and cannot name a parameter".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn table_and_grid_names_are_identifiers() {
+        let hint = Some(NAME_HINT.to_string());
+        for (src, at, name, kind) in [
+            (
+                "table sales-2026\n| a |\n| 1 |\nx = 1",
+                6,
+                "sales-2026",
+                "table",
+            ),
+            ("table 2026\n| a |\n| 1 |\nx = 1", 6, "2026", "table"),
+            ("grid my-g\n  A1: 1\nx = 1", 5, "my-g", "grid"),
+        ] {
+            let doc = doc_of(src);
+            let d: Vec<_> = doc
+                .diags
+                .iter()
+                .map(|d| (d.line, d.col, d.msg.clone(), d.hint.clone()))
+                .collect();
+            assert_eq!(
+                d,
+                [(
+                    0,
+                    at,
+                    format!("`{name}` is not a valid {kind} name"),
+                    hint.clone()
+                )],
+                "{src}"
+            );
+            assert_eq!(doc.values.len(), 1, "{src}: the block is skipped");
+            assert!(doc.tables.is_empty() && doc.grids.is_empty(), "{src}");
+        }
+    }
+
+    #[test]
+    fn differing_duplicate_units_and_rates_are_duplicate_names() {
+        let d = |src: &str| -> Vec<_> {
+            doc_of(src)
+                .diags
+                .iter()
+                .map(|d| (d.line, d.col, d.code.clone(), d.msg.clone(), d.hint.clone()))
+                .collect()
+        };
+        let first = Some("first declared on line 1".to_string());
+        assert_eq!(
+            d("unit dozen = 12\nunit dozen = 13"),
+            [(
+                1,
+                5,
+                "duplicate-name".into(),
+                "unit `dozen` is already declared differently".into(),
+                first.clone()
+            )]
+        );
+        assert_eq!(
+            d("rate EUR = 1.08 USD\nrate EUR = 1.10 USD"),
+            [(
+                1,
+                5,
+                "duplicate-name".into(),
+                "rate EUR is already declared as 1.08 USD".into(),
+                first
+            )]
+        );
+        assert!(d("rate EUR = 1.08 USD\nrate EUR = 1.08 USD\nunit u = 2\nunit u = 2").is_empty());
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {

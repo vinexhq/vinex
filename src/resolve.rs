@@ -433,8 +433,10 @@ impl<'d> Resolver<'d> {
                 }
                 Node::Call(c, sp) => {
                     let upper = c.name.to_uppercase();
+                    // A rejected function's declaration has the error.
                     if !self.doc.fns.contains_key(&c.name)
                         && !crate::functions::BUILTINS.contains(&upper.as_str())
+                        && !self.doc.rejected_fns.contains_key(&upper)
                     {
                         let suggest = self.hints < HINTS;
                         self.hints += usize::from(suggest);
