@@ -310,3 +310,28 @@ and `calc --check SPEC.md` pass; test, clippy, fmt and `calc --check` also pass 
 c66c6fc..06da09b on its own. `scripts/perf.py --enforce aarch64-apple-darwin`: every case
 within its limit. Fuzz, 60 s each: `calc` 15,034 runs, `document` 15,519 runs, no crash,
 no timeout.
+
+## Fix re-review (2026-12-10)
+
+- **Reviewer:** same adversarial reviewer agent (Claude Opus 5.5), scoped to `git diff 559bd59..deb3b45`
+- **Gates at deb3b45:** `cargo test` (all binaries, 0 failed), clippy, fmt, `calc --check SPEC.md`: pass.
+
+| Finding | Status | What was checked |
+|---|---|---|
+| F1 (blocker) | **Fixed** | Release, 10,000 rows of `TEXT(a, "0") & L` with `L` = 1,000,000 items: 35 s → **1.23 s** (0.66 s user). `--max-steps` now counts the walk: 500,000 and 1,500,000 stop it with `error[resource]`, 3,000,000 completes; a single `"a" & L` stops at 900,000 and 1,100,000 steps. The cache gives correct per-row results: 700 rows of `"x" & [a, 1/MOD(a, 7)]` → exactly 100 error rows, and nested `[[a], [1/MOD(a, 5)]]` → 140. No stale entries from reused addresses. |
+| F1b | Fixed | `t where r == s` (with `s` blank) → "`s` is blank", hint `where r == (s ?? …)`. `t where r == x` (with top-level `x` blank) → no column named, generic hint. |
+| F2 | Fixed | Every earlier scenario gives balanced hints that hold: `not (…)`, a leading `(r ?? "") …`, `or` with two readings (both defaulted), and multi-line (collapsed to one line, no `\u{a}`). Also tried: a string literal equal to the column name (`r == "r"`: the literal is untouched), a column that is a prefix of another (`r`/`region`: only `r` is defaulted), a trailing comment, a continued line with a comment, and conditions that short-circuit past the blank (no error). |
+| F3 | Fixed | Grid: `COUNT(A1, A2)` = 1, `COUNTA` = 2, `IFERROR(COUNT(…))` = 1, `COUNT(1, 1/0)` = 1 in the grid. Outside Excel mode `COUNT(1, 1/0)` is still `div-zero` (§12.2). |
+| F4 | Fixed | Each of the 16 boundary values reads back as itself (`10^21 - 10^-5` → `1e21`, `999…999.999 USD` → `1e21 USD`, `999…999.5` stays plain, `0.00000099999999` → `0.000001`, `9.996e-7 USD` → `0.000001 USD`, `9.9999949e-7` → `9.99999e-7`, negatives, `9999995e15` → `1e22`, percent and per mille). The random round trip (seed 5, 1,834 annotations): **0** change form (was 5). |
+| F5, F11 | Fixed | `MEDIAN(5%, 10%)` = 7.5%, `MIN(5%, 1)` = 0.05, `MEDIAN(1, 5%, 10%)` = 0.1. `MAX([5%, 10%])`, `AVERAGE`, `SUM`, `ABS`, `FIRST` and `IF` keep the hint. |
+| F6 | Accepted | Mutation evidence is reported by the implementer (all 18 exemptions removed in turn). Not re-run, per the scope. |
+| F7 | Fixed | `check l2.vx` fails. `get t`, `get t[2]` and `get t[2].c` all exit 1 with `affects: t[2].c[2]`; `get t[1]` exits 0. A grid cell `A1: = [1, 1/0]` fails `check`. JSON validates against `$defs/check` and `$defs/get`. |
+| F8 | Fixed | No false names, no missing holders: `blank` → `x[2], y[1], z[2]`, `div-zero` → `z[1][2], w`. In `l.vx`, `ok`, `y[1]`, `y[2]` and `z[1]` (through `y`) are named. In `h.vx`, `c = [b, a]` → `c[1], c[2]`, `d`, `e[1][1]`, and `f = [1, 2]` isn't named. Each holder is named only under the shallowest (first) error, as SPEC §14.4 now says, so in `check` a holder of `a = [1/0, LEN(blank)]` isn't listed under `blank`; `get` lists both. 300 holders of a 100,000-error list: 0.62 s user, 1.24 s real. |
+| F9 | Fixed | The count wins: `ABS(1/0, 2)`, `LEN("a", 1/0)`, `LEN(blank, 1)`, `PI(1/0)`, `ROUND(1.25, 1, 2)` and `XLOOKUP(1/0, [1], [2], 3, 4)` → `arg`. Laziness is intact: `IF(false, LEN("a","b"), 1)` = 1, `IF(true, 1, LEN(…))` = 1, `IFERROR(1, LEN("a","b"))` = 1, `IFERROR(LEN("a","b"), 7)` = 7, `ISERROR(LEN("a","b"))` = true, and the same for `SWITCH`/`IFS`/`XLOOKUP` default arms with a bad count = their chosen value. `arity_of` agrees with every internal `ar(lo, hi)` found by a scan of `functions.rs`. |
+| F10 | Fixed | `UPPER(t)`, `LEN(t)`, `LEFT(t, 2)` and `CONCAT([t])` → `type` "cannot make text of a table". `CONCAT(t)` and `TEXTJOIN(",", true, t)` still read the cells (`div-zero`). `ISTEXT(t)` = false, `ROWS(t)` = 2. |
+| F12 | Fixed | §10.2 states the rule. Grid `XLOOKUP(0 / "", empty cells, …)` → `"none"`. |
+| F13 | Fixed | The doc comment now sits on `to_text`; the notes cite the rebased commits. |
+
+No regressions found in the changed lines.
+
+**Verdict: APPROVE.**
