@@ -180,7 +180,11 @@ impl<'s> Lexer<'s> {
                 {
                     j += 1;
                 }
-                if at(j) == Some('.') && at(j + 1).map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                // `1._5` is one (invalid) number, not a member `_5` of `1`.
+                let fraction = |k: usize| at(k).is_some_and(|c| c.is_ascii_digit());
+                if at(j) == Some('.')
+                    && (fraction(j + 1) || (at(j + 1) == Some('_') && fraction(j + 2)))
+                {
                     j += 1;
                     while at(j)
                         .map(|c| c.is_ascii_digit() || c == '_')
@@ -207,6 +211,12 @@ impl<'s> Lexer<'s> {
             if c == '$' || c == '@' || is_name_start(c) {
                 let dollar = c == '$' || c == '@';
                 let name_start = if dollar { i + 1 } else { start };
+                // `$5`, `5 $`: a currency symbol, not a `$name` (§4.4).
+                if c == '$'
+                    && at(name_start).is_none_or(|c| c.is_ascii_digit() || c.is_whitespace())
+                {
+                    return Some(Err(LexError::at(CURRENCY_SYMBOL, start, start + 1)));
+                }
                 if dollar && !at(name_start).is_some_and(is_name_start) {
                     return Some(Err(LexError::at(
                         format!("expected a name after `{c}`"),
@@ -310,7 +320,26 @@ impl<'s> Lexer<'s> {
                             match at(j + 1) {
                                 Some('n') => s.push('\n'),
                                 Some('t') => s.push('\t'),
-                                Some(other) => s.push(other),
+                                Some(c @ ('"' | '\\' | '|')) => s.push(c),
+                                Some(other) => {
+                                    let mut e = LexError::at(
+                                        if other.is_alphanumeric() || other.is_ascii_graphic() {
+                                            format!("unknown escape `\\{other}`")
+                                        } else {
+                                            format!(
+                                                "unknown escape: `\\` before U+{:04X}",
+                                                other as u32
+                                            )
+                                        },
+                                        j,
+                                        j + 1 + other.len_utf8(),
+                                    );
+                                    e.hint = Some(
+                                        "escapes are \\\" \\\\ \\n \\t \\| and \\u{…}; write \\\\ for a backslash"
+                                            .into(),
+                                    );
+                                    return Some(Err(e));
+                                }
                                 None => {
                                     return Some(Err(LexError::at(
                                         "unterminated string",
@@ -333,8 +362,8 @@ impl<'s> Lexer<'s> {
             if let Some(sym) = SYMS.iter().find(|s| rest.starts_with(**s)) {
                 break (Tok::Sym(sym), start, start + sym.len());
             }
-            let msg = if c == '$' || c == '€' || c == '£' {
-                format!("unexpected `{c}`: currency symbols are not supported, use ISO codes such as USD or EUR")
+            let msg = if is_currency_symbol(c) {
+                CURRENCY_SYMBOL.to_string()
             } else {
                 format!("unexpected character `{c}`")
             };
@@ -378,6 +407,37 @@ impl Iterator for Lexer<'_> {
         }
         t
     }
+}
+
+const CURRENCY_SYMBOL: &str = "currency symbols are not supported; use ISO codes such as USD";
+
+/// A currency symbol: Unicode general category `Sc` (Unicode 18.0).
+fn is_currency_symbol(c: char) -> bool {
+    const SC: &[(u32, u32)] = &[
+        (0x24, 0x24),
+        (0xA2, 0xA5),
+        (0x58F, 0x58F),
+        (0x60B, 0x60B),
+        (0x7FE, 0x7FF),
+        (0x9F2, 0x9F3),
+        (0x9FB, 0x9FB),
+        (0xAF1, 0xAF1),
+        (0xBF9, 0xBF9),
+        (0xE3F, 0xE3F),
+        (0x17DB, 0x17DB),
+        (0x20A0, 0x20C1),
+        (0xA838, 0xA838),
+        (0xFDFC, 0xFDFC),
+        (0xFE69, 0xFE69),
+        (0xFF04, 0xFF04),
+        (0xFFE0, 0xFFE1),
+        (0xFFE5, 0xFFE6),
+        (0x11FDD, 0x11FE0),
+        (0x1E2FF, 0x1E2FF),
+        (0x1ECB0, 0x1ECB0),
+    ];
+    let c = c as u32;
+    SC.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
 /// End (byte offset) of a date-shaped token starting at `i`: `\d{4,}-\d+-\d+`.
@@ -425,6 +485,44 @@ mod tests {
             Ok(Some(Tok::Str(s))) => s,
             Ok(other) => panic!("{src}: lexed as {other:?}"),
             Err(e) => panic!("{src}: {}", e.msg),
+        }
+    }
+
+    #[test]
+    fn currency_symbols_are_refused_at_the_symbol() {
+        for (src, at) in [
+            ("$5", 0),
+            ("5 $", 2),
+            ("$ 5", 0),
+            ("\u{a5}5", 0),
+            ("1 + \u{20b9}", 4),
+        ] {
+            let e = lex_err(src);
+            assert_eq!(
+                e.msg, "currency symbols are not supported; use ISO codes such as USD",
+                "{src}"
+            );
+            assert_eq!(e.pos, at, "{src}");
+        }
+        assert_eq!(lex_err("$(").msg, "expected a name after `$`");
+    }
+
+    #[test]
+    fn an_unknown_escape_is_an_error() {
+        for (src, at) in [(r#""a\qb""#, 2), (r#""\r""#, 1), ("\"\\\u{e9}\"", 1)] {
+            let e = lex_err(src);
+            assert!(e.msg.starts_with("unknown escape"), "{src}: {}", e.msg);
+            assert_eq!(e.pos, at, "{src}");
+        }
+        assert_eq!(text(r#""\"\\\n\t\|""#), "\"\\\n\t|");
+    }
+
+    #[test]
+    fn a_misplaced_underscore_stays_in_its_number() {
+        for src in ["1._5", "1_.5", "1_", "1__2", "1_e5"] {
+            let toks = lex(src).unwrap();
+            assert_eq!(toks.len(), 1, "{src}");
+            assert_eq!(toks[0].tok, Tok::Num(src.into()));
         }
     }
 

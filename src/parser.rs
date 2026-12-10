@@ -56,7 +56,11 @@ fn perr(msg: impl Into<String>, span: Span) -> ParseError {
 
 fn number_error(e: NumError, text: &str, span: Span) -> ParseError {
     if e == NumError::Invalid {
-        return perr(format!("invalid number `{text}`"), span);
+        let mut e = perr(format!("invalid number `{text}`"), span);
+        if text.contains('_') {
+            e.hint = Some("`_` goes only between two digits: `1_000`".into());
+        }
+        return e;
     }
     ParseError {
         code: "limit",
@@ -964,6 +968,16 @@ mod tests {
     fn p(s: &str) -> Node {
         let e = parse_expression(s, &Registry::new()).unwrap_or_else(|e| panic!("{s}: {}", e.msg));
         e.root_node().clone()
+    }
+
+    #[test]
+    fn a_misplaced_underscore_is_an_invalid_number_with_a_hint() {
+        let e = parse_expression("1__2", &Registry::new()).unwrap_err();
+        assert_eq!((e.code, e.msg.as_str()), ("parse", "invalid number `1__2`"));
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("`_` goes only between two digits: `1_000`")
+        );
     }
 
     #[test]

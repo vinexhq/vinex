@@ -99,6 +99,15 @@ pub struct Decimal {
 /// Reads `1_000.5`, `1.5e6`, `.5`, `1,204` (commas are stripped by callers that
 /// allow them) without building the value: only the digit limit is checked.
 pub fn parse_decimal_parts(s: &str) -> Result<Decimal, NumError> {
+    // `_` only between two digits (§4.4): `1_`, `1__2`, `1_.5` are invalid.
+    let b = s.as_bytes();
+    let digit = |i: Option<usize>| i.and_then(|i| b.get(i)).is_some_and(u8::is_ascii_digit);
+    if b.iter()
+        .enumerate()
+        .any(|(i, &c)| c == b'_' && !(digit(i.checked_sub(1)) && digit(Some(i + 1))))
+    {
+        return Err(NumError::Invalid);
+    }
     let s: String = s.chars().filter(|c| *c != '_' && *c != ',').collect();
     let (mant, exp) = match s.find(['e', 'E']) {
         Some(i) => (&s[..i], parse_exponent(&s[i + 1..])?),
@@ -1183,6 +1192,16 @@ mod tests {
             Err(PowError::OutOfRange { above: false })
         );
         assert!(t.elapsed().as_millis() < 100);
+    }
+
+    #[test]
+    fn an_underscore_only_separates_digits() {
+        for s in ["1_000", "1_000.000_5", "1_0e10"] {
+            assert!(parse_decimal(s).is_ok(), "{s}");
+        }
+        for s in ["1_", "1__2", "1_.5", "1._5", "_1", "1_e5", "1e_5"] {
+            assert_eq!(parse_decimal(s), Err(NumError::Invalid), "{s}");
+        }
     }
 
     #[test]
