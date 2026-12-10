@@ -6,7 +6,7 @@ use crate::ops;
 use crate::parser::ParseError;
 use crate::resolve::{Found, Shadow};
 use crate::units::Registry;
-use crate::util::{cell_name, closest, is_cell_ref, parse_cell_ref};
+use crate::util::{cell_name, closest, is_cell_ref, parse_cell_ref, past_sheet};
 use crate::value::SHOWN_DEPTH;
 use crate::value::{to_text, CallSite, Frame as Place, RowVal, Rows, TableVal, Value, VxError};
 use std::cell::{Cell as StdCell, OnceCell, RefCell};
@@ -1155,6 +1155,7 @@ impl<'d> Evaluator<'d> {
         if let Some(g) = scope.ctx.grid {
             if is_cell_ref(name) {
                 return match parse_cell_ref(name) {
+                    _ if past_sheet(name).is_some() => Err(past_sheet_error(name)),
                     Some((col, row)) => Ok(Key::GCell(g, row, col)),
                     None => Err(Value::err("ref", format!("no cell `{name}`"))),
                 };
@@ -1606,6 +1607,7 @@ impl<'d> Evaluator<'d> {
             },
             (Node::Member(_, name, _), _) => match m.pop() {
                 Value::Grid(g) => match parse_cell_ref(name) {
+                    _ if past_sheet(name).is_some() => past_sheet_error(name),
                     Some((c, r)) => return self.read_at(m, f, id, Key::GCell(g, r, c)),
                     None => Value::err("ref", format!("`{name}` is not a cell reference")),
                 },
@@ -2723,6 +2725,12 @@ fn resolve_index(i: i64, n: i64) -> Result<usize, Value> {
     Ok(k as usize)
 }
 
+/// The `parse` error for a grid reference past Excel's sheet (§10.1).
+fn past_sheet_error(r: &str) -> Value {
+    let past = past_sheet(r).unwrap_or("past Excel's sheet");
+    Value::err("parse", format!("`{r}` is {past}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3214,10 +3222,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_reference_beyond_any_row_number_is_a_ref_error() {
+    fn a_cell_reference_beyond_any_row_number_is_past_the_sheet() {
         let decls = "grid g\n  A1: = B99999999999999999999999 + 1\n".to_string();
         let got = results_in_small_stack(decls, vec!["g.A1".into()]);
-        assert_eq!(got, ["!ref: no cell `B99999999999999999999999` @ 1:8"]);
+        assert_eq!(
+            got,
+            ["!parse: `B99999999999999999999999` is past row 1,048,576 @ 1:8"]
+        );
     }
 
     #[test]

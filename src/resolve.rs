@@ -459,6 +459,7 @@ impl<'d> Resolver<'d> {
                         self.error(place, sp.get(), msg, hint);
                     }
                     Res::Column(found) => self.hides(n, sp.get(), found, place),
+                    Res::Cell => self.past_sheet(n, sp.get(), place),
                     _ => {}
                 },
                 Node::Top(n, sp) => {
@@ -480,6 +481,17 @@ impl<'d> Resolver<'d> {
                     stack.extend([(*a, scope), (*b, scope)]);
                 }
                 Node::Member(a, col, sp) => {
+                    let grid = match &e[*a] {
+                        Node::Name(g, _) => {
+                            matches!(self.resolve(g, scope, &tested, place), Res::Top)
+                                && self.doc.grid_idx.contains_key(&**g)
+                        }
+                        Node::Top(g, _) => self.doc.grid_idx.contains_key(&**g),
+                        _ => false,
+                    };
+                    if grid {
+                        self.past_sheet(col, sp.get(), place);
+                    }
                     let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
                     let span = self.column_span(place, sp.get());
                     self.missing_columns(&shape, std::iter::once((&**col, span)), place, id);
@@ -1061,6 +1073,13 @@ impl<'d> Resolver<'d> {
                 hint: Some(hint),
                 span,
             });
+        }
+    }
+
+    /// A cell reference past Excel's sheet is a `parse` error (§10.1).
+    fn past_sheet(&mut self, r: &str, span: Span, place: &Place) {
+        if let Some(past) = crate::util::past_sheet(r) {
+            self.error_code(place, span, "parse", format!("`{r}` is {past}"), None);
         }
     }
 

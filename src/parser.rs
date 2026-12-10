@@ -746,21 +746,13 @@ impl<'a> Parser<'a> {
         loop {
             if self.is_sym(".") {
                 self.bump();
+                let at = self.here();
                 let name = self.expect_ident("a name after `.`")?;
                 let is_range = self.is_sym(":")
                     && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_range(&name, n));
                 if is_range {
-                    self.bump();
-                    let to = self.expect_ident("a cell")?;
-                    let span = (self.b.span(e).0, self.prev_end());
-                    e = self.b.add(Node::Range(
-                        Box::new(Range {
-                            grid: Some(e),
-                            from: name,
-                            to,
-                        }),
-                        span.into(),
-                    ));
+                    let start = self.b.span(e).0;
+                    e = self.range(Some(e), (name, at), start)?;
                 } else {
                     let span = (self.b.span(e).0, self.prev_end());
                     e = self.b.add(Node::Member(e, Box::new(name), span.into()));
@@ -779,6 +771,35 @@ impl<'a> Parser<'a> {
                 return Ok(e);
             }
         }
+    }
+
+    /// The grid range `from:to`, at its `:`; both ends within Excel's sheet
+    /// (§10.1).
+    fn range(
+        &mut self,
+        grid: Option<NodeId>,
+        from: (String, Span),
+        start: usize,
+    ) -> PResult<NodeId> {
+        self.bump();
+        let t = self.bump();
+        let to = match t.tok {
+            Tok::Ident(n) | Tok::Num(n) => (n, (t.start, t.end)),
+            _ => unreachable!("checked by the caller"),
+        };
+        for (r, sp) in [&from, &to] {
+            if let Some(past) = crate::util::past_sheet(r) {
+                return Err(perr(format!("`{r}` is {past}"), *sp));
+            }
+        }
+        Ok(self.b.add(Node::Range(
+            Box::new(Range {
+                grid,
+                from: from.0,
+                to: to.0,
+            }),
+            (start, self.prev_end()).into(),
+        )))
     }
 
     fn parse_args(&mut self, close: &str) -> PResult<Vec<NodeId>> {
@@ -826,19 +847,7 @@ impl<'a> Parser<'a> {
                     && self.is_sym_tight(":")
                     && matches!(self.peek_at(1), Some(Token { tok: Tok::Num(n), sp: false, .. }) if is_row_ref(n)) =>
             {
-                self.bump();
-                let to = match self.bump().tok {
-                    Tok::Num(n) => n,
-                    _ => unreachable!("checked"),
-                };
-                Ok(self.b.add(Node::Range(
-                    Box::new(Range {
-                        grid: None,
-                        from: text,
-                        to,
-                    }),
-                    (span.0, self.prev_end()).into(),
-                )))
+                self.range(None, (text, span), span.0)
             }
             Tok::Num(text) => self.parse_number(&text, span),
             Tok::Str(s) if crate::value::too_long(&[&s]) => Err(ParseError {
@@ -874,16 +883,7 @@ impl<'a> Parser<'a> {
                 let is_range = self.is_sym(":")
                     && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_range(&name, n));
                 if is_range {
-                    self.bump();
-                    let to = self.expect_ident("a cell")?;
-                    return Ok(self.b.add(Node::Range(
-                        Box::new(Range {
-                            grid: None,
-                            from: name,
-                            to,
-                        }),
-                        (span.0, self.prev_end()).into(),
-                    )));
+                    return self.range(None, (name, span), span.0);
                 }
                 Ok(self.b.add(Node::Name(Box::new(name), span.into())))
             }

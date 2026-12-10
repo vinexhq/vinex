@@ -2600,3 +2600,33 @@ fn a_bracket_read_as_an_index_says_why() {
         "{err}"
     );
 }
+
+#[test]
+fn a_grid_reference_past_excels_sheet_is_a_parse_error_wherever_it_is_written() {
+    let p = temp_copy(
+        "past.vx",
+        "# vinex 0.1\ngrid g\n  A1: 1\n  A2: = SUM(ZZZ:ZZZ)\n  A3: = g.XFE1\n  A4: = A2000000\n  \
+         A5: = COUNT(A1:XFE1)\n  A6: = SUM(1:2000000)\nx = g.XFE1\ny = SUM(g.A1:A9999999)\n",
+    );
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    let errors: Vec<&str> = err.lines().filter(|l| l.contains(": error[")).collect();
+    assert_eq!(
+        errors
+            .iter()
+            .map(|l| l.split_once(": error").unwrap().1)
+            .collect::<Vec<_>>(),
+        [
+            "[parse]: `ZZZ` is past column XFD",
+            "[parse]: `XFE1` is past column XFD",
+            "[parse]: `A2000000` is past row 1,048,576",
+            "[parse]: `XFE1` is past column XFD",
+            "[parse]: `2000000` is past row 1,048,576",
+            "[parse]: `XFE1` is past column XFD",
+            "[parse]: `A9999999` is past row 1,048,576",
+        ],
+        "{err}"
+    );
+    assert!(err.contains("past.vx:4:13: error[parse]"), "{err}");
+    assert!(err.contains("past.vx:10:14: error[parse]"), "{err}");
+}

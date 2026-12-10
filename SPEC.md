@@ -1308,7 +1308,9 @@ revenue_total = forecast.B4  # => 331
   `REF: value` or `REF: = formula`, with a single cell reference: anything
   else (`A1:B1: 7`) is a `parse` error, "a grid line is `REF: value`".
   Columns go up to `XFD` and rows up to 1,048,576, as in Excel; a reference
-  past them is a `parse` error ("`XFE1` is past column XFD").
+  past them is a `parse` error ("`XFE1` is past column XFD") wherever it is
+  written: a grid line, a formula (`A2000000`), `forecast.XFE1`, either end of
+  a range (`A1:XFE1`, `ZZZ:ZZZ`, `1:2000000`).
 - Cell values follow table data-cell rules ([§9.3](#93-data-cells)), except
   that `#` starts a comment; quote text that contains `#`.
 - **Cell references are only recognised inside grids** and after a grid name

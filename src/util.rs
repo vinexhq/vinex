@@ -105,6 +105,29 @@ pub fn parse_cell_ref(s: &str) -> Option<(usize, usize)> {
     Some((col_number(&s[..letters]), row))
 }
 
+/// Excel's sheet size: columns up to XFD, rows up to 1,048,576 (§10.1).
+pub const MAX_GRID_COL: usize = 16_384;
+pub const MAX_GRID_ROW: usize = 1_048_576;
+
+/// Why the cell, column or row reference `s` is outside Excel's sheet:
+/// "past column XFD" or "past row 1,048,576"; `None` when it is inside (or
+/// is no reference).
+pub fn past_sheet(s: &str) -> Option<&'static str> {
+    let letters = s.bytes().take_while(u8::is_ascii_uppercase).count();
+    let (col, row) = s.split_at(letters);
+    let past_col = (1..=3).contains(&letters) && col_number(col) > MAX_GRID_COL;
+    let past_row = is_row_ref(row) && (row.len() > 7 || row.parse::<usize>().ok()? > MAX_GRID_ROW);
+    if !(is_cell_ref(s) || is_col_ref(s) || is_row_ref(s)) {
+        None
+    } else if past_col {
+        Some("past column XFD")
+    } else if past_row {
+        Some("past row 1,048,576")
+    } else {
+        None
+    }
+}
+
 /// `A` → 1, `XFD` → 16,384.
 fn col_number(letters: &str) -> usize {
     letters

@@ -862,10 +862,6 @@ fn bad_date(column_type: &str, v: &Value) -> Option<String> {
     }
 }
 
-/// Excel's last column (`XFD`) and row: a grid's cells are within them.
-pub const MAX_GRID_COL: usize = 16_384;
-pub const MAX_GRID_ROW: usize = 1_048_576;
-
 struct Builder<'a> {
     lines: &'a [SrcLine],
     doc: Doc,
@@ -2238,14 +2234,7 @@ impl<'a> Builder<'a> {
                 continue;
             };
             // Excel's sheet size: columns up to XFD, rows up to 1,048,576.
-            let past = if pos.0 > MAX_GRID_COL {
-                Some("past column XFD".to_string())
-            } else if pos.1 > MAX_GRID_ROW {
-                Some("past row 1,048,576".to_string())
-            } else {
-                None
-            };
-            if let Some(past) = past {
+            if let Some(past) = crate::util::past_sheet(r) {
                 let msg = format!("`{r}` is {past}");
                 self.error(l.no, lead, r.len(), "parse", msg, None);
                 j += 1;

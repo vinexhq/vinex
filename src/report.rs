@@ -155,11 +155,12 @@ impl<'a> ErrorSink<'a> {
     /// evaluation reported it already: it is in the formula `d.name` names
     /// (none for a function body).
     fn found(&mut self, d: Diag) {
-        // `unknown-name`, or a static `ref` (§12.1).
-        let code = if d.code == "ref" {
-            "ref"
-        } else {
-            "unknown-name"
+        // `unknown-name`, a static `ref`, or a reference past the sheet's
+        // `parse` (§12.1).
+        let code = match d.code.as_str() {
+            "ref" => "ref",
+            "parse" => "parse",
+            _ => "unknown-name",
         };
         let key = (d.line, d.col, code);
         let i = match self.seen.get(&key) {
