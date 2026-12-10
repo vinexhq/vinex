@@ -1755,7 +1755,7 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
-| `arg`            | runtime | Wrong number or kind of function arguments. For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period. |
+| `arg`            | runtime | Wrong number or kind of function arguments. For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period; a payment per a longer period than the rate's that isn't a whole number of periods, or a period count that isn't a whole number of such payments; `type` 1 with a payment per a shorter period. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
 | `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a request-level `limit` error (exit 2) in a CLI value ([§14.1](#141-commands)). |
 
@@ -1989,15 +1989,26 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   "convert one of them with `to USD` first"). A plain `0` goes with any unit; another
   plain number beside a quantity is `unit-mismatch` (`PMT(5%, 10, 100 USD, 10)`: hint
   "write `10 USD`").
-- **A payment per time** (`pmt` of `FV` and `PV`) whose period is shorter than the
-  rate's is converted into the rate's period: the payments made during a period are
-  summed and earn interest from the period's end. `FV(6%/year, 10 years,
-  -100 USD/month)` is Excel's `FV(6%, 10, -1200)`: `15,816.95 USD`. Converting between
-  calendar and fixed time warns `convention` ([§8.3](#83-units)). The payment timing
-  must then be 0: a payment made anywhere in a period earns from its end, so `type` 1
-  would be ignored. It is an `arg` error, "payments at the start of each month need a
-  monthly rate", with the hint "give the rate the payment's period:
-  `6%/year to %/month`".
+- **A payment per time** whose period `Q` differs from the rate's period `P`. A payment
+  earns interest from the first period end at or after it is paid:
+  - `Q` shorter than `P` (monthly payments, yearly rate): the payments made during a
+    period are summed and earn from the period's end, which is converting the payment's
+    unit: `FV(6%/year, 10 years, -100 USD/month)` is Excel's `FV(6%, 10, -1200)`,
+    `15,816.95 USD`. `type` must be 0: with every payment earning from its period's
+    end, `type` 1 would give the same value and silently be ignored, so it is `arg`
+    with the hint "give the rate the payment's period: `6%/year to %/month`".
+  - `Q` longer than `P` (yearly payments, monthly rate): each payment earns from the end
+    of its own period. With `k = Q/P` periods per payment, `n` periods and `N = n/k`
+    payments, Excel's formula applies at the rate per payment period
+    `R = (1 + r)^k − 1`:
+    `FV = −(pv·(1 + r)^n + pmt·(1 + R·type)·((1 + r)^n − 1) / R)`,
+    `PV = −(fv + pmt·(1 + R·type)·((1 + r)^n − 1) / R) / (1 + r)^n`.
+    `k` and `N` must be whole numbers, else `arg` ("30.5 years is not a whole number of
+    yearly payments"; "a month is not a whole number of weeks").
+  - `Q` equal to `P`: Excel's formula unchanged.
+  - **When `R = 0`** (a zero rate, or −200% with an even `k`) each payment is added:
+    `FV = −(pv·(1 + r)^n + pmt·N)`, `PV = −(fv + pmt·N) / (1 + r)^n`; `type` makes no
+    difference. `FV(0%/month, 30 years, -12000 USD/year)` is `360,000 USD`.
 - **`type`** (the payment timing) is `0` (end of period) or `1` (start); anything else
   is `arg` "the payment timing must be 0 (end of period) or 1 (start of period),
   found 2".

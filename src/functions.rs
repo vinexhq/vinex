@@ -1052,21 +1052,26 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    /// A payment per a time shorter than the rate's period, converted into
-    /// that period (§13.2): the payments of each period are summed and earn
+    /// A payment and `k`, the rate's periods per payment (§13.2). A payment
+    /// per a time shorter than the rate's period is converted into that
+    /// period (`k` = 1): the payments of each period are summed and earn
     /// from its end. `-100 USD/month` with a `%/year` rate is
-    /// `-1,200 USD/year`. Any other payment is returned as it is. Such a
-    /// payment earns from the period's end wherever it is made in it, so a
-    /// `type` other than 0 would be ignored: it is an `arg` error.
+    /// `-1,200 USD/year`. Such a payment earns from the period's end
+    /// wherever it is made in it, so a `type` other than 0 would be
+    /// ignored: it is an `arg` error. A payment per a longer time is
+    /// returned as it is, with `k` = its time over the period. An amount is
+    /// one payment per period.
     fn finance_payment(
         &self,
         pmt: Num,
         period: &Option<Unit>,
         typ: &R,
-        rate: &Value,
-    ) -> Result<Num, Value> {
+        n: &R,
+        args: &[Value],
+    ) -> Result<(Num, R), Value> {
+        let rate = &args[0];
         let i = match self.finance_time(&pmt.unit) {
-            Ok(None) => return Ok(pmt),
+            Ok(None) => return Ok((pmt, R::one())),
             Ok(Some(i)) if pmt.unit.0[i].1 == -1 => i,
             _ => {
                 return Err(arg_err(format!(
@@ -1090,12 +1095,52 @@ impl<'d> Evaluator<'d> {
         };
         let p_name = &p.0[0].0;
         if q == p_name {
-            return Ok(pmt);
+            return Ok((pmt, R::one()));
         }
         // size(Q) / size(P): no more than 1 for a period no longer.
         let (ratio, _) = self.reg.ratio(&Unit::single(q), p).map_err(ops::range_of)?;
         if ratio > R::one() {
-            return Ok(pmt);
+            if !num::is_integer(&ratio) {
+                let q = self.reg.display(&Unit::single(q));
+                let article = if q.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                return Err(arg_err(format!(
+                    "{article} {q} is not a whole number of {}",
+                    self.reg.display_plural(p, false)
+                )));
+            }
+            // N = n / k payments.
+            if !num::is_integer(&(n / &ratio)) {
+                let q = self.reg.display(&Unit::single(q));
+                let payments = match q.as_str() {
+                    "year" => "yearly payments".to_string(),
+                    "month" => "monthly payments".to_string(),
+                    "week" => "weekly payments".to_string(),
+                    "day" => "daily payments".to_string(),
+                    "h" => "hourly payments".to_string(),
+                    _ => format!("payments per {q}"),
+                };
+                let nper = match &args[1] {
+                    Value::Num(x) if !x.unit.is_none() => {
+                        crate::value::display(&args[1], &self.reg)
+                    }
+                    _ => crate::value::display(
+                        &Value::from(Num::with_unit(n.clone(), p.clone())),
+                        &self.reg,
+                    ),
+                };
+                return Err(arg_err(format!(
+                    "{nper} is not a whole number of {payments}"
+                )));
+            }
+            // Counting a payment's periods converts between them (§8.3).
+            if let Some(pair) = self.reg.convention(&Unit::single(q), p) {
+                self.reg.note(pair);
+            }
+            return Ok((pmt, ratio));
         }
         if !typ.is_zero() {
             let q = self.reg.display(&Unit::single(q));
@@ -1119,12 +1164,13 @@ impl<'d> Evaluator<'d> {
         let mut unit = pmt.unit.clone();
         unit.0[i].0 = p_name.clone();
         let (v, exact) = ops::value_in(&pmt, &unit, &self.reg)?;
-        Ok(Num {
+        let pmt = Num {
             v,
             unit,
             hint: pmt.hint,
             exact,
-        })
+        };
+        Ok((pmt, R::one()))
     }
 
     /// `type`, the payment timing: 0 (end of period) or 1 (start), §13.2.
@@ -1253,28 +1299,38 @@ impl<'d> Evaluator<'d> {
         ))
     }
 
+    /// `PMT`, `FV` and `PV` (§13.2): Excel's formulas, with `k` of the
+    /// rate's periods per payment of `FV` and `PV`, and `N = n / k`
+    /// payments earning `R = (1 + r)^k - 1` per payment period.
     fn finance_annuity(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
         let reg = &self.reg;
-        let ev = |i: usize| args[i].clone();
-        let (r, period) = self.finance_rate(&ev(0))?;
-        let n = self.finance_periods(&ev(1), &period)?;
-        let money_arg = |i: usize| -> Result<Option<Num>, Value> {
-            if i >= args.len() {
-                return Ok(None);
-            }
-            Ok(Some(num_arg(&ev(i), "an amount")?))
-        };
+        let (r, period) = self.finance_rate(&args[0])?;
+        let n = self.finance_periods(&args[1], &period)?;
         let typ = if args.len() >= 5 {
-            self.finance_timing(&ev(4))?
+            self.finance_timing(&args[4])?
         } else {
             R::zero()
         };
-        // (1 + r)^n: the power of §8.1 for whole n, f64 otherwise.
-        let (q, exact) = if num::is_integer(&n) {
-            num::pow_int(&(R::one() + &r), n.numer()).map_err(|e| match e {
+        let mut money = Money { name, first: None };
+        // The payment of FV and PV, in the money unit, and k.
+        let (pmt, k) = if name == "PMT" {
+            (R::zero(), R::one())
+        } else {
+            let given = num_arg(&args[2], "an amount")?;
+            let (pmt, k) = self.finance_payment(given.clone(), &period, &typ, &n, args)?;
+            let unit = self.finance_untimed(&pmt);
+            let v = self.finance_money(&mut money, &given, pmt.v, unit, "the payment")?;
+            (v, k)
+        };
+        let power = |e: &R| {
+            num::pow_int(&(R::one() + &r), e.numer()).map_err(|e| match e {
                 num::PowError::DivZero => finance_div_zero(name),
                 num::PowError::OutOfRange { above } => ops::range_error(above),
-            })?
+            })
+        };
+        // (1 + r)^n: the power of §8.1 for whole n, f64 otherwise.
+        let (q, q_exact) = if num::is_integer(&n) {
+            power(&n)?
         } else {
             (
                 num::from_f64(num::to_f64(&(R::one() + &r)).powf(num::to_f64(&n)))
@@ -1282,17 +1338,19 @@ impl<'d> Evaluator<'d> {
                 false,
             )
         };
+        // R; k is whole, at least 1.
+        let (big_r, r_exact) = if k.is_one() {
+            (r.clone(), true)
+        } else {
+            let (x, e) = power(&k)?;
+            (x - R::one(), e)
+        };
+        let exact = q_exact && r_exact;
         // Arithmetic that rounds instead of building huge exact values.
         let mul = |x: &R, y: &R| num::mul(x, y, exact).map_err(ops::range_of);
         let add = |x: &R, y: &R| num::add(x, y, exact).map_err(ops::range_of);
         // Divisors are checked to be non-zero before they are used.
         let div = |x: &R, y: &R| mul(x, &num::recip(y));
-        let per = |u: &Unit, sign: i32| -> Result<Unit, Value> {
-            match &period {
-                Some(p) => Ok(reg.mul(u, p, sign).map_err(ops::range_of)?.2),
-                None => Ok(u.clone()),
-            }
-        };
         let finish = |v: R, unit: Unit| -> Result<Value, Value> {
             Ok(Value::from(ops::fit(Num {
                 v,
@@ -1301,82 +1359,69 @@ impl<'d> Evaluator<'d> {
                 exact,
             })?))
         };
-        let mut money = Money { name, first: None };
         // An amount (`role`) in the call's money unit.
-        let amount = |money: &mut Money, n: Num, role: &'static str| -> Result<R, Value> {
-            let n = self.finance_amount(n, role)?;
+        let amount = |money: &mut Money, i: usize, role: &'static str| -> Result<R, Value> {
+            if i >= args.len() {
+                return Ok(R::zero());
+            }
+            let n = self.finance_amount(num_arg(&args[i], "an amount")?, role)?;
             self.finance_money(money, &n, n.v.clone(), n.unit.clone(), role)
         };
         let one = R::one();
-        let timing = add(&one, &mul(&r, &typ)?)?;
-        match name {
-            "PMT" => {
-                if n.is_zero() {
-                    return Err(Value::err(
-                        "domain",
-                        "PMT needs a non-zero number of periods",
-                    ));
-                }
-                if timing.is_zero() {
-                    return Err(Value::err(
-                        "div-zero",
-                        "PMT divides by zero (1 + rate × type = 0)",
-                    ));
-                }
-                let pv = amount(&mut money, money_arg(2)?.unwrap(), "the present value")?;
-                let fv = match money_arg(3)? {
-                    Some(f) => amount(&mut money, f, "the future value")?,
-                    None => R::zero(),
-                };
-                let v = if r.is_zero() {
-                    -div(&add(&pv, &fv)?, &n)?
-                } else if q.is_one() {
-                    return Err(Value::err(
-                        "div-zero",
-                        "PMT divides by zero ((1 + rate)^periods = 1)",
-                    ));
-                } else {
-                    let owed = mul(&r, &add(&mul(&pv, &q)?, &fv)?)?;
-                    -div(&owed, &mul(&timing, &add(&q, &-one.clone())?)?)?
-                };
-                finish(v, per(&money.unit(), -1)?)
+        let timing = add(&one, &mul(&big_r, &typ)?)?;
+        if name == "PMT" {
+            if n.is_zero() {
+                return Err(Value::err(
+                    "domain",
+                    "PMT needs a non-zero number of periods",
+                ));
             }
-            "FV" | "PV" => {
-                let given = money_arg(2)?.unwrap();
-                let pmt = self.finance_payment(given.clone(), &period, &typ, &args[0])?;
-                let pmt = self.finance_money(
-                    &mut money,
-                    &given,
-                    pmt.v.clone(),
-                    self.finance_untimed(&pmt),
-                    "the payment",
-                )?;
-                let role = if name == "FV" {
-                    "the present value"
-                } else {
-                    "the future value"
-                };
-                let other = match money_arg(3)? {
-                    Some(x) => amount(&mut money, x, role)?,
-                    None => R::zero(),
-                };
-                let growth = if r.is_zero() {
-                    n.clone()
-                } else {
-                    div(&add(&q, &-one.clone())?, &r)?
-                };
-                let annuity = mul(&mul(&pmt, &timing)?, &growth)?;
-                let v = if name == "FV" {
-                    -add(&mul(&other, &q)?, &annuity)?
-                } else if q.is_zero() {
-                    return Err(finance_div_zero(name));
-                } else {
-                    -div(&add(&other, &annuity)?, &q)?
-                };
-                finish(v, money.unit())
+            if timing.is_zero() {
+                return Err(Value::err(
+                    "div-zero",
+                    "PMT divides by zero (1 + rate × type = 0)",
+                ));
             }
-            _ => unreachable!(),
+            let pv = amount(&mut money, 2, "the present value")?;
+            let fv = amount(&mut money, 3, "the future value")?;
+            let v = if r.is_zero() {
+                -div(&add(&pv, &fv)?, &n)?
+            } else if q.is_one() {
+                return Err(Value::err(
+                    "div-zero",
+                    "PMT divides by zero ((1 + rate)^periods = 1)",
+                ));
+            } else {
+                let owed = mul(&r, &add(&mul(&pv, &q)?, &fv)?)?;
+                -div(&owed, &mul(&timing, &add(&q, &-one.clone())?)?)?
+            };
+            // The money unit per period.
+            let unit = match &period {
+                Some(p) => reg.mul(&money.unit(), p, -1).map_err(ops::range_of)?.2,
+                None => money.unit(),
+            };
+            return finish(v, unit);
         }
+        let other = if name == "FV" {
+            amount(&mut money, 3, "the present value")?
+        } else {
+            amount(&mut money, 3, "the future value")?
+        };
+        // With no growth per payment period, each payment is added.
+        let growth = if big_r.is_zero() {
+            div(&n, &k)?
+        } else {
+            div(&add(&q, &-one.clone())?, &big_r)?
+        };
+        let annuity = mul(&mul(&pmt, &timing)?, &growth)?;
+        let v = if name == "FV" {
+            -add(&mul(&other, &q)?, &annuity)?
+        } else if q.is_zero() {
+            return Err(finance_div_zero(name));
+        } else {
+            -div(&add(&other, &annuity)?, &q)?
+        };
+        finish(v, money.unit())
     }
 }
 
@@ -1425,7 +1470,7 @@ mod tests {
 
     /// `src` evaluated in a document holding `decls`: its display, or
     /// `!code: message` with `(hint: …)` when it has one; then each
-    /// `convention` warning it raised, `[from → to]`.
+    /// warning it raised, `[convention month ↔ day]`.
     fn eval_in(decls: &str, src: &str) -> String {
         let lines: Vec<SrcLine> = decls
             .lines()
@@ -1446,8 +1491,8 @@ mod tests {
             },
             v => crate::value::display(&v, &ev.reg),
         };
-        for (from, to) in ev.reg.take_notes() {
-            out.push_str(&format!(" [{from} → {to}]"));
+        for w in ev.warnings() {
+            out.push_str(&format!(" [{} {} ↔ {}]", w.code, w.cal, w.fixed));
         }
         out
     }
@@ -1580,6 +1625,76 @@ mod tests {
         assert_eq!(
             eval("FV(5%, 10, -1 kg, -1 USD)"),
             "!unit-mismatch: FV cannot mix kg and USD"
+        );
+    }
+
+    #[test]
+    fn a_payment_per_a_longer_period_earns_from_its_own_period_end() {
+        assert_eq!(
+            eval("FV(0.5%/month, 30 years, -12000 USD/year)"),
+            "977,189.38 USD"
+        );
+    }
+
+    #[test]
+    fn a_longer_payment_period_is_a_whole_number_of_periods() {
+        assert_eq!(
+            eval("FV(1%/week, 52, -100 USD/month)"),
+            "!arg: a month is not a whole number of weeks"
+        );
+    }
+
+    #[test]
+    fn longer_payments_are_a_whole_number() {
+        assert_eq!(
+            eval("FV(0.5%/month, 30.5 years, -12000 USD/year)"),
+            "!arg: 30.5 years is not a whole number of yearly payments"
+        );
+        assert_eq!(
+            eval("PV(0.5%/month, 366, -12000 USD/year)"),
+            "!arg: 366 months is not a whole number of yearly payments"
+        );
+    }
+
+    #[test]
+    fn longer_payments_at_the_start_of_their_period() {
+        assert_eq!(
+            eval("FV(0.5%/month, 30 years, -12000 USD/year, 0, 1)"),
+            "1,037,460.28 USD"
+        );
+        assert_eq!(
+            eval("PV(0.5%/month, 30 years, -12000 USD/year)"),
+            "162,254.41 USD"
+        );
+        assert_eq!(eval("FV(0.5%/month, 1 year, -1200 USD/year)"), "1,200 USD");
+    }
+
+    #[test]
+    fn with_no_growth_per_payment_period_each_payment_is_added() {
+        for src in [
+            "FV(0%/month, 30 years, -12000 USD/year)",
+            "FV(0%/month, 30 years, -12000 USD/year, 0, 1)",
+            "PV(0%/month, 30 years, -12000 USD/year)",
+        ] {
+            assert_eq!(eval(src), "360,000 USD", "{src}");
+        }
+        assert_eq!(eval("FV(0%, 10, -100)"), "1,000");
+        // -200% a week: (1 - 2)^2 = 1 over a fortnight's two weeks.
+        let decls = "unit fortnight = 2 weeks";
+        assert_eq!(
+            eval_in(
+                decls,
+                "FV(-200%/week, 4 weeks, -100 USD/fortnight, -10 USD)"
+            ),
+            "210 USD"
+        );
+    }
+
+    #[test]
+    fn a_longer_calendar_payment_with_a_fixed_period_warns() {
+        assert_eq!(
+            eval("FV(0%/s, 2629746, -1 USD/month)"),
+            "1 USD [convention month ↔ s]"
         );
     }
 }

@@ -99,7 +99,7 @@ def tokens(text):
                 j += 1
             out.append(("id", text[i:j]))
             i = j
-        elif c in "+-*/(),%":
+        elif c in "+-*/(),%^":
             out.append((c, c))
             i += 1
         else:
@@ -109,9 +109,11 @@ def tokens(text):
 
 
 class Parser:
-    def __init__(self, text):
+    def __init__(self, text, declared=()):
         self.toks = tokens(text)
         self.i = 0
+        # Base units the file declares (`unit seat`): opaque, like kg.
+        self.declared = set(declared)
 
     def peek(self, k=0):
         return self.toks[min(self.i + k, len(self.toks) - 1)]
@@ -186,28 +188,44 @@ class Parser:
 
     def quantity(self, v):
         """A number literal and what follows it: `6%`, `6%/year`, `10 years`,
-        `100 USD`, `100 USD/month`."""
+        `100 USD`, `100 USD/month`, `100 USD/seat`, `100 USD/month^2`,
+        `100 month^-1`."""
         unit = {}
         if self.peek()[0] == "%":
             self.take()
             v = v / 100
         elif self.peek()[0] == "id" and self.peek(1)[0] != "(" and self.peek()[1] != "to":
-            name = self.take()[1]
-            name = time_unit(name) or name
-            if not (name in DAYS or name in OTHER_UNITS or is_currency({name: 1})):
-                raise Unsupported(f"the unit `{name}`")
-            unit[name] = 1
+            name, e = self.unit_name()
+            unit[name] = e
         else:
             return Q(v)
         if self.peek()[0] == "/" and self.peek(1)[0] == "id":
             self.take()
-            per = time_unit(self.take()[1])
-            if per is None:
-                raise Unsupported("a unit per a unit other than time")
-            if per in unit:
-                raise Unsupported("a time per a time")
-            unit[per] = -1
+            per, e = self.unit_name()
+            if per in unit or (per in DAYS and any(k in DAYS for k in unit)):
+                raise Unsupported("a unit per a unit of the same kind")
+            unit[per] = -e
         return Q(v, unit)
+
+    def unit_name(self):
+        """A unit and its exponent (`month`, `month^-2`)."""
+        name = self.take("id")[1]
+        name = time_unit(name) or name
+        known = name in DAYS or name in OTHER_UNITS or name in self.declared
+        if not (known or is_currency({name: 1})):
+            raise Unsupported(f"the unit `{name}`")
+        e = 1
+        if self.peek()[0] == "^":
+            self.take()
+            sign = 1
+            if self.peek()[0] == "-":
+                self.take()
+                sign = -1
+            x = self.take("num")[1]
+            if x.denominator != 1 or x == 0:
+                raise Unsupported("an exponent that isn't a whole number")
+            e = sign * int(x)
+        return name, e
 
 
 # ---------------------------------------------------------------------------
@@ -342,57 +360,79 @@ def amount(x, money):
 def per_period(x, period, typ, money, longer=None):
     """A payment (or NPV value) per the rate's period: an amount as is; a
     value per a shorter time Q is summed over the period (converting its
-    unit), and earns from the period's end."""
+    unit), and earns from the period's end. A value per a longer time is
+    `longer` (raised) for NPV."""
+    value, k = payment(x, period, typ, money, None)
+    if k != 1:
+        raise longer
+    return value
+
+
+def payment(x, period, typ, money, n):
+    """SPEC §13.2, a payment per time Q with the rate's period P. Returns the
+    payment and k, the rate's periods per payment: Q no longer than P is
+    converted to P (k = 1); Q longer than P is one payment every k = Q/P
+    periods, k and N = n/k whole."""
     t = x.time()
     if t is None:
-        return money.take(x)
+        return money.take(x), Fraction(1)
     if t[1] != -1:
         raise VxError("arg", "a payment is an amount or an amount per time")
     if period is None:
         raise VxError("arg", "a payment per time needs a rate with a period")
     ratio = DAYS[t[0]] / DAYS[period]
     if ratio > 1:
-        if longer is not None:
-            raise longer
-        raise Unsupported("a payment per a period longer than the rate's (phase 2)")
+        if n is None:
+            return money.take(x), ratio
+        if ratio.denominator != 1:
+            raise VxError("arg", f"a {t[0]} is not a whole number of {period}s")
+        if (n / ratio).denominator != 1:
+            raise VxError("arg", f"{n} periods are not a whole number of payments")
+        return money.take(x), ratio
     if ratio < 1 and typ == 1:
         raise VxError("arg", "payments at the start of a shorter period need its rate")
-    return money.take(x) / ratio
+    return money.take(x) / ratio, Fraction(1)
+
+
+def annuity(pmt, k, r, n, typ, q):
+    """The payments' part of Excel's FV: pmt·(1 + R·type)·((1+r)^n − 1)/R at
+    the rate per payment period R = (1+r)^k − 1; each payment added, N of
+    them, when R = 0."""
+    big_r = power(1 + r, k) - 1
+    if big_r == 0:
+        return pmt * (n / k)
+    return pmt * (1 + big_r * typ) * (q - 1) / big_r
 
 
 def fv(args):
     """Excel: FV = -(pv·(1+r)^n + pmt·(1+r·type)·((1+r)^n − 1)/r);
-    r = 0: -(pv + pmt·n)."""
+    r = 0: -(pv + pmt·n). With k periods per payment, R for r and N for n
+    (SPEC §13.2)."""
     r, period = rate_arg(args[0])
     n = periods_arg(args[1], period)
     typ = timing_arg(args, 4)
     money = Money()
-    pmt = per_period(args[2], period, typ, money)
+    pmt, k = payment(args[2], period, typ, money, n)
     pv = amount(args[3], money) if len(args) > 3 else Fraction(0)
     q = power(1 + r, n)
-    if r == 0:
-        v = -(pv + pmt * n)
-    else:
-        v = -(pv * q + pmt * (1 + r * typ) * (q - 1) / r)
+    v = -(pv * q + annuity(pmt, k, r, n, typ, q))
     return Q(v, money.unit)
 
 
 def pv(args):
     """Excel: PV = -(fv + pmt·(1+r·type)·((1+r)^n − 1)/r) / (1+r)^n;
-    r = 0: -(fv + pmt·n)."""
+    r = 0: -(fv + pmt·n). With k periods per payment, R for r and N for n
+    (SPEC §13.2)."""
     r, period = rate_arg(args[0])
     n = periods_arg(args[1], period)
     typ = timing_arg(args, 4)
     money = Money()
-    pmt = per_period(args[2], period, typ, money)
+    pmt, k = payment(args[2], period, typ, money, n)
     fv_ = amount(args[3], money) if len(args) > 3 else Fraction(0)
     q = power(1 + r, n)
-    if r == 0:
-        v = -(fv_ + pmt * n)
-    elif q == 0:
+    if q == 0:
         raise VxError("div-zero", "PV with a rate of -100%")
-    else:
-        v = -(fv_ + pmt * (1 + r * typ) * (q - 1) / r) / q
+    v = -(fv_ + annuity(pmt, k, r, n, typ, q)) / q
     return Q(v, money.unit)
 
 
@@ -497,9 +537,9 @@ def decimal(x, places):
     return f"{sign}{digits[:-places]}.{digits[-places:]}"
 
 
-def compute(text):
+def compute(text, declared=()):
     try:
-        return evaluate(Parser(text).parse())
+        return evaluate(Parser(text, declared).parse())
     except ZeroDivisionError:
         raise VxError("div-zero", "division by zero")
 
@@ -522,12 +562,12 @@ def parse_stated(text):
     return ("decimal", Fraction(number), places, unit)
 
 
-def compare(stated, tolerance, text):
+def compare(stated, tolerance, text, declared=()):
     """None when the oracle agrees with `stated`; otherwise the oracle's
     value written as `stated` is."""
     kind, value, places, unit = stated
     try:
-        x = compute(text)
+        x = compute(text, declared)
     except VxError as e:
         return None if kind == "error" and e.code == value else f"!{e.code}"
     u = unit_text(x.unit)
@@ -553,6 +593,8 @@ def check_file(path):
     in_block = False
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
+    # `unit seat`: a base unit of the file's own.
+    declared = [x.split()[1] for x in lines if len(x.split()) == 2 and x.split()[0] == "unit"]
     for n, line in enumerate(lines, start=1):
         if malformed(line):
             failures.append(f"{path}:{n}: malformed reference: `{line}`")
@@ -585,7 +627,7 @@ def check_file(path):
                 failures.append(f"{where}: unreadable stated value `{stated}`")
                 continue
             try:
-                got = compare(parsed, tolerance, expr)
+                got = compare(parsed, tolerance, expr, declared)
             except Unsupported as e:
                 failures.append(f"{where}: unsupported expression `{expr}`: {e}")
                 continue

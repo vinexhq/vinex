@@ -90,3 +90,56 @@ mixed_currencies = PMT(5%, 10, 100 USD, 10 EUR)  # => !unit-mismatch
 
 # vinex-rule §13.2: a plain number other than 0 beside a quantity is a mismatch
 plain_beside = PMT(5%, 10, 100 USD, 10)  # => !unit-mismatch
+
+# A payment per a longer period earns from the end of its own period:
+# k = 12 months a payment, R = 1.005^12 - 1 a year (verified separately as
+# the sum of 12000 * 1.005^(360 - 12j), j = 1..30).
+# ref closed-form = 977189.3769443082086 USD
+yearly = FV(0.5%/month, 30 years, -12000 USD/year)  # => 977,189.38 USD
+
+# ref closed-form = 977189.3769443082086 USD
+yearly_count = FV(0.5%/month, 360, -12000 USD/year)  # => 977,189.38 USD
+
+# ref closed-form = 1037460.2794914668028 USD
+yearly_start = FV(0.5%/month, 30 years, -12000 USD/year, 0, 1)  # => 1,037,460.28 USD
+
+# ref closed-form = 162254.4082064010299 USD
+yearly_pv = PV(0.5%/month, 30 years, -12000 USD/year)  # => 162,254.41 USD
+
+# ref closed-form = 1200 USD
+one_year = FV(0.5%/month, 1 year, -1200 USD/year)  # => 1,200 USD
+
+# A week is 7 days, a month 365.2425 / 12 days: -434.8125 USD a month.
+# ref closed-form = 436775.6968964399374 USD
+weekly = FV(0.5%/month, 30 years, -100 USD/week)  # => 436,775.70 USD
+
+# ref closed-form = 16387.9346806462646 USD
+monthly = FV(6%/year to %/month, 10 years, -100 USD/month)  # => 16,387.93 USD
+
+# With no growth per payment period, each of the 30 payments is added.
+# ref closed-form = 360000 USD
+no_growth = FV(0%/month, 30 years, -12000 USD/year)  # => 360,000 USD
+
+# ref closed-form = 360000 USD
+no_growth_start = FV(0%/month, 30 years, -12000 USD/year, 0, 1)  # => 360,000 USD
+
+# ref closed-form = 360000 USD
+no_growth_pv = PV(0%/month, 30 years, -12000 USD/year)  # => 360,000 USD
+
+# ref closed-form = 1000
+no_rate = FV(0%, 10, -100)  # => 1,000
+
+# A base unit of the file's own is money like any other.
+unit seat
+
+# ref closed-form = -83399404891005/6439880978201 USD/seat
+per_seat = PMT(5%, 10, 100 USD/seat)  # => -12.95 USD/seat
+
+# ref closed-form = !arg
+partial_year = FV(0.5%/month, 30.5 years, -12000 USD/year)  # => !arg
+
+# ref closed-form = !arg
+partial_period = FV(1%/week, 52, -100 USD/month)  # => !arg
+
+# ref closed-form = !arg
+squared_period = FV(5%, 10, -100 USD/month^2)  # => !arg

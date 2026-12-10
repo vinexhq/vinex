@@ -20,8 +20,8 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "4", "4a", "5", "11", "13", "14", "15", "16", "17", "18", "19", "20", "21", "23", "24", "26",
-    "27", "28", "30", "31", "32", "33", "34", "35", "38", "40", "41", "42", "43", "44", "45", "46",
+    "11", "13", "14", "15", "16", "17", "18", "19", "20", "21", "23", "24", "26", "27", "28", "30",
+    "31", "32", "33", "34", "35", "38", "40", "41", "42", "43", "44", "45", "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -1784,6 +1784,75 @@ fn the_oracle_converts_a_payment_per_a_shorter_period() {
         (decimal(&round_half_away(&v, 7), 7), unit.as_str()),
         ("436775.6968964".to_string(), "USD")
     );
+}
+
+/// Each yearly payment earns from the end of its own year (§13.2): the
+/// sum of 12000 · 1.005^(360 − 12j), j = 1…30.
+#[test]
+fn the_oracle_computes_a_payment_per_a_longer_period() {
+    let (v, unit) = oracle_decimal("FV(0.5%/month, 30 years, -12000 USD/year)");
+    let r = BigRational::new(201.into(), 200.into());
+    let sum = (1..=30).fold(BigRational::zero(), |acc, j| {
+        acc + BigRational::from_integer(12000.into()) * r.clone().pow(360 - 12 * j)
+    });
+    assert_eq!(
+        (decimal(&v, 13), unit.as_str()),
+        (decimal(&round_half_away(&sum, 13), 13), "USD")
+    );
+}
+
+/// With no growth per payment period each of the N payments is added.
+#[test]
+fn the_oracle_adds_each_payment_when_nothing_grows() {
+    for expr in [
+        "FV(0%/month, 30 years, -12000 USD/year)",
+        "FV(0%/month, 30 years, -12000 USD/year, 0, 1)",
+        "PV(0%/month, 30 years, -12000 USD/year)",
+    ] {
+        let out = oracle(&[expr]).unwrap();
+        assert_eq!(
+            out.stdout,
+            "360000/1 USD\n360000.0000000000000 USD\n",
+            "{expr}: {}",
+            out.describe()
+        );
+    }
+}
+
+/// k = Q/P and N = n/k must be whole.
+#[test]
+fn the_oracle_refuses_partial_payments() {
+    for expr in [
+        "FV(0.5%/month, 30.5 years, -12000 USD/year)",
+        "FV(1%/week, 52, -100 USD/month)",
+    ] {
+        let out = oracle(&[expr]).unwrap();
+        assert_eq!(out.stdout, "!arg\n", "{expr}: {}", out.describe());
+    }
+}
+
+/// Exponents (`month^2`) and a file's base units (`unit seat`).
+#[test]
+fn the_oracle_reads_exponents_and_declared_units() {
+    for (expr, shown) in [
+        ("FV(5%, 10, -100 USD/month^2)", "!arg\n"),
+        (
+            "FV(0.5%/month, 10, -100 month^-1, 1000 USD)",
+            "!unit-mismatch\n",
+        ),
+    ] {
+        let out = oracle(&[expr]).unwrap();
+        assert_eq!(out.stdout, shown, "{expr}: {}", out.describe());
+    }
+    let f = fixture(
+        "oracle-seat",
+        "s.vx",
+        "# vinex 0.1\nunit seat\n\
+         # ref closed-form = -83399404891005/6439880978201 USD/seat\n\
+         x = PMT(5%, 10, 100 USD/seat)  # => -12.95 USD/seat\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
 }
 
 #[test]

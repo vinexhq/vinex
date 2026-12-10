@@ -247,10 +247,10 @@ from the expression's units (independently written from the text above, not from
 Rust code).
 
 **Acceptance criteria:**
-- [ ] cases 4, 4a, 5 pass and leave `PENDING`
-- [ ] `python3 scripts/oracle.py 'FV(0%/month, 30 years, -12000 USD/year)'` prints
+- [x] cases 4, 4a, 5 pass and leave `PENDING`
+- [x] `python3 scripts/oracle.py 'FV(0%/month, 30 years, -12000 USD/year)'` prints
       `360000` `USD`; `… 30.5 years …` prints `!arg`
-- [ ] `oracle.py --check tests/builtins/` passes with every row of the verified table
+- [x] `oracle.py --check tests/builtins/` passes with every row of the verified table
 
 ### Task 4: `NPV` values, the `convention` trigger, the isolated example
 **Files:**
@@ -337,3 +337,27 @@ each class and list it in Notes.
   sits near the end, so the harness tests' line numbers are unchanged. The `USD/seat`
   and `USD/month^2` rows wait for task 3's oracle (it reads neither yet); the time
   exponent rule is tested with `-100 years` meanwhile.
+
+### Task 3
+
+- `finance_payment` returns the payment and `k`; `finance_annuity` computes `R` with
+  `num::pow_int` (exact when it can be) and tests `R`, not `r`, for the no-growth branch
+  (`N = n/k` payments added). `PMT` is unchanged (`k` = 1).
+- Messages: "a month is not a whole number of weeks" (the payment's unit, then the rate's
+  period in the plural); "30.5 years is not a whole number of yearly payments" (the
+  period count as written, or `366 months` for a plain count; "yearly", "monthly",
+  "weekly", "daily", "hourly", else "payments per quarter").
+- Counting the rate's periods in a longer payment converts calendar into fixed time when
+  the two differ (`FV(0%/s, 2629746, -1 USD/month)`, `k` whole): it warns `convention`
+  once, like the shorter direction. (A calendar and a fixed unit seldom divide: a year or
+  a month in seconds or milliseconds do.)
+- The oracle, written from §13.2's text: `payment` returns the payment and `k` (`!arg`
+  when `k` or `N` isn't whole), `annuity` the payments' part at `R` (`N` payments when
+  `R = 0`); NPV still raises `!arg` for a longer period. It also reads exponents
+  (`USD/month^2`, `month^-1`) and a file's `unit seat` lines (opaque units, as `kg`).
+  New oracle tests: `the_oracle_computes_a_payment_per_a_longer_period` (against the sum
+  of the 30 payments, computed in the test), `the_oracle_adds_each_payment_when_nothing_grows`,
+  `the_oracle_refuses_partial_payments`, `the_oracle_reads_exponents_and_declared_units`.
+- `finance.vx` has every row of the verified table (`fv_kg` stands for `FV(5%, 10, -100)`
+  too), the `-12000 USD/year` lines with a count and with `type` 1, and the `!arg` rows
+  for a partial year, a month that isn't whole weeks and `USD/month^2`.
