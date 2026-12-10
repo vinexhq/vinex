@@ -2540,3 +2540,20 @@ fn a_rejected_function_is_its_error_only_under_its_own_name() {
         "{err}"
     );
 }
+
+#[test]
+fn calc_check_says_which_annotations_it_would_remove() {
+    let p = temp_copy("lit.vx", "# vinex 0.1\nlit = 5  # => 4\n");
+    let (code, out, err) = vinex(&["calc", "--check", p.to_str().unwrap()]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains(":2: would change: `4` → removed"),
+        "{out}{err}"
+    );
+    let (_, out, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert!(
+        format!("{out}{err}")
+            .contains("warning[stale-annotation]: `4` is removed: a literal input isn't annotated"),
+        "{out}{err}"
+    );
+}

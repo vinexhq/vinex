@@ -406,7 +406,7 @@
       "properties": {
         "line": { "type": "integer", "minimum": 1 },
         "old": { "type": ["string", "null"] },
-        "new": { "type": "string" }
+        "new": { "description": "\"\" when calc removes the annotation", "type": "string" }
       },
       "required": ["line", "old", "new"]
     },

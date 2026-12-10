@@ -323,6 +323,21 @@ impl Expr {
         }
     }
 
+    /// A literal input (§11.1): a literal, possibly negated, or a list of
+    /// them. `calc` doesn't annotate it.
+    pub fn is_literal_input(&self) -> bool {
+        self.reachable(self.root).all(|n| match n {
+            Node::Num(..)
+            | Node::Str(..)
+            | Node::Bool(..)
+            | Node::Date(..)
+            | Node::Blank(_)
+            | Node::List(..) => true,
+            Node::Neg(e, _) => matches!(self[*e], Node::Num(..)),
+            _ => false,
+        })
+    }
+
     /// Literals and operators only: an input (§6.1).
     pub fn is_constant(&self) -> bool {
         self.reachable(self.root).all(|n| {

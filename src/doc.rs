@@ -102,6 +102,8 @@ pub struct ValueDecl {
     pub src: usize,
     pub line: usize,
     pub annot: Annot,
+    /// Annotations on its other lines: stale, `calc` removes them (§11.1).
+    pub stray: Vec<Annot>,
     pub desc: Vec<String>,
     pub section: Option<String>,
     /// Single-line declarations: byte range of the expression, for `set --write`.
@@ -113,7 +115,7 @@ impl ValueDecl {
         matches!(&self.expr, Ok(e) if e.is_constant())
     }
     pub fn is_literal(&self) -> bool {
-        matches!(&self.expr, Ok(e) if e.is_literal())
+        matches!(&self.expr, Ok(e) if e.is_literal_input())
     }
 }
 
@@ -473,13 +475,26 @@ fn normalised(word: &str) -> String {
     ident(word).map_or_else(|_| word.to_string(), |n| n.into_owned())
 }
 
+/// Where the annotation starts in a line's comment `c` (§11.1): at its
+/// start when the comment starts with `# =>`, otherwise at the last `# =>`
+/// preceded by two spaces or a tab.
+fn annot_marker(c: &str) -> Option<usize> {
+    if c.starts_with("# =>") {
+        return Some(0);
+    }
+    c.match_indices("# =>")
+        .map(|(k, _)| k)
+        .filter(|&k| c[..k].ends_with("  ") || c[..k].ends_with('\t'))
+        .last()
+}
+
 fn annot_for(text: &str, line: usize) -> Annot {
     let (code, comment) = split_comment(text);
     let code_end = code.trim_end().len();
     match comment {
         Some(c) => {
             let base = code.len();
-            match c.find("# =>") {
+            match annot_marker(c) {
                 Some(k) => Annot {
                     line,
                     at: Some(base + k),
@@ -1492,6 +1507,11 @@ impl<'a> Builder<'a> {
         let src = self.source_of(&idx);
         let last = &self.lines[*idx.last().unwrap()];
         let annot = annot_for(&last.text, last.no);
+        let stray = idx[..idx.len() - 1]
+            .iter()
+            .map(|&k| annot_for(&self.lines[k].text, self.lines[k].no))
+            .filter(|a| a.at.is_some())
+            .collect();
         let no = self.lines[i].no;
         let toks = match lex_head(&src.text) {
             Ok(t) => t,
@@ -1568,6 +1588,7 @@ impl<'a> Builder<'a> {
             src: src_id,
             line: no,
             annot,
+            stray,
             desc,
             section,
             rhs,
@@ -2605,6 +2626,34 @@ mod tests {
             );
             assert!(doc_of(src).table_idx.is_empty());
         }
+    }
+
+    #[test]
+    fn the_annotation_is_a_comment_starting_with_the_marker_or_the_last_spaced_one() {
+        let at = |t: &str| {
+            let a = annot_for(t, 0);
+            (a.at, a.existing)
+        };
+        assert_eq!(at("x = 1 # => 2"), (Some(6), Some("2".into())));
+        assert_eq!(at("x = 1 #=> 2"), (None, None));
+        assert_eq!(
+            at("x = 1 + 1  # TODO: syntax is \"# => value\" here"),
+            (None, None)
+        );
+        assert_eq!(at("y = 1  # tip: write # => to see results"), (None, None));
+        assert_eq!(
+            at("z = 2  # main KPI  # => 9"),
+            (Some(19), Some("9".into()))
+        );
+        assert_eq!(
+            at("z = 2  # a\t# => 9  # => 8"),
+            (Some(19), Some("8".into()))
+        );
+        assert_eq!(
+            at("z = 2  # a\t# => 9 # => 8"),
+            (Some(11), Some("9 # => 8".into()))
+        );
+        assert_eq!(at("s = \"# => 1\""), (None, None));
     }
 
     #[test]

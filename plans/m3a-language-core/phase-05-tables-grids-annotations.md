@@ -93,11 +93,11 @@ per cell, located), `tests/cli.rs`, `SPEC.md` (§9.1, Appendix A rows)
 **Files:** `src/doc.rs` (`annot_for`, marker rule, early annotations), `src/report.rs`
 (stale on literals and non-last lines, removal), `tests/cli.rs`, `SPEC.md` (§11.1)
 **Acceptance criteria:**
-- [ ] `lst = [1, 2]` → `calc` leaves the line unchanged — case 40
-- [ ] `x = 1 +  # => 99` / `    2` / `lit = 5  # => 4` → `check` 2 stale warnings (lines 2,
+- [x] `lst = [1, 2]` → `calc` leaves the line unchanged — case 40
+- [x] `x = 1 +  # => 99` / `    2` / `lit = 5  # => 4` → `check` 2 stale warnings (lines 2,
       4); `calc` → `x = 1 +` / `    2  # => 3` / `lit = 5`; a second `calc` and
       `calc --check` change nothing — case 41
-- [ ] `x = 1 + 1  # TODO: syntax is "# => value" here`, `y = 1  # tip: write # => to see
+- [x] `x = 1 + 1  # TODO: syntax is "# => value" here`, `y = 1  # tip: write # => to see
       results`, `z = 2  # main KPI  # => 9` → `calc` appends `  # => 2` / `  # => 1`,
       comments intact; `z`'s `9` → `2` — case 42
 
@@ -163,3 +163,9 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
   phase 2; this task adds no code for it. An indented `|` line inside a table is reported
   and skipped, and the table goes on (the rows after it stay rows), rather than ending the
   table there and making each later row "table row without a `table name` line".
+- **Task 3.** A removed annotation is a change with `new` `""` (the schema's `Change.new`
+  stays a string); its `stale-annotation` message says why: "`4` is removed: a literal
+  input isn't annotated", or "…: an annotation goes on the last line of a declaration";
+  `calc --check` prints "would change: `4` → removed". Annotations on other lines are
+  looked for in value declarations whose expression parses (not in `fn`, `unit`, `rate`
+  lines, nor grid literal cells).

@@ -1346,9 +1346,18 @@ bad = 1 / 0                    # => !div-zero
 big = customers where seats > 20   # => table (2 rows)
 ```
 
-- `calc` replaces everything from `# =>` to the end of the line, keeping the
-  annotation's column if one exists, otherwise placing it two spaces after the
-  code. It never realigns other lines.
+- **Which `# =>` is the annotation.** A line's comment starts at its first
+  `#` outside strings. If the comment starts with `# =>`, that is the
+  annotation; otherwise the annotation is the last `# =>` preceded by two or
+  more spaces or a tab (`calc` always writes two). So
+  `# main KPI  # => 725 USD` has one, while `# tip: write # => to see results`
+  and `syntax is "# => value"` have none: `calc` appends one after them.
+- `calc` replaces everything from the annotation's `# =>` to the end of the
+  line, keeping the annotation's column if one exists, otherwise placing it
+  two spaces after the code (and after a comment). It never realigns other
+  lines.
+- An annotation belongs on the last line of a declaration. One on another of
+  its lines is stale, and `calc` removes it with the spaces before it.
 - Annotations are **never parsed as input**. Deleting them all changes nothing.
 - Every command that reads a file (`get`, `eval -f`, `set`, `inputs`,
   `query`, `explain`, `check`, and their MCP equivalents) reports an
@@ -1361,8 +1370,33 @@ big = customers where seats > 20   # => table (2 rows)
   lists one warning per stale annotation.
 - `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
   keep committed results up to date.
-- Inputs are not annotated (the value is already visible), unless the input
-  is a constant expression (`fee = 2 * 5 USD  # => 10 USD`).
+- A literal input (a literal of [§4.4](#44-literals), optionally negated, or
+  a list of them: `fee = 20 USD`, `l = [1, -2]`) is not annotated, since its
+  value is already visible: an annotation on one is stale, and `calc` removes
+  it with the spaces before it. Other inputs, constant expressions, are
+  annotated (`fee = 2 * 5 USD  # => 10 USD`).
+
+```vinex skip
+# before calc
+x = 1 +  # => 99
+    2
+lit = 5  # => 4
+
+# after calc; a second calc changes nothing
+x = 1 +
+    2  # => 3
+lit = 5
+```
+
+`check` reports an annotation `calc` would remove as `stale-annotation`:
+"`4` is removed: a literal input isn't annotated", and `calc --check` as
+"would change: `4` → removed". In JSON, its change has `new` `""`.
+
+```vinex isolated
+# vinex 0.1
+tip = 1 + 1  # tip: write # => to see results  # => 2
+kpi = 2 * 3  # main KPI  # => 6
+```
 
 ### 11.2 Display rules
 
@@ -1797,7 +1831,7 @@ $ vinex eval "1 + 1" --json
 | `value` | `eval` | the value |
 | `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
 | `written` | `set` | whether a file was written |
-| `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write) |
+| `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes ([§11.1](#111-annotations)) |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
 

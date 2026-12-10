@@ -26,7 +26,9 @@ pub struct Change {
     pub col: usize,
     pub len: usize,
     pub old: Option<String>,
+    /// Empty when `calc` removes the annotation, which `removed` says why.
     pub new: String,
+    pub removed: Option<&'static str>,
 }
 
 /// What a `stale-annotation` warning suggests, for `file` as given: one
@@ -50,6 +52,10 @@ pub fn stale_hint(file: &str, markdown: bool) -> String {
 impl Change {
     /// A stale annotation's message: `` `3` → `2` ``.
     pub fn stale_message(&self) -> String {
+        if let Some(why) = self.removed {
+            let old = self.old.as_deref().unwrap_or_default();
+            return format!("`{old}` is removed: {why}");
+        }
         format!(
             "`{}` → `{}`",
             self.old.as_deref().unwrap_or_default(),
@@ -195,6 +201,7 @@ fn annotate(name: &str, a: &Annot, new: &str, line_text: &str, out: &mut Analysi
             .map_or(1, |k| line_text.get(k..).map_or(1, |t| t.trim_end().len())),
         old: a.existing.clone(),
         new: new.to_string(),
+        removed: None,
     });
     match a.at {
         Some(k) => out.edits.push(Edit {
@@ -212,6 +219,28 @@ fn annotate(name: &str, a: &Annot, new: &str, line_text: &str, out: &mut Analysi
             insert: false,
         }),
     }
+}
+
+/// Removes the annotation `a` (`calc`), with the spaces before it: it is
+/// in a place no annotation goes (§11.1), as `why` says.
+fn unannotate(name: &str, a: &Annot, why: &'static str, line_text: &str, out: &mut Analysis) {
+    let Some(k) = a.at else { return };
+    out.changes.push(Change {
+        name: name.to_string(),
+        line: a.line,
+        col: k,
+        len: line_text.get(k..).map_or(1, |t| t.trim_end().len()),
+        old: a.existing.clone(),
+        new: String::new(),
+        removed: Some(why),
+    });
+    out.edits.push(Edit {
+        line: a.line,
+        start: line_text[..k].trim_end().len(),
+        end: line_text.len(),
+        text: String::new(),
+        insert: false,
+    });
 }
 
 /// Text for a computed cell, padded to the existing width when it fits.
@@ -324,7 +353,22 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         }
         let v = ev.value(i);
         sink.report(&v, || decl.name.clone(), decl.line);
-        if !decl.is_literal() && decl.expr.is_ok() {
+        if decl.expr.is_ok() {
+            let why = "an annotation goes on the last line of a declaration";
+            for a in &decl.stray {
+                unannotate(&decl.name, a, why, text(a.line), &mut out);
+            }
+        }
+        if decl.is_literal() {
+            let why = "a literal input isn't annotated";
+            unannotate(
+                &decl.name,
+                &decl.annot,
+                why,
+                text(decl.annot.line),
+                &mut out,
+            );
+        } else if decl.expr.is_ok() {
             annotate(
                 &decl.name,
                 &decl.annot,
@@ -357,6 +401,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                         len: raw.trim().len(),
                         old,
                         new: new.clone(),
+                        removed: None,
                     };
                     if c >= present {
                         if !new.is_empty() {
@@ -776,6 +821,74 @@ mod tests {
         assert_eq!(d.name.as_deref(), Some("pr\u{456}ce, price"));
         let text = render(d, "f.vx", &doc);
         assert!(!text.contains("affects"), "{text}");
+    }
+
+    /// What `calc` would change in `src`: (0-based line, old, new).
+    fn changes_of(src: &str) -> Vec<(usize, Option<String>, String)> {
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let a = analyze(&doc, &ev, true);
+        a.changes
+            .into_iter()
+            .map(|c| (c.line, c.old, c.new))
+            .collect()
+    }
+
+    #[test]
+    fn a_list_of_literals_is_a_literal_input() {
+        assert_eq!(changes_of("lst = [1, -2, \"a\", [3 USD, 2026-01-01]]"), []);
+        assert_eq!(changes_of("lst = [1, 1 + 1]"), [(0, None, "[1, 2]".into())]);
+    }
+
+    /// `src` after `calc`'s edits (no line inserted).
+    fn calc_of(src: &str) -> String {
+        let mut lines: Vec<String> = src.lines().map(String::from).collect();
+        let srcl: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&srcl);
+        let ev = Evaluator::new(&doc);
+        let mut edits = analyze(&doc, &ev, true).edits;
+        edits.sort_by_key(|e| std::cmp::Reverse((e.line, e.start)));
+        for e in edits {
+            lines[e.line].replace_range(e.start..e.end, &e.text);
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn an_annotation_on_a_literal_input_is_stale_and_removed_with_its_spaces() {
+        let src = "lit = 5  # => 4\nneg = -2 USD # note  # => 1\nok = 3";
+        assert_eq!(
+            changes_of(src),
+            [
+                (0, Some("4".into()), String::new()),
+                (1, Some("1".into()), String::new())
+            ]
+        );
+        assert_eq!(calc_of(src), "lit = 5\nneg = -2 USD # note\nok = 3");
+    }
+
+    #[test]
+    fn an_annotation_on_a_line_other_than_the_last_is_stale_and_removed() {
+        let src = "x = 1 +  # => 99\n    2\nlit = 5  # => 4";
+        assert_eq!(
+            changes_of(src),
+            [
+                (0, Some("99".into()), String::new()),
+                (1, None, "3".into()),
+                (2, Some("4".into()), String::new())
+            ]
+        );
+        assert_eq!(calc_of(src), "x = 1 +\n    2  # => 3\nlit = 5");
+        assert_eq!(changes_of(&calc_of(src)), []);
     }
 
     #[test]

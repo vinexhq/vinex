@@ -1965,6 +1965,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                     n_warnings += 1;
                 } else if calc == Some(true) {
                     let what = match old {
+                        Some(o) if c.removed.is_some() => format!("`{}` → removed", esc(o)),
                         Some(o) => format!("`{}` → `{}`", esc(o), esc(new)),
                         None => format!("missing → `{}`", esc(new)),
                     };
