@@ -1,7 +1,7 @@
 //! Lazy, memoised evaluation over the dependency graph (§6.6).
 
 use crate::ast::{BinOp, Expr, Node, NodeId, Span};
-use crate::doc::{CellContent, ColSpec, Column, Doc, Source};
+use crate::doc::{CellContent, ColSpec, Column, Doc, LitAt, Source};
 use crate::ops;
 use crate::parser::ParseError;
 use crate::resolve::{Found, Shadow};
@@ -101,6 +101,8 @@ pub struct Evaluator<'d> {
     /// they were raised, each once per formula or column and what it is
     /// about. Commands that answer a request report those raised by it.
     warnings: RefCell<(Vec<RtWarning>, HashSet<WarnKey>)>,
+    /// The literal cells' conversions warned already, by scope and pair.
+    lit_raised: RefCell<HashSet<(WarnScope, u32)>>,
     /// The names that meant something when evaluated, by source and
     /// offset (for the static resolution's tests).
     #[cfg(test)]
@@ -253,6 +255,7 @@ impl<'d> Evaluator<'d> {
             cell_overrides: HashMap::new(),
             shadows: RefCell::new(Default::default()),
             warnings: RefCell::default(),
+            lit_raised: RefCell::default(),
             #[cfg(test)]
             resolved: RefCell::new(Default::default()),
         }
@@ -543,17 +546,47 @@ impl<'d> Evaluator<'d> {
         match key {
             Key::Val(_) | Key::Col(..) | Key::Range(_) => None,
             Key::Cell(t, r, c) => Some(match self.cell_content(t, r, c) {
-                CellContent::Lit(v) => v.clone(),
+                CellContent::Lit(v) => {
+                    if !self.doc.lit_conventions.is_empty()
+                        && !self.cell_overrides.contains_key(&(t, r, c))
+                    {
+                        self.lit_convention(LitAt::Cell(t, r, c), WarnScope::Column(t, c));
+                    }
+                    v.clone()
+                }
                 _ => Value::Blank,
             }),
             Key::GCell(g, row, col) => Some(match self.doc.grids[g].cells.get(&(row, col)) {
                 Some((_, cell)) => match &cell.content {
-                    CellContent::Lit(v) => v.clone(),
+                    CellContent::Lit(v) => {
+                        if !self.doc.lit_conventions.is_empty() {
+                            let at = LitAt::GCell(g, row, col);
+                            if let Some(&(_, src)) = self.doc.lit_conventions.get(&at) {
+                                self.lit_convention(at, WarnScope::Formula(src));
+                            }
+                        }
+                        v.clone()
+                    }
                     _ => Value::Blank,
                 },
                 None => Value::Blank,
             }),
         }
+    }
+
+    /// Reading literal cell `at`: when its unit converts between calendar
+    /// and fixed time, the `convention` warning, once per `scope` and unit
+    /// pair, at the cell (§8.3).
+    fn lit_convention(&self, at: LitAt, scope: WarnScope) {
+        let Some(&(k, src)) = self.doc.lit_conventions.get(&at) else {
+            return;
+        };
+        if !self.lit_raised.borrow_mut().insert((scope, k)) {
+            return;
+        }
+        let (cal, fixed) = &self.doc.convention_pairs[k as usize];
+        let origin = (src, self.as_written(src));
+        self.raise(scope, (cal.clone(), fixed.clone()), origin);
     }
 
     /// A key's value, evaluated on a new machine if it isn't known yet.
@@ -1304,20 +1337,26 @@ impl<'d> Evaluator<'d> {
     /// between calendar and fixed-length time noted since the last look,
     /// once per `scope` and unit pair (§8.3).
     pub fn conventions(&self, scope: WarnScope, origin: (usize, Span)) {
-        let mut ws = self.warnings.borrow_mut();
-        for (cal, fixed) in self.reg.take_notes() {
-            let key = (scope, cal, fixed);
-            if ws.1.contains(&key) {
-                continue;
-            }
-            ws.0.push(RtWarning {
-                code: "convention",
-                cal: key.1.clone(),
-                fixed: key.2.clone(),
-                origin,
-            });
-            ws.1.insert(key);
+        for pair in self.reg.take_notes() {
+            self.raise(scope, pair, origin);
         }
+    }
+
+    /// Raises a `convention` warning for the calendar and fixed units of
+    /// `pair` at `origin`, unless `scope` raised it for them already.
+    fn raise(&self, scope: WarnScope, (cal, fixed): (String, String), origin: (usize, Span)) {
+        let mut ws = self.warnings.borrow_mut();
+        let key = (scope, cal, fixed);
+        if ws.1.contains(&key) {
+            return;
+        }
+        ws.0.push(RtWarning {
+            code: "convention",
+            cal: key.1.clone(),
+            fixed: key.2.clone(),
+            origin,
+        });
+        ws.1.insert(key);
     }
 
     /// Raises the conversions noted as `convention` warnings at formula

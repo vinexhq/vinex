@@ -2992,3 +2992,20 @@ fn set_places_a_cells_convention_warning_at_its_text_and_shows_the_new_text() {
         assert!(out.stderr.contains(shown), "{target}: {}", out.stderr);
     }
 }
+
+#[test]
+fn get_and_eval_report_the_data_cell_conversions_their_request_reads() {
+    let src = "# vinex 0.1\ntable t\n| d: days |\n|---|\n| 1 month |\n| 2 h |\ntotal = SUM(t.d)\nother = 1 + 1\ngrid g\n  A1: 20 days/month\n";
+    let p = temp_copy("conv-get-cells.vx", src);
+    let f = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["get", f, "total"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains(":5:3: warning[convention]"), "{err}");
+    let (_, _, err) = vinex(&["eval", "-f", f, "t.d"]);
+    assert!(err.contains(":5:3: warning[convention]"), "{err}");
+    let (_, _, err) = vinex(&["get", f, "g.A1"]);
+    assert!(err.contains(":10:7: warning[convention]"), "{err}");
+    let (_, _, err) = vinex(&["get", f, "other"]);
+    assert!(!err.contains("convention"), "{err}");
+    assert_eq!(conventions("conv-get-cells.vx", src), [(5, 3), (10, 7)]);
+}

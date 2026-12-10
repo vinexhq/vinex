@@ -262,10 +262,23 @@ pub struct Doc {
     pub rates: Vec<RateDecl>,
     /// Every name declared, where it is written (look-alike names, §4.3).
     pub names: Vec<NameSite>,
+    /// The literal cells whose unit converts between calendar and fixed
+    /// time (`1 month` in a `days` column, `20 days/month`): the pair (an
+    /// index into `convention_pairs`) and the cell's text as a source.
+    /// Reading one warns `convention` (§8.3).
+    pub lit_conventions: HashMap<LitAt, (u32, usize)>,
+    pub convention_pairs: Vec<(String, String)>,
     /// For long lines, `(byte, characters before it)` every
     /// [`MARK_BYTES`] bytes, built when a column is first asked for: many
     /// errors on one long line each cost a bounded count.
     char_marks: RefCell<HashMap<usize, Vec<(usize, usize)>>>,
+}
+
+/// A literal cell: table, row and column, or grid, row and column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LitAt {
+    Cell(usize, usize, usize),
+    GCell(usize, usize, usize),
 }
 
 /// Lines longer than this get [`Doc::char_marks`], at this spacing.
@@ -924,10 +937,6 @@ struct Builder<'a> {
     value_names: HashSet<String>,
     /// Each rate declaration's index in `doc.rates`, by line.
     rate_at: HashMap<usize, usize>,
-    /// The `convention` warnings given for data cells, by table (its index:
-    /// the table being read is the next), column (the offset of its name)
-    /// and unit pair: once each (§8.3).
-    cell_conventions: HashSet<(usize, usize, String, String)>,
     /// Most rows a table may have ([`MAX_ROWS`]).
     max_rows: usize,
 }
@@ -964,6 +973,8 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
             .collect(),
         rates: Vec::new(),
         names: Vec::new(),
+        lit_conventions: HashMap::new(),
+        convention_pairs: Vec::new(),
         char_marks: RefCell::new(HashMap::new()),
     };
     let mut b = Builder {
@@ -971,7 +982,6 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         doc,
         decl_lines: HashMap::new(),
         rate_at: HashMap::new(),
-        cell_conventions: HashSet::new(),
         value_names: HashSet::new(),
         max_rows,
     };
@@ -2116,7 +2126,8 @@ impl<'a> Builder<'a> {
                         self.warn_invisible(l.no, s + off, c, None);
                     }
                 }
-                let content = self.data_cell(raw, col, l.no, s);
+                let at = LitAt::Cell(self.doc.tables.len(), table_rows.len(), k);
+                let content = self.data_cell(raw, col, l.no, s, at);
                 row.push(Cell {
                     content,
                     line: l.no,
@@ -2243,7 +2254,14 @@ impl<'a> Builder<'a> {
         })
     }
 
-    fn data_cell(&mut self, raw: &str, col: &Column, line: usize, start: usize) -> CellContent {
+    fn data_cell(
+        &mut self,
+        raw: &str,
+        col: &Column,
+        line: usize,
+        start: usize,
+        at: LitAt,
+    ) -> CellContent {
         let t = raw.trim();
         let lead = raw.len() - raw.trim_start().len();
         if let Some(f) = t.strip_prefix('=') {
@@ -2260,8 +2278,8 @@ impl<'a> Builder<'a> {
         }
         let content = literal_cell(t, col, &self.doc.reg);
         if self.doc.reg.noted() {
-            for (cal, fixed) in self.doc.reg.take_notes() {
-                self.cell_convention(col, cal, fixed, t.len(), line, start + lead);
+            if let Some(pair) = self.doc.reg.take_notes().into_iter().next() {
+                self.lit_convention(at, pair, t, line, start + lead);
             }
         }
         match content {
@@ -2270,34 +2288,26 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Warns that a data cell `len` bytes long at `line`, `col` converted
-    /// between calendar unit `cal` and fixed unit `fixed` going into its
-    /// column's unit: at the first such cell of the column (§8.3).
-    fn cell_convention(
+    /// Records that literal cell `at`, `text` at `line`, `col`, converts
+    /// between the calendar and fixed units of `pair`: reading it warns.
+    fn lit_convention(
         &mut self,
-        column: &Column,
-        cal: String,
-        fixed: String,
-        len: usize,
+        at: LitAt,
+        pair: (String, String),
+        text: &str,
         line: usize,
         col: usize,
     ) {
-        let key = (self.doc.tables.len(), column.at.0, cal, fixed);
-        if self.cell_conventions.contains(&key) {
-            return;
-        }
-        let (msg, hint) = self.doc.reg.convention_text(&key.2, &key.3);
-        self.cell_conventions.insert(key);
-        self.doc.diags.push(Diag {
-            sev: Sev::Warning,
-            code: "convention".into(),
-            msg,
-            hint: Some(hint),
-            line,
-            col,
-            len,
-            name: None,
-        });
+        let k = match self.doc.convention_pairs.iter().position(|p| *p == pair) {
+            Some(k) => k,
+            None => {
+                self.doc.convention_pairs.push(pair);
+                self.doc.convention_pairs.len() - 1
+            }
+        };
+        let src = self.add_source(Source::single(text, line, col));
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        self.doc.lit_conventions.insert(at, (k, src));
     }
 
     /// A literal cell's value; an error starts at the cell (§14.3), in a
@@ -2472,18 +2482,9 @@ impl<'a> Builder<'a> {
                 (CellContent::Blank, Some(annot_for(&l.text, l.no)))
             } else {
                 let (literal, pair) = data_literal(value, &self.doc.reg);
-                if let Some((cal, fixed)) = pair.filter(|_| literal.is_some()) {
-                    let (msg, hint) = self.doc.reg.convention_text(&cal, &fixed);
-                    self.doc.diags.push(Diag {
-                        sev: Sev::Warning,
-                        code: "convention".into(),
-                        msg,
-                        hint: Some(hint),
-                        line: l.no,
-                        col: vstart,
-                        len: value.len(),
-                        name: None,
-                    });
+                if let Some(pair) = pair.filter(|_| literal.is_some()) {
+                    let at = LitAt::GCell(self.doc.grids.len(), pos.1, pos.0);
+                    self.lit_convention(at, pair, value, l.no, vstart);
                 }
                 let v = literal.unwrap_or_else(|| {
                     bare_text(
