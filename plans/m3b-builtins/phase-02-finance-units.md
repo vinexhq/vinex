@@ -485,8 +485,28 @@ User-visible:
 - Messages the plan left open: "the payment must be an amount or an amount per time,
   found USD/month^2"; "an NPV value is one month's cash flow, found USD/year"; "an NPV
   value per time needs a rate with a period"; "value 2 is a plain number, value 1 is in
-  USD"; "FV cannot mix kg and USD" (no hint unless both are currencies); "366 months is
-  not a whole number of yearly payments" for a plain count.
+  USD"; "FV cannot mix kg and USD" (no hint: the `to` hint is given only when the units
+  differ by a currency alone and a rate is declared, review S3); "366 months is not a
+  whole number of yearly payments" for a plain count.
+- After the review (S2): the time exponent is read from dimensions, as the design says,
+  so an energy amount (`kWh`, `kW*h`) is `arg` in every finance argument (`kWh` was an
+  amount); a value per time per no time unit (`W/kJ`) is `arg` "… is per time but names
+  no period". (S1) Periods of one size are one period whatever their names.
+- After the review (N2): a time count with a plain rate hints the user's rate per the
+  count's unit (`PMT(1/3, 30 years, 1000)`: `33.33%/year`), not a fixed `0.5%/month`;
+  hints show numbers as displayed, ungrouped (N2), and name time units in words (N3).
+
+### Follow-ups
+
+- **Closed forms out of range where the value is small** (review N4, pre-existing):
+  `PV(5%, 1000000, -100)` is `limit` "beyond 10^10000" though the value is 2,000, and
+  `FV(-0.5%/month, 1.2e9, -1 USD/year)` is `limit` "below 10^-10000" though it is about
+  17.13 USD. The fix takes each formula's limit form when `(1 + r)^n` is out of range
+  (`1/q` → 0 for `PV` and `PMT` above it, `q` → 0 for `FV` and `PMT` below it), but must
+  keep `limit` where the limit itself is out of range (a zero payment's `FV` below it),
+  for `PMT`, `PV` and `FV` each, with `exact` false. Not cheap enough for this fix round;
+  a later phase or the M8 numerics work.
+- **Memoising pure built-in calls** (review S5): see Timings.
 - Counting a longer payment's periods between calendar and fixed time (`k` whole, e.g.
   `USD/month` with a `%/s` rate) warns `convention`, as §8.3 rule 6's "payments" reads.
 
