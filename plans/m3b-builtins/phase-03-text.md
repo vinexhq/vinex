@@ -392,3 +392,32 @@ unsupported `TEXT`, `CONCAT()`); `TEXT` values, and `arg` → `type` for kind mi
   0.87 s.
 - `scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every case
   within its limit (53 s); `findmany.vx` 5.27 s.
+
+### Differential (`c1dfdab` vs `8f11d3c`, release)
+
+`calc - --json` (with `--markdown` for Markdown) on SPEC.md, README.md,
+`examples/pricing.vx`, `tests/builtins/*.vx` and every fuzz-corpus file calling a text
+built-in in any letter case (211 of 66,365: 9 `calc`, 202 `markdown`; the `document`,
+`eval`, `expr` and `lexer` corpora call none): 216 runs, **2 differ**, both expected:
+
+- SPEC.md: the new §13.3 example lines (the old build: `digits` 9, `third` 0.999999,
+  `name` "O'neil 2-way", `second` and `day` `arg`).
+- `tests/builtins/text.vx`, new in this phase: the old build gives the old values on
+  its 60 annotated lines (`LEN(1234567)` 9, `LEFT(1234.5, 2)` "1,", `LEN(5 USD)` 5,
+  `PROPER` and `TRIM` as before, the bounds as `""`, `SUBSTITUTE`/`FIND` with an extra
+  argument `arg`, `TEXT` zeros and dates as before or `arg`).
+- README.md, `examples/` and the corpora are identical: they reach none of the changed
+  classes.
+
+So the classes were checked by hand on both builds (`eval`, 43 expressions): character
+functions on numbers (`LEN(1234567)` 9 → 7, `LEFT(1234.5, 2)` "1," → "12", `FIND(5,
+12345)` 6 → 5, `LEN(1/3)` 8 → 36); `type` for `LEN(5 USD)` (5), `LEN(true)` (4),
+`LEN(2026-01-05)` (10); `VALUE(1/3) * 3` 0.999999 → 1, `VALUE(true)`'s message;
+`PROPER`, `TRIM`, `SUBSTITUTE(…, "", …)` values; new `arg` (`LEFT("abc", -1)` and
+`MID("abcdef", 0, 2)` were `""`/`"ab"`, `CONCAT()` was `""`); the optional arguments
+(were `arg` for their count); `TEXT(5, "00")` "5" → "05", `TEXT(0, "#")` "0" → "",
+`TEXT(5, "0.##")` "5.00" → "5.", `TEXT(…, "d mmm yyyy")` `arg` → "5 Mar 2026";
+`arg` → `type` for `TEXT("abc", "0")`, `TEXT(5, "yyyy-mm-dd")`, `TEXT([1], "0")`.
+Unchanged: `&`, `CONCAT` and `TEXTJOIN` of numbers (display text), `UPPER(5)`,
+`LEN(10%)`, `FIND("", "abc")`, `VALUE` of text, `TEXT` with the formats the old build
+knew (`#,##0.00`, `0.0%`, the four date formats), `TEXT(1/0, "0.00")`.
