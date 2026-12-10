@@ -1592,7 +1592,7 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 |---------|---------|
 | `vinex eval <expr> [-f file]` | Evaluate an expression, optionally in the context of a file. The "calculator" entry point. |
 | `vinex get <file> <name\|expr>…` | Print values. |
-| `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name…] [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). |
+| `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name]… [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). `--get` takes one name or expression, as `get` accepts them (`customers[1].mrr`, `ltv * 2`), and may be repeated (`--get ltv --get payback`). |
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
 | `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. |
 | `vinex inputs <file>` | List inputs with their values, sections and descriptions. Every input declaration is listed, one with a static error as that error (`b = !parse`); the file's static errors, the inputs' errors and its stale annotations are reported as `get` reports them. |
@@ -1611,6 +1611,11 @@ file; status lines, values and diagnostics go to stderr. With `--json`, stdout
 is the JSON report and the document is its `content` field (for `calc`, in the
 file's entry), with `"stdout": true` and `"written": false`, since nothing is
 written to disk. The document is not escaped.
+
+An assignment is split at its first `=` outside strings and brackets that
+isn't part of `==`, `!=`, `<=` or `>=`: `'t[k == "a=b"].v=5'` sets `v`.
+`t[1].b==5` is refused (`error[usage]`, hint "to write an override, write
+`t[1].b= =5`").
 
 Values given on the command line (`set`, `add`) are expressions, except that a
 plain number with `,` grouping is accepted as in data cells. A value that doesn't

@@ -65,8 +65,8 @@ enum Cmd {
         file: PathBuf,
         /// `name=value` or `table[row].column=value`
         assignments: Vec<String>,
-        /// Values to print after the change
-        #[arg(long, num_args = 1..)]
+        /// A value or expression to print after the change (repeatable)
+        #[arg(long)]
         get: Vec<String>,
         /// Change a rate, e.g. --rate "EUR=1.10 USD"
         #[arg(long = "rate")]
@@ -233,6 +233,9 @@ fn usage_error(msg: &str, hint: Option<&str>, json: bool) -> u8 {
         print_envelope(&[j], &[], &[]);
     } else {
         eprintln!("error[usage]: {}", esc(msg));
+        if let Some(h) = hint {
+            eprintln!("  hint: {}", esc(h));
+        }
     }
     2
 }
@@ -1122,11 +1125,49 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     code
 }
 
-fn split_assignment(s: &str) -> Option<(&str, &str)> {
+/// Where `s` is split as an assignment (§14.1): its first `=` outside
+/// strings and brackets that isn't part of `==`, `!=`, `<=` or `>=`; or, with
+/// `Err`, the byte offset of a top-level `==` (`t[1].b==5`), if any.
+fn assignment_split(s: &str) -> Result<usize, Option<usize>> {
     let b = s.as_bytes();
-    let k = (0..b.len()).find(|&k| {
-        b[k] == b'=' && (k == 0 || !b"=!<>".contains(&b[k - 1])) && b.get(k + 1) != Some(&b'=')
-    })?;
+    let (mut depth, mut in_str, mut escape) = (0i64, false, false);
+    let mut double = None;
+    let mut k = 0;
+    while k < b.len() {
+        let c = b[k];
+        if in_str {
+            if escape {
+                escape = false;
+            } else if c == b'\\' {
+                escape = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth -= 1,
+                b'=' if depth == 0 => {
+                    if b.get(k + 1) == Some(&b'=') {
+                        double.get_or_insert(k);
+                        k += 2;
+                        continue;
+                    }
+                    if k == 0 || !b"!<>".contains(&b[k - 1]) {
+                        return Ok(k);
+                    }
+                }
+                _ => {}
+            }
+        }
+        k += 1;
+    }
+    Err(double)
+}
+
+fn split_assignment(s: &str) -> Option<(&str, &str)> {
+    let k = assignment_split(s).ok()?;
     Some((s[..k].trim(), s[k + 1..].trim()))
 }
 
@@ -1233,7 +1274,16 @@ fn cmd_set(
     let mut cell_writes: Vec<(usize, usize, usize, String)> = Vec::new();
     for a in assignments {
         let Some((target, value)) = split_assignment(a) else {
-            return fail(format!("`{a}` is not an assignment; write `name=value`"));
+            let msg = format!("`{a}` is not an assignment; write `name=value`");
+            // `t[1].b==5`: a cell override is written `= =5`.
+            let hint = assignment_split(a).err().flatten().map(|k| {
+                format!(
+                    "to write an override, write `{}= ={}`",
+                    &a[..k],
+                    &a[k + 2..]
+                )
+            });
+            return usage_error(&msg, hint.as_deref(), json);
         };
         let typed = value;
         let value = doc::strip_grouping(value);

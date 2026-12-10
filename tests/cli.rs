@@ -1920,6 +1920,7 @@ fn a_value_set_and_requested_twice_is_reported_once_in_json() {
         "x=2",
         "--get",
         "y",
+        "--get",
         "y",
         "--json",
     ]);
@@ -2444,6 +2445,58 @@ fn a_static_missing_column_is_reported_once_where_it_is_read() {
     assert_eq!(err.matches("error[ref]").count(), 2, "{err}");
     assert!(
         err.contains("refs.vx:6:23: error[ref]: no column `qtty` in `items`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn set_get_takes_one_value_per_flag() {
+    let p = root().join("examples/pricing.vx");
+    let f = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", f, "--get", "ltv", "churn=3%/month"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "ltv = 966.67 USD    (was 725 USD)\n"),
+        "{err}"
+    );
+    let (code, out, err) = vinex(&[
+        "set",
+        f,
+        "churn=3%/month",
+        "--get",
+        "ltv",
+        "--get",
+        "ltv * 2",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "ltv = 966.67 USD    (was 725 USD)\nltv * 2 = 1,933.33 USD    (was 1,450 USD)\n"
+    );
+}
+
+#[test]
+fn set_splits_an_assignment_at_its_first_plain_equals_sign() {
+    let p = temp_copy(
+        "split.vx",
+        "# vinex 0.1\ntable t\n| k | v | b |\n| - | - | - |\n| a=b | 1 | 2 |\n| c | 3 | 4 |\n",
+    );
+    let f = p.to_str().unwrap();
+    let (code, _, err) = vinex(&[
+        "set",
+        f,
+        "t[k == \"a=b\"].v=5",
+        "t[k != \"c\"].b=7",
+        "--write",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(text.contains("| a=b | 5 | 7 |"), "{text}");
+    let (code, _, err) = vinex(&["set", f, "t[1].b==5"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("error[usage]"), "{err}");
+    assert!(
+        err.contains("hint: to write an override, write `t[1].b= =5`"),
         "{err}"
     );
 }
