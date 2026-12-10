@@ -2504,6 +2504,10 @@ fn set_splits_an_assignment_at_its_first_plain_equals_sign() {
         err.contains("hint: to write an override, write `t[1].b= =5`"),
         "{err}"
     );
+    // A value has no cell override: no such hint.
+    let (code, _, err) = vinex(&["set", f, "x==5"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(!err.contains("= =5"), "{err}");
 }
 
 #[test]
@@ -2518,4 +2522,21 @@ fn a_what_if_override_has_the_static_errors_of_the_file_it_describes() {
     assert_eq!(code, 1, "{out}{err}");
     assert!(out.contains("r = !ref"), "{out}");
     assert!(err.contains("no column `qtty` in `v`"), "{err}");
+}
+
+#[test]
+fn a_rejected_function_is_its_error_only_under_its_own_name() {
+    let p = temp_copy(
+        "rej.vx",
+        "# vinex 0.1\nfn F(a, a) = a\nr = F(1, 2)\ns = f(1, 2)\n",
+    );
+    let f = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["get", f, "r"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("error[duplicate-name]"), "{err}");
+    let (_, _, err) = vinex(&["get", f, "s"]);
+    assert!(
+        err.contains("unknown function `F`") || err.contains("unknown function `f`"),
+        "{err}"
+    );
 }

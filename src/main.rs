@@ -1281,7 +1281,14 @@ fn cmd_set(
         let Some((target, value)) = split_assignment(a) else {
             let msg = format!("`{a}` is not an assignment; write `name=value`");
             // `t[1].b==5`: a cell override is written `= =5`.
-            let hint = assignment_split(a).err().flatten().map(|k| {
+            // Only a cell (`t[1].b`) takes a `=` formula override.
+            let cell = |k: &usize| {
+                let target = a[..*k].trim_end();
+                target
+                    .rsplit_once('.')
+                    .is_some_and(|(t, _)| t.ends_with(']'))
+            };
+            let hint = assignment_split(a).err().flatten().filter(cell).map(|k| {
                 format!(
                     "to write an override, write `{}= ={}`",
                     &a[..k],

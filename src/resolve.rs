@@ -529,7 +529,7 @@ impl<'d> Resolver<'d> {
                     // A rejected function's declaration has the error.
                     if !self.doc.fns.contains_key(&c.name)
                         && !crate::functions::BUILTINS.contains(&upper.as_str())
-                        && !self.doc.rejected_fns.contains_key(&upper)
+                        && !self.doc.rejected_fns.contains_key(&c.name)
                     {
                         let suggest = self.hints < HINTS;
                         self.hints += usize::from(suggest);

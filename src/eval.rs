@@ -1493,7 +1493,11 @@ impl<'d> Evaluator<'d> {
                         None if crate::functions::BUILTINS.contains(&upper.as_str()) => {
                             return m.then_all_loaded(f, id, 0, args)
                         }
-                        None => self.builtin(&upper, Vec::new(), ctx),
+                        // A function rejected at its declaration is its error.
+                        None => match doc.rejected_fns.get(name) {
+                            Some(e) => e.clone(),
+                            None => self.builtin(&upper, Vec::new(), ctx),
+                        },
                     }
                 }
             }

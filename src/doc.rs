@@ -239,8 +239,8 @@ pub struct Doc {
     /// version, or its version line is malformed: nothing in it is read, and
     /// every request is this `parse` error (§4.1).
     pub refused: Option<Value>,
-    /// Functions whose declaration was rejected, by upper-case name: a call
-    /// to one is its declaration's error (§6.2).
+    /// Functions whose declaration was rejected, by name as declared
+    /// (case-sensitive, §4.3): a call to one is its declaration's error (§6.2).
     pub rejected_fns: HashMap<String, Value>,
     /// Lines that are version lines: not descriptions.
     pub version_lines: std::collections::HashSet<usize>,
@@ -1967,10 +1967,7 @@ impl<'a> Builder<'a> {
         let line = d.line;
         let src = self.add_source(Source::single(&text, line, 0));
         let v = crate::eval::parse_error_value(&e, src);
-        self.doc
-            .rejected_fns
-            .entry(name.to_uppercase())
-            .or_insert(v);
+        self.doc.rejected_fns.entry(name.to_string()).or_insert(v);
     }
 
     /// A table or grid name must be an identifier (§4.3); otherwise a
