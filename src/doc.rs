@@ -8,6 +8,7 @@ use crate::text::{class, ident, refused, Place};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, split_comment};
 use crate::value::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug)]
@@ -239,7 +240,14 @@ pub struct Doc {
     pub rates: Vec<RateDecl>,
     /// Every name declared, where it is written (look-alike names, §4.3).
     pub names: Vec<NameSite>,
+    /// For long lines, `(byte, characters before it)` every
+    /// [`MARK_BYTES`] bytes, built when a column is first asked for: many
+    /// errors on one long line each cost a bounded count.
+    char_marks: RefCell<HashMap<usize, Vec<(usize, usize)>>>,
 }
+
+/// Lines longer than this get [`Doc::char_marks`], at this spacing.
+const MARK_BYTES: usize = 256;
 
 /// A declared name and the bytes `col..col + len` of line `line` that
 /// write it (as written, before NFKC).
@@ -270,7 +278,26 @@ impl Doc {
     /// `line`'s text. The indentation before the text is spaces.
     pub fn file_col(&self, line: usize, col: usize) -> usize {
         let text = self.line_text.get(&line).map_or("", String::as_str);
-        self.line_col.get(&line).copied().unwrap_or(0) + crate::report::char_col(text, col)
+        let indent = self.line_col.get(&line).copied().unwrap_or(0);
+        if text.len() <= MARK_BYTES || col <= MARK_BYTES {
+            return indent + crate::report::char_col(text, col);
+        }
+        let mut marks = self.char_marks.borrow_mut();
+        let marks = marks.entry(line).or_insert_with(|| {
+            let mut m = vec![(0, 0)];
+            for (n, (i, _)) in text.char_indices().enumerate() {
+                if i >= m[m.len() - 1].0 + MARK_BYTES {
+                    m.push((i, n));
+                }
+            }
+            m
+        });
+        let col = col.min(text.len());
+        if !text.is_char_boundary(col) {
+            return indent + 1; // as `char_col` counts it
+        }
+        let (byte, before) = marks[marks.partition_point(|m| m.0 <= col) - 1];
+        indent + before + text[byte..col].chars().count() + 1
     }
 }
 
@@ -631,6 +658,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
             .collect(),
         rates: Vec::new(),
         names: Vec::new(),
+        char_marks: RefCell::new(HashMap::new()),
     };
     let mut b = Builder {
         lines,
@@ -1686,6 +1714,30 @@ impl<'a> Builder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_columns_of_a_long_line_count_characters() {
+        let text: String = (0..3000)
+            .map(|i| ["a", "é", "€", "😀"][i % 7 % 4])
+            .collect();
+        let doc = parse_doc(&[SrcLine::new(0, &text)]);
+        for (col, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            assert_eq!(
+                doc.file_col(0, col),
+                text[..col].chars().count() + 1,
+                "{col}"
+            );
+        }
+        // Many columns of one long line cost each a bounded count.
+        let long = "é".repeat(2_000_000);
+        let doc = parse_doc(&[SrcLine::new(0, &long)]);
+        let t = std::time::Instant::now();
+        for k in 0..100_000 {
+            let col = long.len() - 2 * k;
+            assert_eq!(doc.file_col(0, col), col / 2 + 1);
+        }
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+    }
 
     #[test]
     fn grouping() {

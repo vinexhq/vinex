@@ -297,22 +297,69 @@ fn envelope(errors: &[Json], warnings: &[Json], fields: &[(&str, String)]) -> St
 /// Where an error value started (§14.3): `(file, line, col)`, 1-based. In
 /// the document, `file` is the file shown as `file`; in a command-line
 /// expression, `file` is null and `line`/`col` are within the expression.
-fn locate(ev: &Evaluator, file: Option<&str>, origin: &Origin) -> (Json, Json, Json) {
-    let Some((src, span)) = *origin else {
-        return (Json::Null, Json::Null, Json::Null);
-    };
-    let source = ev.source(src);
-    if src < ev.doc.sources.len() {
-        let (line, col) = source.loc(span.0);
-        (
-            json!(file),
-            json!(line + 1),
-            json!(ev.doc.file_col(line, col)),
-        )
-    } else {
-        let before = source.text.get(..span.0).unwrap_or(&source.text);
-        let line = before.matches('\n').count() + 1;
-        let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+struct Locator<'a> {
+    ev: &'a Evaluator<'a>,
+    file: Option<&'a str>,
+    /// Per command-line expression, `(byte, line, column)` every
+    /// [`MARK_BYTES`] bytes: many errors in a long expression each cost a
+    /// bounded count.
+    marks: std::cell::RefCell<std::collections::HashMap<usize, Vec<Mark>>>,
+}
+
+/// `(byte, line, column)` of a place in a command-line expression.
+type Mark = (usize, usize, usize);
+
+const MARK_BYTES: usize = 256;
+
+impl<'a> Locator<'a> {
+    fn new(ev: &'a Evaluator<'a>, file: Option<&'a str>) -> Self {
+        Locator {
+            ev,
+            file,
+            marks: Default::default(),
+        }
+    }
+
+    fn at(&self, origin: &Origin) -> (Json, Json, Json) {
+        let Some((src, span)) = *origin else {
+            return (Json::Null, Json::Null, Json::Null);
+        };
+        let ev = self.ev;
+        let source = ev.source(src);
+        if src < ev.doc.sources.len() {
+            let (line, col) = source.loc(span.0);
+            return (
+                json!(self.file),
+                json!(line + 1),
+                json!(ev.doc.file_col(line, col)),
+            );
+        }
+        let text = &source.text;
+        let off = span.0.min(text.len());
+        let mut marks = self.marks.borrow_mut();
+        let marks = marks.entry(src).or_insert_with(|| {
+            let mut m = vec![(0, 1, 1)];
+            let (mut line, mut col) = (1, 1);
+            for (i, c) in text.char_indices() {
+                if i >= m[m.len() - 1].0 + MARK_BYTES {
+                    m.push((i, line, col));
+                }
+                (line, col) = if c == '\n' {
+                    (line + 1, 1)
+                } else {
+                    (line, col + 1)
+                };
+            }
+            m
+        });
+        let (byte, mut line, mut col) = marks[marks.partition_point(|m| m.0 <= off) - 1];
+        for c in text.get(byte..off).unwrap_or("").chars() {
+            (line, col) = if c == '\n' {
+                (line + 1, 1)
+            } else {
+                (line, col + 1)
+            };
+        }
         (Json::Null, json!(line), json!(col))
     }
 }
@@ -320,13 +367,15 @@ fn locate(ev: &Evaluator, file: Option<&str>, origin: &Origin) -> (Json, Json, J
 /// A value's JSON (§14.3), its error values located in `file`.
 fn value_json(ev: &Evaluator, v: &Value, file: Option<&str>) -> Json {
     ev.load_cells(v);
-    vinex::value::to_json_at(v, &ev.reg, &|o| locate(ev, file, o))
+    let at = Locator::new(ev, file);
+    vinex::value::to_json_at(v, &ev.reg, &|o| at.at(o))
 }
 
 /// [`value_json`] as text, written without building the tree.
 fn value_json_text(ev: &Evaluator, v: &Value, file: Option<&str>) -> String {
     ev.load_cells(v);
-    vinex::value::json_text_at(v, &ev.reg, &|o| locate(ev, file, o))
+    let at = Locator::new(ev, file);
+    vinex::value::json_text_at(v, &ev.reg, &|o| at.at(o))
 }
 
 /// Prints JSON text with every control, reordering, tag and invisible
@@ -507,11 +556,12 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
 
 /// The errors as diagnostics (§14.3), each located where it started.
 fn errors_json(errors: &[(String, Value)], ev: &Evaluator, file: Option<&str>) -> Vec<Json> {
+    let at = Locator::new(ev, file);
     errors
         .iter()
         .filter_map(|(name, v)| match v {
             Value::Error(e) => {
-                let (file, line, col) = locate(ev, file, &e.origin);
+                let (file, line, col) = at.at(&e.origin);
                 Some(
                     json!({"severity": "error", "code": e.code, "message": esc(&e.msg),
                             "hint": e.hint.as_deref().map(esc), "file": file, "line": line,

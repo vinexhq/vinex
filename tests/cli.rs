@@ -1754,3 +1754,20 @@ fn markdown_with_no_shared_block_is_a_json_error_under_json() {
     assert_eq!(code, 2);
     assert!(err.contains("has no shared ```vinex blocks"), "{err}");
 }
+
+#[test]
+fn json_locates_an_error_within_a_long_multi_line_expression() {
+    let expr = format!("{}1 +\n 2/0", "1 + ".repeat(200));
+    let (_, out, _) = vinex(&["eval", &expr, "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &j["value"]["error"];
+    assert_eq!(
+        (&e["line"], &e["col"]),
+        (&serde_json::json!(2), &serde_json::json!(2)),
+        "{j}"
+    );
+    let expr = format!("{}é/0", "1 + ".repeat(300));
+    let (_, out, _) = vinex(&["eval", &expr, "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["errors"][0]["col"], 1201, "{j}");
+}
