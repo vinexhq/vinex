@@ -1231,23 +1231,27 @@ impl<'d> Evaluator<'d> {
 
     /// A present or future value: an amount, with no time in its unit (§13.2).
     fn finance_amount(&self, n: Num, role: &str) -> Result<Num, Value> {
-        if self.finance_time(&n.unit) == Timed::Amount {
-            return Ok(n);
+        let msg = format!(
+            "{role} must be an amount, found {}",
+            self.reg.display(&n.unit)
+        );
+        match self.finance_time(&n.unit) {
+            Timed::Amount => Ok(n),
+            // A value per a period: the number as written, without it.
+            Timed::Per(_) => {
+                let unit = self.finance_untimed(&n);
+                let mut written = num::to_decimal_string(&n.v);
+                if !unit.is_none() {
+                    written = format!("{written} {}", self.reg.display(&unit));
+                }
+                Err(Value::err_hint(
+                    "arg",
+                    msg,
+                    format!("an amount has no period: write `{written}`"),
+                ))
+            }
+            Timed::NoPeriod | Timed::Other => Err(arg_err(msg)),
         }
-        // The number as written, with its unit but not its time.
-        let unit = self.finance_untimed(&n);
-        let mut written = num::to_decimal_string(&n.v);
-        if !unit.is_none() {
-            written = format!("{written} {}", self.reg.display(&unit));
-        }
-        Err(Value::err_hint(
-            "arg",
-            format!(
-                "{role} must be an amount, found {}",
-                self.reg.display(&n.unit)
-            ),
-            format!("an amount has no period: write `{written}`"),
-        ))
     }
 
     /// `v`, the value of the argument `given` (`role`) with `unit` its unit
@@ -1305,7 +1309,23 @@ impl<'d> Evaluator<'d> {
         }
         let (a, b) = (reg.display(first), reg.display(&unit));
         let msg = format!("{} cannot mix {a} and {b}", money.name);
-        if reg.currencies(first).is_empty() || reg.currencies(&unit).is_empty() {
+        // `to` converts the second into the first only when they differ by
+        // a currency alone and a rate is declared between the two.
+        let (fc, uc) = (reg.currencies(first), reg.currencies(&unit));
+        let converts = match (fc.as_slice(), uc.as_slice()) {
+            ([(to, e)], [(from, f)]) if e == f && to != from => {
+                let mut swapped = unit.clone();
+                for entry in swapped.0.iter_mut() {
+                    if entry.0 == *from {
+                        entry.0 = to.clone();
+                    }
+                }
+                reg.dims(&swapped) == reg.dims(first)
+                    && matches!(reg.find_rate(from, to), Ok(Some(_)))
+            }
+            _ => false,
+        };
+        if !converts {
             return Err(Value::err("unit-mismatch", msg));
         }
         Err(Value::err_hint(
@@ -1869,5 +1889,61 @@ mod tests {
             eval("FV(5%/month, 10, -100 W/kJ)"),
             "!arg: the payment is per time but names no period, found W/kJ"
         );
+    }
+
+    /// Each finance hint, pasted where it points, gives a value; where no
+    /// paste could, there is no hint.
+    #[test]
+    fn a_finance_hint_pasted_gives_a_value() {
+        let decls = "unit seat\nrate EUR = 1.1 USD";
+        // The call with `{}` where the hint applies, and what is there.
+        let hinted = [
+            ("PMT(0.5%/month, 360, {})", "300000 USD/month"),
+            ("PV(5%/month, 10, 0, {})", "100 month^-1"),
+            ("FV({}, 10, -100 USD/month)", "5%"),
+            ("NPV({}, 100 USD/month)", "1/3"),
+            ("PMT({}, 30 years, 1000)", "0.5%"),
+            ("FV({}, 10 years, -100 USD/month, 0 USD, 1)", "6%/year"),
+            ("PMT(5%, 10, 100 USD, {})", "10"),
+            ("PMT(5%, 10, {}, 10 USD)", "100"),
+            ("NPV(10%, 110 USD, {})", "121"),
+            ("NPV(5%, {}, 10 USD)", "1/3"),
+            ("PMT(5%, 10, 100 USD, {})", "10 EUR"),
+            ("PMT(5%, 10, 100 USD/kg, {})", "10 EUR/kg"),
+        ];
+        for (call, given) in hinted {
+            let src = call.replace("{}", given);
+            let out = eval_in(decls, &src);
+            let code = out
+                .split_once("(hint: ")
+                .and_then(|(_, h)| h.split('`').nth(1))
+                .unwrap_or_else(|| panic!("{src}: no hint in {out}"));
+            // `to USD` converts what is there; anything else replaces it.
+            let pasted = if code.starts_with("to ") {
+                format!("{given} {code}")
+            } else {
+                code.to_string()
+            };
+            let fixed = call.replace("{}", &pasted);
+            let got = eval_in(decls, &fixed);
+            assert!(!got.starts_with('!'), "{src} -> {fixed}: {got}");
+        }
+        let unhinted = [
+            "PV(5%, 10, 0, 100 kW*h)",
+            "FV(5%, 10, 0, 100 h)",
+            "FV(5%, 10, 0, 100 USD/month^2)",
+            "PMT(5%/month, 10, 100 W/kJ)",
+            "PMT(5%, 10, 100 USD/seat, 10 USD)",
+            "FV(5%, 10, -100 USD, 10 EUR/seat)",
+            "PMT(5%, 10, 100 USD, 10 GBP)",
+            "PMT(5%, 10, 100 kg, 10 USD)",
+        ];
+        for src in unhinted {
+            let out = eval_in(decls, src);
+            assert!(
+                out.starts_with('!') && !out.contains("hint"),
+                "{src}: {out}"
+            );
+        }
     }
 }

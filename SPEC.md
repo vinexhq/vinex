@@ -1991,8 +1991,9 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 - **One unit of money.** The money of one call (`pv`, `fv`, `pmt` without its period,
   every `NPV` value) has one unit, of any dimension: compatible units convert to the
   first one given; currencies never convert ([§8.5](#85-currencies)), so
-  `PMT(5%, 10, 100 USD, 10 EUR)` is `unit-mismatch` even with a declared rate (hint
-  "convert one of them with `to USD` first"). A plain `0` goes with any unit; another
+  `PMT(5%, 10, 100 USD, 10 EUR)` is `unit-mismatch` even with a declared rate (with
+  one, the hint "convert one of them with `to USD` first"; a hint is given only when
+  following it gives a value). A plain `0` goes with any unit; another
   plain number beside a quantity is `unit-mismatch` (`PMT(5%, 10, 100 USD, 10)`: hint
   "write `10 USD`").
 - **A payment per time** whose period `Q` differs in size from the rate's period `P`. A

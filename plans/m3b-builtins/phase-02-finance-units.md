@@ -321,8 +321,10 @@ each class and list it in Notes.
   as a percent whatever it was written as); "the payment must be an amount or an amount
   per time, found USD/month^2"; "the future value is a plain number, the present value is
   in USD" (hint "write `10 USD`"); "PMT cannot mix USD and EUR" (hint "convert one of them
-  with `to USD` first", only when both units hold a currency; `kg` and `USD` have no
-  hint). Arguments are named the payment, the present value, the future value.
+  with `to USD` first", only when the units differ by a currency alone and a rate is
+  declared between them, review S3; `kg` and `USD`, or `USD/seat` and `USD`, have no
+  hint). "an amount has no period" is hinted only for a value per a period (S3).
+  `a_finance_hint_pasted_gives_a_value` pastes each hint where it points. Arguments are named the payment, the present value, the future value.
 - *Time exponent* is read from the unit's dimensions, as the design says (review S2;
   first written from the unit's time units, which made `kWh` an amount and `kW*h` an
   `arg`). Energy has −2, so both are `arg`. A value per time names its period, the one
