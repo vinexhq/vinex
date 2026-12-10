@@ -154,3 +154,124 @@ parsing. Everything else unchanged.
 - [x] timings, noise check and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+### Commits
+`fa67d72` lexical rules · `25ec923` continuation (D7) · `93139c1` pragma · `b146f4c` names,
+parameters, duplicates · `b50914c` arguments, `select` twice · `89e8d48` static `ref` ·
+`328303a` `set` parsing · `f6301f3` indented comment lines (found by the differential run) ·
+`39cf70f` `grid:x` panic (found by the document fuzz target).
+
+### Task notes
+- **Task 1.** Currency: `$` before a digit, whitespace or the end, and every `Sc` character
+  (table of Unicode 18.0 ranges in `lexer.rs`, U+20C1 included). Unknown escape: message
+  ``unknown escape `\q` `` (a control or invisible character after `\` is named by code
+  point), hint listing the escapes. `_` is checked in `num::parse_decimal_parts`, so it holds
+  wherever a number is read (data cells, `VALUE()`, CLI values); the lexer keeps `1._5` one
+  number token. Parser hint: "`_` goes only between two digits: `1_000`".
+- **Task 2.** `Builder::continuation` implements D7 for values, `fn`, and now `unit`/`rate`
+  (`units_and_rates` reads the joined text; errors stay on the first line). "unclosed `(`"
+  comes from the parser: an error at the end of the input inside a bracket becomes
+  "unclosed `(`"/`[` at the innermost open bracket, hint "close it with `)`".
+- **Task 3.** `Builder::version` runs first; a refused file keeps only its `parse` error
+  (`Doc::refused`), and `Evaluator::value_by_name`, `eval_text` and `set` answer every
+  request with it (`set` doesn't apply or write anything). Markdown: per block.
+- **Task 4.** Files: 6 (process exception): the call path of a rejected function is
+  `functions::not_provided` (`Doc::rejected_fns`, by upper-case name). Duplicate units and
+  rates: `Registry::define`/`add_rate` return `duplicate-name`, `doc.rs` adds the place
+  and the first line.
+- **Task 5.** Type change: `Node::Sort`/`Node::Select` carry each column's span (ast,
+  parser, eval, resolve). Static `ref` is found by `resolve.rs` (`missing_columns`, over the
+  §12.1 known shapes; `shape()` now follows `t[i]`/`t[pred]` and makes `select` known only
+  over a known shape). Winning at reading: `ErrInfo::wins`; the evaluator looks a missing
+  column up in `resolve::static_refs` (computed once per evaluator, on the first missing
+  column; per command-line expression for those) and returns that error, which taints like
+  `unknown-name`. `report.rs` merges the static and evaluated diagnostic by code.
+- **Task 6.** `--get` is a plain repeatable option. `usage` errors now print their hint in
+  text too.
+
+### Deviations
+User-visible (design silent or design text adjusted):
+1. **Case 30 is written `fn f(a, a) = a`**: the design's `fn f(a a)` is now the comma error
+   (its own A22 rule), so its expected `duplicate-name` needs the comma. Test-only.
+2. **An indented comment line at the top level is a comment** (was "unexpected indentation"
+   after a blank line; before D7 it was swallowed by the declaration above). Needed because
+   D7 drops trailing comment lines from a declaration. SPEC §4.5.
+3. `\` + an invisible character in text (§4.4 used to say "`\` + U+200B is U+200B") is now
+   "unknown escape" like any other: the sentence was removed from §4.4.
+4. **`select` over a shape that isn't known is no longer known** (D13 is normative): in
+   `(f(t) select a) where b > 0`, `b` is resolved as over any unknown table.
+5. The refusal message says "this file is written for vinex 0.2" in a Markdown block too.
+6. Static `ref` wording: "no column `qtty` in `items`" names the table or value written at
+   the root (`in \`v\`` for `v.qtty`); over a `select` there is no "in …" and, with no close
+   column, the hint is "the columns are a, b" (first 20).
+7. Static `ref` errors also win in command-line expressions (`get f.vx 'IFERROR(items.qtty, 0)'`).
+8. `# vinex ....` (no digit after `vinex`) is no longer a version line (the old check took
+   any run of digits and dots), so it warns "missing version line". The misplaced warning has
+   the hint "move `# vinex 0.1` to the first line"; a malformed one "put other text on a
+   comment line of its own".
+9. `table`/`grid` followed by a space and anything but `=` is a block (`table 2026` is
+   `parse` at `2026`, "`2026` is not a valid table name", hint "a name is letters, digits
+   and `_`, and doesn't start with a digit"); `grid:x` is not.
+10. A function rejected for clashing with a built-in (`fn abs`) still lets `abs(…)` call the
+    built-in; only names that are no built-in get the declaration's error.
+11. Duplicate units: when a derived unit is resolved after a later declaration of the same
+    name, the error is at the earlier line, naming the later one.
+12. `fn g(x y)`: "expected `,` or `)` after the parameter `x`".
+
+### Differential check (pre-phase `0834e35` vs phase end `39cf70f`, release)
+61,047 inputs: SPEC.md, README.md, `examples/`, and **every** file of the six fuzz corpora
+(`markdown` as `.md`, the others as `.vx`), each run with `check --json` and `calc -`
+(stdout, stderr, exit). 4,667 inputs differ (after `f6301f3`; 4,719 before it). Every one
+falls in an expected class:
+
+| Class | Inputs |
+|---|---:|
+| currency symbol (A30) | 748 |
+| unclosed bracket error (D7) | 524 |
+| malformed version line (S12) | 510 |
+| unknown escape (A31) | 450 |
+| static `ref` (N4) | 381 |
+| differing duplicate unit/rate (A36) | 244 |
+| invalid table/grid name (A21) | 152 |
+| parameters without commas (A22) | 129 |
+| misplaced `# vinex 0.1` (A44; all Markdown, mutated isolated blocks) | 80 |
+| other version (A15) | 46 |
+| misplaced `_` (A32) | 14 |
+| continuation only (D7): lines with an open bracket now stop at the next declaration, or column-0 lines join | 995 |
+| continuation only (D7): blank then indented lines join the declaration above | 597 |
+| continuation only (D7): `unit`/`rate` declarations continue | 74 |
+| indented comment lines are comments (deviation 2) | 55 |
+| a first line `# vinex …` with no digit is no longer a version line | 8 |
+| `select` of an unknown shape (deviation 4) | 2 |
+| SPEC.md (the pre-phase build disagrees with the new §4.5 example) | 1 |
+
+(An input is counted under each new-rule message it gains; inputs with none were classed by
+their shape and spot-checked.) No `calc` output changed without `check` changing; `check`
+exit codes changed for 50 inputs: 29 now fail (new rules), 21 now pass (indented comments,
+SPEC.md). No timeouts, no crash. Not compared: `get` of every name, `eval`/`set` text.
+
+**Noise check.** SPEC, README, `examples/`: 0 hits for every rule. Corpus files gaining each
+error (design §6 in brackets; §6 counted triggers in an instrumented build, this counts new
+diagnostics): unknown escape 450 [458]; parameters without commas 129 [100]; keyword unit
+name 0 [3]; reserved column/parameter 0 [0]; misplaced pragma 80 [0, all Markdown isolated
+blocks with a comment line first]; other or malformed version 556 [904]; `_` 14; currency
+symbol 748; blank lines in brackets: unchanged (they continued before and do now).
+
+### Timings (release, Apple M-series; `check`, 2 runs each, pre-phase → phase)
+
+| Shape | before | after |
+|---|---|---|
+| unclosed `(` on line 2, then 10 MB of declarations (1.1 M) | 0.73 s / 162 MB, 1 error (whole file swallowed) | 1.63–1.66 s / 969 MB, 1 error (stops at line 3; the 1.1 M declarations are read and evaluated) |
+| unclosed `(` on line 2, then 10 MB of column-0 `+ 1` lines | 3.20–3.21 s / 737 MB | 3.30 s / 737–741 MB, 1 error |
+| missing `)` then 100,000 declarations | 0.11 s / 30 MB | 0.22–0.23 s / 143 MB, 1 error |
+| 10 MB of indented lines separated by blank lines | 3.46–3.52 s / 2,276 MB, 1,165,085 errors | 2.67 s / 585 MB, ok (one declaration) |
+| 100,000 declarations | 0.40 s / 198 MB | 0.40–0.41 s / 198 MB |
+| 100,000 `SUM(items.col)`, half unknown columns | 0.63–0.64 s / 271 MB, 50,000 errors | 0.77 s / 294 MB, 50,000 errors |
+| 100,000 `IFERROR(SUM(items.qtty), 0)` | 0.57–0.58 s / 214 MB, ok | 1.28–1.29 s / 411 MB, 100,000 static errors |
+| same file, `get r99999` / `get` of 14,286 names `--json` | 0.59 s / 0.61 s | 0.87 s / 0.94 s (one static pass) |
+
+All linear. `scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every case
+within its limit.
+
+**Fuzz** (75 s each): lexer 1.5 M runs, expr 54 k, calc 22 k — clean. document found a panic
+(`grid:x`, fixed in `39cf70f`), then 23 k runs clean; calc re-run 35 k runs clean.
