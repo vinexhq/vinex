@@ -1,8 +1,8 @@
 # M3a — Correct language core and JSON contract
 
-- **Status:** draft 2 — after the first adversarial design review
-  (`reviews/m3a-language-core/design.md`: 2 blockers, 19 should-fix, 12 nits, all addressed
-  there in the author response); awaiting re-review and human sign-off
+- **Status:** draft 3 — awaiting human sign-off (after two adversarial review rounds in
+  `reviews/m3a-language-core/design.md`: round 1 with 2 blockers, 19 should-fix, 12 nits;
+  the re-review with no blockers and 5 should-fix; all answered there)
 - **Date:** 2026-12-10
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M3a (contract item 3: JSON schema v1;
   §6 rows for §11.2, §14.3 and §8.3)
@@ -45,7 +45,7 @@ contract); codes, locations, JSON shapes, values, display text and exit codes ar
 | Field | Always | Meaning |
 |-------|--------|---------|
 | `schema` | yes | `1` |
-| `ok` | yes | `true` exactly when `errors` is empty, which is exactly when the exit code is 0 or 3 |
+| `ok` | yes | `true` exactly when `errors` is empty, which is exactly when the exit code is 0 or 3. It means "no errors", not "up to date": `calc --check` with stale annotations exits 3 with `ok` true; staleness shows as `stale-annotation` warnings and non-empty `files[].changes` |
 | `errors` | yes | diagnostics (below) that set the exit code to 1 or 2 — see "which errors" |
 | `warnings` | yes | diagnostics |
 | `value` | `eval` | the value |
@@ -134,7 +134,7 @@ value is its value. `inputs`: one per input whose value is an error, plus every 
 | `grid` | — |
 
 - `value` of a number, canonical: at most 34 significant digits, no trailing fractional
-  zeros, no `-0`; plain notation when the decimal exponent is from −7 to 33 (`"0.0000001"`,
+  zeros, no `-0`; plain notation when the decimal exponent is from −6 to 33 (`"0.000001"`,
   `"725"`, `"0.04"`), otherwise scientific with a mantissa in [1, 10)
   (`"1.606938044258990275541962092341163e60"` for `2^200`, today a 61-digit zero-padded
   string; `"1e-30"`). Regex in the schema: `^-?(0|[1-9][0-9]*)(\.[0-9]*[1-9])?$` or
@@ -147,8 +147,8 @@ value is its value. `inputs`: one per input whose value is an error, plus every 
   `4%/month` → `"month^-1"` with `display_hint` `"percent"` (today `"/month"`). Names are
   canonical (`"day"`, not `"days"`); the order of factors is the order the unit was built
   in, so equal units may be written differently (`"km*h"`, `"h*km"`). When `exact` is true
-  and `fraction` is present, `"<fraction as a division> <unit>"` reads back as the same
-  value; `value` may be rounded.
+  and `fraction` is `"n/d"`, `(n/d) * 1 <unit>` reads back as the same value (a unit binds
+  to the literal before it, so `1/3 s^-1` would not); `value` may be rounded.
 - `truncated` is always present on lists, rows and tables (`false` unless shown short,
   §14.3 today); a truncated one has `display` and no `items`/`values`/`rows`.
 
@@ -195,7 +195,10 @@ command (`eval`, `get`, `set`, `check`, `calc`, `inputs`, and the request-error 
   `code`, `type`, `display_hint` and frame `kind` values are documented as open sets.
   Clients must ignore fields they don't know, and treat an unknown `type` as display-only
   (show `display`) and an unknown `code` by its `severity`. So a 0.2 that adds a field or
-  a value doesn't break a client validating 0.1 output with this schema.
+  a value doesn't break a client validating 0.1 output with this schema. The catch-all
+  branch for an unknown `type` (and frame `kind`) requires a value **not** in the known
+  set (`not: {enum: [...]}`), so a malformed known value (a `number` without `fraction`)
+  still fails validation.
 - **Tests use a closed overlay**: `tests/common` loads the schema and adds
   `unevaluatedProperties: false` to every object definition and turns the open enums into
   closed ones (the codes SPEC §12.1 lists), so any drift in our own output fails a test.
@@ -330,8 +333,8 @@ month only). Noise check: §6.
 | Computed output that starts with `=` (A7) | Already settled by M1a (§9.4: written quoted, `"=100"`). An unquoted `=…` cell is an override, whoever wrote it; no compatibility reading (pre-v1). `check --overrides` lists overrides, so old ones are visible. |
 | Which `# =>` is the annotation (A19, S16) | If the line's comment (from its first `#` outside strings) starts with `# =>`, that is the annotation. Otherwise the annotation is the last `# =>` preceded by **two or more spaces or a tab** (`calc` always writes two). So `# main KPI  # => 725 USD` has one; `# tip: write # => to see results` and `syntax is "# => value"` have none, and `calc` appends one. When `calc` removes an annotation, it also removes the spaces before it. |
 | Optional separator row; header without trailing pipe (A26, A38) | Header, separator and data rows all may omit the closing pipe. A row of only dashes/colons directly after the header is the separator (with none written, a first data row `\| - \|` is taken as one: write `"-"` for a dash value). Rows start at column 0 (an indented `\|` line is `unexpected indentation`). A header needs at least one column. Header and separator rows may carry a row comment, by the data-row rule. |
-| Blank lines inside continuation (A40, A17) — D7 | **One rule for both kinds of continuation:** a declaration continues onto each following line that is blank, indented, or (while a `(` or `[` is open) at column 0 — **unless** that line starts a declaration (`name =` not followed by `=`, or `table`/`grid`/`fn`/`unit`/`rate`/`import` followed by a name) or a `##` heading. Trailing blank and comment lines aren't part of it. Column-0 `)`, `]` and `# comment` lines inside an open bracket continue. A bracket still open where the declaration ends is `parse` "unclosed `(`" at the bracket. So A17's `a = SUM(1, 2` / blank / `b = 10` stops at `b`, `l = [` / `  1,` / blank / `  2` / `]` keeps working (it does today), and `g =` / `    a` / blank / `    + b` is `a + b` (today `get g` silently gives `a` while `check` reports the orphan line). |
-| Pragma position (A15, A44, S12) | The pragma is the first non-blank line (after a BOM). A version line anywhere in the file's leading comment block is honoured: `# vinex X.Y` with a version other than 0.1 is `parse` at its line ("this file is written for vinex 0.2; this vinex reads 0.1"), and nothing else is evaluated or written. `# vinex` followed by text starting with a digit that isn't `N.N` is a malformed pragma (`parse`). A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the version line must come first") and `calc` doesn't insert a second one. **Markdown:** a document needs no pragma; a `# vinex X.Y` first line of a `vinex` block is a pragma for that block's namespace (the shared namespace for shared blocks), refused the same way for other versions. |
+| Blank lines inside continuation (A40, A17) — D7 | **One rule for both kinds of continuation, for value, `fn`, `unit` and `rate` declarations** (tables end at the first line that doesn't start with `\|` at column 0, as A38's rule says; grids at the first non-blank, non-indented line, as today): such a declaration continues onto each following line that is blank, indented, or (while a `(` or `[` is open) at column 0 — **unless** that line starts a declaration (`name =` not followed by `=`, or `table`/`grid`/`fn`/`unit`/`rate`/`import` followed by a name) or a `##` heading. Trailing blank and comment lines aren't part of it. Column-0 `)`, `]` and `# comment` lines inside an open bracket continue. A bracket still open where the declaration ends is `parse` "unclosed `(`" at the bracket. So A17's `a = SUM(1, 2` / blank / `b = 10` stops at `b`, `l = [` / `  1,` / blank / `  2` / `]` keeps working (it does today), and `g =` / `    a` / blank / `    + b` is `a + b` (today `get g` silently gives `a` while `check` reports the orphan line). A missing `)` can swallow only blank, indented and column-0 `#`/`)`/`]` lines up to the next column-0 declaration or heading — every top-level construct starts with one — so the damage stays local and the error is at the bracket. |
+| Pragma position (A15, A44, S12) | The pragma is the first non-blank line (after a BOM). A version line anywhere in the file's leading comment block is honoured: `# vinex X.Y` with a version other than 0.1 is `parse` at its line ("this file is written for vinex 0.2; this vinex reads 0.1"), and nothing else is evaluated or written. On the first non-blank line, `# vinex` followed by text starting with a digit must be exactly `N.N` (trailing spaces allowed), otherwise it is a malformed pragma (`parse`; `# vinex 0.1 pricing model` included). A later line of the leading block counts only when it is exactly `# vinex N.N`, so prose such as `# vinex 2 seats per user` is a comment. `get`, `eval -f` and `set` on a refused file exit 1, every requested value being that `parse` error. A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the version line must come first") and `calc` doesn't insert a second one. **Markdown:** a document needs no pragma; a `# vinex X.Y` first line of a `vinex` block is a pragma for that block's namespace (the shared namespace for shared blocks), refused the same way for other versions. |
 | User functions shadowing built-ins (A22) | Settled by M2: `duplicate-name`, compared case-insensitively. Calls to a rejected function get its error. |
 | `: percent` header alias (A34) | Removed; `percent` is an unknown unit with hint `%`. |
 | Small per-unit currency amounts (C11) | §1.5: shown with 3 significant digits when fixed decimals would show at most one. (D5.) |
@@ -354,7 +357,7 @@ Rules for questions the audit didn't list but the findings need:
 | Data cells (A3, A13, A14, A25, A33, S17) | A data cell is a literal, never an expression: `(500)` is text in an untyped column and a `type` error in a typed one (hint "for a negative number write -500"). A cell written with a unit converts into the column's unit and isn't scaled again (`25 bp` in a `%` column is `0.25%`). A `%/month` column takes `4%` as `4%/month`. A `: text` column's cells are text as written (`02134` → `"02134"`); an empty cell is still `blank` (§9.3 rule 1) and `""` is the empty text. `,` grouping only in the integer part, first group 1–3 digits not starting with `0`. |
 | Per mille (A4) | `‰` is a display hint like `%`: a `‰` column scales bare numbers by 1/1000 and shows `5‰`; `to ‰` converts; JSON `display_hint` `"permille"`. |
 | Errors and blanks in arguments (B-S4, B-S5) | A built-in given an error in a scalar argument returns the first such error, except the functions that handle errors (`IFERROR`, `IFNA`, `ISERROR`, `ISBLANK`, `ISNUMBER`, `ISTEXT`) and the lazy ones, which see only what they evaluate. `sort by` a column with an error cell is that cell's error (with its origin). Outside Excel mode, a blank scalar argument is a `blank` error except for `ISBLANK`, `??`, `IF`/`IFS`/`SWITCH` branches and `IFERROR`/`IFNA` values (passed through), and aggregates, which skip blanks inside lists and columns; a lookup key that is blank (`XLOOKUP(x, …)`) is a `blank` error, and blank cells in a lookup list never match. `x to km` on a blank is a `blank` error. Per-function details stay in M3b. |
-| Column names (B-N4, N4, S5) | `select` with a column twice is `duplicate-name`. A column name after `.`, `sort by` or `select` on a table whose columns are known statically (§12.1's known shapes) is checked without evaluating: a static `ref` error ("no column `qtty` in `items`", hint `qty`), also in untaken branches, and — like `unknown-name` — it **wins at the point of reading**, so `IFERROR(SUM(items.qtty), 0)` is that error in `get` too, not `0`. A missing column found only when evaluating (a function's parameter) stays an ordinary, catchable `ref`. `ref` becomes "both" in §12.1. |
+| Column names (B-N4, N4, S5) | `select` with a column twice is `duplicate-name`. A column name after `.`, `sort by` or `select` on a table whose columns are known statically (§12.1's known shapes) is checked without evaluating: a static `ref` error ("no column `qtty` in `items`", hint `qty`), also in untaken branches, and — like `unknown-name` — it **wins at the point of reading**, so `IFERROR(SUM(items.qtty), 0)` is that error in `get` too, not `0`. A missing column found only when evaluating (a function's parameter) stays an ordinary, catchable `ref`. `ref` becomes "both" in §12.1. Because this changes values, §12.1's list of known shapes becomes normative and exhaustive (frozen at M12): a declared table; a name whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and the rows `t[i]` and `t[pred]` of one (their columns are known). Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape, even if a later analysis could infer it. |
 | Lexical details (A30, A31, A32, A35, A21, A22, A36) | `$` before a digit, a space or the end, and any currency symbol character (Unicode `Sc`: `¥`, `₹`, `₩`…) get "currency symbols are not supported; use ISO codes such as USD". An escape not in §4.4's list (`\q`, `\r`) is `parse`. `_` only between digits (`1_000`); `1_`, `1__2`, `1_.5`, `1._5` are `parse` "invalid number". Unit names may not be contextual keywords (`unit table`); columns and parameters may not be reserved words (`and`, `true`). Table and grid names must be identifiers (`parse` at the name). Parameters need commas. Differing duplicate units and rates are `duplicate-name` at the name, rates shown as display (`1.08 USD`), hint naming the first line. |
 | Annotations (A18, A39, C10) | An annotation belongs on the last line of a declaration; one on another of its lines is stale and `calc` removes it (with the spaces before it). A literal input (a literal of §4.4, optionally negated, or a list of them) isn't annotated: an annotation on it is stale and `calc` removes it. Constant expressions (`2 * 5 USD`) are annotated. |
 | Grids (A41, `A:A`, `1:1`) | A grid line is `REF: value` with one cell reference; columns up to `XFD`, rows up to 1,048,576 (Excel's), otherwise `parse`. `A:A` is column A from row 1 to the grid's last declared row; `1:1` is row 1 from column A to its last declared column; the range-cell limit applies. Grids stay unstable in 0.1. |
@@ -382,7 +385,7 @@ Rules for questions the audit didn't list but the findings need:
   unchanged (`0.12 USD`, `5 USD`); `0.4 JPY` (`d` = 0, below 10) → `0.4 JPY`. Other numbers
   keep "4 decimals, or 6 significant digits when that shows more".
 - **Huge and tiny (D4, N9).** A shown number (after scaling for `%`/`‰`) with magnitude at
-  least 10²¹, or non-zero and below 10⁻⁷, is written in scientific form: 6 significant
+  least 10²¹, or non-zero and below 10⁻⁶, is written in scientific form: 6 significant
   digits, trailing zeros trimmed, `e`, the exponent, no grouping (`1.5e25 USD`,
   `2e-8 USD`, `1e-10%`). These are JavaScript's thresholds: national budgets (`3.3e15 IDR`)
   and 64-bit-sized integers still print in full. It reads back as a literal and as a data
@@ -500,7 +503,7 @@ mapped it; M3a only writes its rule.
 | §9.7 | Blank rule for comparisons (incl. `==`), conversions, lookups and built-in arguments |
 | §10.1 | Grid line rule; `A:A`, `1:1` bounds |
 | §11.1 | Annotation marker; annotations only on the last line; literal inputs (incl. lists) not annotated, their annotations stale; every Markdown block checked; warning code `stale-annotation` (was written `stale-annotations`) |
-| §11.2 | Display rounding mode; small-value rule; scientific form at 10²¹ / below 10⁻⁷; reciprocal units; `‰` |
+| §11.2 | Display rounding mode; small-value rule; scientific form at 10²¹ / below 10⁻⁶; reciprocal units; `‰` |
 | §12.1 | Request-level `usage` (and which refusals use it); `limit` for CLI values; `ref` static for known columns, winning at reading; `rate-conflict` static per component; warnings `convention`, `stale-annotation`, `annotations-unchecked`; `duplicate-name` wording ("differing" units and rates) |
 | §12.2 | Errors in arguments propagate; static `ref` joins `cycle`/`unknown-name` in winning at the point of reading; `cause` |
 | §12.3 | The exact layout of §1.2 for every command; `<expr>`/`<expr N>`; `affects` with `(through …)` |
@@ -525,7 +528,7 @@ mapped it; M3a only writes its rule.
    `warnings`.
 6. `unit`: `"/s"` → `"s^-1"`, `"/month"` (percent per month) → `"month^-1"`.
 7. `display_hint` may be `"permille"`.
-8. Number `value`: canonical, scientific outside 10⁻⁷ … 10³⁴, never zero-padded;
+8. Number `value`: canonical, scientific outside 10⁻⁶ … 10³⁴, never zero-padded;
    `fraction` `null` beyond 1,000 digits.
 9. `truncated` always present on lists, rows and tables.
 10. `set` usage errors: code `arg` → `usage`; clap errors are JSON with `--json`.
@@ -550,6 +553,11 @@ names cells; `warning:` lines gain codes (`stale-annotation`, `annotations-unche
   make user units with those names `duplicate-name`** (`unit hr`, `unit sec`, `unit yrs`,
   `unit XAU`…); withdrawn codes (`ZWL`, `ANG`) become `unknown-unit`.
 - Custom-unit plurals change (`3 boxes`); a unit named like another's plural is refused.
+- Tables (corpus counts from §6; 0 in SPEC, README and examples): indented table rows
+  become `parse` errors (542 files); a header without a trailing pipe **gains** its last
+  column, so `| a | b` / `| 1 | 2` now has `b` (4,588 files); a first data row of dashes
+  with no separator is taken as the separator; header and separator rows accept row
+  comments.
 - **Annotations on literal inputs (`x = 5  # => 5`) and on non-last lines become stale:
   `calc --check` exits 3 on files that have them until `calc` removes them.**
 - Display text changes (§1.5), so existing annotations of small or huge values become
@@ -635,10 +643,10 @@ asserts a time: timings go to `scripts/perf.py` and the phase reports (S14).
 |---|---:|-------|----------|
 | 1 | 1 | every `--json` run in every test file | validates against the closed overlay of `schema/v1.json` (`tests/common`); the published schema accepts an output with an extra field |
 | 2 | 1 | `eval "1 + 1" --json` | exactly the §1.1 object (any key order), exit 0 |
-| 3 | 1 | `get c.vx total --json`; `get c.vx ltv total --json` | the §1.1 object (`cause` `[]` until phase 3); two diagnostics |
+| 3 | 1 | `get c.vx total --json`; `get c.vx ltv total --json` | the §1.1 object, every field but `cause` and `cause_omitted` (case 14 owns them); two diagnostics |
 | 4 | 1 | `check c.vx nosuch.vx missing.vx --json` | exit 2; two top-level `path` errors with `file` `"nosuch.vx"` and `"missing.vx"`, `line`/`col` null; `files[1].ok` and `files[2].ok` false (B1) |
 | 5 | 1 | `eval "1e5000" --json`; `eval "2^200" --json` | `fraction` null, `exact` true, `value` `"1e5000"`; `value` `"1.606938044258990275541962092341163e60"` |
-| 6 | 2 | `get c.vx total` | exit 1; stderr exactly the §1.2 block (`affects: total` until phase 3) |
+| 6 | 2 | `get c.vx total` | exit 1; stderr the §1.2 block up to the `affects` line (case 14 owns it) |
 | 7 | 2 | `eval "29 USD + 7%"` (and `--json`); `get c.vx 'a/0' 'b/0'` | `<expr>:1:1: error[unit-mismatch]` with source, caret, hint; JSON `file` null, `line` 1, `col` 1; `<expr 1>`, `<expr 2>` |
 | 8 | 2 | `set p.vx nosuch=1 --json`; `check --bogus x.vx --json`; `set p.vx x=1e999999 --json`; `get --help --json` | exit 2, `usage`; exit 2, `usage`; exit 2, `limit`; exit 0, help text |
 | 9 | 2 | `in.vx`: `a = 1 / 0`, `b = = 2`, `c = 3 foo`; `inputs` | exit 1; lists `a = !div-zero`, `b = !parse`, `c = !unknown-unit`; JSON `ok` false, 3 errors, 3 inputs |
@@ -677,7 +685,7 @@ asserts a time: timings go to `scripts/perf.py` and the phase reports (S14).
 | 42 | 5 | `x = 1 + 1  # TODO: syntax is "# => value" here`; `y = 1  # tip: write # => to see results`; `z = 2  # main KPI  # => 9`; `calc` | `x`, `y` gain `  # => 2` / `  # => 1` at the end, comments intact; `z`'s `9` → `2` |
 | 43 | 5 | `t` with `b = a * 2`, row 1 `= 5`; `check --overrides` (and `--json`) | one override `t[1].b`, formula `5`, `column_value` `2`, exit 0 |
 | 44 | 5 | `t[ISBLANK(since)].plan`; `t[n].plan` with top-level `n = 2` | the row with a blank `since`; row 2 |
-| 45 | 5 | grid `A1: 1`, `A2: 2`, `B1: 3`, `C1: = SUM(A:A)`, `C2: = SUM(1:1)`; a line `A1:B1: 7` (not indented, in its own grid); `XFE1: 5` | `C1` `3`, `C2` `7` (A1 + B1 + C1); `parse` "a grid line is `REF: value`"; `parse` "past column XFD" |
+| 45 | 5 | grid `g` with `  A1: 1`, `  A2: 2`, `  B1: 3`, `  C1: = SUM(A:A)`, `  C2: = SUM(1:1)`; `grid h` / `  A1:B1: 7`; `grid k` / `  XFE1: 5` (grid lines indented, as §10.1 requires) | `C1` `3`, `C2` `7` (A1 + B1 + C1); `parse` "a grid line is `REF: value`"; `parse` "past column XFD" |
 | 46 | 6 | `r4.vx` (C4) plus `b = 1 EUR to USD`, and a separate `CHF`–`SEK` rate with `c = 1 CHF to SEK` | `check` exit 1, one static `rate-conflict` at line 6 listing the loop; `a` and `b` `!rate-conflict`; `c` converts; same result with the rate lines in reverse order |
 | 47 | 6 | `rate EUR = 1.08 USD` / `rate USD = 0.5 EUR`; `rate EUR = 1.08 EUR` | `duplicate-name` at 3:6; `parse` |
 | 48 | 6 | `users = 50` / `per_user = 100 USD/users` | `unknown-unit` at 3:20, hint "write `100 USD / users`" |
@@ -788,10 +796,10 @@ Shapes: displaying 50,000 values near 10^±10000 (no 10,000-digit formatting, al
 | D1 | Where an error is located when it is reported for another value | **Where it started** (the place to fix), with `cause` listing the values, cells and ✱ function calls (at the call site) it passed through |
 | D2 ✱ | Rates that disagree | **Every loop of rates must agree**; a component with a conflict refuses every conversion in it (order-independent), with a hint to delete a rate. "A direct rate always wins" is dropped. Effectively rates form a tree. No loops in the corpus |
 | D3 | Units with only negative exponents | **`5 s^-1`** (reads back with today's grammar) |
-| D4 ✱ | Huge and tiny numbers | **Scientific form at 10²¹ and above and below 10⁻⁷** (JavaScript's thresholds; was 10¹⁵ / 10⁻⁶), 6 significant digits; the JSON `value` keeps 34 |
+| D4 ✱ | Huge and tiny numbers | **Scientific form at 10²¹ and above and below 10⁻⁶** (JavaScript's thresholds: `1e-7` is `1e-7`, `1e-6` is `0.000001`; draft 1 had 10¹⁵), 6 significant digits; the JSON `value` keeps 34 |
 | D5 ✱ | Small amounts in currency and percent | **3 significant digits when the value is below 10 units of its last decimal and rounding changes it** (`0.015 USD`, `0.0137%`); `5.001 USD` → `5 USD`, `12.35 USD` unchanged; display rounds half away from zero |
 | D6 | `blank == blank` | **A `blank` error**, as §9.7 says; ✱ condition errors over blank cells hint both ways out, rows still never dropped silently |
-| D7 ✱ | Blank lines and continuation | **One rule: blank lines never end a declaration; a column-0 declaration or heading does** (fixes A17 without breaking the 808 corpus files with blank lines in brackets; an indented line after a blank line now continues instead of silently splitting) |
+| D7 ✱ | Blank lines and continuation | **One rule for value, `fn`, `unit` and `rate` declarations: blank lines never end one; a column-0 declaration or heading does**; tables and grids keep their own block rules (fixes A17 without breaking the 808 corpus files with blank lines in brackets; an indented line after a blank line now continues instead of silently splitting) |
 | D8 | Validating the JSON Schema in tests | **A test-only dev-dependency** (`jsonschema` or `boon`, chosen by the phase 1 POC); fallback a small in-repo validator |
 | D9 | `check`/`calc` diagnostics | **At the top level**, ✱ each keeping its `file` (also for `path`/`resource`) |
 | D10 | `set --get` | **One value per flag, repeatable** (`--get a --get b`) |

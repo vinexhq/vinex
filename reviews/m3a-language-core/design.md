@@ -341,3 +341,149 @@ to draft 2.
 | N10 | Fixed: consonant + `y` only (`key` → `keys`, case 52); a unit named like another's name or plural is `duplicate-name` (case 49). |
 | N11 | Fixed: a `cell` frame is located at the cell, as A24 locates cell errors. |
 | N12 | Fixed: `<expr N>` when a command has several expressions; `line`/`col` count within a multi-line argument. |
+
+## Re-review (2026-12-10)
+
+- **Reviewer:** the same reviewer agent as round 1 (Claude Opus 5.5), not the author
+- **Reviewed:** `plans/m3a-language-core.md` draft 2 (`ab9d821`), checked against the author
+  response above; scenarios re-run on the `689ca48` debug build under `/tmp/vx-m3a-review/`
+
+### Status of round-1 findings
+
+| Finding | Status | Note |
+|---------|--------|------|
+| B1 | Resolved | `file` kept for `path`/`resource`/50 MB `limit`; case 4 asserts two paths. Today's output already has `"file":"nosuch.vx"`, so this keeps it |
+| B2 | Resolved | D12 now matches roadmap §2; open published schema plus a closed overlay for tests; case 1 checks the extra field. See R4 for one gap in how the open set is written |
+| S1 | Resolved | trigger `|x| < 10^(1-d)` and rounding changes it: `5.001 USD` → `5 USD`, `0.015 USD` → `0.015 USD`, `0.4 JPY`; rounding mode stated (half away from zero, matches today's `0.125` → `0.13`) |
+| S2 | Resolved | nested `error` is a short ref; output size measured in phases 1/3; memory limit → `resource` |
+| S3 | Resolved | `call` frames at the call site; case 14 locations check out (2:11 body, 3:5 call) |
+| S4 | Resolved | which errors each command reports is written down; `ok` ⇔ exit 0 or 3 (see R6) |
+| S5 | Resolved | D13; see R7 (nit) |
+| S6 | Resolved | whole component refused, order-independent location (last rate on a loop), hint, noise check; case 46 includes the reverse order |
+| S7 | Resolved | triggers listed incl. data cells/headers/conditions; request evaluated before the stale check, so no per-value sets; POC and shape in phase 6 |
+| S8 | Resolved, differently | D7 is now "blank lines never end a declaration; a column-0 declaration/heading does". It fixes A17 and A40 and keeps the 808 corpus files with blank lines in brackets working. The silent split `g = a` becomes `a + b`. New issue in R2 |
+| S9 | Resolved (decision) | rule kept, with a better error and hint; non-goal recorded |
+| S10 | Resolved / rejection accepted | identical duplicates stay allowed (§6.5 imports, repeated Markdown blocks): a sound reason. Breaking list still misses table items (R3) |
+| S11 | Resolved | code table; `--help`/`--version` exit 0; case 8 |
+| S12 | Resolved | leading-comment version lines honoured; Markdown block pragma. See R5 |
+| S13 | Resolved | 7 phases; phase 1 is now a real thin slice |
+| S14 | Resolved | no timing assertions |
+| S15 | **Partly — my own finding was wrong** | Grid lines **are** indented (SPEC §10.1: "the block ends at the first non-indented line"). My round-1 claim that case 41's indentation was a confound was mistaken, and the "fix" broke case 45 (R1). The other S15 items are resolved (cases 16, 60, 61, 41) |
+| S16 | Resolved | marker: comment starting with `# =>`, else the last `# =>` after ≥ 2 spaces or a tab; case 42 covers both of my scenarios |
+| S17 | Resolved | empty `: text` cell is blank; case 33 |
+| S18 | Resolved | `fraction` null beyond 1,000 digits |
+| S19 | Resolved | noise table in §6; SPEC/README/examples 0 for every rule |
+| N1–N12 | Resolved | except N9's stated threshold (R1b) and N1's reworded read-back claim (R8) |
+
+### New findings in draft 2
+
+**R1 — should-fix: case 45 now tests the wrong thing (caused by my S15 error).** A
+non-indented `A1:B1: 7` after `grid g` isn't a grid line. It ends the grid, and today it
+gives `parse` "expected `name = expression`" (checked: `grid g` / `A1:B1: 7`). So the
+expected "a grid line is `REF: value`" can't come from the grid rule, and a code-only
+assertion would pass for the wrong reason. Fix: put the line back inside the grid,
+indented (`grid g` / `  A1:B1: 7`), and the same for `  XFE1: 5`. That is the audit's
+original A41 scenario.
+
+**R1b — should-fix: the "JavaScript thresholds" are misquoted, and §1.5 contradicts case 59.**
+§1.5 and D4 say scientific form "non-zero and below 10⁻⁷". Case 59 expects `1e-7` →
+`1e-7` and `1e-6` → `0.000001`, which is JavaScript's actual rule:
+- `(1e-7).toString()` is `"1e-7"`, `(1e-6).toString()` is `"0.000001"`;
+- JavaScript switches to scientific for magnitudes **below 10⁻⁶**.
+
+Under the text as written, `1e-7` is not below 10⁻⁷ and prints `0.0000001`, so the case
+fails. Fix: "below 10⁻⁶" in §1.5, D4 and §3, or change case 59. Decide whether the JSON
+`value` plain range (exponent −7…33) should then be −6…33 to match; it doesn't have to.
+
+**R2 — should-fix: D7's scope over tables and grids is undefined.** "A declaration continues
+onto each following line that is blank, indented, or (inside brackets) at column 0." If a
+`table` is a declaration, then `table t` / rows / *(blank)* / `  | 2 |` continues the table.
+That contradicts A38's rule (indented row → "unexpected indentation"; case 39). Today that
+input is "unexpected indentation" (checked). Grid blocks already survive blank lines today
+(`grid g` / `  A1: 1` / *(blank)* / `  A2: 2` → `g.A2` = 2, checked). Fix: state that D7
+applies to value, `fn`, `unit` and `rate` declarations. Tables end at the first line that
+doesn't start with `|` at column 0; grids end at the first non-blank, non-indented line.
+Answer to the coordinator's question: one missing `)` can swallow only blank lines,
+indented lines and column-0 `#`/`)`/`]` lines until the next column-0 declaration or `##`
+heading. Every top-level construct starts with one (`name =`, `table`, `grid`, `fn`,
+`unit`, `rate`, `import`), so the damage stays local. The error is at the bracket (cases
+18/19). I found no way to swallow a following declaration; the phase 4 10 MB shape covers
+cost.
+
+**R3 — should-fix: table changes missing from the breaking list.** §6 measures them, but
+§3 "Breaking changes" doesn't list:
+- indented table rows become `parse` errors (542 corpus files);
+- a header without a trailing pipe **gains** its last column (4,588 corpus files; existing
+  values change: `\| a \| b` / `\| 1 \| 2` now has `b`);
+- a first data row of dashes with no separator is taken as the separator;
+- header and separator rows accept row comments.
+
+These are fixes. SPEC/README/examples have 0 hits, and §9.1 already said rows start with
+`|`. But they change what existing files evaluate to, so the PR's user-visible list needs
+them.
+
+**R4 — nit: the open `type` set can mask malformed known values.** If the published
+`Value` is `oneOf` the known branches plus a catch-all `{type: string, display: string}`,
+then a malformed `number` (say, missing `fraction`) matches the catch-all. A client
+validating with the published schema then accepts it. Fix: the catch-all requires
+`type` ∉ the known names (`not: {enum: [...]}`). Same pattern for `kind`.
+
+**R5 — nit: honouring any `# vinex …` line in the leading comment block can refuse a file
+over prose.** `# Pricing model` / `# vinex 2 seats per user, see notes` matches "`# vinex`
+followed by text starting with a digit that isn't `N.N`". That is a malformed pragma, so
+`parse` and the file is not evaluated. `# vinex 0.1 pricing model` (trailing text) is
+unspecified. Fix: the strict malformed check applies only to the first non-blank line.
+Lines later in the leading block count only when they are exactly `# vinex N.N`
+(optionally with trailing spaces).
+
+**R6 — nit: `ok: true` with exit 3.** `calc --check` with stale annotations exits 3 and
+prints `"ok": true`; an agent reading `ok` as "the check passed" is misled. Acceptable as
+defined ("no errors"), but say it in §14.3: staleness shows in `warnings`
+(`stale-annotation`) and non-empty `files[].changes`. Also define what `get`/`eval -f` print
+for a file refused by its pragma: are the requested values the `parse` error, with exit 1?
+
+**R7 — nit: D13 makes the "known shapes" list part of file semantics.** Whether
+`IFERROR(r.qtty, 0)` is `0` or `!ref` now depends on how far the static pass infers shapes.
+A later, smarter pass would change values. §12.1's known-shape list must be normative and
+exhaustive, frozen at M12: declared table, value, `where`/`sort by`/`limit`/`select` of
+one. Rows such as `items[1]` are in or out explicitly.
+
+**R8 — should-fix: the reworded read-back claim is still false.** §1.1: "When `exact` is
+true and `fraction` is present, `"<fraction as a division> <unit>"` reads back as the same
+value". A unit binds to the literal just before it:
+- `1/3 s^-1` → `0.333333 s` (checked: it is `1 / (3 s^-1)`);
+- `1/4 USD` → `0.25/USD` (checked).
+
+Fix: "`(n/d) * 1 <unit>`", or drop the claim.
+
+**R9 — nit: case 3 changes expectation mid-milestone.** "(`cause` `[]` until phase 3)": the
+E2E test isn't written in full in phase 1, so phase 3 edits an already-passing case. Either
+case 3 asserts only the phase 1 fields and case 14 owns `cause`, or record the edit in the
+phase 3 file.
+
+### Verdict (re-review)
+
+**No blockers. Should-fix: R1, R1b, R2, R3, R8.** All are small text or case corrections
+that can land in draft 3 without another full round: a scoped check of those five is
+enough. Both round-1 blockers and all 19 should-fix items are resolved, except S15, where
+my own suggestion was wrong and is corrected by R1. The 7-phase split is sound: phase 1 is
+a thin contract slice, and each later phase has its cases and shapes. D2, D7 and D13 are
+coherent as recommended. Nits R4–R7 and R9 can be handled during the phases.
+
+### Author response to the re-review — draft 3
+
+All re-review findings applied in `plans/m3a-language-core.md` draft 3 (status: awaiting
+human sign-off).
+
+| Finding | Resolution |
+|---------|------------|
+| R1 | Fixed. Case 45's grid lines are indented again, each bad line in its own grid: `grid h` / `  A1:B1: 7`, `grid k` / `  XFE1: 5` (the audit's A41 scenario). |
+| R1b | Fixed. Scientific display below 10⁻⁶ (JavaScript's actual rule) in §1.5, §3 and D4; case 59 (`1e-7` → `1e-7`, `1e-6` → `0.000001`) now agrees. The JSON `value` plain range moves to exponents −6…33 to match. |
+| R2 | Fixed. D7's rule applies to value, `fn`, `unit` and `rate` declarations only; tables end at the first line not starting with `\|` at column 0 (A38), grids at the first non-blank, non-indented line (as today). The bounded-damage argument is recorded in §1.4. |
+| R3 | Fixed. §3 breaking changes list the table changes with corpus counts: indented rows (542), headers gaining their last column (4,588), dash-row separator, row comments on header and separator. |
+| R4 | Fixed. The published schema's catch-all for unknown `type` and frame `kind` requires a value outside the known set (`not: {enum: [...]}`). |
+| R5 | Fixed. The strict malformed-pragma check applies to the first non-blank line only (`# vinex 0.1 pricing model` is malformed there); later lines of the leading block count only when exactly `# vinex N.N`. |
+| R6 | Fixed. §1.1 says `ok` means "no errors", not "up to date" (exit 3 keeps `ok` true; staleness is in `warnings` and `files[].changes`); `get`/`eval -f`/`set` on a refused file exit 1 with each requested value being the `parse` error. |
+| R7 | Fixed. §12.1's known shapes become normative and exhaustive, frozen at M12: declared table, a name whose formula is a known shape, `where`/`sort by`/`limit`/`select` of one, and its rows `t[i]`/`t[pred]`; nothing else. |
+| R8 | Fixed. The read-back claim is now `(n/d) * 1 <unit>`. |
+| R9 | Fixed. Cases 3 and 6 assert only phase 1/2 fields; case 14 owns `cause`, `cause_omitted` and the `affects (through …)` text, so no case changes expectation mid-milestone. |
