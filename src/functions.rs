@@ -969,6 +969,42 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// A payment per a time shorter than the rate's period, converted into
+    /// that period (§13.2): the payments of each period are summed and earn
+    /// from its end. `-100 USD/month` with a `%/year` rate is
+    /// `-1,200 USD/year`. Any other payment is returned as it is.
+    fn payment_per_period(&self, pmt: Num, period: &Option<Unit>) -> Result<Num, Value> {
+        let Some(p) = period else {
+            return Ok(pmt);
+        };
+        let time = self.reg.dims(&Unit::single("s"));
+        let times: Vec<usize> = (0..pmt.unit.0.len())
+            .filter(|&i| self.reg.dims(&Unit::single(&pmt.unit.0[i].0)) == time)
+            .collect();
+        let [i] = times[..] else {
+            return Ok(pmt);
+        };
+        let (q, e) = &pmt.unit.0[i];
+        let p_name = &p.0[0].0;
+        if *e != -1 || q == p_name {
+            return Ok(pmt);
+        }
+        // size(Q) / size(P): no more than 1 for a period no longer.
+        let (ratio, _) = self.reg.ratio(&Unit::single(q), p).map_err(ops::range_of)?;
+        if ratio > R::one() {
+            return Ok(pmt);
+        }
+        let mut unit = pmt.unit.clone();
+        unit.0[i].0 = p_name.clone();
+        let (v, exact) = ops::value_in(&pmt, &unit, &self.reg)?;
+        Ok(Num {
+            v,
+            unit,
+            hint: pmt.hint,
+            exact,
+        })
+    }
+
     fn finance(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
         let reg = &self.reg;
         let ev = |i: usize| args[i].clone();
@@ -1056,7 +1092,7 @@ impl<'d> Evaluator<'d> {
                 finish(v, per(&pv.unit, -1)?)
             }
             "FV" | "PV" => {
-                let pmt = money_arg(2)?.unwrap();
+                let pmt = self.payment_per_period(money_arg(2)?.unwrap(), &period)?;
                 let money = per(&pmt.unit, 1)?;
                 let other = match money_arg(3)? {
                     Some(x) => to_unit(&x, &money)?,

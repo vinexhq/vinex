@@ -35,3 +35,10 @@ npv_doc = NPV(10%, -10000, 3000, 4200, 6800)  # => 1,188.4434
 
 # vinex-rule §13.2: PMT with zero periods is a `domain` error
 zero_periods = PMT(5%, 0, 100)  # => !domain
+
+# A payment per a shorter period than the rate's: Excel's FV(6%, 10, -1200).
+# ref closed-form = 15816.95 USD
+saved = FV(6%/year, 10 years, -100 USD/month)  # => 15,816.95 USD
+
+# ref closed-form = 8832.10 USD
+pv_monthly = PV(6%/year, 10 years, -100 USD/month)  # => 8,832.10 USD

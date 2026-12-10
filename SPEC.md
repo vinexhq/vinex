@@ -1976,6 +1976,11 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   (`PMT`, `IPMT`, `PPMT`) are `currency/period` when the rate has a period,
   and plain currency otherwise. Excel's sign convention is kept (payments are
   negative).
+- **A payment per time** (`pmt` of `FV` and `PV`) whose period is shorter than the
+  rate's is converted into the rate's period: the payments made during a period are
+  summed and earn interest from the period's end. `FV(6%/year, 10 years,
+  -100 USD/month)` is Excel's `FV(6%, 10, -1200)`: `15,816.95 USD`. Converting between
+  calendar and fixed time warns `convention` ([§8.3](#83-units)).
 - `IRR` returns a dimensionless per-period rate; `XIRR` returns `%/year`.
 - **Zero periods and zero divisors.** `PMT` with zero periods is a `domain`
   error ("PMT needs a non-zero number of periods"); `FV` and `PV` with zero
@@ -1992,6 +1997,7 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 # vinex 0.1
 loan    = 300_000 USD
 payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
+saved   = FV(6%/year, 10 years, -100 USD/month)            # => 15,816.95 USD
 ```
 
 ---

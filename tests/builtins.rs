@@ -20,9 +20,9 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "1", "3", "4", "4a", "5", "6", "7", "8", "9", "10", "11", "13", "14", "15", "16", "17", "18",
-    "19", "20", "21", "23", "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38", "40",
-    "41", "42", "43", "44", "45", "46",
+    "4", "4a", "5", "6", "7", "8", "9", "10", "11", "13", "14", "15", "16", "17", "18", "19", "20",
+    "21", "23", "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38", "40", "41", "42",
+    "43", "44", "45", "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -371,7 +371,12 @@ fn references(text: &str) -> Result<Vec<Ref>, String> {
                 .split_once(" = ")
                 .map(|(name, _)| name.trim())
                 .filter(|name| !name.starts_with('#'))
-                .ok_or_else(|| format!("{n}: a reference must be followed by its declaration"))?;
+                .ok_or_else(|| {
+                    format!(
+                        "{}: a reference must be followed by its declaration",
+                        waiting[0].0
+                    )
+                })?;
             refs.extend(waiting.drain(..).map(|(line, kind)| Ref {
                 line,
                 name: name.to_string(),
@@ -1639,12 +1644,7 @@ fn the_harness_names_each_wrong_reference() {
         (
             "# ref closed-form = 17400000/14641\n",
             "# ref closed-form = 17400000/14641\n\n",
-            "finance.vx:34: a reference must be followed by its declaration",
-        ),
-        (
-            "# => !domain\n",
-            "# => !domain\n# ref closed-form = 1\n",
-            "finance.vx:38: a reference must be followed by its declaration",
+            "finance.vx:32: a reference must be followed by its declaration",
         ),
     ];
     for (i, (from, to, needle)) in cases.iter().enumerate() {
@@ -1652,6 +1652,20 @@ fn the_harness_names_each_wrong_reference() {
         let e = check_file(&f).expect_err(to);
         assert!(e.contains(needle), "{to}: expected `{needle}` in {e}");
     }
+}
+
+#[test]
+fn the_harness_fails_on_a_reference_at_the_end_of_the_file() {
+    let f = fixture(
+        "dangling",
+        "a.vx",
+        "# vinex 0.1\nx = 1\n# ref closed-form = 1\n",
+    );
+    let e = check_file(&f).unwrap_err();
+    assert!(
+        e.contains("a.vx:3: a reference must be followed by its declaration"),
+        "{e}"
+    );
 }
 
 #[test]

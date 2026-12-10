@@ -365,10 +365,10 @@ and extend the isolated example with
 `saved   = FV(6%/year, 10 years, -100 USD/month)            # => 15,816.95 USD`.
 
 **Acceptance criteria:**
-- [ ] `vinex eval "FV(6%/year, 10 years, -100 USD/month)"` prints `15,816.95 USD`, exit 0,
+- [x] `vinex eval "FV(6%/year, 10 years, -100 USD/month)"` prints `15,816.95 USD`, exit 0,
       no warning — case 1 leaves `PENDING`
-- [ ] `vinex eval "PV(6%/year, 10 years, -100 USD/month)"` prints `8,832.10 USD`
-- [ ] `cargo run -q -- calc --check SPEC.md` passes; `oracle.py --check` passes
+- [x] `vinex eval "PV(6%/year, 10 years, -100 USD/month)"` prints `8,832.10 USD`
+- [x] `cargo run -q -- calc --check SPEC.md` passes; `oracle.py --check` passes
 
 ## Timings (release; Notes, not assertions)
 
@@ -383,13 +383,13 @@ Pre-phase vs phase build over SPEC.md, README.md, `examples/` and the fuzz corpo
 Everything else identical.
 
 ## Phase acceptance
-- [ ] cases 1 and 2 delivered (out of `PENDING`); every other case pending or already
+- [x] cases 1 and 2 delivered (out of `PENDING`); every other case pending or already
       passing as recorded
-- [ ] full gate green on every commit (`git rebase --exec`)
-- [ ] SPEC §13.2 updated; `calc --check SPEC.md` passes
+- [x] full gate green on every commit (`git rebase --exec`)
+- [x] SPEC §13.2 updated; `calc --check SPEC.md` passes
 - [ ] adversarial review in `reviews/m3b-builtins/phase-01-thin-path.md`, blockers and
       should-fix resolved
-- [ ] differential run reported; user-visible deviations listed
+- [x] differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
 
@@ -441,4 +441,56 @@ Everything else identical.
   `actions/setup-python` step: every GitHub runner has a Python 3 on PATH (`python` on
   Windows), and the CI `oracle` step runs on Linux only.
 - Unit tests: `the_oracle_*` in `tests/builtins.rs` (they run the script).
+
+### Task 4
+
+- `Evaluator::payment_per_period` converts a `FV`/`PV` payment whose unit has one time
+  unit, at exponent −1, no longer than the rate's period, into the rate's period with
+  `ops::value_in` (so calendar ↔ fixed warns `convention`). Everything else is as before.
+- **Case 3 is delivered too** (out of `PENDING`): its three lines are this rule —
+  `PV(6%/year, 10 years, -100 USD/month)` is `8,832.10 USD`, the `to %/month` line already
+  agreed, and `FV(0.5%/month, 30 years, -100 USD/week)` is now `436,775.70 USD` with one
+  `convention` warning (it was `100,451.50 USD`).
+- The harness now reports a reference not followed by its declaration at the line of the
+  block's first reference (it gave the next line's), and has its own test for a reference
+  at the end of the file (`finance.vx` grew past the old fixture).
+
+### Timings (release, aarch64-apple-darwin, 10-core laptop)
+
+- `vinex calc tests/builtins/finance.vx`: 3.7 ms (median of 20).
+- `cargo nextest run --test builtins`: 2.4 s for 16 tests (the 48-case acceptance test
+  about 2.2 s, pending cases included); wall 2.7 s with an up-to-date build.
+- `scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every case within
+  its limit (47.6 s).
+- No collection walk was added: the conversion is one per call.
+
+### Differential (eaf863b vs phase build, release)
+
+`check --json`, `get --json` of every top-level name (up to 200 per file), `calc` (stdout
+and the file after) on SPEC.md, README.md and `examples/pricing.vx`, and on the 2,025
+fuzz-corpus files that mention `FV`, `PV`, `PMT` or `NPV` (66,365 scanned; the expression
+corpora also through `eval --json`). The only difference: SPEC.md's new `saved` line (old
+build: stale, `1,318.08 USD`). By hand, the changed class is exactly `FV`/`PV` with a
+payment per a shorter time than the rate's period: `PV(6%/year, 10 years,
+-100 USD/month, 1000 USD)` 177.61 → 8,273.71 USD; `FV(6%/year, 10, -100 USD/day)`
+1,318.08 → 481,418.65 USD (warns `convention`, agrees with the oracle);
+`FV(6%/year, 10, -100 kg/month)` 1,318.0795 → 15,816.9539 kg;
+`FV(6%/year, 10, -100 month^-1)` 1,318.0795 → 15,816.9539. Unchanged: plain and amount
+payments, longer periods (`-12000 USD/year` with `%/month`), equal periods, `month^2`,
+plain rates, `PMT`.
+
+### Deviations
+
+User-visible:
+- Case 3 (planned for phase 2) is delivered here: `PV` with a shorter-period payment and
+  `FV` with `-100 USD/week` and a `%/month` rate follow the shorter-period rule now.
+- `FV`/`PV` with a shorter-period payment and `type` 1
+  (`FV(6%/year, 10 years, -100 USD/month, 0, 1)`) still evaluates (it is `unit-mismatch`
+  for its plain `0` pv, as before); the design's `arg` comes in phase 2 (case 5).
+
+Internal:
+- `finance.vx`'s `vinex-rule` case is `zero_periods` (§13.2), not `type_two` (phase 2).
+- Focused runs use `cargo nextest run --test builtins` (the plan's `builtins` filter
+  matches no test name).
+- Case 46's script assertion is exit 1 only, until phase 7 adds the fixture.
 
