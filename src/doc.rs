@@ -596,7 +596,20 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
     let v = match parse_data_literal(t, reg) {
         Some(v) => v,
         None => {
-            let text = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+            let quoted = t.len() >= 2 && t.starts_with('"') && t.ends_with('"');
+            // A quoted cell uses the escapes of §4.4: a bad one is an error.
+            if quoted {
+                if let Some(Err(e)) = crate::lexer::Lexer::new(t).next() {
+                    if e.msg.starts_with("unknown escape") || e.msg.starts_with("invalid escape") {
+                        let v = match e.hint {
+                            Some(h) => Value::err_hint("parse", e.msg, h),
+                            None => Value::err("parse", e.msg),
+                        };
+                        return CellContent::Lit(v);
+                    }
+                }
+            }
+            let text = if quoted {
                 t[1..t.len() - 1].to_string()
             } else {
                 t.replace("\\|", "|")
@@ -2713,6 +2726,24 @@ mod tests {
         );
         // `name ==` is a comparison, not a declaration.
         assert!(diags_of("x =\n    y == 2\ny = 2").is_empty());
+    }
+
+    #[test]
+    fn a_quoted_cell_with_an_unknown_escape_is_a_parse_error() {
+        let doc =
+            doc_of("table t\n| a | b | c |\n| - | - | - |\n| \"x\\qy\" | C:\\temp | \"\\u{zz}\" |");
+        let cell = |c: usize| match &doc.tables[0].rows[0][c].content {
+            CellContent::Lit(v) => v.clone(),
+            other => panic!("{other:?}"),
+        };
+        match cell(0) {
+            Value::Error(e) => {
+                assert_eq!((e.code, e.msg.as_str()), ("parse", "unknown escape `\\q`"))
+            }
+            v => panic!("{v:?}"),
+        }
+        assert!(matches!(cell(1), Value::Text(t) if &*t == "C:\\temp"));
+        assert!(matches!(cell(2), Value::Error(e) if e.msg.starts_with("invalid escape")));
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {

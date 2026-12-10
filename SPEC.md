@@ -984,7 +984,9 @@ A cell in a data column is parsed, in order, as:
 
 Quote text that would otherwise parse as something else: `"12"`, `"true"`.
 A quoted cell uses the text escapes of [§4.4](#44-literals) (`\"`, `\\`,
-`\n`, `\t`, `\u{…}`), and in any cell `|` is written `\|`.
+`\n`, `\t`, `\u{…}`), and in any cell `|` is written `\|`. Any other escape in
+a quoted cell (`"x\qy"`), or a malformed `\u{…}`, is a `parse` error at the
+cell; an unquoted cell keeps its backslashes (`C:\temp`).
 A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
 `type` error on that cell.
 
