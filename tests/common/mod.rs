@@ -270,15 +270,15 @@ fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
     let Some(cmd) = subcommand(args).filter(|c| VALIDATED.contains(c)) else {
         return Ok(());
     };
-    let _ = cmd;
-    Ok(())
+    schema::check_output(cmd, &out.stdout)
 }
 
 /// `schema/v1.json`, the published (open) schema, and the tests' closed
 /// overlay of it.
 pub mod schema {
-    use serde_json::Value as Json;
+    use serde_json::{json, Value as Json};
     use std::path::Path;
+    use std::sync::OnceLock;
 
     /// The published schema.
     pub fn published() -> Result<Json, String> {
@@ -288,13 +288,70 @@ pub mod schema {
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The closed overlay of `schema`.
+    /// The closed overlay of `schema`: every object schema gets
+    /// `unevaluatedProperties: false`, every open set of strings (an
+    /// `anyOf` of an `enum` and any string) keeps only its `enum`, and the
+    /// catch-all value branch (a `type` that is `not` a known one) is
+    /// dropped. So any drift in vinex's own output fails a test.
     pub fn overlay(schema: &Json) -> Json {
-        schema.clone()
+        let mut s = schema.clone();
+        close(&mut s);
+        s
     }
 
-    /// Validates `output` of the command `cmd` against `schema`.
-    pub fn validate(_schema: &Json, cmd: &str, _output: &Json) -> Result<(), String> {
-        Err(format!("no validator for `{cmd}` yet"))
+    fn close(node: &mut Json) {
+        match node {
+            Json::Object(o) => {
+                let object = o.get("type") == Some(&json!("object"));
+                if object && o.contains_key("properties") && !o.contains_key("additionalProperties")
+                {
+                    o.insert("unevaluatedProperties".into(), json!(false));
+                }
+                if let Some(Json::Array(any)) = o.get_mut("anyOf") {
+                    if any.iter().any(|s| s.get("enum").is_some()) {
+                        any.retain(|s| *s != json!({"type": "string"}));
+                    }
+                }
+                if let Some(Json::Array(one)) = o.get_mut("oneOf") {
+                    one.retain(|s| s["properties"]["type"].get("not").is_none());
+                }
+                o.values_mut().for_each(close);
+            }
+            Json::Array(a) => a.iter_mut().for_each(close),
+            _ => {}
+        }
+    }
+
+    /// Validates `output` against `schema`'s definition `def` (a command,
+    /// or `request-error`).
+    pub fn validate(schema: &Json, def: &str, output: &Json) -> Result<(), String> {
+        let mut schemas = boon::Schemas::new();
+        let mut compiler = boon::Compiler::new();
+        let url = "mem:///v1.json";
+        compiler
+            .add_resource(url, schema.clone())
+            .map_err(|e| format!("{e:#}"))?;
+        let id = compiler
+            .compile(&format!("{url}#/$defs/{def}"), &mut schemas)
+            .map_err(|e| format!("{e:#}"))?;
+        schemas.validate(output, id).map_err(|e| format!("{e:#}"))
+    }
+
+    /// The closed overlay of the published schema, read once.
+    pub fn closed() -> Result<&'static Json, String> {
+        static CLOSED: OnceLock<Result<Json, String>> = OnceLock::new();
+        CLOSED
+            .get_or_init(|| published().map(|s| overlay(&s)))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Validates the `--json` output of the command `cmd` against the
+    /// closed overlay: its own definition, or the request-error envelope.
+    pub fn check_output(cmd: &str, stdout: &str) -> Result<(), String> {
+        let j: Json =
+            serde_json::from_str(stdout).map_err(|e| format!("stdout is not JSON: {e}"))?;
+        let closed = closed()?;
+        validate(closed, cmd, &j).or_else(|e| validate(closed, "request-error", &j).map_err(|_| e))
     }
 }

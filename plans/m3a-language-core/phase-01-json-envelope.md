@@ -82,8 +82,8 @@ that newly passes fails the test until it leaves `PENDING`; crashes always fail)
 asserts a time. Cases already true today (16, regression of A11) are delivered guards.
 
 **Acceptance criteria:**
-- [ ] `cargo test --test contract` passes with all non-guard cases in `PENDING`
-- [ ] removing any id from `PENDING` makes the test fail with "case N fails"
+- [x] `cargo test --test contract` passes with all non-guard cases in `PENDING`
+- [x] removing any id from `PENDING` makes the test fail with "case N fails"
 
 ### Task 2: move the other test files onto the helper
 **Files:** (type of change that can't be smaller: one `mod common;` and call sites each)
@@ -94,8 +94,8 @@ timing/stdin needs through builder options. Add a test (in `tests/contract.rs`'s
 cases) that greps `tests/` and finds `CARGO_BIN_EXE_vinex` only in `tests/common/mod.rs`.
 
 **Acceptance criteria:**
-- [ ] `grep -rn CARGO_BIN_EXE_vinex tests/` lists only `tests/common/mod.rs`
-- [ ] the full suite passes unchanged
+- [x] `grep -rn CARGO_BIN_EXE_vinex tests/` lists only `tests/common/mod.rs`
+- [x] the full suite passes unchanged
 
 ### Task 3: validator POC and `schema/v1.json`
 **Files:**
@@ -119,8 +119,8 @@ is turned on only for commands already converted (a list in the helper that grow
 task; empty now — every command converts in task 4–5).
 
 **Acceptance criteria:**
-- [ ] POC numbers recorded in "Notes"; choice made
-- [ ] a unit test in `tests/common` proves the published schema accepts an object with an
+- [x] POC numbers recorded in "Notes"; choice made
+- [x] a unit test in `tests/common` proves the published schema accepts an object with an
       extra field and the overlay rejects it; and a `number` value missing `fraction` fails
       both (case 1 parts)
 
@@ -184,3 +184,48 @@ refs, `truncated`, `value` notation, `fraction` null beyond 1,000 digits). Text 
 - [ ] timings and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+### Task 1–2: tests/common and tests/contract.rs
+- `tests/common/mod.rs`: `common::vinex(args).dir(..).stdin(..).limit(..).env(..)
+  .peak_memory().run()` → `Out {code, stdout, stderr, timed_out, elapsed, peak_mb}`. Peak
+  memory moved here from `tests/evaluator.rs` (`/usr/bin/time -l` on macOS, `/proc` VmHWM
+  on Linux). `tests/order.rs` doesn't run the binary, so it is unchanged.
+- The guard "no test names the binary outside tests/common" is case `1a` of
+  `tests/contract.rs` (delivered in task 2).
+- Case 42 (deviation, test-only): the design writes `y = 1` and `z = 2`, which are literal
+  inputs; case 41 (A39) says literal inputs aren't annotated, so case 42 would contradict
+  it. The case uses `y = 1 + 0` and `z = 1 + 1`; it is still only about which `# =>` is
+  the marker.
+- Case 13 uses `run = (prev(run) ?? 0) + 1 / a` (the design's `prev(run) ?? 0 + 1 / a`
+  parses as `prev(run) ?? (0 + 1 / a)`).
+- Case 55 accepts the error code `unit-mismatch` (today's) or `rate-conflict`: the design
+  fixes only the hint.
+
+### Task 3: validator POC (D8)
+Measured on an Apple M-series, 10 cores, toolchain 1.100.1, debug, clean target dir each:
+
+| | clean `cargo test --no-run` of vinex | crates added | 2020-12 | `unevaluatedProperties` |
+|---|---:|---:|---|---|
+| none (`55798df`) | 8.4 s | — | — | — |
+| `jsonschema =0.65.0`, `default-features = false` | 17.7 s (+9.3 s) | 44 | yes | yes |
+| `boon =0.6.1` | 12.9 s (+4.5 s) | 47 | yes | yes |
+
+Both validate the closed overlay correctly (checked on a scratch schema with an `allOf`
+base and `unevaluatedProperties: false`: extra property refused, `required` enforced).
+`boon` errors name the instance path and the schema keyword (`at '/c'
+[S#/$defs/ext/unevaluatedProperties]`), `jsonschema`'s gave an empty path for the same
+case. **Chosen: `boon`** (pinned, dev-dependency only, nothing ships): half the build cost
+for the same coverage and clearer errors. The extra crates are `url`/`idna`/ICU data,
+compiled once.
+
+- The overlay (`tests/common::schema::overlay`): `unevaluatedProperties: false` on every
+  `"type": "object"` schema with `properties` (not on maps such as `values`); an `anyOf`
+  holding an `enum` drops its `{"type": "string"}` alternative (open sets: `Code`, frame
+  `kind`, `display_hint`); a `oneOf` drops the branch whose `type` is `not` a known one.
+- The unit tests of task 3 are in `tests/contract.rs`
+  (`the_published_schema_is_open_and_the_overlay_closed`, and
+  `schema_codes_are_the_codes_spec_lists`, which keeps the schema's `Code` set equal to
+  SPEC §12.1's tables) rather than in `tests/common`, which every test binary compiles: a
+  `#[test]` there would run six times.
+- Each `--json` run is validated against the command's `$def`, or else against
+  `request-error`.

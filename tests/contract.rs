@@ -1485,3 +1485,66 @@ fn tests_common_measures_peak_memory_and_keeps_stderr_clean() {
         assert!(out.peak_mb.is_some_and(|mb| mb > 0), "{out:?}");
     }
 }
+
+/// Case 1's parts on outputs written here: the published schema is open,
+/// the tests' overlay closed, and a malformed known value fails both.
+#[test]
+fn the_published_schema_is_open_and_the_overlay_closed() {
+    use common::schema::{overlay, published, validate};
+    let open = published().unwrap();
+    let closed = overlay(&open);
+    let eval = |value: Json| json!({"schema": 1, "ok": true, "errors": [], "warnings": [], "value": value});
+    let two = json!({"type": "number", "value": "2", "fraction": "2/1", "unit": null,
+                     "display_hint": null, "exact": true, "display": "2"});
+    let both = |j: &Json| (validate(&open, "eval", j), validate(&closed, "eval", j));
+    let (o, c) = both(&eval(two.clone()));
+    assert!(o.is_ok() && c.is_ok(), "{o:?} {c:?}");
+    // Fields and values a later vinex may add.
+    let mut extra = eval(two.clone());
+    extra["extra"] = json!(1);
+    extra["value"]["extra"] = json!(1);
+    let money = eval(json!({"type": "money", "display": "5"}));
+    let mut code = eval(two.clone());
+    code["warnings"] = json!([{"severity": "warning", "code": "new-code", "message": "m",
+        "hint": null, "file": null, "line": null, "col": null, "names": [], "cause": [],
+        "cause_omitted": 0}]);
+    for j in [&extra, &money, &code] {
+        let (o, c) = both(j);
+        assert!(o.is_ok(), "the published schema refuses {j}: {o:?}");
+        assert!(c.is_err(), "the overlay accepts {j}");
+    }
+    // A malformed known value.
+    let mut no_fraction = two.clone();
+    no_fraction.as_object_mut().unwrap().remove("fraction");
+    let bad_value = json!({"type": "number", "value": "12.50", "fraction": "25/2",
+        "unit": null, "display_hint": null, "exact": true, "display": "12.5"});
+    let short = json!({"type": "list", "display": "[1]", "truncated": false});
+    for v in [no_fraction, bad_value, short] {
+        let (o, c) = both(&eval(v.clone()));
+        assert!(o.is_err() && c.is_err(), "{v} is accepted: {o:?} {c:?}");
+    }
+}
+
+/// The schema's known codes are exactly those SPEC §12.1 lists.
+#[test]
+fn schema_codes_are_the_codes_spec_lists() {
+    let spec =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("SPEC.md")).unwrap();
+    let start = spec.find("### 12.1 Codes").unwrap();
+    let end = start + spec[start..].find("### 12.2").unwrap();
+    let mut listed: Vec<String> = spec[start..end]
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split_once('`').map(|(c, _)| c.to_string()))
+        .collect();
+    let schema = common::schema::published().unwrap();
+    let mut known: Vec<String> = schema["$defs"]["Code"]["anyOf"][0]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_string())
+        .collect();
+    listed.sort();
+    known.sort();
+    assert_eq!(known, listed);
+}
