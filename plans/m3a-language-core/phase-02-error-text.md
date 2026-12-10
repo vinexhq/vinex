@@ -118,9 +118,9 @@ warnings (text and JSON), `affects` naming cells, `inputs` exit codes, `usage`/`
 codes. `calc` documents byte-identical.
 
 ## Phase acceptance
-- [ ] cases 6–12 delivered (6 up to `affects`)
-- [ ] gates green; SPEC §11.1, §12.1, §12.3, §14.1, §14.4 updated
-- [ ] timings and differential run reported; user-visible deviations listed
+- [x] cases 6–12 delivered (6 up to `affects`)
+- [x] gates green; SPEC §11.1, §12.1, §12.3, §14.1, §14.4 updated
+- [x] timings and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
 
@@ -182,4 +182,33 @@ codes. `calc` documents byte-identical.
   …` (JSON as before).
 - `eval -f` and `set` now evaluate the whole file to check its annotations (as `get` did).
 - Case 10 was delivered in phase 1 (JSON); case 11 leaves `PENDING` here.
+
+### Differential check (pre-phase `ae2134c` vs phase end, release)
+3,603 inputs: SPEC.md, README.md, `examples/`, and 600 files from each fuzz corpus (seeded
+sample; `markdown` as `.md`). For each: `check` (exit; text with source/caret/hint/affects
+lines dropped and the stale warnings' column removed), `check --json` (byte-compared),
+`calc -` (exit and document), and `get` of the first 10 top-level names, text (exit,
+stdout, the set of diagnostic codes and messages, the stale count; old `error: … has no
+shared` read as `path`) and JSON (exit; envelope compared without `warnings`; a `.md` may
+gain warnings from isolated blocks). **Result:** `check --json`, `calc` documents, every
+exit code and `get` stdout identical; `check` text differs only in the expected layout.
+Four `get` runs differ in which errors the text shows: tables with more than 20 erroring
+cells, where the old text showed the first 20 cells and the new one the first 20 places
+(expected: cells grouped by place). `inputs` on SPEC/README/examples: same output and exit.
+Not compared mechanically: `eval`/`set` text (no corpus of command lines).
+
+### Timings (release, Apple M-series, 10 cores; pre-phase → phase end)
+
+| Shape | before | after |
+|---|---|---|
+| `check`, 100,000 stale annotations: time / RSS / stderr | 0.41–0.43 s / 195 MB / 5.6 MB | 0.66–0.68 s / 202 MB / 15.5 MB |
+| same, `--json` | 0.68 s / 389 MB | 0.67–0.68 s / 384–393 MB (byte-identical) |
+| `get s.vx a` on that file | 0.47 s / 281 MB / 689 KB stderr | 0.49 s / 285 MB / 238 B (one capped line) |
+| `get s.vx a --json` | 0.55 s / 314 MB | 0.55 s / 312 MB |
+| `inputs` / `set a=2` / `eval a -f` on that file | 0.22–0.24 s / 134–139 MB | 0.48–0.51 s / 284 MB (now check the annotations) |
+| `get t` (100,000 rows, an error in every cell), text | 0.27 s | 0.28 s (one diagnostic, `affects` 20 cells and 99,980 more) |
+
+The first version rendered every stale warning's text under `check --json` too (0.94 s);
+fixed in `6ec10d8`. `scripts/perf.py --enforce aarch64-apple-darwin`: every case within
+its limit (`inputs --json` on 100,000 erroring inputs 1.13 s vs 0.99 s pre-phase).
 
