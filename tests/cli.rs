@@ -1874,7 +1874,7 @@ fn grid_literal_and_column_unit_errors_are_located_where_they_start() {
             serde_json::json!(c),
         )
     };
-    assert_eq!(at("t[1].b"), json(3, 15), "{j}");
+    assert_eq!(at("t[1].b"), json(3, 16), "{j}");
     assert_eq!(at("g.A2"), json(7, 7), "{j}");
 }
 
@@ -2875,4 +2875,37 @@ fn a_computed_result_converted_into_its_headers_unit_warns_convention_once_per_c
 fn finance_period_arguments_warn_convention_unless_calendar_to_calendar() {
     let src = "# vinex 0.1\np = PMT(0.5%/month, 52 weeks, 1000 USD)\nq = PMT(6%/year to %/month, 30 years, 300000 USD)\n";
     assert_eq!(conventions("conv-finance.vx", src), [(2, 5)]);
+}
+
+#[test]
+fn a_typed_column_rejects_a_formula_result_of_another_type() {
+    let src = "# vinex 0.1\ntable t\n| n: number | z: text | d: date | c: USD | k: USD = 1 USD | ok: number |\n| - | - | - | - | - | - |\n| = \"x\" | = 1 + 1 | = 5 | = \"y\" | = \"w\" | = 2 |\n";
+    let p = temp_copy("typed-formulas.vx", src);
+    let (code, out, _) = vinex(&["check", p.to_str().unwrap(), "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let errors: Vec<(String, u64, String)> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["code"].as_str().unwrap().to_string(),
+                e["col"].as_u64().unwrap(),
+                e["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let want = [
+        (5, "column `n` holds number values, found text"),
+        (13, "column `z` holds text values, found number"),
+        (23, "column `d` holds date values, found number"),
+        (29, "column `c` holds USD values, found text"),
+        (37, "column `k` holds USD values, found text"),
+    ];
+    let want: Vec<(String, u64, String)> = want
+        .iter()
+        .map(|(c, m)| ("type".to_string(), *c, m.to_string()))
+        .collect();
+    assert_eq!(errors, want, "{out}");
 }

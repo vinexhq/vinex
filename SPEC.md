@@ -1194,7 +1194,10 @@ a quoted cell (`"x\qy"`), or a malformed `\u{…}`, is a `parse` error at the
 cell; an unquoted cell keeps its backslashes (`C:\temp`).
 A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
 `type` error on that cell, naming the column's unit in full: "column `churn`
-holds %/month values, found EUR".
+holds %/month values, found EUR". A formula's result is checked the same way,
+in a cell (`= "x"` in a `: number` column) or a computed column
+(`k: USD = "w"`): "column `n` holds number values, found text", at the
+formula.
 
 ### 9.4 Computed columns and overrides
 

@@ -1,7 +1,7 @@
 //! Lazy, memoised evaluation over the dependency graph (§6.6).
 
 use crate::ast::{BinOp, Expr, Node, NodeId, Span};
-use crate::doc::{CellContent, ColSpec, Doc, Source};
+use crate::doc::{CellContent, ColSpec, Column, Doc, Source};
 use crate::ops;
 use crate::parser::ParseError;
 use crate::resolve::{Found, Shadow};
@@ -458,7 +458,7 @@ impl<'d> Evaluator<'d> {
             grid: None,
             excel: table.excel,
         };
-        Some(self.apply_col_spec(self.eval(e, ctx), &col.spec))
+        Some(self.apply_col_spec(self.eval(e, ctx), col))
     }
 
     pub fn column(&self, t: usize, c: usize) -> Value {
@@ -814,7 +814,7 @@ impl<'d> Evaluator<'d> {
             }
             _ => v,
         };
-        let v = self.apply_col_spec(v, &col.spec);
+        let v = self.apply_col_spec(v, col);
         // Into the column's unit between calendar and fixed time: the
         // formula (the cell's, or the column's) warns (§8.3).
         if self.reg.noted() {
@@ -829,7 +829,7 @@ impl<'d> Evaluator<'d> {
             Value::Error(e) if e.origin.is_none() => match self.key_expr(key) {
                 Some((_, src)) => {
                     let mut e = (*e).clone();
-                    e.origin = Some((src, (0, self.source(src).text.len())));
+                    e.origin = Some((src, self.as_written(src)));
                     Value::Error(Rc::new(e))
                 }
                 None => Value::Error(e),
@@ -1158,9 +1158,10 @@ impl<'d> Evaluator<'d> {
     }
 
     /// A computed column's header unit converts within a dimension and never
-    /// between currencies (§9.2).
-    fn apply_col_spec(&self, v: Value, spec: &Option<ColSpec>) -> Value {
-        let Some(spec) = spec else { return v };
+    /// between currencies (§9.2); a formula's result of another type than
+    /// the column's is a `type` error (§9.3).
+    fn apply_col_spec(&self, v: Value, col: &Column) -> Value {
+        let Some(spec) = &col.spec else { return v };
         match (spec, &v) {
             (ColSpec::Unit(u, hint), Value::Num(n)) => {
                 let (cn, ct) = (self.reg.currencies(&n.unit), self.reg.currencies(u));
@@ -1184,7 +1185,7 @@ impl<'d> Evaluator<'d> {
                     Err(e) => e,
                 }
             }
-            _ => v,
+            _ => crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name, false),
         }
     }
 
@@ -1322,10 +1323,14 @@ impl<'d> Evaluator<'d> {
     /// Raises the conversions noted as `convention` warnings at formula
     /// source `src`, as written (without its surrounding blanks).
     fn formula_conventions(&self, src: usize) {
+        self.conventions(WarnScope::Formula(src), (src, self.as_written(src)));
+    }
+
+    /// The span of source `src`'s text without its surrounding blanks.
+    fn as_written(&self, src: usize) -> Span {
         let text = &self.source(src).text;
         let start = text.len() - text.trim_start().len();
-        let span = (start, text.trim_end().len().max(start));
-        self.conventions(WarnScope::Formula(src), (src, span));
+        (start, text.trim_end().len().max(start))
     }
 
     /// A warning's message and hint.
