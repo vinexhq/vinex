@@ -1,18 +1,12 @@
 //! End-to-end tests through the `vinex` binary.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+mod common;
 
 fn vinex(args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_vinex"))
-        .args(args)
-        .output()
-        .expect("run vinex");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    let out = common::vinex(args).run();
+    (out.code.unwrap_or(-1), out.stdout, out.stderr)
 }
 
 fn root() -> PathBuf {
@@ -314,24 +308,8 @@ fn a_huge_rate_is_a_limit_error() {
 
 /// Runs vinex, killing it after `limit`; `None` means it timed out.
 fn vinex_within(args: &[&str], limit: std::time::Duration) -> Option<i32> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("run vinex");
-    let start = std::time::Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().expect("wait for vinex") {
-            return Some(status.code().unwrap_or(-1));
-        }
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let out = common::vinex(args).limit(limit).run();
+    (!out.timed_out).then(|| out.code.unwrap_or(-1))
 }
 
 #[test]
@@ -543,7 +521,10 @@ fn only_regular_files_are_read() {
         // A FIFO is refused before it is opened, so this doesn't block.
         let fifo = dir.join("pipe.vx");
         let _ = std::fs::remove_file(&fifo);
-        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
         assert!(made.success());
         let code = vinex_within(
             &["check", fifo.to_str().unwrap()],
@@ -554,26 +535,8 @@ fn only_regular_files_are_read() {
 }
 
 fn vinex_stdin(args: &[&str], stdin: &str) -> (i32, String, String) {
-    use std::io::Write;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("run vinex");
-    let mut pipe = child.stdin.take().unwrap();
-    let input = stdin.as_bytes().to_vec();
-    let writer = std::thread::spawn(move || {
-        let _ = pipe.write_all(&input);
-    });
-    let out = child.wait_with_output().expect("wait for vinex");
-    writer.join().unwrap();
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    let out = common::vinex(args).stdin(stdin).run();
+    (out.code.unwrap_or(-1), out.stdout, out.stderr)
 }
 
 #[test]
@@ -754,7 +717,11 @@ fn calc_keeps_the_file_group() {
     std::fs::write(&p, "x = 1\n").unwrap();
     let gid = std::fs::metadata(&p).unwrap().gid();
     // Another group this user is in, if there is one.
-    let ids = Command::new("id").arg("-G").output().unwrap().stdout;
+    let ids = std::process::Command::new("id")
+        .arg("-G")
+        .output()
+        .unwrap()
+        .stdout;
     let Some(other) = String::from_utf8_lossy(&ids)
         .split_whitespace()
         .filter_map(|g| g.parse::<u32>().ok())
@@ -1008,7 +975,11 @@ fn calc_keeps_acls_and_extended_attributes() {
     // Everything known about the file, for a failure message.
     let state = || {
         let out = |cmd: &str, args: &[&str]| {
-            let o = Command::new(cmd).args(args).arg(&p).output().unwrap();
+            let o = std::process::Command::new(cmd)
+                .args(args)
+                .arg(&p)
+                .output()
+                .unwrap();
             format!(
                 "{}{}",
                 String::from_utf8_lossy(&o.stdout),
@@ -1022,7 +993,11 @@ fn calc_keeps_acls_and_extended_attributes() {
         )
     };
     let run = |cmd: &str, args: &[&str]| {
-        let out = Command::new(cmd).args(args).arg(&p).output().unwrap();
+        let out = std::process::Command::new(cmd)
+            .args(args)
+            .arg(&p)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{cmd} {args:?}: {out:?}\n{}", state());
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
@@ -1115,13 +1090,17 @@ fn calc_updates_a_file_whose_acl_denies_delete() {
     let p = temp_copy("nodelete.vx", "x = 1 + 1\n");
     let dir = p.parent().unwrap().to_path_buf();
     let acl = |args: &[&str]| {
-        let out = Command::new("chmod").args(args).arg(&p).output().unwrap();
+        let out = std::process::Command::new("chmod")
+            .args(args)
+            .arg(&p)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "chmod {args:?}: {out:?}");
     };
     acl(&["+a", "group:staff deny delete"]);
     let (code, _, err) = vinex(&["calc", p.to_str().unwrap()]);
     let leftovers = others_in(&dir, &["nodelete.vx"]);
-    let listing = Command::new("ls")
+    let listing = std::process::Command::new("ls")
         .arg("-le")
         .arg(&p)
         .output()

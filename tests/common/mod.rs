@@ -220,7 +220,7 @@ impl Vinex {
                     .map(|b| b / 1_000_000);
                 stderr = lines[..i].concat();
             }
-        } else if self.memory && cfg!(target_os = "linux") && peak_kb > 0 {
+        } else if self.memory && cfg!(target_os = "linux") {
             peak_mb = Some(peak_kb / 1000);
         }
         Out {
