@@ -374,8 +374,12 @@ pub mod schema {
                     _ => return Err("stdout is not one JSON value".into()),
                 };
                 let closed = closed()?;
-                validate(closed, &cmd, &j)
-                    .or_else(|e| validate(closed, "request-error", &j).map_err(|_| e))
+                // check and calc always list their files (§14.3).
+                let stoppable = !matches!(cmd.as_str(), "check" | "calc");
+                validate(closed, &cmd, &j).or_else(|e| match stoppable {
+                    true => validate(closed, "request-error", &j).map_err(|_| e),
+                    false => Err(e),
+                })
             })
             .expect("start the validator")
             .join()

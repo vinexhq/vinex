@@ -1523,9 +1523,13 @@ $ vinex eval "1 + 1" --json
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
 
-When a request-level error (`path`, `resource`, `internal`, a usage error)
-stops a command before it produces its result, its own fields are absent
-(`check` and `calc` still give each file its entry in `files`).
+When an error stops `eval`, `get`, `set` or `inputs` before it produces its
+result, its own fields are absent: a request-level error (`path`,
+`resource`, `internal`, a usage error, [§12.1](#121-codes)), or an error that
+stops reading the file (the 50 MB `limit`, or `parse` for a file that isn't
+UTF-8 text, both exit 1). Such errors name nothing (`names` is `[]`).
+`check` and `calc` always give each file its entry in `files`, its errors in
+`errors`.
 
 **Which errors.** `check` and `calc`: one diagnostic per origin, for every
 static error and every value or cell that is an error, with every affected

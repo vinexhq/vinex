@@ -93,12 +93,28 @@
       "required": ["schema", "ok", "errors", "warnings", "inputs"]
     },
     "request-error": {
-      "description": "Any command, when a request-level error (`path`, `resource`, `internal`, a usage error) stopped it before it produced its result: the command's own fields are absent",
+      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, a usage error) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`). The command's own fields are absent; such errors name nothing. (check and calc always give each file its entry in `files`.)",
       "type": "object",
       "properties": {
         "schema": { "$ref": "#/$defs/SchemaVersion" },
         "ok": { "const": false },
-        "errors": { "$ref": "#/$defs/Diagnostics", "minItems": 1 },
+        "errors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "allOf": [{ "$ref": "#/$defs/Diagnostic" }],
+            "properties": {
+              "code": {
+                "description": "An open set. `arg`: set's usage errors (to become `usage`)",
+                "anyOf": [
+                  { "enum": ["path", "resource", "internal", "usage", "arg", "limit", "parse"] },
+                  { "type": "string" }
+                ]
+              },
+              "names": { "maxItems": 0 }
+            }
+          }
+        },
         "warnings": { "$ref": "#/$defs/Diagnostics" }
       },
       "required": ["schema", "ok", "errors", "warnings"]

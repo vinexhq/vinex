@@ -1589,3 +1589,25 @@ fn tests_common_finds_the_subcommand_after_global_options() {
         .collect();
     assert!(common::validate(&args, &out).is_err());
 }
+
+#[test]
+fn an_output_without_its_command_fields_passes_only_as_a_request_error() {
+    let diag = |code: &str, names: Json| {
+        json!({"severity": "error", "code": code, "message": "m", "hint": null,
+               "file": "f.vx", "line": null, "col": null, "names": names, "cause": [],
+               "cause_omitted": 0})
+    };
+    let bare =
+        |e: Json| json!({"schema": 1, "ok": false, "errors": [e], "warnings": []}).to_string();
+    let check = common::schema::check_output;
+    // A file that can't be read stops get, eval, set and inputs.
+    for code in ["path", "resource", "limit", "parse"] {
+        assert!(check("get", &bare(diag(code, json!([])))).is_ok(), "{code}");
+    }
+    // A value's error doesn't: `values` must be there.
+    assert!(check("get", &bare(diag("div-zero", json!(["total"])))).is_err());
+    assert!(check("eval", &bare(diag("div-zero", json!([])))).is_err());
+    // check and calc always give each file its entry.
+    assert!(check("check", &bare(diag("path", json!([])))).is_err());
+    assert!(check("calc", &bare(diag("path", json!([])))).is_err());
+}
