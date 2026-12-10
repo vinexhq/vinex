@@ -9,9 +9,12 @@ share, is caught.
     python3 -I scripts/oracle.py '<expr>'
     python3 -I scripts/oracle.py --check <file-or-dir>...
 
-Standard library only; exact arithmetic with `fractions.Fraction`.
+Standard library only; exact arithmetic with `fractions.Fraction`. Text is a
+Python `str`, indexed by code point as SPEC §13.3 counts characters.
 """
 
+import datetime
+import re
 import sys
 from fractions import Fraction
 
@@ -75,13 +78,46 @@ def time_unit(name):
 # Parsing: the subset of vinex expressions the oracle reads.
 
 
+DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?![\d.])")
+ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}
+
+
+def string_token(text, i):
+    """The text literal starting at `text[i]` (a `"`) and the index after it."""
+    out = []
+    j = i + 1
+    while j < len(text):
+        c = text[j]
+        if c == '"':
+            return "".join(out), j + 1
+        if c == "\\":
+            if j + 1 >= len(text) or text[j + 1] not in ESCAPES:
+                raise Unsupported("an escape other than \\n \\t \\\" \\\\")
+            out.append(ESCAPES[text[j + 1]])
+            j += 2
+        else:
+            out.append(c)
+            j += 1
+    raise Unsupported("an unterminated text")
+
+
 def tokens(text):
     out = []
     i = 0
     while i < len(text):
         c = text[i]
+        date = DATE.match(text, i)
         if c.isspace():
             i += 1
+        elif c == '"':
+            value, i = string_token(text, i)
+            out.append(("str", value))
+        elif date:
+            try:
+                out.append(("date", datetime.date(*(int(g) for g in date.groups()))))
+            except ValueError:
+                raise Unsupported(f"the date `{date.group(0)}`")
+            i = date.end()
         elif c.isdigit() or (c == "." and i + 1 < len(text) and text[i + 1].isdigit()):
             j = i
             while j < len(text) and (text[j].isdigit() or text[j] in "._"):
@@ -184,6 +220,10 @@ class Parser:
             return ("call", name, args)
         if t[0] == "num":
             return ("lit", self.quantity(self.take()[1]))
+        if t[0] in ("str", "date"):
+            return ("lit", self.take()[1])
+        if t[0] == "id" and t[1] in ("true", "false"):
+            return ("lit", self.take()[1] == "true")
         raise Unsupported(f"unexpected `{t[1]}`")
 
     def quantity(self, v):
@@ -237,10 +277,10 @@ def evaluate(e):
     if kind == "lit":
         return e[1]
     if kind == "neg":
-        x = evaluate(e[1])
+        x = number(evaluate(e[1]))
         return Q(-x.v, x.unit)
     if kind == "bin":
-        a, b = evaluate(e[2]), evaluate(e[3])
+        a, b = number(evaluate(e[2])), number(evaluate(e[3]))
         if not (a.plain() and b.plain()):
             raise Unsupported("arithmetic on quantities")
         op = e[1]
@@ -254,7 +294,7 @@ def evaluate(e):
             raise VxError("div-zero", "division by zero")
         return Q(a.v / b.v)
     if kind == "to_rate":
-        x = evaluate(e[1])
+        x = number(evaluate(e[1]))
         t = x.time()
         if x.money() or t is None or t[1] != -1:
             raise VxError("unit-mismatch", "`to %/P` needs a percent per time")
@@ -267,8 +307,18 @@ def evaluate(e):
         lo, hi = ARITY[name]
         if len(e[2]) < lo or (hi is not None and len(e[2]) > hi):
             raise VxError("arg", f"{name} takes {lo} to {hi} arguments")
-        return FUNCTIONS[name]([evaluate(a) for a in e[2]])
+        args = [evaluate(a) for a in e[2]]
+        if name not in TEXT_FUNCTIONS:
+            args = [number(a) for a in args]
+        return FUNCTIONS[name](args)
     raise Unsupported(kind)
+
+
+def number(x):
+    """`x`, a number: the oracle computes no other value's arithmetic."""
+    if not isinstance(x, Q):
+        raise Unsupported(f"arithmetic on {type(x).__name__}")
+    return x
 
 
 # (1 + r)^n is built exactly; past this its digits take too long.
@@ -477,8 +527,128 @@ def npv(args):
     return Q(total, money.unit)
 
 
-ARITY = {"FV": (3, 5), "PV": (3, 5), "PMT": (3, 5), "NPV": (2, None)}
-FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv}
+# ---------------------------------------------------------------------------
+# Text (SPEC §13.3).
+
+
+def floor_log10(a):
+    """The decimal exponent of a positive Fraction, exactly."""
+    e = len(str(a.numerator)) - len(str(a.denominator))
+    while Fraction(10) ** e > a:
+        e -= 1
+    while Fraction(10) ** (e + 1) <= a:
+        e += 1
+    return e
+
+
+def canonical(v):
+    """SPEC §14.3: a number's JSON `value`. At most 34 significant digits,
+    rounded half to even; no trailing fractional zeros, no grouping; plain
+    for a decimal exponent from -6 to 33, else scientific."""
+    if v == 0:
+        return "0"
+    sign = "-" if v < 0 else ""
+    e = floor_log10(abs(v))
+    q = round(abs(v) * Fraction(10) ** (33 - e))  # round half to even
+    if q == 10**34:
+        q, e = 10**33, e + 1
+    digits = str(q).rstrip("0")
+    if 0 <= e <= 33:
+        whole = digits[: e + 1].ljust(e + 1, "0")
+        rest = digits[e + 1 :]
+        return sign + whole + ("." + rest if rest else "")
+    if -6 <= e < 0:
+        return sign + "0." + "0" * (-e - 1) + digits
+    mantissa = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+    return f"{sign}{mantissa}e{e}"
+
+
+def raw_text(x):
+    """What a character function reads: text, or a plain number's canonical
+    text; a quantity, a date or a bool is `type`."""
+    if isinstance(x, str):
+        return x
+    if isinstance(x, Q) and x.plain():
+        return canonical(x.v)
+    raise VxError("type", "a character function takes text or a plain number")
+
+
+def count(x):
+    """A whole number of characters or a position."""
+    if not (isinstance(x, Q) and x.plain() and x.v.denominator == 1):
+        raise Unsupported("a count that isn't a plain whole number")
+    return int(x.v)
+
+
+def text_len(args):
+    return Q(len(raw_text(args[0])))
+
+
+def left(args):
+    t = raw_text(args[0])
+    n = count(args[1]) if len(args) > 1 else 1
+    return t[:n]
+
+
+def right(args):
+    t = raw_text(args[0])
+    n = count(args[1]) if len(args) > 1 else 1
+    return t[len(t) - min(n, len(t)) :]
+
+
+def mid(args):
+    t = raw_text(args[0])
+    start, n = count(args[1]), count(args[2])
+    return t[start - 1 : start - 1 + n]
+
+
+def find(args):
+    needle, hay = raw_text(args[0]), raw_text(args[1])
+    i = hay.find(needle)
+    if i < 0:
+        raise VxError("not-found", "no match")
+    return Q(i + 1)
+
+
+def substitute(args):
+    t, old, new = (raw_text(a) for a in args[:3])
+    return t.replace(old, new)
+
+
+def upper(args):
+    return raw_text(args[0]).upper()
+
+
+def lower(args):
+    return raw_text(args[0]).lower()
+
+
+TEXT_FUNCTIONS = {
+    "LEN": text_len,
+    "LEFT": left,
+    "RIGHT": right,
+    "MID": mid,
+    "FIND": find,
+    "SUBSTITUTE": substitute,
+    "UPPER": upper,
+    "LOWER": lower,
+}
+
+ARITY = {
+    "FV": (3, 5),
+    "PV": (3, 5),
+    "PMT": (3, 5),
+    "NPV": (2, None),
+    "LEN": (1, 1),
+    "LEFT": (1, 2),
+    "RIGHT": (1, 2),
+    "MID": (3, 3),
+    "FIND": (2, 2),
+    "SUBSTITUTE": (3, 3),
+    "UPPER": (1, 1),
+    "LOWER": (1, 1),
+}
+FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv, **TEXT_FUNCTIONS}
 
 
 # ---------------------------------------------------------------------------
@@ -496,9 +666,17 @@ def unit_text(unit):
     return "*".join(up) + "".join("/" + d for d in down)
 
 
+def quoted(t):
+    """Text as vinex shows it: `"…"`, with `\\`, `"`, newline and tab escaped."""
+    escaped = t.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return '"' + escaped.replace("\t", "\\t") + '"'
+
+
 def show(x):
-    """The value as the oracle prints it: the fraction (when short) and a
-    13-place decimal, each with its unit."""
+    """The value as the oracle prints it: text quoted; a number as the
+    fraction (when short) and a 13-place decimal, each with its unit."""
+    if isinstance(x, str):
+        return quoted(x)
     u = unit_text(x.unit)
     suffix = f" {u}" if u else ""
     lines = []
@@ -549,10 +727,15 @@ def compute(text, declared=()):
 
 
 def parse_stated(text):
-    """`!code`, or `<number> [unit]` with a fraction or a decimal. Returns
-    (kind, value, places, unit)."""
+    """`!code`, `"text"`, or `<number> [unit]` with a fraction or a decimal.
+    Returns (kind, value, places, unit)."""
     if text.startswith("!"):
         return ("error", text[1:], None, None)
+    if text.startswith('"'):
+        value, end = string_token(text, 0)
+        if end != len(text):
+            raise ValueError("text after the closing quote")
+        return ("text", value, None, None)
     number, _, unit = text.partition(" ")
     unit = unit or None
     if "/" in number:
@@ -570,9 +753,11 @@ def compare(stated, tolerance, text, declared=()):
         x = compute(text, declared)
     except VxError as e:
         return None if kind == "error" and e.code == value else f"!{e.code}"
+    if isinstance(x, str):
+        return None if kind == "text" and x == value else quoted(x)
     u = unit_text(x.unit)
     suffix = f" {u}" if u else ""
-    if kind == "error":
+    if kind in ("error", "text"):
         return decimal(x.v, 13) + suffix
     if kind == "fraction":
         same = x.v == value
@@ -644,7 +829,7 @@ def check_lines(path, lines, declared):
             where = f"{path}:{r}: {name.strip()}"
             try:
                 parsed = parse_stated(stated)
-            except (ValueError, ZeroDivisionError):
+            except (ValueError, ZeroDivisionError, Unsupported):
                 failures.append(f"{where}: unreadable stated value `{stated}`")
                 continue
             try:

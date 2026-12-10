@@ -432,6 +432,11 @@ Outside Excel mode there is no implicit conversion between types:
   `IF(seats > 0, …)`.
 - Text comparison is case-sensitive: `"a" == "A"` is `false`. Use
   `LOWER(a) == LOWER(b)` for a case-insensitive comparison.
+- The one exception: the character functions (`LEN`, `LEFT`, `RIGHT`, `MID`, `FIND`,
+  `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER`, `TRIM`) read a plain number (also a percent
+  or per mille) as its canonical text, the JSON `value` of [§14.3](#143-json-output):
+  `LEN(1234567)` is `7`. A quantity with a unit, a date or a bool there is a `type`
+  error ([§13.3](#133-text-functions)).
 
 Grids and `excel` tables use Excel's rules instead ([§10.2](#102-excel-mode)).
 
@@ -1955,9 +1960,11 @@ Notes:
   `#,##0`, `#,##0.00`, `0%`, `0.0%`, `yyyy-mm-dd`, `dd/mm/yyyy`, `mmm yyyy`.
   This is a function for building text; it does not change how annotations
   display ([§17](#17-open-questions)).
-- `VALUE(text)` parses what a data cell accepts ([§9.3](#93-data-cells)):
+- `VALUE(x)` parses text as a data cell does ([§9.3](#93-data-cells)):
   numbers with optional `,` grouping, percents, quantities with units and
-  dates. Anything else is a `type` error.
+  dates; anything else is a `type` error (`VALUE("(5)")`). A number or a date
+  is returned unchanged, exactly (`VALUE(1/3) * 3` is `1`); a bool is a `type`
+  error.
 - `DAYS` returns a quantity in `days` outside Excel mode and a plain number
   in Excel mode, matching `date - date` in each context.
 - **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). Calling
@@ -2051,6 +2058,28 @@ due     = PMT(0.5%/month, 360 months, loan, 0, 1)          # => -1,789.70 USD/mo
 saved   = FV(6%/year, 10 years, -100 USD/month)            # => 15,816.95 USD
 monthly = FV(6%/year to %/month, 10 years, -100 USD/month) # => 16,387.93 USD
 yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
+```
+
+### 13.3 Text functions
+
+- **What they read.** Character functions read text, and a plain number as its
+  canonical text ([§5](#5-values-and-types)): at most 34 significant digits, no
+  grouping, scientific when the decimal exponent is outside −6…33 (`LEN(1/3)` is `36`:
+  `0.3333…` with 34 threes; `LEN(10%)` is `3`: `0.1`). The text of an inexact number may
+  change when the 34-digit precision contract lands. A quantity with a unit is a `type`
+  error with a hint (`LEN(5 USD)`: "for its digits use `TEXT(x, "0.00")`; for the
+  number, `NUMBER(x, "USD")`"), and so, outside Excel mode, are a date (hint
+  `TEXT(x, "yyyy-mm-dd")`) and a bool (hint `IF(x, "yes", "no")`); in Excel mode they
+  are read as they are shown ([§10.2](#102-excel-mode)).
+- `&`, `CONCAT` and `TEXTJOIN` build labels from display text
+  ([§11.2](#112-display-rules)): `"a" & 1234567` is `"a1,234,567"`, so
+  `LEN("" & 1234567)` is `9` while `LEN(1234567)` is `7`.
+
+```vinex isolated
+# vinex 0.1
+digits = LEN(1234567)               # => 7
+label  = LEN("" & 1234567)          # => 9
+third  = VALUE(1/3) * 3             # => 1
 ```
 
 ---

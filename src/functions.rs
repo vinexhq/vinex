@@ -226,6 +226,39 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
     text_arg_around(v, ev, &[])
 }
 
+/// The text a character function reads (§13.3): a plain number (a percent
+/// or per mille too) as its canonical text, the JSON `value` of §14.3.
+/// A quantity with a unit is a `type` error, and so are a bool and a date
+/// outside Excel mode (which reads them as shown until §10.2 says more).
+fn raw_text_arg(name: &str, v: &Value, ev: &Evaluator, excel: bool) -> Result<String, Value> {
+    match v {
+        Value::Num(n) if n.unit.is_none() => Ok(num::to_decimal_string(&n.v)),
+        Value::Num(n) => {
+            let unit = ev.reg.display(&n.unit);
+            Err(Value::err_hint(
+                "type",
+                format!("{name} takes text, found a quantity in {unit}"),
+                format!(
+                    "for its digits use `TEXT(x, \"0.00\")`; for the number, `NUMBER(x, \"{unit}\")`"
+                ),
+            ))
+        }
+        Value::Bool(_) | Value::Date(_) if !excel => {
+            let hint = if matches!(v, Value::Bool(_)) {
+                "write the text you mean: `IF(x, \"yes\", \"no\")`"
+            } else {
+                "write the date as text: `TEXT(x, \"yyyy-mm-dd\")`"
+            };
+            Err(Value::err_hint(
+                "type",
+                format!("{name} takes text, found {}", v.type_name()),
+                hint,
+            ))
+        }
+        other => text_arg(other, ev),
+    }
+}
+
 /// How to make text of a table's values (§9.6).
 pub const TABLE_TEXT_HINT: &str = "join a column's values with `TEXTJOIN(\", \", true, t.column)`";
 
@@ -781,9 +814,11 @@ impl<'d> Evaluator<'d> {
                 }
                 Value::Text(parts.join(&sep))
             }
-            "LEN" => Value::num(int(text_arg(&ev(0), self)?.chars().count() as i64)),
+            "LEN" => Value::num(int(
+                raw_text_arg(name, &ev(0), self, ctx.excel)?.chars().count() as i64,
+            )),
             "UPPER" | "LOWER" | "TRIM" | "PROPER" => {
-                let t = text_arg(&ev(0), self)?;
+                let t = raw_text_arg(name, &ev(0), self, ctx.excel)?;
                 // At most three characters for one: checked once built.
                 let t = match name {
                     "UPPER" => t.to_uppercase(),
@@ -810,7 +845,9 @@ impl<'d> Evaluator<'d> {
                 Value::Text(t)
             }
             "LEFT" | "RIGHT" => {
-                let t: Vec<char> = text_arg(&ev(0), self)?.chars().collect();
+                let t: Vec<char> = raw_text_arg(name, &ev(0), self, ctx.excel)?
+                    .chars()
+                    .collect();
                 let n = if args.len() == 2 {
                     as_int(&ev(1), "the length")?.max(0) as usize
                 } else {
@@ -824,14 +861,19 @@ impl<'d> Evaluator<'d> {
                 })
             }
             "MID" => {
-                let t: Vec<char> = text_arg(&ev(0), self)?.chars().collect();
+                let t: Vec<char> = raw_text_arg(name, &ev(0), self, ctx.excel)?
+                    .chars()
+                    .collect();
                 let start = (as_int(&ev(1), "the start")?.max(1) - 1) as usize;
                 let n = as_int(&ev(2), "the length")?.max(0) as usize;
                 Value::Text(t.iter().skip(start).take(n).collect())
             }
             "SUBSTITUTE" => {
-                let t = text_arg(&ev(0), self)?;
-                let (from, to) = (text_arg(&ev(1), self)?, text_arg(&ev(2), self)?);
+                let t = raw_text_arg(name, &ev(0), self, ctx.excel)?;
+                let (from, to) = (
+                    raw_text_arg(name, &ev(1), self, ctx.excel)?,
+                    raw_text_arg(name, &ev(2), self, ctx.excel)?,
+                );
                 // Its length is known before the text is built.
                 if to.len() > from.len() {
                     let k = t.matches(from.as_str()).count();
@@ -843,8 +885,8 @@ impl<'d> Evaluator<'d> {
                 Value::Text(t.replace(&from, &to))
             }
             "FIND" => {
-                let needle = text_arg(&ev(0), self)?;
-                let hay = text_arg(&ev(1), self)?;
+                let needle = raw_text_arg(name, &ev(0), self, ctx.excel)?;
+                let hay = raw_text_arg(name, &ev(1), self, ctx.excel)?;
                 match hay.find(&needle) {
                     Some(i) => Value::num(int(hay[..i].chars().count() as i64 + 1)),
                     None => Value::err(
@@ -854,6 +896,18 @@ impl<'d> Evaluator<'d> {
                 }
             }
             "VALUE" => {
+                // A number or a date is already a value, kept exactly.
+                match ev(0) {
+                    v @ (Value::Num(_) | Value::Date(_)) => return Ok(Some(v)),
+                    Value::Bool(_) => {
+                        return Err(Value::err_hint(
+                            "type",
+                            "VALUE takes text, a number or a date, found bool",
+                            "write the number you mean: `IF(x, 1, 0)`",
+                        ))
+                    }
+                    _ => {}
+                }
                 let t = text_arg(&ev(0), self)?;
                 match crate::doc::data_literal(&t, reg) {
                     (Some(v @ (Value::Num(_) | Value::Date(_) | Value::Error(_))), pair) => {
@@ -2118,5 +2172,105 @@ mod tests {
             msg("FV(1%/s, 1, -1 USD/month)"),
             "!arg: 1 s is not a whole number of monthly payments"
         );
+    }
+
+    #[test]
+    fn character_functions_read_a_plain_numbers_canonical_text() {
+        assert_eq!(eval("LEN(1234567)"), "7");
+        for (src, want) in [
+            ("LEFT(1234.5, 2)", "\"12\""),
+            ("RIGHT(1234.5, 3)", "\"4.5\""),
+            ("MID(1234567, 4, 2)", "\"45\""),
+            ("FIND(5, 12345)", "5"),
+            ("SUBSTITUTE(1234, 2, 9)", "\"1934\""),
+            ("UPPER(5)", "\"5\""),
+            ("LOWER(1e40)", "\"1e40\""),
+            ("PROPER(1234567)", "\"1234567\""),
+            ("TRIM(1234567)", "\"1234567\""),
+            ("LEN(1/3)", "36"),
+            ("LEN(10%)", "3"),
+            ("LEN(5‰)", "5"),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_quantity_in_a_character_function_is_a_type_error() {
+        assert_eq!(
+            eval("LEN(5 USD)"),
+            "!type: LEN takes text, found a quantity in USD \
+             (hint: for its digits use `TEXT(x, \"0.00\")`; for the number, `NUMBER(x, \"USD\")`)"
+        );
+    }
+
+    #[test]
+    fn a_bool_or_a_date_in_a_character_function_is_a_type_error() {
+        assert_eq!(
+            eval("LEN(true)"),
+            "!type: LEN takes text, found bool (hint: write the text you mean: `IF(x, \"yes\", \"no\")`)"
+        );
+        assert_eq!(
+            eval("UPPER(2026-01-05)"),
+            "!type: UPPER takes text, found date \
+             (hint: write the date as text: `TEXT(x, \"yyyy-mm-dd\")`)"
+        );
+    }
+
+    #[test]
+    fn excel_mode_reads_a_bool_or_a_date_in_a_character_function_as_shown() {
+        let grid = "grid g\n  A1: true\n  A2: 2026-01-05\n  B1: = LEN(A1)\n  B2: = LEN(A2)";
+        assert_eq!(eval_in(grid, "[g.B1, g.B2]"), "[4, 10]");
+    }
+
+    #[test]
+    fn value_of_a_number_or_a_date_is_that_value() {
+        assert_eq!(eval("VALUE(1/3) * 3"), "1");
+        assert_eq!(eval("VALUE(12.5%)"), "12.5%");
+        assert_eq!(eval("VALUE(5 USD)"), "5 USD");
+        assert_eq!(eval("VALUE(2026-01-05)"), "2026-01-05");
+    }
+
+    #[test]
+    fn value_of_a_bool_is_a_type_error() {
+        assert_eq!(
+            eval("VALUE(true)"),
+            "!type: VALUE takes text, a number or a date, found bool \
+             (hint: write the number you mean: `IF(x, 1, 0)`)"
+        );
+    }
+
+    #[test]
+    fn a_text_hint_pasted_gives_a_value() {
+        let decls = "unit seat";
+        // The call with `{}` where the hint applies, and what is there.
+        let hinted = [
+            ("LEN({})", "5 USD"),
+            ("LEN({})", "5 kg"),
+            ("LEFT({}, 2)", "12.5 USD/month"),
+            ("FIND(\"5\", {})", "50 km/h"),
+            ("UPPER({})", "4%/month"),
+            ("TRIM({})", "3 m^2"),
+            ("LEN({})", "30 USD/seat"),
+            ("LEN({})", "true"),
+            ("MID({}, 1, 4)", "2026-01-05"),
+            ("VALUE({})", "false"),
+        ];
+        for (call, given) in hinted {
+            let src = call.replace("{}", given);
+            let out = eval_in(decls, &src);
+            let hint = out
+                .split_once("(hint: ")
+                .map(|(_, h)| h)
+                .unwrap_or_else(|| panic!("{src}: no hint in {out}"));
+            // Each piece of code in the hint, `x` being what is there.
+            let codes: Vec<&str> = hint.split('`').skip(1).step_by(2).collect();
+            assert!(!codes.is_empty(), "{src}: {out}");
+            for code in codes {
+                let fixed = call.replace("{}", &code.replace('x', &format!("({given})")));
+                let got = eval_in(decls, &fixed);
+                assert!(!got.starts_with('!'), "{src} -> {fixed}: {got}");
+            }
+        }
     }
 }

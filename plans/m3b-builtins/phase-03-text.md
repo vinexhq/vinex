@@ -201,8 +201,8 @@ a plain number (`unit` none; percent/per-mille hints allowed) as the canonical J
 `VALUE`: number or date returned unchanged; bool → `type`.
 
 **Acceptance criteria:**
-- [ ] cases 13, 14, 15 (and 22 if pending) pass and leave `PENDING`
-- [ ] `vinex eval '"a" & 1234567'` still prints `"a1,234,567"`
+- [x] cases 13, 14, 15 (and 22 if pending) pass and leave `PENDING`
+- [x] `vinex eval '"a" & 1234567'` still prints `"a1,234,567"`
 
 ### Task 2: Excel's text rules, optional arguments, `CONCAT()`, code points
 **Files:**
@@ -269,3 +269,26 @@ unsupported `TEXT`, `CONCAT()`); `TEXT` values, and `arg` → `type` for kind mi
       timings, differential and deviations reported
 
 ## Notes (implementation)
+
+### Task 1
+
+- `raw_text_arg` (`src/functions.rs`) is read by every character function; `&`,
+  `CONCAT`, `TEXTJOIN` keep `text_arg` (display). A plain number is `unit` none (a
+  percent or per mille too) and reads as `num::to_decimal_string`, the JSON `value`.
+- Messages: "LEN takes text, found a quantity in USD" (hint "for its digits use
+  `TEXT(x, "0.00")`; for the number, `NUMBER(x, "USD")`"); "… found bool" (hint "write
+  the text you mean: `IF(x, "yes", "no")`"); "… found date" (hint "write the date as
+  text: `TEXT(x, "yyyy-mm-dd")`"; the plan wrote `TEXT(d, …)`, `x` is used in every
+  hint for the argument); `VALUE(true)`: "VALUE takes text, a number or a date, found
+  bool" (hint "write the number you mean: `IF(x, 1, 0)`"). `a_text_hint_pasted_gives_a_value`
+  pastes each hint, `x` replaced by the argument, and checks the call gives a value. A
+  percent per time is named by its unit as stored (`month^-1`) until phase 4's B-N2.
+- **Excel mode** reads a bool or a date as it is shown (`LEN(A1)` with `A1: true` is 4),
+  as before, until phase 6 writes General format, `TRUE`/`FALSE` and serials; a quantity
+  is `type` in both modes. SPEC §13.3 says so.
+- The harness (`tests/builtins.rs`) reads text stated values, `# ref closed-form =
+  "12"` and `# ref excel-doc UPPER: "…"`, written as vinex shows text, compared with
+  the JSON `value` exactly. `scripts/oracle.py` reads text, date and bool literals and
+  computes `LEN LEFT RIGHT MID FIND SUBSTITUTE UPPER LOWER` with §14.3's canonical text
+  (34 digits, half to even); it was planned for task 3 only, so task 1 changes five
+  files. `the_oracle_refuses_an_expression_outside_its_subset` now uses `SQRT(4)`.

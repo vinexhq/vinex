@@ -20,8 +20,8 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "13", "14", "15", "16", "17", "18", "19", "20", "21", "23", "24", "26", "27", "28", "30", "31",
-    "32", "33", "34", "35", "38", "40", "41", "42", "43", "44", "45", "46",
+    "16", "17", "18", "19", "20", "21", "23", "24", "26", "27", "28", "30", "31", "32", "33", "34",
+    "35", "38", "40", "41", "42", "43", "44", "45", "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -335,7 +335,7 @@ enum RefKind {
     /// `# ref closed-form = <value>`.
     Closed(Stated),
     /// `# ref excel-doc <FUNCTION>: <decimal>`: compared at its printed
-    /// precision, whatever the unit.
+    /// precision, whatever the unit; or `"text"`, exactly.
     ExcelDoc(String, Stated),
     /// `# vinex-rule §N: <text>`: a rule SPEC section `N` states.
     Rule(String),
@@ -360,6 +360,8 @@ enum Number {
     Approx(BigRational, u32),
     /// `!code`: vinex's value is this error.
     Error(String),
+    /// `"text"`, written as vinex shows text: vinex's value is this text.
+    Text(String),
 }
 
 /// The references of a characterisation file, each with the name of the
@@ -457,7 +459,9 @@ fn ref_kind(rest: &str) -> Result<RefKind, String> {
         .and_then(|r| r.split_once(": "))
     {
         return parse_stated(value)
-            .filter(|v| v.unit.is_none() && matches!(v.number, Number::Decimal(..)))
+            .filter(|v| {
+                v.unit.is_none() && matches!(v.number, Number::Decimal(..) | Number::Text(_))
+            })
             .map(|v| RefKind::ExcelDoc(func.to_string(), v))
             .ok_or_else(|| format!("unreadable excel-doc value `{value}`"));
     }
@@ -466,6 +470,13 @@ fn ref_kind(rest: &str) -> Result<RefKind, String> {
 
 /// `<number>` or `<number> <unit>`.
 fn parse_stated(s: &str) -> Option<Stated> {
+    if s.starts_with('"') {
+        return parse_quoted(s).map(|t| Stated {
+            text: s.to_string(),
+            number: Number::Text(t),
+            unit: None,
+        });
+    }
     if let Some(code) = s.strip_prefix('!') {
         let ok = !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
         return ok.then(|| Stated {
@@ -490,6 +501,26 @@ fn parse_stated(s: &str) -> Option<Stated> {
         number,
         unit,
     })
+}
+
+/// The text of `"…"` written as vinex shows text (`\"`, `\\`, `\n`, `\t`),
+/// when that is all of `s`.
+fn parse_quoted(s: &str) -> Option<String> {
+    let mut chars = s.strip_prefix('"')?.chars();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return chars.as_str().is_empty().then_some(out),
+            '\\' => out.push(match chars.next()? {
+                'n' => '\n',
+                't' => '\t',
+                c @ ('"' | '\\') => c,
+                _ => return None,
+            }),
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 /// `-?digits(.digits)?`, exactly, with its number of places.
@@ -557,11 +588,17 @@ impl Ref {
 impl Stated {
     /// Whether vinex's JSON value is this value.
     fn check(&self, value: &Json) -> Outcome {
+        let shown = value["display"].as_str().unwrap_or("none");
         if let Number::Error(code) = &self.number {
-            let shown = value["display"].as_str().unwrap_or("none");
             return check(value["error"]["code"] == code.as_str(), || {
                 format!("stated {}, vinex {shown}", self.text)
             });
+        }
+        if let Number::Text(text) = &self.number {
+            return check(
+                value["type"] == "text" && value["value"] == text.as_str(),
+                || format!("stated {}, vinex {shown}", self.text),
+            );
         }
         // An inexact value has no `fraction`: its `value` is the decimal.
         let exact = match value["fraction"].as_str() {
@@ -570,12 +607,12 @@ impl Stated {
         };
         let unit = value["unit"].as_str();
         let shown = match (&exact, &self.number) {
-            (None, _) => value["display"].to_string(),
+            (None, _) => shown.to_string(),
             (Some(x), Number::Fraction(_)) => with_unit(&x.to_string(), unit),
             (Some(x), Number::Decimal(_, places) | Number::Approx(_, places)) => {
                 with_unit(&decimal(&round_half_away(x, *places), *places), unit)
             }
-            (Some(_), Number::Error(_)) => unreachable!("checked above"),
+            (Some(_), Number::Error(_) | Number::Text(_)) => unreachable!("checked above"),
         };
         let same = exact.is_some_and(|x| match &self.number {
             Number::Fraction(f) => x == *f,
@@ -584,7 +621,7 @@ impl Stated {
                 let tolerance = BigRational::new(1.into(), BigInt::from(10).pow(12u32));
                 (x - a).abs() <= a.abs() * tolerance
             }
-            Number::Error(_) => false,
+            Number::Error(_) | Number::Text(_) => false,
         }) && unit == self.unit.as_deref();
         check(same, || format!("stated {}, vinex {shown}", self.text))
     }
@@ -1898,13 +1935,13 @@ fn the_oracle_refuses_an_expression_outside_its_subset() {
     let f = fixture(
         "oracle-unsupported",
         "u.vx",
-        "# vinex 0.1\n# ref closed-form = 3\nx = LEN(\"abc\")  # => 3\n",
+        "# vinex 0.1\n# ref closed-form = 2\nx = SQRT(4)  # => 2\n",
     );
     let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
     assert_eq!(out.code, Some(1), "{}", out.describe());
     assert!(
         out.stdout
-            .contains("u.vx:2: x: unsupported expression `LEN(\"abc\")`"),
+            .contains("u.vx:2: x: unsupported expression `SQRT(4)`"),
         "{}",
         out.describe()
     );
@@ -2070,4 +2107,96 @@ fn eval_is_fails_on_a_warning() {
         .eval_is("FV(0.5%/month, 30 years, -100 USD/week)", "436,775.70 USD")
         .unwrap_err();
     assert!(e.contains("convention"), "{e}");
+}
+
+#[test]
+fn the_harness_compares_a_text_value() {
+    let file = |stated: &str| {
+        format!(
+            "# vinex 0.1\n# ref closed-form = {stated}\nt = LEFT(\"a\\\"b\", 2)  # => \"a\\\"\"\n"
+        )
+    };
+    let right = fixture("text-right", "a.vx", &file("\"a\\\"\""));
+    assert_eq!(check_file(&right), Ok(()));
+    let wrong = fixture("text-wrong", "a.vx", &file("\"a\\\"b\""));
+    let e = check_file(&wrong).unwrap_err();
+    assert!(
+        e.contains("a.vx:2: t: stated \"a\\\"b\", vinex \"a\\\"\""),
+        "{e}"
+    );
+    let number = fixture("text-number", "a.vx", &file("12"));
+    let e = check_file(&number).unwrap_err();
+    assert!(e.contains("a.vx:2: t: stated 12, vinex \"a\\\"\""), "{e}");
+}
+
+#[test]
+fn the_harness_compares_a_documented_text() {
+    let file = |stated: &str| {
+        format!(
+            "# vinex 0.1\n# docs UPPER https://support.microsoft.com/office/x\n\
+             # ref excel-doc UPPER: {stated}\nt = UPPER(\"2-way street\")  # => \"2-WAY STREET\"\n"
+        )
+    };
+    let right = fixture("doc-text-right", "a.vx", &file("\"2-WAY STREET\""));
+    assert_eq!(check_file(&right), Ok(()));
+    let wrong = fixture("doc-text-wrong", "a.vx", &file("\"2-WAY Street\""));
+    let e = check_file(&wrong).unwrap_err();
+    assert!(
+        e.contains("a.vx:3: t: stated \"2-WAY Street\", vinex \"2-WAY STREET\""),
+        "{e}"
+    );
+}
+
+/// The oracle's output lines for `expr`, which it computes.
+fn oracle_lines(expr: &str) -> Vec<String> {
+    let out = oracle(&[expr]).unwrap();
+    assert_eq!(out.code, Some(0), "{expr}: {}", out.describe());
+    out.stdout.lines().map(str::to_string).collect()
+}
+
+#[test]
+fn the_oracle_reads_a_plain_numbers_canonical_text() {
+    for (expr, first) in [
+        ("LEN(1234567)", "7/1"),
+        ("LEN(1/3)", "36/1"),
+        ("LEN(10%)", "3/1"),
+        ("LEN(0.0000001)", "4/1"),
+        ("LEN(10000000000000000000000000000000000)", "4/1"),
+        ("LEN(-1000000000000000000000000000000000)", "35/1"),
+        ("LEFT(1234.5, 2)", "\"12\""),
+        ("RIGHT(-0.000001, 3)", "\"001\""),
+        ("MID(1/7, 3, 4)", "\"1428\""),
+        ("FIND(5, 12345)", "5/1"),
+        ("SUBSTITUTE(1234, 2, 9)", "\"1934\""),
+        ("UPPER(\"a\\\"ß\")", "\"A\\\"SS\""),
+        ("LOWER(\"ÀB\")", "\"àb\""),
+        ("LEN(5 USD)", "!type"),
+        ("LEN(true)", "!type"),
+        ("LEN(2026-01-05)", "!type"),
+        ("FIND(\"z\", \"abc\")", "!not-found"),
+    ] {
+        assert_eq!(oracle_lines(expr)[0], first, "{expr}");
+    }
+}
+
+#[test]
+fn the_oracle_checks_a_text_reference() {
+    let file = |stated: &str| {
+        format!("# vinex 0.1\n# ref closed-form = {stated}\nt = LEFT(1234.5, 2)  # => \"12\"\n")
+    };
+    let right = fixture("oracle-text-right", "t.vx", &file("\"12\""));
+    let out = oracle(&["--check", right.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+    for (stated, oracle_says) in [("\"1,\"", "\"12\""), ("12", "\"12\"")] {
+        let wrong = fixture("oracle-text-wrong", "t.vx", &file(stated));
+        let out = oracle(&["--check", wrong.to_str().unwrap()]).unwrap();
+        assert!(
+            out.code == Some(1)
+                && out
+                    .stdout
+                    .contains(&format!("t.vx:2: t: stated {stated}, oracle {oracle_says}")),
+            "{}",
+            out.describe()
+        );
+    }
 }
