@@ -66,16 +66,17 @@ user-visible deviations at the end.
 (`‰` target), `src/value.rs` (`‰` display hint), `tests/cli.rs`, `SPEC.md` (§8.2, §9.2,
 §9.3)
 **Acceptance criteria:**
-- [ ] A3's table (`qty: dozen` `2 dozen`, `spread: bp` `25 bp`, `r: %` `25 bp`) →
+- [x] A3's table (`qty: dozen` `2 dozen`, `spread: bp` `25 bp`, `r: %` `25 bp`) →
       `t[1].qty` `24`, `t[1].spread` `0.0025`, `t[1].r` `0.25%`; `check` ok — case 31
-- [ ] `pm: ‰` with `5` → `5‰`, `t[1].pm == 0.005` `true`; `eval "0.005 to ‰" --json` →
+- [x] `pm: ‰` with `5` → `5‰`, `t[1].pm == 0.005` `true`; `eval "0.005 to ‰" --json` →
       `display_hint` `"permille"` — case 32
-- [ ] `zip: text` with `02134`, `true`, empty, `""` → `"02134"`, `"true"`, `blank`
-      (`LEN` → `!blank`), `""` (`LEN` → `0`) — case 33
-- [ ] `amt: USD` with `(500)` → `type` at the cell, hint "-500"; untyped → `"(500)"` — case 34
-- [ ] `churn: %/month` with `4%`, `5 EUR` → `4%/month`; "column `churn` holds %/month
+- [x] `zip: text` with `02134`, `true`, empty, `""` → `"02134"`, `"true"`, `blank`
+      (`LEN` → `!blank`), `""` (`LEN` → `0`) — case 33 (all but `LEN` → `!blank`, which
+      is phase 7's blank-argument rule, case 61: case 33 stays in PENDING until then)
+- [x] `amt: USD` with `(500)` → `type` at the cell, hint "-500"; untyped → `"(500)"` — case 34
+- [x] `churn: %/month` with `4%`, `5 EUR` → `4%/month`; "column `churn` holds %/month
       values, found EUR" — case 36
-- [ ] untyped `1,000.123,456`, `0,001` → text; `| p: percent |` → `unknown-unit` hint `%` —
+- [x] untyped `1,000.123,456`, `0,001` → text; `| p: percent |` → `unknown-unit` hint `%` —
       cases 38, 39 (first part)
 
 ### Task 2: cell errors and table structure
@@ -145,3 +146,16 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
 - [ ] timings, noise check and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+- **Type change across files (Task 1).** Per mille needs the display hint to say which:
+  `Num.pct: bool` became `Num.hint: Hint` (`None`, `Percent`, `PerMille`), and so did
+  `ColSpec::Unit`'s flag, `Node::To`'s and `ops::convert`'s. It can't compile in fewer files:
+  `src/value.rs`, `src/ast.rs`, `src/parser.rs`, `src/ops.rs`, `src/eval.rs`,
+  `src/functions.rs`, `src/doc.rs`. `+`/`-` keep the hint both sides share, and give a
+  percent when the two differ (`5‰ + 1%` is `1.5%`).
+- **Case 33** stays in PENDING: its `LEN(t[3].zip)` → `!blank` is the blank-argument rule
+  of phase 7 (case 61). Everything else in it passes.
+- A header's unknown unit is now located at the unit (`p: percent`: 2:6), not at the start
+  of the header cell.
+- In Excel mode, text `(500)` no longer reads as the number 500 in arithmetic (a data
+  literal never has parentheses): it is a `type` error.

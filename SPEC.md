@@ -650,7 +650,8 @@ total = a to km + b to km           # parse error, hint: add parentheses
 label = "ARR: " & total_arr to EUR  # ok: `to` binds tighter than `&`
 ```
 
-`to %` and `to %/month` convert to percent display.
+`to %` and `to %/month` convert to percent display, `to ‰` to per mille
+([§8.2](#82-percent)).
 
 ### 7.3 Conditionals
 
@@ -753,6 +754,18 @@ c = ROUND(1234.5678, -2)                   # => 1,200
 
 `7%` is the number `0.07` with a percent **display hint**. The hint is kept by
 `+`/`-` between two percent values and by `to %`; any other operation drops it.
+
+Per mille works the same way: `5‰` is `0.005` shown as per mille, `to ‰`
+converts, and a `‰` column scales bare numbers by 1/1000 ([§9.2](#92-header-cells)).
+`+`/`-` keep `‰` between two per mille values, and give a percent when one
+side is a percent.
+
+```vinex isolated
+# vinex 0.1
+share = 0.005 to ‰      # => 5‰
+sum   = 5‰ + 2‰         # => 7‰
+mix   = 5‰ + 1%         # => 1.5%
+```
 
 ```vinex skip
 margin = (revenue - cost) / revenue to %     # => 42.3%
@@ -954,21 +967,27 @@ total = SUM(colors.n)   # => 3
 |--------------------------|---------|
 | `name`                   | Data column. Cell types are inferred. |
 | `name: type`             | Data column with a type: `number text date bool`. |
-| `name: unit`             | Data column; bare numbers get this unit (`seat_price: USD/month`, `churn: %`, `churn: %/month`). In a `%` column, `4` means `4%`. A formula cell (`= 1/3`) whose result is a plain number gets the unit too, unscaled (in a `%` column it is converted, so `= 0.04` is `4%`); other results convert within the dimension. |
+| `name: unit`             | Data column; bare numbers get this unit (`seat_price: USD/month`, `churn: %`, `churn: %/month`). In a `%` column, `4` means `4%`, and in a `‰` column `5` means `5‰`; in a `%/month` column, `4` and `4%` both mean `4%/month`. A cell written with a unit is converted into the column's unit and isn't scaled again: `2 dozen` in a `dozen` column is `24`, as `2` is; `25 bp` in a `%` column is `0.25%`; `1 km` in an `m` column is `1,000 m`. A formula cell (`= 1/3`) whose result is a plain number gets the unit too, unscaled (in a `%` column it is converted, so `= 0.04` is `4%`); other results convert within the dimension. |
 | `name = expression`      | **Computed column**: evaluated once per row. |
 | `name: unit = expression`| Computed column. The result is converted to `unit` within the same dimension. A different currency is a `unit-mismatch` error with the hint "write `= (expression) to USD`". The header never converts currencies. |
 
 Column names follow identifier rules and must be unique within the table.
+A unit in a header is a unit expression as after `to` ([§7.2](#72-conversion-with-to)),
+so `p: percent` is an `unknown-unit` error at `percent` (hint "write `%`").
 
 ```vinex isolated
 # vinex 0.1
 table prices
-| item | price: USD | churn: % |
-| ---- | ---------- | -------- |
-| a    | 29.999     | 4        |
-| b    | = 1/3      | = 0.04   |
-third = prices[2].price * 3   # => 1 USD
-same  = prices[1].churn == prices[2].churn   # => true
+| item | price: USD | churn: % | fee: ‰ |
+| ---- | ---------- | -------- | ------ |
+| a    | 29.999     | 4        | 5      |
+| b    | = 1/3      | = 0.04   | 0.5%   |
+| c    | 5 USD      | 25 bp    |        |
+third  = prices[2].price * 3   # => 1 USD
+same   = prices[1].churn == prices[2].churn   # => true
+spread = prices[3].churn       # => 0.25%
+fee    = prices[1].fee         # => 5‰
+equal  = prices[1].fee == prices[2].fee   # => true
 ```
 
 ### 9.3 Data cells
@@ -977,13 +996,36 @@ A cell in a data column is parsed, in order, as:
 
 1. empty → `blank`
 2. starting with `=` → formula
-3. number, percent or quantity. Here `,` grouping in strict groups of three
-   is accepted (`1,204,000`, `4,276 USD/month`), so results copied from
-   display output read back correctly.
+3. number, percent or quantity. Here `,` grouping is accepted in the
+   integer part (`1,204,000`, `4,276 USD/month`), so results copied from
+   display output read back correctly: a first group of 1 to 3 digits not
+   starting with `0`, then strict groups of three. `1,000.123,456` and
+   `0,001` (perhaps a decimal comma) are text.
 4. date
 5. `true` / `false`
 6. a quoted string
 7. otherwise **bare text** (`pro`, `São Paulo`, `Item #3`)
+
+A data cell is a literal ([§4.4](#44-literals)), never an expression:
+`(500)` is the text `(500)`, and in a typed column a `type` error with the
+hint "for a negative number write -500". In a `: text` column every
+non-empty cell is text as written (`02134` is `"02134"`, `true` is
+`"true"`), a quoted cell is the text inside the quotes (`""` is the empty
+text), and an empty cell is still `blank`.
+
+```vinex isolated
+# vinex 0.1
+table people
+| zip: text | note  | n         |
+| --------- | ----- | --------- |
+| 02134     | (500) | 1,204,000 |
+| true      |       | 0,001     |
+first_zip = people[1].zip   # => "02134"
+second    = people[2].zip   # => "true"
+note      = people[1].note  # => "(500)"
+grouped   = people[1].n     # => 1,204,000
+comma     = people[2].n     # => "0,001"
+```
 
 Quote text that would otherwise parse as something else: `"12"`, `"true"`.
 A quoted cell uses the text escapes of [§4.4](#44-literals) (`\"`, `\\`,
@@ -991,7 +1033,8 @@ A quoted cell uses the text escapes of [§4.4](#44-literals) (`\"`, `\\`,
 a quoted cell (`"x\qy"`), or a malformed `\u{…}`, is a `parse` error at the
 cell; an unquoted cell keeps its backslashes (`C:\temp`).
 A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
-`type` error on that cell.
+`type` error on that cell, naming the column's unit in full: "column `churn`
+holds %/month values, found EUR".
 
 ### 9.4 Computed columns and overrides
 
@@ -1826,7 +1869,7 @@ the file are not reported by `get` (only `check` sees the whole file).
 
 | `type` | Other fields |
 |--------|--------------|
-| `number` | `value`, `fraction`, `unit` (a unit expression, or `null`), `display_hint` (`"percent"` or `null`), `exact` |
+| `number` | `value`, `fraction`, `unit` (a unit expression, or `null`), `display_hint` (`"percent"`, `"permille"` or `null`), `exact` |
 | `text` | `value` (the exact text) |
 | `bool` | `value` (`true`/`false`) |
 | `date` | `value` (`"YYYY-MM-DD"`) |

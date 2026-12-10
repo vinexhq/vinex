@@ -5,7 +5,7 @@ use crate::lexer::{LexError, Lexer, Tok, Token};
 use crate::num::{int, parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
 use crate::util::is_cell_ref;
-use crate::value::Num;
+use crate::value::{Hint, Num};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
@@ -156,7 +156,7 @@ pub fn at_without_row(name: &str) -> (String, String) {
 }
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
-pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
+pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, Hint)> {
     let mut p = Parser::new(src, 0, reg);
     let r = p.parse_unit_target().and_then(|r| match p.peek() {
         Some(t) => Err(perr(
@@ -519,7 +519,7 @@ impl<'a> Parser<'a> {
         let e = self.parse_additive()?;
         if self.is_kw("to") {
             self.bump();
-            let (unit, pct) = self.parse_unit_target()?;
+            let (unit, hint) = self.parse_unit_target()?;
             let span = (self.b.span(e).0, self.prev_end());
             if ["+", "-", "*", "/", "^"].iter().any(|s| self.is_sym(s)) {
                 let mut err = perr("arithmetic cannot follow a `to` conversion", self.here());
@@ -529,27 +529,32 @@ impl<'a> Parser<'a> {
             return Ok(self.b.add(Node::To {
                 e,
                 unit: Box::new(unit),
-                pct,
+                hint,
                 span: span.into(),
             }));
         }
         Ok(e)
     }
 
-    /// After `to`: a unit expression, `%`, or `%/month`.
-    fn parse_unit_target(&mut self) -> PResult<(Unit, bool)> {
+    /// After `to`: a unit expression, `%`, `‰`, or `%/month`.
+    fn parse_unit_target(&mut self) -> PResult<(Unit, Hint)> {
         if self.is_sym("%") || self.is_sym("‰") {
+            let hint = if self.is_sym("‰") {
+                Hint::PerMille
+            } else {
+                Hint::Percent
+            };
             self.bump();
             let mut unit = Vec::new();
             if self.is_sym_tight("/") {
                 self.bump();
                 self.parse_unit_factors(&mut unit, -1, true)?;
             }
-            return Ok((Unit(unit), true));
+            return Ok((Unit(unit), hint));
         }
         let mut unit = Vec::new();
         self.parse_unit_factors(&mut unit, 1, true)?;
-        Ok((Unit(unit), false))
+        Ok((Unit(unit), Hint::None))
     }
 
     /// Reads `name[^n] { (*|/) name[^n] }` with no spaces between parts.
@@ -887,13 +892,16 @@ impl<'a> Parser<'a> {
     fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<NodeId> {
         let digits = parse_decimal_parts(text).map_err(|e| number_error(e, text, span))?;
         let mut unit = Vec::new();
-        let mut pct = false;
+        let mut hint = Hint::None;
         let mut shift = 0;
         if self.is_sym_tight("%") || self.is_sym_tight("‰") {
             let per_mille = self.is_sym("‰");
             self.bump();
-            shift = if per_mille { -3 } else { -2 };
-            pct = true;
+            (shift, hint) = if per_mille {
+                (-3, Hint::PerMille)
+            } else {
+                (-2, Hint::Percent)
+            };
             let next_ident = matches!(
                 self.peek_at(1),
                 Some(Token {
@@ -945,7 +953,7 @@ impl<'a> Parser<'a> {
             let n = crate::value::Num {
                 v,
                 unit,
-                pct,
+                hint,
                 exact: true,
             };
             Ok(match &key {
@@ -1008,6 +1016,8 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
                 "for a power, write `{base}^{}`",
                 &name[base.len()..]
             ))
+        } else if name == "percent" {
+            Some("write `%`".into())
         } else if sugg.is_empty() {
             Some(format!(
                 "declare it with `unit {name}`, or check the spelling"
@@ -1122,7 +1132,7 @@ mod tests {
             Unit(vec![("USD".into(), 1), ("month".into(), -1)])
         );
         let n = lit("4%/month");
-        assert!(n.pct);
+        assert_eq!(n.hint, Hint::Percent);
         assert_eq!(n.unit, Unit(vec![("month".into(), -1)]));
         assert_eq!(lit("12 months").unit, Unit::single("month"));
         assert!(matches!(p("20 days/2"), Node::Bin(BinOp::Div, ..)));

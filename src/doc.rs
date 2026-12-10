@@ -7,7 +7,7 @@ use crate::parser::{parse_expression, parse_from, parse_in_row, parse_unit_text,
 use crate::text::{class, ident, refused, Place};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, split_comment};
-use crate::value::Value;
+use crate::value::{Hint, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -129,7 +129,7 @@ pub struct FnDecl {
 #[derive(Clone, Debug)]
 pub enum ColSpec {
     Type(String),
-    Unit(Unit, bool),
+    Unit(Unit, Hint),
 }
 
 #[derive(Clone, Debug)]
@@ -514,10 +514,12 @@ pub fn strip_grouping(s: &str) -> String {
     if !num.contains(',') {
         return s.to_string();
     }
-    let int_part = num.split('.').next().unwrap();
+    let (int_part, frac) = num.split_once('.').unwrap_or((num, ""));
     let groups: Vec<&str> = int_part.split(',').collect();
-    let ok = !groups[0].is_empty()
+    let ok = !frac.contains(',')
+        && !groups[0].is_empty()
         && groups[0].len() <= 3
+        && !groups[0].starts_with('0')
         && groups[1..]
             .iter()
             .all(|g| g.len() == 3 && g.chars().all(|c| c.is_ascii_digit()));
@@ -537,6 +539,10 @@ pub fn strip_grouping(s: &str) -> String {
 /// literal limits (§4.4) is a `limit` error.
 pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
     let s = strip_grouping(s.trim());
+    // A literal, never an expression: `(500)` is text (§9.3).
+    if !s.starts_with('"') && s.contains('(') {
+        return None;
+    }
     // Plain digits, the commonest cell, read without the expression parser.
     let plain = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     let simple = match s.split_once('.') {
@@ -593,9 +599,12 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
     if t.is_empty() {
         return CellContent::Blank;
     }
+    // A text column holds its cells as written; a quoted one as text is
+    // quoted (§9.3).
+    let text_col = matches!(&col.spec, Some(ColSpec::Type(k)) if k == "text");
     let v = match parse_data_literal(t, reg) {
-        Some(v) => v,
-        None => {
+        Some(v) if !text_col || matches!(v, Value::Text(_)) => v,
+        _ => {
             let quoted = t.len() >= 2 && t.starts_with('"') && t.ends_with('"');
             // A quoted cell uses the escapes of §4.4: a bad one is an error.
             if quoted {
@@ -617,7 +626,30 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
             bare_text(text)
         }
     };
-    CellContent::Lit(apply_spec(v, &col.spec, reg, &col.name))
+    let v = apply_spec(v, &col.spec, reg, &col.name, written_bare(t));
+    CellContent::Lit(match v {
+        Value::Error(mut e) if e.code == "type" && e.hint.is_none() => {
+            // An accounting negative, `(500)`.
+            let inner = t.strip_prefix('(').and_then(|x| x.strip_suffix(')'));
+            if let Some(n) = inner.filter(|x| written_bare(x) && !x.trim().starts_with('-')) {
+                std::rc::Rc::make_mut(&mut e).hint =
+                    Some(format!("for a negative number write -{}", n.trim()));
+            }
+            Value::Error(e)
+        }
+        v => v,
+    })
+}
+
+/// Whether a data cell's text is a number with no unit or `%` (`5`,
+/// `-1,000.5`): only such a number takes its column's unit (§9.2).
+fn written_bare(t: &str) -> bool {
+    let s = strip_grouping(t.trim());
+    match lex(&s).as_deref() {
+        Ok([n]) => matches!(n.tok, Tok::Num(_)),
+        Ok([m, n]) => m.tok == Tok::Sym("-") && matches!(n.tok, Tok::Num(_)),
+        _ => false,
+    }
 }
 
 /// A data cell's text, or a `limit` error when it is longer than
@@ -665,18 +697,26 @@ fn is_sep_cell(s: &str) -> bool {
     !core.is_empty() && core.chars().all(|c| c == '-')
 }
 
-/// Applies a column's type or unit to a literal data cell (§9.2).
-pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -> Value {
+/// Applies a column's type or unit to a literal data cell (§9.2). A `bare`
+/// number (written with no unit or `%`) takes the column's unit; one written
+/// with a unit is converted into it later, never scaled again.
+pub fn apply_spec(
+    v: Value,
+    spec: &Option<ColSpec>,
+    reg: &Registry,
+    col: &str,
+    bare: bool,
+) -> Value {
     let Some(spec) = spec else { return v };
     match (spec, v) {
         (_, Value::Blank) => Value::Blank,
         (_, e @ Value::Error(_)) => e,
-        (ColSpec::Unit(u, pct), Value::Num(n)) => {
-            if n.unit.is_none() && !n.pct {
+        (ColSpec::Unit(u, hint), Value::Num(n)) => {
+            if bare && n.unit.is_none() && !n.hint.is_some() {
                 let mut n = std::rc::Rc::unwrap_or_clone(n);
-                if *pct {
-                    n.v = mul_reduced(&n.v, &R::new(1.into(), 100.into()));
-                    n.pct = true;
+                if hint.is_some() {
+                    n.v = mul_reduced(&n.v, &R::new(1.into(), hint.scale().into()));
+                    n.hint = *hint;
                 }
                 n.unit = u.clone();
                 // The column's `%` or unit scales the number: check it again (§4.4).
@@ -690,24 +730,42 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                 n.v = v;
                 n.unit = unit;
                 Value::from(n)
-            } else if reg.dims(&n.unit) == reg.dims(u) {
-                Value::Num(n)
             } else {
-                Value::err(
-                    "type",
-                    format!(
-                        "column `{col}` holds {}, not {}",
-                        reg.display(u),
-                        reg.display(&n.unit)
-                    ),
-                )
+                // Into the column's unit as a bare number would be held:
+                // its scale units (`dozen`, `bp`) folded into the value.
+                let target = reg
+                    .normalize(R::from_integer(1.into()), u.clone())
+                    .map_or_else(|_| u.clone(), |(_, t, _)| t);
+                // A `%/month` column takes `4%` as `4%/month`.
+                let per_period = hint.is_some() && n.hint.is_some() && n.unit.is_none();
+                if per_period || reg.dims(&n.unit) == reg.dims(&target) {
+                    let mut n = std::rc::Rc::unwrap_or_clone(n);
+                    if per_period {
+                        n.unit = target.clone();
+                    }
+                    match crate::ops::convert(&n, &target, *hint, reg) {
+                        Ok(n) => Value::from(n),
+                        Err(e) => e,
+                    }
+                } else {
+                    let found = match (n.unit.is_none(), n.hint) {
+                        (true, Hint::None) => "a plain number".to_string(),
+                        (true, _) => "a percent".to_string(),
+                        (false, h) => unit_shown(&n.unit, h, reg),
+                    };
+                    let holds = unit_shown(u, *hint, reg);
+                    Value::err(
+                        "type",
+                        format!("column `{col}` holds {holds} values, found {found}"),
+                    )
+                }
             }
         }
-        (ColSpec::Unit(u, _), v) => Value::err(
+        (ColSpec::Unit(u, hint), v) => Value::err(
             "type",
             format!(
                 "column `{col}` holds {} values, found {}",
-                reg.display(u),
+                unit_shown(u, *hint, reg),
                 v.type_name()
             ),
         ),
@@ -721,9 +779,6 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
             };
             if ok {
                 v
-            } else if t == "text" {
-                // Anything typed into a text column is text.
-                v
             } else if let Some(why) = bad_date(t, &v) {
                 Value::err("type", why)
             } else {
@@ -733,6 +788,19 @@ pub fn apply_spec(v: Value, spec: &Option<ColSpec>, reg: &Registry, col: &str) -
                 )
             }
         }
+    }
+}
+
+/// A column's or a number's unit as written: `USD`, `%`, `%/month`.
+fn unit_shown(u: &Unit, hint: Hint, reg: &Registry) -> String {
+    if !hint.is_some() {
+        return reg.display(u);
+    }
+    let s = hint.symbol();
+    match reg.display_per(u) {
+        Some(per) => format!("{s}{per}"),
+        None if u.is_none() => s.into(),
+        None => format!("{s} {}", reg.display(u)),
     }
 }
 
@@ -1904,11 +1972,13 @@ impl<'a> Builder<'a> {
             Some(t) if ["number", "text", "date", "bool"].contains(&t) => {
                 Some(ColSpec::Type(t.to_string()))
             }
-            Some("percent") => Some(ColSpec::Unit(Unit::none(), true)),
             Some(t) => match parse_unit_text(t, &self.doc.reg) {
-                Ok((u, pct)) => Some(ColSpec::Unit(u, pct)),
+                Ok((u, hint)) => Some(ColSpec::Unit(u, hint)),
                 Err(e) => {
-                    self.error(line, col, text.len(), e.code, e.msg, e.hint);
+                    // At the unit, in the header cell.
+                    let at = col + (t.as_ptr() as usize - text.as_ptr() as usize);
+                    let (a, b) = (e.span.0.min(t.len()), e.span.1.min(t.len()));
+                    self.error(line, at + a, (b - a).max(1), e.code, e.msg, e.hint);
                     return Err(());
                 }
             },
@@ -2196,6 +2266,11 @@ mod tests {
         assert_eq!(strip_grouping("-1,204,000.5"), "-1204000.5");
         assert_eq!(strip_grouping("12,34"), "12,34");
         assert_eq!(strip_grouping("pro"), "pro");
+        // Only in the integer part, the first group not starting with 0.
+        assert_eq!(strip_grouping("1,000.123,456"), "1,000.123,456");
+        assert_eq!(strip_grouping("0,001"), "0,001");
+        assert_eq!(strip_grouping("012,345"), "012,345");
+        assert_eq!(strip_grouping("1,000.5"), "1000.5");
     }
 
     #[test]
@@ -2394,6 +2469,43 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    fn cell_value(doc: &Doc, r: usize, c: usize) -> Value {
+        match &doc.tables[0].rows[r][c].content {
+            CellContent::Lit(v) => v.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_data_cell_is_a_literal_never_an_expression() {
+        let doc = doc_of(
+            "table t\n| amt: USD | n: number | u |\n| - | - | - |\n| (500) | (1,000) | (500) |",
+        );
+        for c in [0, 1] {
+            let Value::Error(e) = cell_value(&doc, 0, c) else {
+                panic!("{c}")
+            };
+            assert_eq!(e.code, "type");
+            let want = [
+                "for a negative number write -500",
+                "for a negative number write -1,000",
+            ];
+            assert_eq!(e.hint.as_deref(), Some(want[c]));
+        }
+        assert_eq!(cell_value(&doc, 0, 2), Value::Text("(500)".into()));
+    }
+
+    #[test]
+    fn percent_is_no_column_unit() {
+        let doc = doc_of("table t\n| p: percent |\n| - |\n| 5 |");
+        let d: Vec<_> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.col, d.code.as_str(), d.hint.as_deref()))
+            .collect();
+        assert_eq!(d, [(1, 5, "unknown-unit", Some("write `%`"))]);
     }
 
     #[test]

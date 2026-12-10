@@ -109,7 +109,7 @@ pub enum Node {
     To {
         e: NodeId,
         unit: Box<Unit>,
-        pct: bool,
+        hint: crate::value::Hint,
         span: Sp,
     },
     Call(Box<Call>, Sp),

@@ -257,7 +257,7 @@ fn float_result(f: f64) -> Value {
         Some(v) => Value::from(Num {
             v,
             unit: Unit::none(),
-            pct: false,
+            hint: crate::value::Hint::None,
             exact: false,
         }),
         None => Value::err("domain", "result is not a finite number"),
@@ -518,7 +518,7 @@ impl<'d> Evaluator<'d> {
                 let fl = Num {
                     v: ops::value_in(&q, &Unit::none(), reg)?.0.floor(),
                     unit: Unit::none(),
-                    pct: false,
+                    hint: crate::value::Hint::None,
                     exact: q.exact,
                 };
                 let prod = ops::mul(&b, &fl, reg, false)?;
@@ -549,7 +549,7 @@ impl<'d> Evaluator<'d> {
                     Some(v) => Value::from(Num {
                         v,
                         unit,
-                        pct: false,
+                        hint: crate::value::Hint::None,
                         exact: n.exact,
                     }),
                     None => {
@@ -564,7 +564,7 @@ impl<'d> Evaluator<'d> {
                         Value::from(Num {
                             v,
                             unit,
-                            pct: false,
+                            hint: crate::value::Hint::None,
                             exact: false,
                         })
                     }
@@ -606,7 +606,7 @@ impl<'d> Evaluator<'d> {
                 Value::from(Num {
                     v,
                     unit: Unit::none(),
-                    pct: false,
+                    hint: crate::value::Hint::None,
                     exact: false,
                 })
             }
@@ -858,16 +858,20 @@ impl<'d> Evaluator<'d> {
                 ar(2, 2)?;
                 let n = num_arg(&ev(0), "the value")?;
                 let u = text_arg(&ev(1), self)?;
-                let (unit, pct) = crate::parser::parse_unit_text(&u, reg)
+                let (unit, hint) = crate::parser::parse_unit_text(&u, reg)
                     .map_err(|e| Value::err(e.code, e.msg))?;
-                let c = ops::convert(&n, &unit, false, reg)?;
-                Value::num(if pct { c.v * int(100) } else { c.v })
+                let c = ops::convert(&n, &unit, crate::value::Hint::None, reg)?;
+                Value::num(if hint.is_some() {
+                    c.v * int(hint.scale())
+                } else {
+                    c.v
+                })
             }
             "UNITOF" => {
                 ar(1, 1)?;
                 let n = num_arg(&ev(0), "the value")?;
-                Value::Text(if n.pct && n.unit.is_none() {
-                    "%".into()
+                Value::Text(if n.hint.is_some() && n.unit.is_none() {
+                    n.hint.symbol().into()
                 } else {
                     reg.display(&n.unit)
                 })
@@ -979,13 +983,14 @@ impl<'d> Evaluator<'d> {
             Ok(Value::from(ops::fit(Num {
                 v,
                 unit,
-                pct: false,
+                hint: crate::value::Hint::None,
                 exact,
             })?))
         };
         // Bring an amount to a reference unit.
-        let to_unit =
-            |m: &Num, u: &Unit| -> Result<R, Value> { Ok(ops::convert(m, u, false, reg)?.v) };
+        let to_unit = |m: &Num, u: &Unit| -> Result<R, Value> {
+            Ok(ops::convert(m, u, crate::value::Hint::None, reg)?.v)
+        };
         let one = R::one();
         let timing = add(&one, &mul(&r, &typ)?)?;
         match name {

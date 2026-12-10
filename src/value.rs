@@ -10,12 +10,58 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// How a dimensionless number is shown (§8.2): `7%`, `5‰`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hint {
+    #[default]
+    None,
+    Percent,
+    PerMille,
+}
+
+impl Hint {
+    pub fn is_some(self) -> bool {
+        self != Hint::None
+    }
+    /// What the number is multiplied by when shown: 100 or 1000.
+    pub fn scale(self) -> i64 {
+        match self {
+            Hint::PerMille => 1000,
+            _ => 100,
+        }
+    }
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Hint::None => "",
+            Hint::Percent => "%",
+            Hint::PerMille => "‰",
+        }
+    }
+    /// JSON `display_hint`.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Hint::None => None,
+            Hint::Percent => Some("percent"),
+            Hint::PerMille => Some("permille"),
+        }
+    }
+    /// The hint `+` and `-` keep: both sides' when they agree, a percent
+    /// when both have one, otherwise none.
+    pub fn join(self, other: Hint) -> Hint {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Hint::None, _) | (_, Hint::None) => Hint::None,
+            _ => Hint::Percent,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Num {
     pub v: R,
     pub unit: Unit,
-    /// Percent display hint (§8.2).
-    pub pct: bool,
+    /// Percent or per mille display hint (§8.2).
+    pub hint: Hint,
     pub exact: bool,
 }
 
@@ -24,7 +70,7 @@ impl Num {
         Num {
             v,
             unit: Unit::none(),
-            pct: false,
+            hint: Hint::None,
             exact: true,
         }
     }
@@ -32,7 +78,7 @@ impl Num {
         Num {
             v,
             unit,
-            pct: false,
+            hint: Hint::None,
             exact: true,
         }
     }
@@ -440,21 +486,21 @@ pub fn drop_flat(mut values: Vec<Value>) {
 /// Formats a number with the display rules in §11.2.
 pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     // A plain whole number, the commonest kind: its digits, grouped.
-    if !n.pct && n.unit.is_none() && n.v.denom().is_one() {
+    if !n.hint.is_some() && n.unit.is_none() && n.v.denom().is_one() {
         if let Some(i) = num_traits::ToPrimitive::to_i64(n.v.numer()) {
             let digits = num::group_thousands(&i.unsigned_abs().to_string());
             return if i < 0 { format!("-{digits}") } else { digits };
         }
     }
-    if n.pct {
-        let v = &n.v * num::int(100);
+    if n.hint.is_some() {
+        let v = &n.v * num::int(n.hint.scale());
         let s = fmt_decimal(&v, 2, true);
         let per = match reg.display_per(&n.unit) {
             Some(per) => per,
             None if n.unit.is_none() => String::new(),
             None => format!(" {}", reg.display(&n.unit)),
         };
-        return format!("{s}%{per}");
+        return format!("{s}{}{per}", n.hint.symbol());
     }
     let currency = n
         .unit
@@ -930,7 +976,7 @@ fn scalar_json(v: &Value, reg: &Registry, at: Locate) -> Json {
             "value": num::to_decimal_string(&n.v),
             "fraction": fraction(n),
             "unit": if n.unit.is_none() { Json::Null } else { Json::String(reg.display(&n.unit)) },
-            "display_hint": if n.pct { Json::String("percent".into()) } else { Json::Null },
+            "display_hint": n.hint.name().map_or(Json::Null, |h| Json::String(h.into())),
             "display": fmt_num(n, reg),
             "exact": n.exact,
         }),
@@ -1487,13 +1533,13 @@ mod tests {
             Value::from(Num {
                 v: R::new(1.into(), 3.into()),
                 unit: usd.clone(),
-                pct: false,
+                hint: Hint::None,
                 exact: false,
             }),
             Value::from(Num {
                 v: R::new(7.into(), 100.into()),
                 unit: Unit::none(),
-                pct: true,
+                hint: Hint::Percent,
                 exact: true,
             }),
             Value::Text("tab\tquote\" \u{1b}".into()),
@@ -1533,6 +1579,22 @@ mod tests {
     }
 
     #[test]
+    fn per_mille_is_a_display_hint_like_percent() {
+        let reg = Registry::new();
+        let e = crate::parser::parse_expression("0.005 to ‰", &reg).unwrap();
+        let crate::ast::Node::To { hint, .. } = e.root_node() else {
+            panic!()
+        };
+        let mut p = n("0.005");
+        p.hint = *hint;
+        let j = to_json(&Value::from(p), &reg);
+        assert_eq!(
+            (j["display"].clone(), j["display_hint"].clone()),
+            (json!("5‰"), json!("permille"))
+        );
+    }
+
+    #[test]
     fn currency_and_percent() {
         let reg = Registry::new();
         let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
@@ -1540,7 +1602,7 @@ mod tests {
         assert_eq!(fmt_num(&usd("295.8"), &reg), "295.80 USD");
         assert_eq!(fmt_num(&usd("12.5"), &reg), "12.50 USD");
         let mut p = n("0.04");
-        p.pct = true;
+        p.hint = Hint::Percent;
         assert_eq!(fmt_num(&p, &reg), "4%");
         p.unit = Unit(vec![("month".into(), -1)]);
         assert_eq!(fmt_num(&p, &reg), "4%/month");
@@ -1574,7 +1636,7 @@ mod tests {
             ("5 km/h".into(), json!("km/h"))
         );
         let mut p = n("0.04");
-        p.pct = true;
+        p.hint = Hint::Percent;
         p.unit = Unit(vec![("month".into(), -1)]);
         let j = to_json(&Value::from(p), &reg);
         assert_eq!(

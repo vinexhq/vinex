@@ -723,10 +723,12 @@ impl<'d> Evaluator<'d> {
         // In a data column with a unit, a plain number takes the unit, as a
         // bare number does (§9.2).
         let v = match (self.cell_content(t, r, c), &col.spec, &v) {
-            (CellContent::Formula(..), Some(ColSpec::Unit(u, false)), Value::Num(n))
-                if col.formula.is_none() && n.unit.is_none() && !n.pct && !u.is_none() =>
-            {
-                crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name)
+            (
+                CellContent::Formula(..),
+                Some(ColSpec::Unit(u, crate::value::Hint::None)),
+                Value::Num(n),
+            ) if col.formula.is_none() && n.unit.is_none() && !n.hint.is_some() && !u.is_none() => {
+                crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name, true)
             }
             _ => v,
         };
@@ -1066,7 +1068,7 @@ impl<'d> Evaluator<'d> {
     fn apply_col_spec(&self, v: Value, spec: &Option<ColSpec>) -> Value {
         let Some(spec) = spec else { return v };
         match (spec, &v) {
-            (ColSpec::Unit(u, pct), Value::Num(n)) => {
+            (ColSpec::Unit(u, hint), Value::Num(n)) => {
                 let (cn, ct) = (self.reg.currencies(&n.unit), self.reg.currencies(u));
                 if !cn.is_empty() && !ct.is_empty() && cn != ct {
                     return Value::err_hint(
@@ -1079,7 +1081,11 @@ impl<'d> Evaluator<'d> {
                         format!("write `= (expression) to {}`", self.reg.display(u)),
                     );
                 }
-                match ops::convert(n, u, *pct || (u.is_none() && n.pct), &self.reg) {
+                let hint = match hint {
+                    crate::value::Hint::None if u.is_none() => n.hint,
+                    h => *h,
+                };
+                match ops::convert(n, u, hint, &self.reg) {
                     Ok(n) => Value::from(n),
                     Err(e) => e,
                 }
@@ -1521,8 +1527,8 @@ impl<'d> Evaluator<'d> {
                 Ok(b) => Value::Bool(!b),
                 Err(e) => e,
             },
-            (Node::To { unit, pct, .. }, _) => match m.pop() {
-                Value::Num(n) => match ops::convert(&n, unit, *pct, reg) {
+            (Node::To { unit, hint, .. }, _) => match m.pop() {
+                Value::Num(n) => match ops::convert(&n, unit, *hint, reg) {
                     Ok(n) => Value::from(n),
                     Err(e) => e,
                 },
@@ -1983,7 +1989,9 @@ impl<'d> Evaluator<'d> {
     fn binary(&self, ast: &Expr, a: NodeId, op: BinOp, av: Value, bv: Value, ctx: Ctx) -> Value {
         let reg = &self.reg;
         let pct_rhs = match &bv {
-            Value::Num(n) if n.pct && n.unit.is_none() => Some(crate::value::fmt_num(n, reg)),
+            Value::Num(n) if n.hint.is_some() && n.unit.is_none() => {
+                Some(crate::value::fmt_num(n, reg))
+            }
             _ => None,
         };
         let r = ops::binary(op, av, bv, reg, ctx.excel);
@@ -3652,6 +3660,64 @@ mod tests {
             got[0].starts_with("!unknown-name: unknown name `y12`"),
             "{}",
             got[0]
+        );
+    }
+
+    /// Each of `srcs` evaluated in a document holding `decls`.
+    fn shown(decls: &str, srcs: &[&str]) -> Vec<String> {
+        results_in_small_stack(decls.into(), srcs.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn a_cell_written_with_a_unit_converts_into_the_column_and_is_not_scaled_again() {
+        let decls = "unit dozen = 12
+table t
+| qty: dozen | spread: bp | r: % |
+\
+                     | - | - | - |\n| 2 dozen | 25 bp | 25 bp |\n| 2 | 25 | 25 |\n";
+        assert_eq!(
+            shown(decls, &["t[1].qty", "t[1].spread", "t[1].r"]),
+            ["24", "0.0025", "0.25%"]
+        );
+        // Bare numbers take the column's unit.
+        assert_eq!(
+            shown(decls, &["t[2].qty", "t[2].spread", "t[2].r"]),
+            ["24", "0.0025", "25%"]
+        );
+    }
+
+    #[test]
+    fn a_percent_per_period_column_takes_a_percent_as_written() {
+        let decls = "table t\n| churn: %/month |\n| - |\n| 4% |\n| 5 EUR |\n| 4 |\n";
+        assert_eq!(
+            shown(decls, &["t[1].churn", "t[2].churn", "t[3].churn"]),
+            [
+                "4%/month",
+                "!type: column `churn` holds %/month values, found EUR @ 4:2",
+                "4%/month"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_text_column_holds_its_cells_as_written() {
+        let decls =
+            "table t\n| zip: text |\n| - |\n| 02134 |\n| true |\n|  |\n| \"\" |\n| 1,000 USD |\n";
+        assert_eq!(
+            shown(
+                decls,
+                &["t[1].zip", "t[2].zip", "t[3].zip", "t[4].zip", "t[5].zip"]
+            ),
+            ["\"02134\"", "\"true\"", "blank", "\"\"", "\"1,000 USD\""]
+        );
+    }
+
+    #[test]
+    fn a_per_mille_column_scales_bare_numbers_by_a_thousandth() {
+        let decls = "table t\n| pm: ‰ |\n| - |\n| 5 |\n| 0.5% |\n";
+        assert_eq!(
+            shown(decls, &["t[1].pm", "t[1].pm == 0.005", "t[2].pm"]),
+            ["5‰", "true", "5‰"]
         );
     }
 }

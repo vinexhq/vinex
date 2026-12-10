@@ -3,13 +3,13 @@
 use crate::ast::BinOp;
 use crate::num::{self, int, R};
 use crate::units::{Registry, Unit};
-use crate::value::{fmt_num, Num, Value};
+use crate::value::{fmt_num, Hint, Num, Value};
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 
 pub fn describe_unit(n: &Num, reg: &Registry) -> String {
     if n.unit.is_none() {
-        if n.pct {
+        if n.hint.is_some() {
             "a dimensionless percent".into()
         } else {
             "a plain number".into()
@@ -64,7 +64,7 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
     fit(Num {
         v,
         unit,
-        pct: a.pct && b.pct,
+        hint: a.hint.join(b.hint),
         exact,
     })
 }
@@ -87,7 +87,7 @@ pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
     fit(Num {
         v,
         unit,
-        pct: false,
+        hint: Hint::None,
         exact: exact && folded_exact,
     })
 }
@@ -117,7 +117,7 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
         return fit(Num {
             v,
             unit,
-            pct: false,
+            hint: Hint::None,
             exact: exact && folded_exact && a.exact && b.exact,
         });
     }
@@ -143,7 +143,7 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
     Ok(Num {
         v: num::pow_frac(&a.v, &e).map_err(range_of)?,
         unit: Unit::none(),
-        pct: false,
+        hint: Hint::None,
         exact: false,
     })
 }
@@ -197,7 +197,7 @@ pub fn value_in(n: &Num, to: &Unit, reg: &Registry) -> Result<(R, bool), Value> 
 }
 
 /// `x to unit` (§7.2, §8.5).
-pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num, Value> {
+pub fn convert(n: &Num, target: &Unit, hint: Hint, reg: &Registry) -> Result<Num, Value> {
     let mut src = n.clone();
     // Explicit currency conversion through declared rates.
     let sc = reg.currencies(&src.unit);
@@ -234,8 +234,8 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
     }
     if reg.dims(&src.unit) != reg.dims(target) {
         let what = if target.is_none() {
-            if pct {
-                "%".to_string()
+            if hint.is_some() {
+                hint.symbol().to_string()
             } else {
                 "a plain number".to_string()
             }
@@ -251,7 +251,7 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
     fit(Num {
         v,
         unit: target.clone(),
-        pct,
+        hint,
         exact,
     })
 }
@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(err_of(add(&big, &big, &reg, false)).0, "limit");
         let km = Num::with_unit(num::parse_decimal("9e9999").unwrap(), Unit::single("km"));
         assert_eq!(
-            err_of(convert(&km, &Unit::single("mm"), false, &reg)).0,
+            err_of(convert(&km, &Unit::single("mm"), Hint::None, &reg)).0,
             "limit"
         );
         assert!(mul(&big, &tiny, &reg, false).is_ok());
@@ -755,7 +755,7 @@ mod tests {
         let eur = Num::with_unit(int(1), Unit(vec![("EUR".into(), 100)]));
         let usd = Unit(vec![("USD".into(), 100)]);
         let t = std::time::Instant::now();
-        assert_eq!(err_of(convert(&eur, &usd, false, &reg)).0, "limit");
+        assert_eq!(err_of(convert(&eur, &usd, Hint::None, &reg)).0, "limit");
         assert!(t.elapsed().as_millis() < 500);
     }
 
@@ -771,7 +771,7 @@ mod tests {
         }
         let one = Num::with_unit(int(1), Unit::single("AED"));
         let t = std::time::Instant::now();
-        let (code, _) = err_of(convert(&one, &Unit::single("AZN"), false, &reg));
+        let (code, _) = err_of(convert(&one, &Unit::single("AZN"), Hint::None, &reg));
         assert_eq!(code, "limit");
         assert!(t.elapsed().as_millis() < 500);
     }
@@ -802,7 +802,7 @@ mod tests {
         assert!(
             matches!(compare(&Value::from(a.clone()), &Value::from(b.clone()), &reg, false), Err(Value::Error(e)) if e.code == "limit")
         );
-        assert_eq!(err_of(convert(&a, &b.unit, false, &reg)).0, "limit");
+        assert_eq!(err_of(convert(&a, &b.unit, Hint::None, &reg)).0, "limit");
         assert_eq!(err_of(mul(&a, &b, &reg, true)).0, "limit");
         assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
     }
@@ -817,7 +817,7 @@ mod tests {
         reg.add_rate("USD", long("2", "91"), "GBP").unwrap();
         let eur = Num::with_unit(int(1), Unit::single("EUR"));
         // Each rate has 999 digits; their product has ~2,000: rounded.
-        let v = convert(&eur, &Unit::single("GBP"), false, &reg).unwrap();
+        let v = convert(&eur, &Unit::single("GBP"), Hint::None, &reg).unwrap();
         assert!(!v.exact);
         // A short chain stays exact.
         let mut reg = Registry::new();
@@ -826,7 +826,7 @@ mod tests {
         reg.add_rate("GBP", num::parse_decimal("1.3").unwrap(), "USD")
             .unwrap();
         assert!(
-            convert(&eur, &Unit::single("GBP"), false, &reg)
+            convert(&eur, &Unit::single("GBP"), Hint::None, &reg)
                 .unwrap()
                 .exact
         );
