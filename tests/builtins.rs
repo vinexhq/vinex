@@ -20,8 +20,7 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "24", "26", "27", "28", "31", "32", "33", "34", "35", "38", "40", "41", "42", "43", "44", "45",
-    "46",
+    "31", "32", "33", "35", "38", "40", "41", "42", "43", "44", "45", "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -362,6 +361,9 @@ enum Number {
     Error(String),
     /// `"text"`, written as vinex shows text: vinex's value is this text.
     Text(String),
+    /// `#NUM!`, an Excel error value: vinex's value is an error with one of
+    /// these codes (SPEC §13.4).
+    ExcelError(&'static [&'static str]),
 }
 
 /// The references of a characterisation file, each with the name of the
@@ -458,6 +460,18 @@ fn ref_kind(rest: &str) -> Result<RefKind, String> {
         .strip_prefix("excel-doc ")
         .and_then(|r| r.split_once(": "))
     {
+        if value.starts_with('#') {
+            return excel_error_codes(value)
+                .map(|codes| {
+                    let stated = Stated {
+                        text: format!("{value} ({})", codes.join(" or ")),
+                        number: Number::ExcelError(codes),
+                        unit: None,
+                    };
+                    RefKind::ExcelDoc(func.to_string(), stated)
+                })
+                .ok_or_else(|| format!("unreadable excel-doc value `{value}`"));
+        }
         return parse_stated(value)
             .filter(|v| {
                 v.unit.is_none() && matches!(v.number, Number::Decimal(..) | Number::Text(_))
@@ -466,6 +480,19 @@ fn ref_kind(rest: &str) -> Result<RefKind, String> {
             .ok_or_else(|| format!("unreadable excel-doc value `{value}`"));
     }
     Err(format!("unknown reference `# ref {rest}`"))
+}
+
+/// The vinex codes of an Excel error value (SPEC §13.4).
+fn excel_error_codes(value: &str) -> Option<&'static [&'static str]> {
+    Some(match value {
+        "#DIV/0!" => &["div-zero"],
+        "#N/A" => &["not-found"],
+        "#NUM!" => &["domain"],
+        "#VALUE!" => &["type", "arg"],
+        "#REF!" => &["ref"],
+        "#NAME?" => &["unknown-name"],
+        _ => return None,
+    })
 }
 
 /// `<number>` or `<number> <unit>`.
@@ -594,6 +621,12 @@ impl Stated {
                 format!("stated {}, vinex {shown}", self.text)
             });
         }
+        if let Number::ExcelError(codes) = &self.number {
+            let code = value["error"]["code"].as_str().unwrap_or("none");
+            return check(codes.contains(&code), || {
+                format!("stated {}, vinex {shown}", self.text)
+            });
+        }
         if let Number::Text(text) = &self.number {
             return check(
                 value["type"] == "text" && value["value"] == text.as_str(),
@@ -612,7 +645,9 @@ impl Stated {
             (Some(x), Number::Decimal(_, places) | Number::Approx(_, places)) => {
                 with_unit(&decimal(&round_half_away(x, *places), *places), unit)
             }
-            (Some(_), Number::Error(_) | Number::Text(_)) => unreachable!("checked above"),
+            (Some(_), Number::Error(_) | Number::Text(_) | Number::ExcelError(_)) => {
+                unreachable!("checked above")
+            }
         };
         let same = exact.is_some_and(|x| match &self.number {
             Number::Fraction(f) => x == *f,
@@ -621,7 +656,7 @@ impl Stated {
                 let tolerance = BigRational::new(1.into(), BigInt::from(10).pow(12u32));
                 (x - a).abs() <= a.abs() * tolerance
             }
-            Number::Error(_) | Number::Text(_) => false,
+            Number::Error(_) | Number::Text(_) | Number::ExcelError(_) => false,
         }) && unit == self.unit.as_deref();
         check(same, || format!("stated {}, vinex {shown}", self.text))
     }
@@ -1935,13 +1970,13 @@ fn the_oracle_refuses_an_expression_outside_its_subset() {
     let f = fixture(
         "oracle-unsupported",
         "u.vx",
-        "# vinex 0.1\n# ref closed-form = 2\nx = SQRT(4)  # => 2\n",
+        "# vinex 0.1\n# ref closed-form = -1\nx = SIGN(-4)  # => -1\n",
     );
     let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
     assert_eq!(out.code, Some(1), "{}", out.describe());
     assert!(
         out.stdout
-            .contains("u.vx:2: x: unsupported expression `SQRT(4)`"),
+            .contains("u.vx:2: x: unsupported expression `SIGN(-4)`"),
         "{}",
         out.describe()
     );
@@ -2251,6 +2286,55 @@ fn the_oracle_formats_numbers_and_dates() {
         ("TEXT(5, \"yyyy\")", "!type"),
         ("TEXT(\"abc\", \"0\")", "!type"),
         ("TEXT(true, \"0\")", "!type"),
+    ] {
+        assert_eq!(oracle_lines(expr)[0], first, "{expr}");
+    }
+}
+
+#[test]
+fn the_harness_maps_a_documented_excel_error_to_its_codes() {
+    let file = |stated: &str| {
+        format!(
+            "# vinex 0.1\n# docs FLOOR https://support.microsoft.com/office/x\n\
+             # ref excel-doc FLOOR: {stated}\nf = FLOOR(2.5, -2)  # => !domain\n"
+        )
+    };
+    let right = fixture("doc-error-right", "a.vx", &file("#NUM!"));
+    assert_eq!(check_file(&right), Ok(()));
+    let wrong = fixture("doc-error-wrong", "a.vx", &file("#VALUE!"));
+    let e = check_file(&wrong).unwrap_err();
+    assert!(
+        e.contains("a.vx:3: f: stated #VALUE! (type or arg), vinex !domain"),
+        "{e}"
+    );
+    let unknown = fixture("doc-error-unknown", "a.vx", &file("#SPILL!"));
+    let e = check_file(&unknown).unwrap_err();
+    assert!(e.contains("unreadable excel-doc value `#SPILL!`"), "{e}");
+}
+
+#[test]
+fn the_oracle_computes_mod_floor_and_ceiling_with_units() {
+    for (expr, first) in [
+        ("MOD(10 USD, 3)", "1/1 USD"),
+        ("MOD(-3, 2)", "1/1"),
+        ("MOD(3, -2)", "-1/1"),
+        ("MOD(1 year, 5 months)", "1/6 year"),
+        ("MOD(10, 3 USD)", "!unit-mismatch"),
+        ("MOD(10 USD, 3 EUR)", "!unit-mismatch"),
+        ("MOD(5, 0)", "!div-zero"),
+        ("FLOOR(12.34 USD, 0.05)", "123/10 USD"),
+        ("FLOOR(-2.5, 2)", "-4/1"),
+        ("FLOOR(2.5, -2)", "!domain"),
+        ("FLOOR(5, 0)", "!div-zero"),
+        ("CEILING(-2.5, 2)", "-2/1"),
+        ("CEILING(5, 0)", "0/1"),
+        ("ROUND(-1.475, 2)", "-37/25"),
+        ("ROUNDUP(-3.14159, 1)", "-16/5"),
+        ("ROUNDDOWN(-3.14159, 1)", "-31/10"),
+        ("ROUNDBANK(-2.5)", "-2/1"),
+        ("INT(-8.9)", "-9/1"),
+        ("MEDIAN(1, 2, 3, 4, 5, 6)", "7/2"),
+        ("LOG(8, 1)", "!div-zero"),
     ] {
         assert_eq!(oracle_lines(expr)[0], first, "{expr}");
     }

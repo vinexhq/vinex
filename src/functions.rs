@@ -57,7 +57,8 @@ pub fn arity_of(name: &str) -> Option<(usize, usize)> {
         | "EXP" | "LN" | "LOG10" | "LEN" | "UPPER" | "LOWER" | "TRIM" | "PROPER" | "VALUE"
         | "YEAR" | "MONTH" | "DAY" | "WEEKDAY" | "ROWS" | "FIRST" | "LAST" | "UNITOF" => (1, 1),
         "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" | "LOG" | "LEFT" | "RIGHT" => (1, 2),
-        "MOD" | "POWER" | "TEXT" | "EDATE" | "EOMONTH" | "DAYS" | "NUMBER" => (2, 2),
+        "MOD" | "FLOOR" | "CEILING" | "POWER" | "TEXT" | "EDATE" | "EOMONTH" | "DAYS"
+        | "NUMBER" => (2, 2),
         "FIND" => (2, 3),
         "MID" | "DATE" => (3, 3),
         "SUBSTITUTE" => (3, 4),
@@ -121,6 +122,8 @@ pub const BUILTINS: &[&str] = &[
     "ROUNDUP",
     "ROUNDDOWN",
     "ROUNDBANK",
+    "FLOOR",
+    "CEILING",
     "INT",
     "MOD",
     "POWER",
@@ -388,6 +391,42 @@ fn at_least(v: &Value, what: &str, min: i64, reg: &Registry) -> Result<usize, Va
     Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
+/// ⌊a/b⌋, or ⌈a/b⌉ when `up` (b ≠ 0). A quotient above 10^10000 in size is
+/// `limit` (§13.4); one below 10^-10000 rounds to 0 or ±1 by its sign.
+fn rounded_quotient(a: &R, b: &R, exact: bool, up: bool) -> Result<R, Value> {
+    match num::mul(a, &num::recip(b), exact) {
+        Ok(q) if up => Ok(q.ceil()),
+        Ok(q) => Ok(q.floor()),
+        Err(num::NumError::OutOfRange { above: false }) => {
+            let positive = a.is_positive() == b.is_positive();
+            Ok(int(match (positive, up) {
+                (true, true) => 1,
+                (false, false) => -1,
+                _ => 0,
+            }))
+        }
+        Err(e) => Err(ops::range_of(e)),
+    }
+}
+
+/// Whether `x to first` converts `unit` into `first`: only when they differ
+/// by a currency alone and a rate is declared between the two.
+fn converts_by_rate(reg: &Registry, unit: &Unit, first: &Unit) -> bool {
+    let (fc, uc) = (reg.currencies(first), reg.currencies(unit));
+    match (fc.as_slice(), uc.as_slice()) {
+        ([(to, _)], [(from, _)]) => {
+            let mut swapped = unit.clone();
+            for entry in swapped.0.iter_mut() {
+                if entry.0 == *from {
+                    entry.0 = to.clone();
+                }
+            }
+            reg.dims(&swapped) == reg.dims(first) && matches!(reg.find_rate(from, to), Ok(Some(_)))
+        }
+        _ => false,
+    }
+}
+
 fn round_mode(name: &str) -> RoundMode {
     match name {
         "ROUNDUP" => RoundMode::Up,
@@ -525,6 +564,32 @@ impl<'d> Evaluator<'d> {
             }
         }
         Err(not_provided(name, self.doc, true))
+    }
+
+    /// `b`, the second argument of `MOD`, `FLOOR` or `CEILING`, in the
+    /// unit of `a`, the first (§8.3 rule 5): a plain number is taken in it.
+    fn in_unit_of(&self, name: &str, a: &Num, b: &Num) -> Result<(R, bool), Value> {
+        let reg = &self.reg;
+        if b.unit.is_none() {
+            return Ok((b.v.clone(), b.exact));
+        }
+        if reg.dims(&a.unit) != reg.dims(&b.unit) {
+            let first = ops::describe_unit(a, reg);
+            let msg = format!(
+                "{name} cannot mix {first} and {}",
+                ops::describe_unit(b, reg)
+            );
+            return Err(if converts_by_rate(reg, &b.unit, &a.unit) {
+                Value::err_hint(
+                    "unit-mismatch",
+                    msg,
+                    format!("convert one of them with `to {first}` first"),
+                )
+            } else {
+                Value::err("unit-mismatch", msg)
+            });
+        }
+        ops::value_in(b, &a.unit, reg)
     }
 
     /// Logic: `ISERROR`, `NOT`, `AND`, …; the ones that short-circuit are
@@ -705,15 +770,54 @@ impl<'d> Evaluator<'d> {
             "MOD" => {
                 let a = num_arg(&ev(0), "the dividend")?;
                 let b = num_arg(&ev(1), "the divisor")?;
-                let q = ops::mul(&a, &b, reg, true)?;
-                let fl = Num {
-                    v: ops::value_in(&q, &Unit::none(), reg)?.0.floor(),
-                    unit: Unit::none(),
-                    hint: crate::value::Hint::None,
-                    exact: q.exact,
-                };
-                let prod = ops::mul(&b, &fl, reg, false)?;
-                Value::from(ops::add(&a, &prod, reg, true)?)
+                let (bv, b_exact) = self.in_unit_of(name, &a, &b)?;
+                if bv.is_zero() {
+                    return Err(Value::err(
+                        "div-zero",
+                        "MOD with a divisor of 0 divides by zero",
+                    ));
+                }
+                let exact = a.exact && b_exact;
+                // a − b·⌊a/b⌋ (§13.4), in a's unit.
+                let fl = rounded_quotient(&a.v, &bv, exact, false)?;
+                let prod = num::mul(&bv, &fl, exact).map_err(ops::range_of)?;
+                let v = num::add(&a.v, &-prod, exact).map_err(ops::range_of)?;
+                Value::from(ops::fit(Num {
+                    v,
+                    unit: a.unit.clone(),
+                    // A percent when both are one, as `+` and `-` (§8.2).
+                    hint: a.hint.join(b.hint),
+                    exact,
+                })?)
+            }
+            "FLOOR" | "CEILING" => {
+                let x = num_arg(&ev(0), "the value")?;
+                let s = num_arg(&ev(1), "the significance")?;
+                let (sv, s_exact) = self.in_unit_of(name, &x, &s)?;
+                // As Excel: `CEILING(x, 0)` is 0, `FLOOR(x, 0)` `#DIV/0!`.
+                if sv.is_zero() && name == "CEILING" {
+                    return Ok(Some(Value::from(Num { v: R::zero(), ..x })));
+                }
+                if sv.is_zero() {
+                    return Err(Value::err(
+                        "div-zero",
+                        "FLOOR with a significance of 0 divides by zero",
+                    ));
+                }
+                if x.v.is_positive() && sv.is_negative() {
+                    return Err(Value::err(
+                        "domain",
+                        format!("{name} of a positive number needs a positive significance"),
+                    ));
+                }
+                let exact = x.exact && s_exact;
+                // s·⌊x/s⌋ or s·⌈x/s⌉ (§13.4), in x's unit, with x's hint.
+                let q = rounded_quotient(&x.v, &sv, exact, name == "CEILING")?;
+                Value::from(ops::fit(Num {
+                    v: num::mul(&sv, &q, exact).map_err(ops::range_of)?,
+                    exact,
+                    ..x
+                })?)
             }
             "POWER" => Value::from(ops::pow(
                 &num_arg(&ev(0), "the base")?,
@@ -1498,23 +1602,7 @@ impl<'d> Evaluator<'d> {
         }
         let (a, b) = (reg.display(first), reg.display(&unit));
         let msg = format!("{} cannot mix {a} and {b}", money.name);
-        // `to` converts the second into the first only when they differ by
-        // a currency alone and a rate is declared between the two.
-        let (fc, uc) = (reg.currencies(first), reg.currencies(&unit));
-        let converts = match (fc.as_slice(), uc.as_slice()) {
-            ([(to, _)], [(from, _)]) => {
-                let mut swapped = unit.clone();
-                for entry in swapped.0.iter_mut() {
-                    if entry.0 == *from {
-                        entry.0 = to.clone();
-                    }
-                }
-                reg.dims(&swapped) == reg.dims(first)
-                    && matches!(reg.find_rate(from, to), Ok(Some(_)))
-            }
-            _ => false,
-        };
-        if !converts {
+        if !converts_by_rate(reg, &unit, first) {
             return Err(Value::err("unit-mismatch", msg));
         }
         Err(Value::err_hint(
@@ -3199,6 +3287,121 @@ mod tests {
             "!arg: the length must be a whole number, found 1.9 \
              (hint: round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel does) or `ROUND(1.9)`)"
         );
+    }
+
+    #[test]
+    fn mod_takes_a_plain_divisor_in_the_dividends_unit() {
+        assert_eq!(eval("MOD(10 USD, 3)"), "1 USD");
+    }
+
+    #[test]
+    fn mod_by_zero_is_div_zero() {
+        assert_eq!(
+            eval("MOD(5 USD, 0)"),
+            "!div-zero: MOD with a divisor of 0 divides by zero"
+        );
+    }
+
+    #[test]
+    fn mod_keeps_a_percent_when_both_arguments_are_percents() {
+        assert_eq!(eval("MOD(25%, 10%)"), "5%");
+        assert_eq!(eval("MOD(25%, 0.1)"), "0.05");
+        assert_eq!(eval("MOD(0.25, 10%)"), "0.05");
+    }
+
+    #[test]
+    fn mod_of_other_dimensions_is_a_unit_mismatch() {
+        assert_eq!(
+            eval("MOD(10, 3 USD)"),
+            "!unit-mismatch: MOD cannot mix a plain number and USD"
+        );
+        assert_eq!(
+            eval("MOD(10 USD, 3 m)"),
+            "!unit-mismatch: MOD cannot mix USD and m"
+        );
+        assert_eq!(
+            eval("MOD(10 USD, 3 EUR)"),
+            "!unit-mismatch: MOD cannot mix USD and EUR"
+        );
+        assert_eq!(
+            eval_in("rate EUR = 1.1 USD", "MOD(10 USD, 3 EUR)"),
+            "!unit-mismatch: MOD cannot mix USD and EUR \
+             (hint: convert one of them with `to USD` first)"
+        );
+    }
+
+    #[test]
+    fn mod_of_a_quotient_below_the_range_is_exact() {
+        assert_eq!(eval("MOD(1e-9999, 1e9999) == 1e-9999"), "true");
+        assert_eq!(eval("MOD(-1e-9999, 1e9999) == 1e9999 - 1e-9999"), "true");
+        assert_eq!(eval("MOD(1e-9999, -1e9999) == 1e-9999 - 1e9999"), "true");
+    }
+
+    #[test]
+    fn mod_of_a_quotient_above_the_range_is_a_limit_error() {
+        assert_eq!(
+            eval("MOD(1e9999, 1e-9999)"),
+            "!limit: result is out of range (beyond 10^10000)"
+        );
+    }
+
+    #[test]
+    fn floor_rounds_down_to_a_multiple_of_the_significance() {
+        for (src, want) in [
+            ("FLOOR(3.7, 2)", "2"),
+            ("FLOOR(-2.5, -2)", "-2"),
+            ("FLOOR(-2.5, 2)", "-4"),
+            ("FLOOR(1.58, 0.1)", "1.5"),
+            ("FLOOR(0.234, 0.01)", "0.23"),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn floor_with_a_significance_of_0_is_div_zero() {
+        assert_eq!(
+            eval("FLOOR(5, 0)"),
+            "!div-zero: FLOOR with a significance of 0 divides by zero"
+        );
+    }
+
+    #[test]
+    fn floor_by_an_inexact_significance_is_inexact() {
+        assert!(!eval_exact("FLOOR(3, SQRT(2))").1);
+        assert!(eval_exact("FLOOR(3, 2)").1);
+    }
+
+    #[test]
+    fn floor_of_a_positive_number_by_a_negative_significance_is_a_domain_error() {
+        assert_eq!(
+            eval("FLOOR(2.5, -2)"),
+            "!domain: FLOOR of a positive number needs a positive significance"
+        );
+        assert_eq!(eval("FLOOR(0, -2)"), "0");
+        assert_eq!(
+            eval("CEILING(2.5, -2)"),
+            "!domain: CEILING of a positive number needs a positive significance"
+        );
+    }
+
+    #[test]
+    fn ceiling_rounds_up_to_a_multiple_of_the_significance() {
+        for (src, want) in [
+            ("CEILING(2.5, 1)", "3"),
+            ("CEILING(-2.5, -2)", "-4"),
+            ("CEILING(-2.5, 2)", "-2"),
+            ("CEILING(1.5, 0.1)", "1.5"),
+            ("CEILING(0.234, 0.01)", "0.24"),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn ceiling_with_a_significance_of_0_is_0() {
+        assert_eq!(eval("CEILING(5, 0)"), "0");
+        assert_eq!(eval("CEILING(5 USD, 0)"), "0 USD");
     }
 
     #[test]

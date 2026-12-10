@@ -949,6 +949,9 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
    units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
    `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
    need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
+   `MOD`, `FLOOR` and `CEILING` keep their first argument's unit; the second is in a
+   compatible unit (converted, first unit wins) or plain, taken in the first's unit
+   (`MOD(10 USD, 3)` is `1 USD`).
 6. **Calendar and fixed time.** `month` is 1/12 of a 365.2425-day year, which
    is not a calendar month. A conversion between calendar time (`month`,
    `year`, and units declared from them, `unit quarter = 3 months`) and
@@ -2146,6 +2149,18 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
   row is blank). Outside Excel mode a fraction is `arg`: "the length must be a whole
   number, found 1.9", hint "round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel
   does) or `ROUND(1.9)`".
+- `MOD(a, b) = a − b·FLOOR(a/b)`: the result has the divisor's sign (`MOD(-3, 2)` is
+  `1`, `MOD(3, -2)` is `-1`); `b = 0` is `div-zero`. Units: [§8.3](#83-units) rule 5; a
+  plain `a` with a unit `b`, other dimensions and two currencies are `unit-mismatch`
+  ("MOD cannot mix USD and EUR", with the hint `to USD` when a rate is declared). A
+  percent when both are percents (`MOD(25%, 10%)` is `5%`). Exact within
+  [§8.1](#81-exact-arithmetic)'s range (Excel fails from a quotient of 2²⁷); a quotient
+  above 10^10000 in size is `limit`.
+- `FLOOR(x, s) = s·⌊x/s⌋` and `CEILING(x, s) = s·⌈x/s⌉`, both arguments required:
+  `FLOOR(-2.5, -2)` is `-2`, `FLOOR(-2.5, 2)` `-4`, `CEILING(-2.5, -2)` `-4`,
+  `CEILING(-2.5, 2)` `-2`. A positive `x` with a negative `s` is `domain`.
+  `CEILING(x, 0)` is `0`, as Excel; `FLOOR(x, 0)` is `div-zero` (Excel's `#DIV/0!`).
+  Units as `MOD`; the result keeps `x`'s percent (`FLOOR(12.5%, 1%)` is `12%`).
 
 ---
 

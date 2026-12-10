@@ -206,8 +206,8 @@ CEILING LOG COUNT COUNTA COUNTBLANK AVERAGE MEDIAN AND OR XOR NUMBER UNITOF`; `l
 - `scripts/oracle.py` (modified: `MOD`, `FLOOR`, `CEILING`)
 
 **Acceptance criteria:**
-- [ ] cases 24, 25, 26, 27, 28 pass and leave `PENDING`
-- [ ] `vinex eval "MOD(1e9999, 1e-9999)"` returns a value or `limit` within 1 s (release)
+- [x] cases 24, 25, 26, 27, 28 pass and leave `PENDING` (25 already passed: a guard)
+- [x] `vinex eval "MOD(1e9999, 1e-9999)"` returns a value or `limit` within 1 s (release)
 
 ### Task 3: Counts, `XLOOKUP` length, empty inputs
 **Files:**
@@ -304,4 +304,48 @@ before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedl
   the old message; it now says "found 1.5". So task 1 touched six files (also
   `src/eval.rs`'s tests).
 - `tests/builtins/maths.vx` starts with 11 `vinex-rule §13.4` cases.
+
+### Task 2
+
+- `MOD`, `FLOOR` and `CEILING` share `in_unit_of` (§8.3 rule 5: a plain second argument
+  is taken in the first's unit; a compatible unit converts, with the `convention`
+  warning where calendar and fixed time meet; anything else is `unit-mismatch` "MOD
+  cannot mix USD and EUR", with finance's hint `to USD` when a rate is declared — the
+  check is now `converts_by_rate`, shared with finance) and `rounded_quotient` (⌊a/b⌋ or
+  ⌈a/b⌉; a quotient above 10^10000 in size is `limit`; one below 10^-10000 is rounded
+  by its sign without being built, so `MOD(-1e-9999, 1e9999)` is exact). The old `MOD`
+  went through `ops::add` and failed on a plain divisor; dividing by zero is checked
+  first (the first version panicked on `MOD(5, 0)`: test `mod_by_zero_is_div_zero`).
+- Messages: "MOD with a divisor of 0 divides by zero", "FLOOR with a significance of 0
+  divides by zero", "FLOOR of a positive number needs a positive significance" (the
+  design's text), the same for `CEILING`.
+- Hints: `MOD` keeps a percent when both arguments are percents (`Hint::join`, as `+`:
+  per mille with per mille stays per mille); `FLOOR`/`CEILING` keep the first
+  argument's. So **case 34 passed here** (it was pending only for `CEILING`) and leaves
+  `PENDING` in this task, not task 4.
+- SPEC writes "a quotient above 10^10000 in size is `limit`" (the plan: "beyond
+  10^±10000"): a tiny quotient has an exact, in-range result, so it isn't refused.
+- **Harness:** an `excel-doc` reference may state an Excel error value (`# ref
+  excel-doc FLOOR: #NUM!`), checked against the vinex codes of §13.4's mapping
+  (`#VALUE!` is `type` or `arg`); an unknown one is unreadable. Test
+  `the_harness_maps_a_documented_excel_error_to_its_codes` (red first). §13.4's
+  mapping sentence is written in task 3.
+- **Oracle:** `MOD`, `FLOOR`, `CEILING` (rule 5 with time conversions; other units must
+  match), `ROUND`/`ROUNDUP`/`ROUNDDOWN` (half away, away, toward zero), `ROUNDBANK`
+  (Python's half-even `round`), `INT`, `ABS`, `POWER` (exact for a whole exponent;
+  `decimal` at 50 digits otherwise), `SQRT`, `LOG` (50 digits), and `SUM`, `PRODUCT`,
+  `MIN`, `MAX`, `AVERAGE`, `MEDIAN` of numbers written directly (one unit). It caught
+  three wrong fractions I wrote in `maths.vx`. `the_oracle_refuses_an_expression_outside_its_subset`
+  now uses `SIGN(-4)`. Test `the_oracle_computes_mod_floor_and_ceiling_with_units`
+  (fails on the old oracle).
+- **Microsoft's pages** (fetched 2026-12-10, `support.microsoft.com/en-us/excel/functions/<name>-function`):
+  every value the plan cites is on its page, except `FLOOR(-2.5, 2)` and
+  `CEILING(2.5, -2)` (not examples there: closed-form and `vinex-rule`), and the pages
+  say nothing about significance 0. `MEDIAN`, `MIN`, `MAX`, `AVERAGE` and `PRODUCT`
+  give ranges; their cells are written as literals. 97 cases in `maths.vx`.
+- Timings (release): `MOD(1e9999, 1e-9999)` `limit` and `FLOOR(1e9999, 1e-9999)`
+  `limit` in under 0.01 s; `MOD(1e-9999, 1e9999)`, `CEILING(-1e-9999, 1e9999)` values,
+  instant.
+- Files: six (also the harness test file's oracle test, already listed, and
+  `src/functions.rs`'s finance helper extraction) — over the cap by the harness change.
 

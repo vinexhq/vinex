@@ -14,9 +14,11 @@ Python `str`, indexed by code point as SPEC §13.3 counts characters.
 """
 
 import datetime
+import math
 import re
 import sys
 import unicodedata
+from decimal import Decimal, localcontext
 from fractions import Fraction
 
 
@@ -767,6 +769,215 @@ def text(args):
     raise VxError("arg", "unsupported format")
 
 
+# ---------------------------------------------------------------------------
+# Maths (SPEC §8.3 rule 5, §13.4; Excel's MOD, FLOOR and CEILING formulas).
+
+
+def in_first_unit(a, b):
+    """SPEC §8.3 rule 5: `b`'s value in `a`'s unit. A plain `b` is taken
+    in it; a time converts to another time; other units must be the same."""
+    if b.plain() or a.unit == b.unit:
+        return b.v
+    ta, tb = a.time(), b.time()
+    if ta and tb and a.money() == b.money() and ta[1] == tb[1]:
+        return b.v * (DAYS[tb[0]] / DAYS[ta[0]]) ** tb[1]
+    if a.plain() or any(k not in DAYS for k in list(a.unit) + list(b.unit)):
+        raise VxError("unit-mismatch", "other dimensions")
+    raise Unsupported("a conversion between these units")
+
+
+def quotient(a, b):
+    """a / b (b ≠ 0); SPEC §13.4: above 10^10000 in size it is `limit`."""
+    q = a / b
+    if abs(q) > Fraction(10) ** 10000:
+        raise VxError("limit", "the quotient is out of range")
+    return q
+
+
+def mod(args):
+    """Excel: MOD(n, d) = n - d*INT(n/d)."""
+    a, b = args
+    d = in_first_unit(a, b)
+    if d == 0:
+        raise VxError("div-zero", "MOD by 0")
+    return Q(a.v - d * math.floor(quotient(a.v, d)), a.unit)
+
+
+def multiple(up):
+    """FLOOR (s·⌊x/s⌋) or CEILING (s·⌈x/s⌉), SPEC §13.4."""
+
+    def f(args):
+        x, s = args
+        sv = in_first_unit(x, s)
+        if sv == 0:
+            if up:
+                return Q(0, x.unit)
+            raise VxError("div-zero", "FLOOR by 0")
+        if x.v > 0 and sv < 0:
+            raise VxError("domain", "a positive number with a negative significance")
+        rounded = math.ceil if up else math.floor
+        return Q(sv * rounded(quotient(x.v, sv)), x.unit)
+
+    return f
+
+
+def digits(args):
+    """ROUND's number of digits: a whole number, 0 when left out."""
+    if len(args) < 2:
+        return 0
+    d = args[1]
+    if not d.plain():
+        raise Unsupported("a digit count with a unit")
+    if d.v.denominator != 1:
+        raise VxError("arg", "the number of digits must be a whole number")
+    return int(d.v)
+
+
+def rounding(mode):
+    """ROUND (half away from zero), ROUNDUP (away from zero), ROUNDDOWN
+    (toward zero), ROUNDBANK (half to even, Python's `round`) at `digits`
+    decimals; a negative count rounds left of the point. The unit is kept."""
+
+    def f(args):
+        x = args[0]
+        scale = Fraction(10) ** digits(args)
+        y = x.v * scale
+        if mode == "bank":
+            r = round(y)
+        elif mode == "half":
+            r = math.floor(abs(y) + Fraction(1, 2))
+        elif mode == "up":
+            r = math.ceil(abs(y))
+        else:
+            r = math.floor(abs(y))
+        if mode != "bank" and y < 0:
+            r = -r
+        return Q(r / scale, x.unit)
+
+    return f
+
+
+def same_unit(args):
+    """The one unit of an aggregate's arguments (the oracle converts none)."""
+    units = {tuple(sorted(a.unit.items())) for a in args}
+    if len(units) > 1:
+        raise Unsupported("an aggregate of different units")
+    return args[0].unit if args else {}
+
+
+def total(args):
+    return Q(sum((a.v for a in args), Fraction(0)), same_unit(args))
+
+
+def product(args):
+    if any(not a.plain() for a in args):
+        raise Unsupported("a product of quantities")
+    return Q(math.prod((a.v for a in args), start=Fraction(1)))
+
+
+def extreme(pick):
+    def f(args):
+        unit = same_unit(args)
+        return Q(pick(a.v for a in args) if args else 0, unit)
+
+    return f
+
+
+def average(args):
+    if not args:
+        raise VxError("div-zero", "the average of no values")
+    return Q(total(args).v / len(args), same_unit(args))
+
+
+def median(args):
+    if not args:
+        raise VxError("domain", "the median of no values")
+    unit = same_unit(args)
+    v = sorted(a.v for a in args)
+    m = len(v) // 2
+    return Q(v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2, unit)
+
+
+def plain_power(args):
+    """POWER(a, b) = a^b: exact for a whole b; else 50 digits."""
+    a, b = args
+    if not (a.plain() and b.plain()):
+        raise Unsupported("a power of a quantity")
+    if b.v.denominator == 1:
+        if a.v == 0 and b.v < 0:
+            raise VxError("div-zero", "zero to a negative power")
+        return Q(a.v ** int(b.v))
+    if a.v < 0:
+        raise VxError("domain", "a negative number to a fractional power")
+    if a.v == 0:
+        return Q(0)
+    return Q(Fraction(digits50(lambda d: (d(b.v) * d(a.v).ln()).exp())))
+
+
+def digits50(f):
+    """`f` computed with `decimal` at 50 significant digits; `f` takes the
+    converter from a Fraction to a Decimal."""
+    with localcontext() as ctx:
+        ctx.prec = 50
+
+        def d(x):
+            return Decimal(x.numerator) / Decimal(x.denominator)
+
+        return f(d)
+
+
+def logarithm(args):
+    """LOG(x, [base]): base 10 when left out; LOG(x, 1) divides by ln 1 = 0."""
+    x = args[0]
+    base = args[1] if len(args) > 1 else Q(10)
+    if not (x.plain() and base.plain()):
+        raise VxError("unit-mismatch", "LOG needs plain numbers")
+    if x.v <= 0 or base.v <= 0:
+        raise VxError("domain", "LOG needs positive numbers")
+    if base.v == 1:
+        raise VxError("div-zero", "LOG to base 1")
+    return Q(Fraction(digits50(lambda d: d(x.v).ln() / d(base.v).ln())))
+
+
+def square_root(args):
+    x = args[0]
+    if not x.plain():
+        raise Unsupported("the square root of a quantity")
+    if x.v < 0:
+        raise VxError("domain", "the square root of a negative number")
+    return Q(Fraction(digits50(lambda d: d(x.v).sqrt())))
+
+
+def absolute(args):
+    return Q(abs(args[0].v), args[0].unit)
+
+
+def integer(args):
+    return Q(math.floor(args[0].v), args[0].unit)
+
+
+MATHS_FUNCTIONS = {
+    "MOD": mod,
+    "FLOOR": multiple(False),
+    "CEILING": multiple(True),
+    "ROUND": rounding("half"),
+    "ROUNDUP": rounding("up"),
+    "ROUNDDOWN": rounding("down"),
+    "ROUNDBANK": rounding("bank"),
+    "INT": integer,
+    "ABS": absolute,
+    "POWER": plain_power,
+    "SQRT": square_root,
+    "LOG": logarithm,
+    "SUM": total,
+    "PRODUCT": product,
+    "MIN": extreme(min),
+    "MAX": extreme(max),
+    "AVERAGE": average,
+    "MEDIAN": median,
+}
+
+
 TEXT_FUNCTIONS = {
     "LEN": text_len,
     "LEFT": left,
@@ -799,8 +1010,26 @@ ARITY = {
     "TRIM": (1, 1),
     "CONCAT": (1, None),
     "TEXT": (2, 2),
+    "MOD": (2, 2),
+    "FLOOR": (2, 2),
+    "CEILING": (2, 2),
+    "ROUND": (1, 2),
+    "ROUNDUP": (1, 2),
+    "ROUNDDOWN": (1, 2),
+    "ROUNDBANK": (1, 2),
+    "INT": (1, 1),
+    "ABS": (1, 1),
+    "POWER": (2, 2),
+    "SQRT": (1, 1),
+    "LOG": (1, 2),
+    "SUM": (1, None),
+    "PRODUCT": (1, None),
+    "MIN": (1, None),
+    "MAX": (1, None),
+    "AVERAGE": (1, None),
+    "MEDIAN": (1, None),
 }
-FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv, **TEXT_FUNCTIONS}
+FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv, **TEXT_FUNCTIONS, **MATHS_FUNCTIONS}
 
 
 # ---------------------------------------------------------------------------
