@@ -5,12 +5,13 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vinex::ast::{Expr, Node};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
-use vinex::eval::{Ctx, Evaluator};
+use vinex::eval::{Ctx, Evaluator, Key, PlaceAt};
 use vinex::files::{self, Edit, File, FileError, Mode};
 use vinex::limits::Limits;
 use vinex::parser::{parse_expression, parse_in_row, ParseError};
 use vinex::report::{self, analyze};
 use vinex::value::{display, display_cell, escape_controls, table_markdown, Origin, Value};
+use vinex::value::{Frame, VxError};
 
 type Json = serde_json::Value;
 
@@ -447,6 +448,60 @@ impl<'a> Locator<'a> {
         (Json::Null, json!(line), json!(col))
     }
 
+    /// Where a place in an error's `cause` is: (file, line, column), as
+    /// JSON.
+    fn frame_at(&self, p: &Frame) -> (Json, Json, Json) {
+        match self.ev.frame_at(p) {
+            PlaceAt::Src(src, off) => self.at(&Some((src, (off, off)))),
+            PlaceAt::Line(line, col) => (
+                json!(self.file),
+                json!(line + 1),
+                json!(self.ev.doc.file_col(line, col)),
+            ),
+        }
+    }
+
+    /// A place in an error's `cause` (§12.2).
+    fn frame_json(&self, p: &Frame) -> Json {
+        let kind = match p {
+            Frame::Value(_) => "value",
+            Frame::Cell(..) | Frame::GridCell(..) => "cell",
+            Frame::Call(_) => "call",
+        };
+        let (file, line, col) = self.frame_at(p);
+        json!({"kind": kind, "name": self.ev.frame_name(p), "file": file, "line": line,
+               "col": col})
+    }
+
+    /// The places an error passed through, as text after the name it is
+    /// reported for (§12.3): ` (through ltv)`, ` (through f() at 2:5)`;
+    /// nothing when it started there.
+    fn through(&self, e: &VxError) -> String {
+        let (frames, omitted) = e.cause();
+        if frames.is_empty() {
+            return String::new();
+        }
+        let shown = |p: &Frame| match p {
+            Frame::Call(site) => {
+                let (line, col) = match self.place(&Some((site.src, (site.at, site.at)))) {
+                    Some(at) if site.src < self.ev.doc.sources.len() => (at.line, at.col),
+                    Some(at) => {
+                        return format!("{}() at {}:{}:{}", site.name, at.file, at.line, at.col)
+                    }
+                    None => (0, 0),
+                };
+                format!("{}() at {line}:{col}", site.name)
+            }
+            p => self.ev.frame_name(p),
+        };
+        let mut parts: Vec<String> = frames.iter().map(|p| shown(p)).collect();
+        if omitted > 0 {
+            let more = vinex::num::group_thousands(&omitted.to_string());
+            parts.insert(vinex::value::CAUSE_END, format!("… {more} more …"));
+        }
+        format!(" (through {})", parts.join(" → "))
+    }
+
     /// 1-based line and column of byte `off` of command-line expression
     /// `src`.
     fn expr_loc(&self, src: usize, off: usize) -> (usize, usize) {
@@ -680,6 +735,10 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
     ev.load_cells(v);
     let cell =
         |t: usize, r: usize, col: &str| format!("{}[{}].{col}", ev.doc.tables[t].name, r + 1);
+    // A cell is reported as itself, not as a place its error passed.
+    let own = |c: &Value, t: usize, r: usize, k: usize| {
+        vinex::eval::as_own(c.clone(), Key::Cell(t, r, k))
+    };
     match v {
         Value::Error(_) => vec![(name.to_string(), v.clone())],
         Value::Table(t) => t
@@ -687,18 +746,19 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
             .iter()
             .enumerate()
             .flat_map(|(i, row)| {
+                let r = t.rows.get(i);
                 row.iter()
-                    .zip(t.cols.iter())
+                    .zip(t.cols.iter().zip(t.col_idx.iter()))
                     .filter(|(c, _)| c.is_error())
-                    .map(move |(c, col)| (cell(t.table, t.rows.get(i), col), c.clone()))
+                    .map(move |(c, (col, &k))| (cell(t.table, r, col), own(c, t.table, r, k)))
             })
             .collect(),
         Value::Row(r) => r
             .loaded()
             .iter()
-            .zip(r.cols.iter())
+            .zip(r.cols.iter().zip(r.col_idx.iter()))
             .filter(|(c, _)| c.is_error())
-            .map(|(c, col)| (cell(r.table, r.row, col), c.clone()))
+            .map(|(c, (col, &k))| (cell(r.table, r.row, col), own(c, r.table, r.row, k)))
             .collect(),
         _ => Vec::new(),
     }
@@ -712,10 +772,13 @@ fn errors_json(errors: &[(String, Value)], ev: &Evaluator, file: Option<&str>) -
         .filter_map(|(name, v)| match v {
             Value::Error(e) => {
                 let (file, line, col) = at.at(&e.origin);
+                let (frames, omitted) = e.cause();
+                let cause: Vec<Json> = frames.iter().map(|f| at.frame_json(f)).collect();
                 Some(
                     json!({"severity": "error", "code": e.code, "message": esc(&e.msg),
                             "hint": e.hint.as_deref().map(esc), "file": file, "line": line,
-                            "col": col, "names": [name], "cause": [], "cause_omitted": 0}),
+                            "col": col, "names": [name], "cause": cause,
+                            "cause_omitted": omitted}),
                 )
             }
             _ => None,
@@ -730,17 +793,18 @@ fn errors_json(errors: &[(String, Value)], ev: &Evaluator, file: Option<&str>) -
 fn errors_text(errors: &[(String, Value)], at: &Locator, own: &[usize]) -> String {
     const SHOWN: usize = 20;
     // Each place's error, and the names it affects, in order.
-    let mut groups: Vec<(&vinex::value::VxError, Vec<&str>)> = Vec::new();
+    let mut groups: Vec<(&VxError, Vec<String>)> = Vec::new();
     let mut index = std::collections::HashMap::new();
     let mut more = 0;
     for (name, v) in errors {
         let Value::Error(e) = v else { continue };
         let key = (e.code, e.origin, e.msg.as_str());
+        let name = format!("{name}{}", at.through(e));
         match index.get(&key) {
             Some(&i) => {
-                let (_, names): &mut (_, Vec<&str>) = &mut groups[i];
+                let (_, names): &mut (_, Vec<String>) = &mut groups[i];
                 // Several requests may reach one cell or value.
-                if !names.contains(&name.as_str()) {
+                if !names.contains(&name) {
                     names.push(name);
                 }
             }

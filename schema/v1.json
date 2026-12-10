@@ -154,9 +154,10 @@
           "items": { "type": "string" }
         },
         "cause": {
-          "description": "how the error reached names[0], nearest first",
+          "description": "how the error reached names[0], nearest first: every frame of up to 20, else the 10 nearest names[0] and the 10 nearest the origin",
           "type": "array",
-          "items": { "$ref": "#/$defs/Frame" }
+          "items": { "$ref": "#/$defs/Frame" },
+          "maxItems": 20
         },
         "cause_omitted": {
           "description": "frames left out of `cause` between the 10 nearest names[0] and the 10 nearest the origin",
@@ -192,17 +193,23 @@
       "minimum": 1
     },
     "Frame": {
-      "description": "A value, cell or user-function call an error passed through",
+      "description": "A value (where its formula starts), cell (at the cell) or user-function call (at the call) an error passed through",
       "type": "object",
       "properties": {
         "kind": {
           "description": "An open set",
           "anyOf": [{ "enum": ["value", "cell", "call"] }, { "type": "string" }]
         },
-        "name": { "type": "string" },
-        "file": { "type": ["string", "null"] },
-        "line": { "$ref": "#/$defs/Position" },
-        "col": { "$ref": "#/$defs/Position" }
+        "name": {
+          "description": "the value, the cell (`t[2].b`, `g.A1`) or the function called",
+          "type": "string"
+        },
+        "file": {
+          "description": "`null` when it is in a command-line expression",
+          "type": ["string", "null"]
+        },
+        "line": { "type": "integer", "minimum": 1 },
+        "col": { "type": "integer", "minimum": 1 }
       },
       "required": ["kind", "name", "file", "line", "col"]
     },

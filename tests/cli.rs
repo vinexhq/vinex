@@ -1962,7 +1962,7 @@ fn an_error_in_a_value_given_to_set_is_named_by_its_target() {
     assert_eq!(
         err,
         "<value of churn>:1:1: error[div-zero]: division by zero\n \
-         1 | 2 / 0\n   | ^^^^^\n  affects: ltv\n"
+         1 | 2 / 0\n   | ^^^^^\n  affects: ltv (through churn)\n"
     );
 }
 
@@ -2252,18 +2252,21 @@ fn affects_names_an_expression_by_its_label() {
     // Once per place, naming every request that reaches it.
     let (_, _, err) = vinex(&["get", path, "x", "MAX(x, 1)", "x"]);
     assert_eq!(err.matches("error[").count(), 1, "{err}");
-    assert!(err.ends_with("  affects: x, <expr 2>\n"), "{err}");
+    assert!(
+        err.ends_with("  affects: x, <expr 2> (through x)\n"),
+        "{err}"
+    );
     let (_, out, _) = vinex(&["get", path, "x", "MAX(x, 1)", "x", "--json"]);
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(j["errors"].as_array().map(Vec::len), Some(2), "{out}");
     let (_, _, err) = vinex(&["eval", "MAX(x, 1)", "-f", path]);
-    assert!(err.ends_with("  affects: <expr>\n"), "{err}");
+    assert!(err.ends_with("  affects: <expr> (through x)\n"), "{err}");
     let (_, _, err) = vinex(&["set", path, "x=1/0", "--get", "MAX(x, 1)"]);
     assert!(
         err.starts_with("<value of x>:1:1: error[div-zero]"),
         "{err}"
     );
-    assert!(err.ends_with("  affects: <expr>\n"), "{err}");
+    assert!(err.ends_with("  affects: <expr> (through x)\n"), "{err}");
 }
 
 #[test]
@@ -2303,4 +2306,44 @@ fn a_crlf_markdown_file_is_evaluated() {
     let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("error[fence-attribute]"), "{err}");
+}
+
+#[test]
+fn cause_names_cells_at_the_cell_and_grid_cells_at_their_formula() {
+    let p = temp_copy(
+        "cause-cells.vx",
+        "# vinex 0.1\ntable t\n| a | b = a * 2 |\n| - | - |\n| = 1 / 0 |   |\n\
+         x = t[1].b\ngrid g\n  A1: = x + 1\ny = g.A1\n",
+    );
+    let path = p.to_str().unwrap();
+    let (code, out, _) = vinex(&["get", path, "y", "t", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let frame = |kind: &str, name: &str, line: u32, col: u32| serde_json::json!({"kind": kind, "name": name, "file": path, "line": line, "col": col});
+    assert_eq!(
+        j["errors"][0]["cause"],
+        serde_json::json!([
+            frame("cell", "g.A1", 8, 9),
+            frame("value", "x", 6, 5),
+            frame("cell", "t[1].b", 5, 13),
+            frame("cell", "t[1].a", 5, 3),
+        ]),
+        "{out}"
+    );
+    // A table's cells are reported as themselves.
+    let cells: Vec<_> = j["errors"].as_array().unwrap()[1..]
+        .iter()
+        .map(|e| (e["names"][0].clone(), e["cause"].clone()))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            ("t[1].a".into(), serde_json::json!([])),
+            (
+                "t[1].b".into(),
+                serde_json::json!([frame("cell", "t[1].a", 5, 3)])
+            )
+        ],
+        "{out}"
+    );
 }

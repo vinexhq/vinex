@@ -1281,8 +1281,12 @@ Warnings don't change the exit code:
 - Static errors affect only the declarations involved and their dependents.
 - Runtime errors are **values**. Any operation on an error returns that error
   (the first in evaluation order). `IFERROR(x, d)` and `ISERROR(x)` handle
-  them. Errors keep the location where they started, so a message on `total`
-  can say "caused by `churn` at model.vx:3".
+  them. Errors keep the location where they started, the place to fix
+  them, and the values, cells and user-function calls they passed through
+  to reach the value they are reported for (its **cause**): `total = ltv *
+  2` with `ltv = price / churn` and `churn` 0 is the `div-zero` that
+  started in `ltv`'s formula, reported for `total` through `ltv`
+  ([§12.3](#123-message-format), [§14.3](#143-json-output)).
 - **`cycle` and `unknown-name` win at the point of reading.** A value, cell or
   column whose evaluation reads a value that is one of them, or meets one
   itself, **is** that error, whatever it does with it: `IFERROR`, `IFNA`,
@@ -1334,7 +1338,12 @@ names the file in its message.
   error that started in the request's own command-line text (an expression,
   or a value given to `set`), which its label already names. An error several
   requests reach is printed once, naming each (in JSON, once per place and
-  name). `set --get` takes expressions as `get` does. Errors are printed once
+  name). `set --get` takes expressions as `get` does. Each name is followed
+  by the error's cause ([§14.3](#143-json-output)), as `affects: total
+  (through ltv)`, `affects: y (through f() at 3:5)` (a call at its line and
+  column), or with frames left out `(through t[99999].run → … → t[99990].run
+  → … 99,979 more … → t[10].run → … → t[1].run)` (the same frames as
+  JSON). Errors are printed once
   per place they started: the first 20 places in row order, then one line
   `… and 10 more cells with errors` counting the cells whose places weren't
   shown (JSON lists every cell).
@@ -1344,7 +1353,7 @@ $ vinex get c.vx total
 c.vx:4:7: error[div-zero]: division by zero
  4 | ltv = price / churn
    |       ^^^^^^^^^^^^^
-  affects: total
+  affects: total (through ltv)
 $ vinex eval "29 USD + 7%"
 <expr>:1:1: error[unit-mismatch]: cannot add USD and a dimensionless percent
  1 | 29 USD + 7%
@@ -1631,10 +1640,27 @@ the file are not reported by `get` (only `check` sees the whole file).
   an error value: `x = IF(false, nosuch, 1)` gives an `unknown-name` error
   named `x` while `x` is `1`. `[]` when nothing names it (a problem only in a
   function body no value reads).
-- `cause` lists the values, cells and function calls an error passed through
-  on its way to `names[0]`, as `{"kind", "name", "file", "line", "col"}`
-  frames; `cause_omitted` counts frames left out. (Both are `[]` and `0` for
-  now.)
+- `cause` lists the values, cells and user-function calls an error passed
+  through on its way to `names[0]`, nearest `names[0]` first, as
+  `{"kind", "name", "file", "line", "col"}` frames:
+  - `"value"`: a value, located where its formula starts;
+  - `"cell"`: a table cell (`t[2].b`), located at the cell (its row's line,
+    the cell's column), or a grid cell (`g.A1`), located at its formula;
+  - `"call"`: a call to a user function the error came back from, named by
+    the function and located at the call.
+
+  With `fn f(x) = 1 / x` / `y = f(0)` on lines 2 and 3, `get y` reports the
+  error at `1 / x` (2:11), with
+  `cause` `[{"kind": "call", "name": "f", …, "line": 3, "col": 5}]`. `cause`
+  is `[]` when the error started in `names[0]`'s own formula outside any
+  call, and always `[]` in `check` and `calc` (one diagnostic per origin,
+  every affected name in `names`). What a request is, it is reported as: `get
+  f.vx 't[-1].run'` is that cell, so its own cell isn't in its `cause`. At
+  most 20 frames: every frame of up to 20, else the 10 nearest `names[0]` and
+  the 10 nearest the origin, with `cause_omitted` counting those left out
+  between them (`0` otherwise). An error value inside `values` has no
+  `cause`. The places an error passes through inside a list (`x = [1, 1/0]`,
+  `y = SUM(x)`) aren't followed: `y`'s `cause` is `[]`.
 
 **Value**: every value has `type` and `display`:
 

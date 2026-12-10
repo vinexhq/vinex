@@ -150,7 +150,7 @@ fn through(v: Value, key: Key) -> Value {
 
 /// `v` as reported for `key` itself: its error without `key` as the
 /// nearest place it passed through.
-fn as_own(v: Value, key: Key) -> Value {
+pub fn as_own(v: Value, key: Key) -> Value {
     match v {
         Value::Error(e) if e.head().is_some() && e.head() == place_of(key).as_ref() => {
             Value::Error(VxError::below_head(&e))
@@ -288,8 +288,12 @@ impl<'d> Evaluator<'d> {
                     .get(&cell.line)
                     .map_or("", String::as_str);
                 let raw = text.get(cell.start..cell.end).unwrap_or("");
-                let col = cell.start + raw.len() - raw.trim_start().len();
-                PlaceAt::Line(cell.line, col)
+                // Its text, or one space into an empty cell.
+                let lead = match raw.len() - raw.trim_start().len() {
+                    n if n == raw.len() => n.min(1),
+                    n => n,
+                };
+                PlaceAt::Line(cell.line, cell.start + lead)
             }
             Place::GridCell(g, r, c) => formula(Key::GCell(u(*g), u(*r), u(*c)))
                 .unwrap_or(PlaceAt::Line(self.doc.grids[u(*g)].line, 0)),
