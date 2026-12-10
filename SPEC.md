@@ -1317,7 +1317,9 @@ revenue_total = forecast.B4  # => 331
   (`forecast.B2`). Inside a grid, `B2`, `B1:B12`, `A:A` and `1:1` refer to that
   grid's cells (`A:A` is column A from row 1 to the grid's last declared row,
   `1:1` is row 1 from column A to its last declared column; a range holds at
-  most 1,000,000 cells, otherwise a `limit` error), and other grids are referenced as `other.B2`. A cell-shaped
+  most 1,000,000 cells, otherwise a `limit` error, "range too large", that
+  wins at the point of reading: `COUNTA(A:A)` and `ISERROR(A:A)` are that
+  error too), and other grids are referenced as `other.B2`. A cell-shaped
   name refers to the cell; use `$Q1` to reach a top-level value named `Q1`.
 
 ```vinex isolated
@@ -1561,7 +1563,8 @@ Warnings don't change the exit code:
   2` with `ltv = price / churn` and `churn` 0 is the `div-zero` that
   started in `ltv`'s formula, reported for `total` through `ltv`
   ([§12.3](#123-message-format), [§14.3](#143-json-output)).
-- **`cycle`, `unknown-name` and a static `ref` win at the point of reading.**
+- **`cycle`, `unknown-name`, a static `ref` and a grid range too large to
+  build (`limit`, [§10.1](#101-syntax)) win at the point of reading.**
   A value, cell or
   column whose evaluation reads a value that is one of them, or meets one
   itself, **is** that error, whatever it does with it: `IFERROR`, `IFNA`,

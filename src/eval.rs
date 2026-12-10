@@ -2235,7 +2235,11 @@ impl<'d> Evaluator<'d> {
         let width = (c2 + 1).saturating_sub(c1);
         let n = (r2 + 1).saturating_sub(r1).saturating_mul(width);
         if n > 1_000_000 {
-            return self.done(m, f, id, Value::err("limit", "range too large"));
+            // A range that couldn't be built is no value to count or test:
+            // it wins at the point of reading (§12.2).
+            let mut e = VxError::new("limit", "range too large".into(), None, None);
+            e.wins = true;
+            return self.done(m, f, id, Value::Error(Rc::new(e)));
         }
         let range = (g, [c1, c2, r1, r2]);
         let i = {
@@ -3897,6 +3901,25 @@ table t
         assert_eq!(
             shown(decls, &["g.A:B", "h.A1", "h.A:A"]),
             ["[]", "0", "[0]"]
+        );
+    }
+
+    #[test]
+    fn a_range_too_large_to_build_is_the_error_of_whatever_reads_it() {
+        let decls = "grid g\n  A1: 1\n  A2: 2\n  A1000001: 3\n";
+        let got = shown(
+            decls,
+            &[
+                "COUNTA(g.A:A)",
+                "COUNT(g.A:A)",
+                "COUNTBLANK(g.A:A)",
+                "ISERROR(g.A:A)",
+                "IFERROR(g.A:A, 0)",
+            ],
+        );
+        assert!(
+            got.iter().all(|v| v.starts_with("!limit: range too large")),
+            "{got:?}"
         );
     }
 }
