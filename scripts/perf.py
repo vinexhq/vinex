@@ -84,6 +84,12 @@ CEILINGS = {
     # their own `k` take 3.3 s on a laptop (24.5 s before). CI baselines
     # pending, as above.
     "countmany.vx": 10.0,
+    # M3b phase 4 review F6: SUM reads in place and adds whole numbers of
+    # one unit as machine integers, about 39 ns an item (221 ns before,
+    # 2.5 times the ~90 ns a step the budget assumes): 100 cells each
+    # summing a 1,000,000-row column with their own `k`, 5.6 s on a laptop
+    # (24.0 s before). CI baselines pending, as above.
+    "summany.vx": 15.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -423,6 +429,9 @@ CASES = [
     ("1,000 cells each COUNT a 1,000,000-row column and their own number",
      "countmany.vx", lambda: xlookup_readers(1_000_000, 1_000, "COUNT(t.a, k)"),
      ["get", "{file}", "n"], "1,000", TIMEOUT_S),
+    ("100 cells each SUM a 1,000,000-row column and their own number",
+     "summany.vx", lambda: xlookup_readers(1_000_000, 100, "SUM(t.a, k)"),
+     ["get", "{file}", "n"], "100", TIMEOUT_S),
     ("1,000 cells each XLOOKUP near the end of a 100,000-row column", "xlookupmany.vx",
      lambda: xlookup_readers(100_000, 1_000, "XLOOKUP(98999 + k, t.a, t.b)"),
      ["get", "{file}", "n"], "1,000", TIMEOUT_S),

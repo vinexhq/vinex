@@ -330,6 +330,57 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
     out
 }
 
+/// A running sum (`+`, §8.3): whole numbers in the unit of the sum so far,
+/// both exact, are added as machine integers, and everything else through
+/// [`ops::add`]; the same total, with far less work an item.
+#[derive(Default)]
+struct Summing {
+    acc: Option<Num>,
+    /// Whole numbers in `acc`'s unit not yet added to it.
+    ints: i128,
+}
+
+impl Summing {
+    fn add(&mut self, n: &Num, reg: &Registry) -> Result<(), Value> {
+        let Some(a) = &mut self.acc else {
+            self.acc = Some(n.clone());
+            return Ok(());
+        };
+        if a.exact && n.exact && a.unit == n.unit && n.v.is_integer() {
+            if let Some(i) = n.v.numer().to_i64() {
+                if let Some(sum) = self.ints.checked_add(i128::from(i)) {
+                    self.ints = sum;
+                    a.hint = a.hint.join(n.hint);
+                    return Ok(());
+                }
+            }
+        }
+        self.flush(reg)?;
+        let a = self.acc.as_mut().expect("set above");
+        *a = ops::add(a, n, reg, false)?;
+        Ok(())
+    }
+
+    /// Adds the whole numbers kept aside to the sum.
+    fn flush(&mut self, reg: &Registry) -> Result<(), Value> {
+        let ints = std::mem::take(&mut self.ints);
+        if let (Some(a), false) = (&mut self.acc, ints == 0) {
+            let n = Num {
+                v: R::from_integer(ints.into()),
+                ..a.clone()
+            };
+            *a = ops::add(a, &n, reg, false)?;
+        }
+        Ok(())
+    }
+
+    /// The total: 0 for no numbers.
+    fn total(mut self, reg: &Registry) -> Result<Num, Value> {
+        self.flush(reg)?;
+        Ok(self.acc.unwrap_or_else(|| Num::plain(int(0))))
+    }
+}
+
 /// Each value of `args`, lists and tables flattened as [`flatten`] does,
 /// read in place: nothing copied.
 fn each_flat(args: &[Value], mut f: impl FnMut(&Value)) {
@@ -552,38 +603,57 @@ impl<'d> Evaluator<'d> {
     /// Numbers from aggregate arguments, skipping blanks.
     fn numbers(&self, args: &[Value], ctx: Ctx, fname: &str) -> Result<Vec<Rc<Num>>, Value> {
         let mut out = Vec::new();
-        for (v, coll) in flatten(args.to_vec()) {
-            match v {
-                Value::Error(_) => return Err(v),
-                Value::Blank => {}
-                Value::Num(n) => out.push(n),
-                Value::Text(_) | Value::Bool(_) if ctx.excel && coll => {}
-                Value::Text(_) | Value::Bool(_) if ctx.excel => match ops::excel_num(&v, &self.reg)
-                {
-                    Value::Num(n) => out.push(n),
-                    e => return Err(e),
-                },
-                other => {
-                    return Err(Value::err(
-                        "type",
-                        format!("{fname} needs numbers, found {}", other.type_name()),
-                    ));
-                }
-            }
-        }
+        self.each_number(args, ctx, fname, |n| {
+            out.push(n.clone());
+            Ok(())
+        })?;
         Ok(out)
     }
 
-    fn sum<N: std::borrow::Borrow<Num>>(&self, nums: &[N]) -> Result<Num, Value> {
-        let mut acc: Option<Num> = None;
-        for n in nums {
-            let n = n.borrow();
-            acc = Some(match acc {
-                None => n.clone(),
-                Some(a) => ops::add(&a, n, &self.reg, false)?,
-            });
+    /// Each number of `args`, lists and tables flattened, read in place
+    /// (nothing copied): blanks skipped, and in Excel mode text and bools
+    /// in a collection skipped and given ones read as numbers.
+    fn each_number(
+        &self,
+        args: &[Value],
+        ctx: Ctx,
+        fname: &str,
+        mut f: impl FnMut(&Rc<Num>) -> Result<(), Value>,
+    ) -> Result<(), Value> {
+        let mut one = |v: &Value, coll: bool| match v {
+            Value::Error(_) => Err(v.clone()),
+            Value::Blank => Ok(()),
+            Value::Num(n) => f(n),
+            Value::Text(_) | Value::Bool(_) if ctx.excel && coll => Ok(()),
+            Value::Text(_) | Value::Bool(_) if ctx.excel => match ops::excel_num(v, &self.reg) {
+                Value::Num(n) => f(&n),
+                e => Err(e),
+            },
+            other => Err(Value::err(
+                "type",
+                format!("{fname} needs numbers, found {}", other.type_name()),
+            )),
+        };
+        for v in args {
+            match v {
+                Value::List(items) => items.iter().try_for_each(|x| one(x, true))?,
+                Value::Table(t) => {
+                    for r in t.loaded() {
+                        r.iter().try_for_each(|x| one(x, true))?;
+                    }
+                }
+                other => one(other, false)?,
+            }
         }
-        Ok(acc.unwrap_or_else(|| Num::plain(int(0))))
+        Ok(())
+    }
+
+    fn sum<N: std::borrow::Borrow<Num>>(&self, nums: &[N]) -> Result<Num, Value> {
+        let mut acc = Summing::default();
+        for n in nums {
+            acc.add(n.borrow(), &self.reg)?;
+        }
+        acc.total(&self.reg)
     }
 
     pub(crate) fn arity(&self, name: &str, n: usize, min: usize, max: usize) -> Option<Value> {
@@ -702,7 +772,11 @@ impl<'d> Evaluator<'d> {
         let ev = |i: usize| args[i].clone();
         Ok(Some(match name {
             // ---- aggregates ---------------------------------------------
-            "SUM" => Value::from(self.sum(&self.numbers(args, ctx, name)?)?),
+            "SUM" => {
+                let mut acc = Summing::default();
+                self.each_number(args, ctx, name, |n| acc.add(n, reg))?;
+                Value::from(acc.total(reg)?)
+            }
             "PRODUCT" => {
                 let mut acc = Num::plain(R::one());
                 for n in self.numbers(args, ctx, name)? {
@@ -3625,6 +3699,34 @@ mod tests {
         assert_eq!(eval("NUMBER(6%/year, UNITOF(6%/year))"), "6");
         assert_eq!(eval("UNITOF(5%)"), "\"%\"");
         assert_eq!(eval("UNITOF(6 year^-1)"), "\"year^-1\"");
+    }
+
+    #[test]
+    fn sum_is_the_values_added_with_plus() {
+        let cases = [
+            "1, 2, 0.5, 3",
+            "9223372036854775807, 9223372036854775807, 1",
+            "-9223372036854775808, -1, 1/3",
+            "5%, 10%, 1%",
+            "5%, 1, 2",
+            "5‰, 1‰",
+            "1 m, 2 m, 50 cm, 3 m",
+            "1 USD, 2 USD, 0.25 USD",
+            "1 USD, 2",
+            "SQRT(2), 1, 2",
+            "1, SQRT(2), 3",
+            "9e9999, 9e9999",
+            "1e9999, -1e9999, 1",
+        ];
+        for list in cases {
+            let plus = list.replace(", ", " + ");
+            assert_eq!(eval(&format!("SUM({list})")), eval(&plus), "SUM({list})");
+            assert_eq!(
+                eval(&format!("SUM([{list}])")),
+                eval(&plus),
+                "SUM([{list}])"
+            );
+        }
     }
 
     #[test]
