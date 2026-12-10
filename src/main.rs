@@ -1248,6 +1248,7 @@ fn cmd_set(
     // A file for another vinex version is neither changed nor written:
     // every request is its error (§4.1).
     let refused: Vec<String> = match doc.refused {
+        // Every request: each target, and each rate (as `--rate EUR`).
         Some(_) if get.is_empty() => assignments
             .iter()
             .map(|a| {
@@ -1255,6 +1256,10 @@ fn cmd_set(
                     .map_or(a.as_str(), |(t, _)| t)
                     .to_string()
             })
+            .chain(rates.iter().map(|r| {
+                let code = r.split('=').next().unwrap_or(r).trim();
+                format!("--rate {code}")
+            }))
             .collect(),
         Some(_) => get.to_vec(),
         None => Vec::new(),

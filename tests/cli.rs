@@ -2420,6 +2420,7 @@ fn a_file_for_another_version_answers_every_request_with_its_error() {
         vec!["eval", "-f", f, "x + 1"],
         vec!["set", f, "x=2", "--write"],
         vec!["set", f, "x=2", "--get", "x"],
+        vec!["set", f, "--rate", "EUR=1 USD", "--write"],
     ] {
         let (code, _, err) = vinex(&args);
         assert_eq!(code, 1, "{args:?}: {err}");
@@ -2431,6 +2432,10 @@ fn a_file_for_another_version_answers_every_request_with_its_error() {
         text,
         "nothing is written"
     );
+    let (code, out, _) = vinex(&["set", f, "--rate", "EUR=1 USD", "--write", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &j["ok"]), (1, &serde_json::json!(false)), "{j}");
+    assert_eq!(j["errors"][0]["code"], "parse", "{j}");
 }
 
 #[test]

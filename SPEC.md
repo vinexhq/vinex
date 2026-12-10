@@ -155,7 +155,8 @@ show up immediately as a nonsensical unit.
     written for vinex 0.2; this vinex reads 0.1"), and so is a malformed
     one: nothing else in the file is read, evaluated or written (`calc` and
     `set --write` leave it byte-identical), and `get`, `eval -f` and `set`
-    exit 1 with every requested value being that error.
+    exit 1 with every requested value being that error (a `set` with only
+    `--rate EUR=…` requests `--rate EUR`).
   - A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the
     version line must come first"); `calc` doesn't insert a second one.
   - Markdown documents need no pragma. A `# vinex X.Y` at the start of a
