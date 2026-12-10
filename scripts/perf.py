@@ -53,11 +53,15 @@ CEILINGS = {
     # is named once, not once per error (out of memory if it were).
     "holders.vx": 3.0,
     # M3b phase 3: each FIND reads its text once, from its start (N x M:
-    # 10,000 cells over one 1,000,000-character text; 5.2 s on a laptop).
-    "findmany.vx": 15.0,
+    # 10,000 cells over one 1,000,000-character text; 5.2 s on a laptop,
+    # about 12 s expected on the Windows runner, 2.3x slower). Quadratic,
+    # it would take hours. CI baselines pending: record them from the
+    # next perf job.
+    "findmany.vx": 30.0,
     # M3b phase 3 review F1: CONCAT counts each part's characters once
-    # (48 s before, quadratic past 10 MB; 1.7 s on a laptop).
-    "concatmany.vx": 8.0,
+    # (48 s before, quadratic past 10 MB; 1.7 s on a laptop, about 4 s
+    # expected on Windows). CI baselines pending, as above.
+    "concatmany.vx": 10.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
