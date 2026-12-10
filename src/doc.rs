@@ -594,10 +594,16 @@ pub fn strip_grouping(s: &str) -> String {
 /// quoted text. `None` means the text is bare text. A number beyond the
 /// literal limits (§4.4) is a `limit` error.
 pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
+    data_literal(s, reg).0
+}
+
+/// [`parse_data_literal`], with the calendar and fixed units the literal's
+/// unit converts between (`20 days/month`), if it does (§8.3).
+pub fn data_literal(s: &str, reg: &Registry) -> (Option<Value>, Option<(String, String)>) {
     let s = strip_grouping(s.trim());
     // A literal, never an expression: `(500)` is text (§9.3).
     if !s.starts_with('"') && s.contains('(') {
-        return None;
+        return (None, None);
     }
     // Plain digits, the commonest cell, read without the expression parser.
     let plain = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
@@ -607,20 +613,20 @@ pub fn parse_data_literal(s: &str, reg: &Registry) -> Option<Value> {
     };
     if simple {
         if let Ok(v) = crate::num::parse_decimal(&s) {
-            return Some(Value::num(v));
+            return (Some(Value::num(v)), None);
         }
     }
     match parse_expression(&s, reg) {
-        Ok(e) if e.is_literal() => Some(literal_value(&e)),
-        Ok(_) => None,
+        Ok(e) if e.is_literal() => (Some(literal_value(&e)), e.literal_convention().cloned()),
+        Ok(_) => (None, None),
         Err(e) if e.code == "limit" => {
             // Only a literal but for the number's size is an error; other
             // text that happens to contain a huge number stays text.
             let probe = format!("{}1{}", &s[..e.span.0], &s[e.span.1..]);
             let literal = parse_expression(&probe, reg).is_ok_and(|p| p.is_literal());
-            literal.then(|| Value::err("limit", e.msg))
+            (literal.then(|| Value::err("limit", e.msg)), None)
         }
-        Err(_) => None,
+        Err(_) => (None, None),
     }
 }
 
@@ -658,8 +664,16 @@ pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
     // A text column holds its cells as written; a quoted one as text is
     // quoted (§9.3).
     let text_col = matches!(&col.spec, Some(ColSpec::Type(k)) if k == "text");
-    let v = match parse_data_literal(t, reg) {
-        Some(v) if !text_col || matches!(v, Value::Text(_)) => v,
+    let (literal, pair) = data_literal(t, reg);
+    let v = match literal {
+        Some(v) if !text_col || matches!(v, Value::Text(_)) => {
+            // Its unit converts between calendar and fixed time: noted
+            // for the `convention` warning (§8.3).
+            if let Some(pair) = pair {
+                reg.note(pair);
+            }
+            v
+        }
         _ => {
             let quoted = t.len() >= 2 && t.starts_with('"') && t.ends_with('"');
             // A quoted cell uses the escapes of §4.4: a bad one is an error.
@@ -2456,7 +2470,21 @@ impl<'a> Builder<'a> {
             } else if value.is_empty() {
                 (CellContent::Blank, Some(annot_for(&l.text, l.no)))
             } else {
-                let v = parse_data_literal(value, &self.doc.reg).unwrap_or_else(|| {
+                let (literal, pair) = data_literal(value, &self.doc.reg);
+                if let Some((cal, fixed)) = pair.filter(|_| literal.is_some()) {
+                    let (msg, hint) = self.doc.reg.convention_text(&cal, &fixed);
+                    self.doc.diags.push(Diag {
+                        sev: Sev::Warning,
+                        code: "convention".into(),
+                        msg,
+                        hint: Some(hint),
+                        line: l.no,
+                        col: vstart,
+                        len: value.len(),
+                        name: None,
+                    });
+                }
+                let v = literal.unwrap_or_else(|| {
                     bare_text(
                         if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
                             value[1..value.len() - 1].to_string()

@@ -276,8 +276,13 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
     match v {
         Value::Blank => Value::num(int(0)),
         Value::Bool(b) => Value::num(int(*b as i64)),
-        Value::Text(s) => match crate::doc::parse_data_literal(s, reg) {
-            Some(v @ (Value::Num(_) | Value::Error(_))) => v,
+        Value::Text(s) => match crate::doc::data_literal(s, reg) {
+            (Some(v @ (Value::Num(_) | Value::Error(_))), pair) => {
+                if let Some(pair) = pair {
+                    reg.note(pair);
+                }
+                v
+            }
             _ => Value::err(
                 "type",
                 format!("cannot use text {} as a number", crate::value::quote(s)),

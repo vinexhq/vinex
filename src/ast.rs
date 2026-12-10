@@ -198,6 +198,9 @@ pub struct Expr {
     /// Number literals, each stored once per expression however often it
     /// appears, and shared with the values evaluating it makes.
     nums: Vec<Rc<Num>>,
+    /// The number literals whose unit converts between calendar and fixed
+    /// time (`20 days/month`), with the units: reading one warns (§8.3).
+    conventions: Vec<(u32, (String, String))>,
     root: NodeId,
     /// `select` and `sort by` nodes whose list a `,` ended because they are
     /// in arguments, before a name (§9.6).
@@ -216,6 +219,7 @@ impl std::ops::Index<NodeId> for Expr {
 pub struct Builder {
     nodes: Vec<Node>,
     nums: Vec<Rc<Num>>,
+    conventions: Vec<(u32, (String, String))>,
     /// Literal by the text it was written as (number, then units).
     num_idx: std::collections::HashMap<String, u32>,
     cut: Vec<NodeId>,
@@ -233,13 +237,17 @@ impl Builder {
         &mut self,
         key: &str,
         span: Span,
-        make: impl FnOnce() -> Result<Rc<Num>, E>,
+        make: impl FnOnce() -> Result<(Rc<Num>, Option<(String, String)>), E>,
     ) -> Result<NodeId, E> {
         let k = match self.num_idx.get(key) {
             Some(&k) => k,
             None => {
                 let k = u32::try_from(self.nums.len()).expect("fewer than 2^32 literals");
-                self.nums.push(make()?);
+                let (n, pair) = make()?;
+                self.nums.push(n);
+                if let Some(pair) = pair {
+                    self.conventions.push((k, pair));
+                }
                 self.num_idx.insert(key.to_string(), k);
                 k
             }
@@ -256,6 +264,7 @@ impl Builder {
         Expr {
             nodes: self.nodes,
             nums: self.nums,
+            conventions: self.conventions,
             root,
             cut: self.cut,
         }
@@ -277,6 +286,24 @@ impl Expr {
     /// The number literal of a `Num` node.
     pub fn num(&self, k: u32) -> &Rc<Num> {
         &self.nums[k as usize]
+    }
+
+    /// The calendar and fixed units a literal expression's number converts
+    /// between (`20 days/month`, `-20 days/month`), if it does (§8.3).
+    pub fn literal_convention(&self) -> Option<&(String, String)> {
+        self.conventions.first().map(|(_, p)| p)
+    }
+
+    /// The calendar and fixed units literal `k`'s unit converts between,
+    /// if it does (§8.3).
+    pub fn num_convention(&self, k: u32) -> Option<&(String, String)> {
+        if self.conventions.is_empty() {
+            return None;
+        }
+        self.conventions
+            .iter()
+            .find(|(i, _)| *i == k)
+            .map(|(_, p)| p)
     }
 
     /// How many distinct number literals the expression holds.

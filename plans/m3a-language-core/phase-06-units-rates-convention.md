@@ -180,7 +180,9 @@ messages. Everything else unchanged.
 ### Task 5: the `convention` triggers
 - `to`, `+`/`-`/comparisons (and so `where`, `sort by`, `t[pred]`), `SUM`/`MIN`/`MAX` and
   finance period arguments note through `ops::value_in`; the first unit winning in `*`/`/`
-  notes in `Registry::mul` (literal units combined at parse time don't, §8.3 C16).
+  notes in `Registry::mul`. A literal whose unit combines calendar and fixed time
+  (`20 days/month`) warns where it is read: the parser records the pair with the literal
+  (review B1).
 - A data cell converted into its column's unit is a static warning made while the file is
   read (the builder drains the notes per cell; once per column and unit pair, at the
   first such cell), so `check`/`calc` show it. `set` writing such a cell reports it as part

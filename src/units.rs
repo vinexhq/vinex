@@ -113,6 +113,10 @@ impl Default for Registry {
     }
 }
 
+/// A product of units: the scale for the right operand, whether it is
+/// exact, the unit, and the calendar and fixed units it converted between.
+pub type MulOut = (R, bool, Unit, Option<(String, String)>);
+
 impl Registry {
     pub fn new() -> Registry {
         let mut r = Registry {
@@ -598,16 +602,16 @@ impl Registry {
     /// A conversion between calendar and fixed-length time it makes is
     /// noted (the `convention` warning).
     pub fn mul(&self, a: &Unit, b: &Unit, sign: i32) -> Result<(R, bool, Unit), NumError> {
-        self.mul_in(a, b, sign, true)
+        let (scale, exact, unit, pair) = self.mul_in(a, b, sign)?;
+        if let Some(pair) = pair {
+            self.note(pair);
+        }
+        Ok((scale, exact, unit))
     }
 
-    fn mul_in(
-        &self,
-        a: &Unit,
-        b: &Unit,
-        sign: i32,
-        note: bool,
-    ) -> Result<(R, bool, Unit), NumError> {
+    /// [`Registry::mul`], with the calendar and fixed units of the
+    /// conversion it makes between them, if it makes one.
+    fn mul_in(&self, a: &Unit, b: &Unit, sign: i32) -> Result<MulOut, NumError> {
         let mut out = a.0.clone();
         let (mut from, mut to) = (Vec::new(), Vec::new());
         for (name, e) in &b.0 {
@@ -625,30 +629,33 @@ impl Registry {
         }
         out.retain(|(_, e)| *e != 0);
         let (from, to) = (Unit(from), Unit(to));
-        if note && !from.is_none() {
-            if let Some(pair) = self.convention(&from, &to) {
-                self.note(pair);
-            }
-        }
+        let pair = if from.is_none() {
+            None
+        } else {
+            self.convention(&from, &to)
+        };
         let (scale, exact) = self.ratio(&from, &to)?;
-        Ok((scale, exact, Unit(out)))
+        Ok((scale, exact, Unit(out), pair))
     }
 
     /// A literal's unit with repeated dimensions combined left to right,
     /// the first unit of each dimension winning (§8.3): `km*m` is `km^2`
-    /// scaled by 0.001. Returns the scale, whether it is exact, and the unit.
-    pub fn combine(&self, u: Unit) -> Result<(R, bool, Unit), NumError> {
+    /// scaled by 0.001. Returns the scale, whether it is exact, the unit, and
+    /// the first conversion between calendar and fixed time it makes
+    /// (`days/month`), which warns `convention` where the literal is read.
+    pub fn combine(&self, u: Unit) -> Result<MulOut, NumError> {
         if u.0.len() < 2 {
-            return Ok((R::one(), true, u));
+            return Ok((R::one(), true, u, None));
         }
-        let (mut scale, mut exact, mut acc) = (R::one(), true, Unit::none());
+        let (mut scale, mut exact, mut acc, mut first) = (R::one(), true, Unit::none(), None);
         for f in u.0 {
-            let (s, e, out) = self.mul_in(&acc, &Unit(vec![f]), 1, false)?;
+            let (s, e, out, pair) = self.mul_in(&acc, &Unit(vec![f]), 1)?;
             exact = exact && e;
             scale = crate::num::mul(&scale, &s, exact)?;
             acc = out;
+            first = first.or(pair);
         }
-        Ok((scale, exact, acc))
+        Ok((scale, exact, acc, first))
     }
 
     pub fn currencies(&self, u: &Unit) -> Vec<(String, i32)> {

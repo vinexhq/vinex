@@ -935,7 +935,8 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
    fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, and units declared
    from them) gives its value and warns `convention`
    ([§12.1](#121-codes)); `month` ↔ `year` and fixed ↔ fixed never warn.
-   Every conversion counts: `to`; aligning units for `+`, `-` and comparisons,
+   Every conversion counts: a unit literal that combines them (`20 days/month`,
+   `1 h*month`, also in a cell or read by `VALUE`); `to`; aligning units for `+`, `-` and comparisons,
    including those made by `where`, `sort by` and `t[pred]`; the first unit
    winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments
    (`PMT(0.5%/month, 52 weeks, 1000 USD)`); `SUM`, `MIN` and `MAX` over mixed

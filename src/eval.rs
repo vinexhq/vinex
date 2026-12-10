@@ -1524,7 +1524,12 @@ impl<'d> Evaluator<'d> {
             }
         }
         let v = match &ast[id] {
-            Node::Num(k, _) => Value::Num(ast.num(*k).clone()),
+            Node::Num(k, _) => {
+                if let Some(pair) = ast.num_convention(*k) {
+                    self.reg.note(pair.clone());
+                }
+                Value::Num(ast.num(*k).clone())
+            }
             Node::Str(s, _) => Value::Text((**s).clone()),
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),

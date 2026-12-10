@@ -2909,3 +2909,30 @@ fn a_typed_column_rejects_a_formula_result_of_another_type() {
         .collect();
     assert_eq!(errors, want, "{out}");
 }
+
+#[test]
+fn unit_literals_mixing_calendar_and_fixed_time_warn_convention() {
+    let src = "# vinex 0.1\na = 20 days/month\nb = 1 h*month\nc = 2 USD/h*month\nd = 20 days/month * 12 months\ne = 2 USD/month*year\nf = 5 km/h\n";
+    assert_eq!(
+        conventions("conv-literals.vx", src),
+        [(2, 5), (3, 5), (4, 5), (5, 5)]
+    );
+    let (code, _, err) = vinex(&["eval", "160 h/month"]);
+    assert_eq!(code, 0);
+    assert!(err.contains("<expr>:1:1: warning[convention]"), "{err}");
+    let (code, _, err) = vinex(&["eval", "VALUE(\"20 days/month\")"]);
+    assert_eq!(code, 0);
+    assert!(err.contains("warning[convention]"), "{err}");
+}
+
+#[test]
+fn data_and_grid_cells_mixing_calendar_and_fixed_time_warn_convention() {
+    let src = "# vinex 0.1\ntable t\n| r |\n| - |\n| 20 days/month |\n| 21 days/month |\ngrid g\n  A1: 160 h/month\n  A2: 3\n";
+    assert_eq!(conventions("conv-literal-cells.vx", src), [(5, 3), (8, 7)]);
+}
+
+#[test]
+fn excel_text_read_as_a_number_mixing_calendar_and_fixed_time_warns_convention() {
+    let src = "# vinex 0.1\ntable t excel\n| a | b = a * 2 |\n| - | - |\n| \"20 days/month\" | |\n";
+    assert_eq!(conventions("conv-excel.vx", src), [(3, 11)]);
+}

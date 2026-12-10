@@ -1040,9 +1040,9 @@ impl<'a> Parser<'a> {
             .unwrap_or_else(|| format!("{text} {shift} {unit:?}"));
         self.b.num(&key_here, span, || {
             if let Some(n) = key.as_deref().and_then(shared_literal) {
-                return Ok(n);
+                return Ok((n, None));
             }
-            let (scale, _, unit) = reg
+            let (scale, _, unit, pair) = reg
                 .combine(Unit(unit))
                 .map_err(|e| number_error(e, text, span))?;
             if !unit.in_bounds() {
@@ -1065,10 +1065,11 @@ impl<'a> Parser<'a> {
                 hint,
                 exact: true,
             };
-            Ok(match &key {
+            let n = match &key {
                 Some(key) => share_literal(key, n),
                 None => Rc::new(n),
-            })
+            };
+            Ok((n, pair))
         })
     }
 }
