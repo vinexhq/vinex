@@ -239,3 +239,74 @@
   10^±10000 behave as specified, and JSON `display` agrees with text.
 
 ## Resolution
+
+Every fix started from a failing test (or, for F6 and F12, a test shown failing with the
+code broken), and each commit is green on its own (gates re-run per commit in a temporary
+worktree).
+
+- **F1 (blocker): fixed in c66c6fc.** The first error a shared list holds is remembered per
+  list (address, depth and tables around it, with a weak reference so the address isn't
+  reused), and every item looked at is counted as a step. Release timings for 10,000 rows
+  of `TEXT(a, "0") & L`, `L` 1,000,000 items: 1.03 s pre-phase (2060b1a), 35.3 s at 562c09d,
+  1.03 s after. `text_made_from_a_list_counts_its_items_against_max_steps` pins the step
+  count (`&`, `CONCAT([L])`, `COUNT`); `scripts/perf.py` enforces `textlist.vx` (3 s ceiling,
+  0.66 s).
+- **F1b: fixed in 06ba574.** The message names the side whose cell in that row is blank,
+  and no column when the blank isn't a cell of the rows tested (`t where r == x`, `x` blank).
+- **F2: fixed in 0035f9d.** The hints take the condition with the parentheses its span
+  leaves out, on one line (comments dropped, whitespace collapsed); the default form gives
+  every reading of the column a default except under `??`. Both hints parse and hold, and
+  the test re-runs them.
+- **F3: fixed in b52c39d.** In grids and `excel` tables, `COUNT` skips an error argument,
+  `COUNTA` counts it and `COUNTBLANK` doesn't, as before the phase and as in Excel; other
+  functions return the error. SPEC §10.2, §12.2.
+- **F4: fixed in 10a2e74.** The scientific form is decided from the rounded number at the
+  two boundary exponents. The test re-reads every shown value (`1e21`, `-1e21`,
+  `1e21 USD`, `999,999,999,999,999,999,999.4`, `0.000001`, `0.000001 USD`, `0.000001%`,
+  `9.99999e-7`) and checks it displays as itself. SPEC §11.2.
+- **F5, F11: fixed in 5104199.** `MEDIAN` keeps the percent for either count; `MIN`, `MAX`
+  and `MEDIAN` keep it only when every number they read is a percent (`MIN(5%, 1)` is
+  `0.05`, `MEDIAN(1, 5%, 10%)` is `0.1`). §8.2 now separates the aggregates (all numbers
+  percent) from functions that change or pick one value (`ABS`, `ROUND`, `FIRST`, `LAST`,
+  `XLOOKUP`, `IF`: that value's hint), which is what they do. Deviation 8 rewritten.
+- **F6: fixed in aa3d6af.** One case per function in `SEE_ERRORS` and `SEE_BLANKS`, and a
+  grid test for blank arguments in Excel mode (`LEN(A3)`, `A3 & "x"`). Each of the 18
+  exemptions (4 + 13 + the `!ctx.excel` guard) was removed in turn; the tests failed every
+  time.
+- **F7: fixed in 1e0c7ab.** `check` looks through lists in table and grid cells, and
+  `get` of a table or row through its list cells: `check`, `get t`, `get t[2]` and
+  `get t[2].c` all exit 1 naming `t[2].c[2]`; `g.A1[2]` for a grid cell. SPEC §14.4.
+- **F8: fixed in a235e83 (perf case 06da09b).** The `skip` set is gone. Each list is still
+  looked through once; any other value holding it is named once, by the path to it (`y[1]`,
+  `z[2]`, `w`), under the shallowest error the list holds. Naming every holder under every
+  error the list holds was tried first: 300 values each holding a 100,000-error list ran
+  out of memory (3·10⁷ names). Named once, that file checks in 0.71 s, the same as before,
+  and `scripts/perf.py` enforces it (`holders.vx`, 3 s). The review's scenario now gives
+  `blank` → `x[2], y[1], z[2]` and `div-zero` → `z[1][2], w`. Deviation 5 withdrawn;
+  SPEC §14.4 and design §10 updated.
+- **F9: fixed in 7e0b7c7.** The counts of the built-ins that evaluate all their arguments
+  are in one table (`functions::arity_of`), checked before any argument is evaluated, as
+  `IF` and `IFERROR` already were: `ABS(1/0, 2)`, `LEN("a", 1/0)` and `LEN(blank, 1)` are
+  `arg`. Deviation 9 withdrawn; SPEC §12.2. The differential against 562c09d shows only
+  this class (5 fuzz-corpus files whose `arg` error was hidden behind another).
+- **F10: fixed in bc41e52.** A table where a text function takes text is a `type` error
+  ("cannot make text of a table", with `&`'s `TEXTJOIN` hint): `UPPER(t)`, `LEN(t)`,
+  `LEFT(t, 2)`, `CONCAT([t])`. `CONCAT` and `TEXTJOIN` still read a table argument's cells.
+  SPEC §9.6.
+- **F12: fixed in 17addff.** §10.2 says Excel-mode lookups never match an empty cell (a
+  blank key or `SWITCH` subject is `0` or `""`); a grid test pins both `XLOOKUP` cases and
+  failed with the Excel-mode skip removed.
+- **F13: fixed in c66c6fc (doc comment) and f104f54 (notes).** The Commits paragraph cites
+  8747934, 13eb652 and aec1209, with no claim about history, and lists the fix commits;
+  the notes add the F1 and F8 timings.
+
+Differential, 562c09d vs the fixes (`calc --json` over SPEC.md, README.md, `examples/` and
+the `calc`, `document` and `markdown` fuzz corpora, 35,690 inputs): 6 differ, SPEC.md
+(the old build computes the new §8.2 examples the old way) and 5 corpus files now
+reporting their wrong argument count (F9). No other change.
+
+Gates at 06da09b: `cargo test` (487 tests), clippy (host and `x86_64-pc-windows-msvc`), fmt
+and `calc --check SPEC.md` pass; test, clippy, fmt and `calc --check` also pass at each of
+c66c6fc..06da09b on its own. `scripts/perf.py --enforce aarch64-apple-darwin`: every case
+within its limit. Fuzz, 60 s each: `calc` 15,034 runs, `document` 15,519 runs, no crash,
+no timeout.
