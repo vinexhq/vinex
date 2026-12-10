@@ -147,7 +147,7 @@ CASES = [
     # JSON of a large table within the default memory limit (review S3).
     ("1,000,000-row balance, `get --json t`", "balance_json.vx",
      lambda: running_balance(1_000_000), ["get", "--json", "{file}", "t"],
-     '{"errors":[],"ok":true,', TIMEOUT_S),
+     '{"schema":1,"ok":true,"errors":[],', TIMEOUT_S),
 ]
 
 
