@@ -22,6 +22,34 @@ pub const SHAPE_ONLY: &[&str] = &[
 /// error returns the first (§12.2).
 pub const SEE_ERRORS: &[&str] = &["ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT"];
 
+/// Built-ins that take a blank argument outside Excel mode: the ones that
+/// look at it and the aggregates, which skip blanks (§9.7). Every other one
+/// given a blank is a `blank` error.
+pub const SEE_BLANKS: &[&str] = &[
+    "ISERROR",
+    "ISBLANK",
+    "ISNUMBER",
+    "ISTEXT",
+    "SUM",
+    "PRODUCT",
+    "MIN",
+    "MAX",
+    "COUNT",
+    "COUNTA",
+    "COUNTBLANK",
+    "AVERAGE",
+    "MEDIAN",
+];
+
+/// The error of built-in `name` given a blank argument (§9.7).
+pub fn blank_argument(name: &str) -> Value {
+    Value::err_hint(
+        "blank",
+        format!("{name} was given a blank value"),
+        ops::BLANK_HINT,
+    )
+}
+
 /// The error for calling `written`, a function that is no built-in and not
 /// declared in `doc`: refused (§13.1) or unknown, named as written, with the
 /// closest function's name if `suggest`.
@@ -903,6 +931,7 @@ impl<'d> Evaluator<'d> {
                 "XLOOKUP needs two lists, e.g. XLOOKUP(\"pro\", t.plan, t.seats)",
             ));
         };
+        ops::lookup_key(key, excel)?;
         for (k, v) in keys.iter().zip(vals.iter()) {
             if ops::matches(key, k, &self.reg, excel)? {
                 return Ok(Some(v.clone()));

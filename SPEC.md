@@ -1410,9 +1410,32 @@ active = (customers where ROWS(orders where customer == id) > 0).id  # => [1, 3]
 
 ### 9.7 Blank handling
 
-Outside Excel mode, arithmetic or comparison on `blank` is a `blank` error, because
-a missing input should not quietly become zero. Aggregates (`SUM`, `AVERAGE`,
-`COUNT`, …) skip blanks. Use `x ?? 0` to opt into a default.
+Outside Excel mode, a missing input should not quietly become zero or empty
+text, so using a `blank` is a `blank` error:
+
+- arithmetic, `&`, `to` (`x to km`), and every comparison, `blank == blank`
+  included (hint `ISBLANK(x)`);
+- a blank argument to a built-in (`LEN(x)`, `CONCAT("a", x)`, `YEAR(x)`),
+  except `ISBLANK`, `ISERROR`, `ISNUMBER` and `ISTEXT`, which look at it, and
+  the aggregates (`SUM`, `PRODUCT`, `MIN`, `MAX`, `AVERAGE`, `MEDIAN`,
+  `COUNT`, `COUNTA`, `COUNTBLANK`), which skip blanks, in lists and columns
+  too;
+- a blank lookup key (`XLOOKUP(x, …)`, `SWITCH(x, …)`); blank cells in a
+  lookup list never match.
+
+`x ?? d`, the branches of `IF`, `IFS` and `SWITCH`, and the values of
+`IFERROR` and `IFNA` pass a blank through. Use `x ?? 0` to opt into a
+default.
+
+```vinex isolated
+# vinex 0.1
+x     = blank
+total = SUM([1, x, 2])                    # => 3
+size  = IFERROR(LEN(x), 0)                # => 0
+known = ISBLANK(x)                        # => true
+found = XLOOKUP(2, [x, 2], ["a", "b"])    # => "b"
+same  = ISERROR(x == blank)               # => true
+```
 
 ---
 
@@ -1703,7 +1726,7 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `type`           | runtime | Wrong value type for the operation. |
 | `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
 | `div-zero`       | runtime | Division by zero. |
-| `blank`          | runtime | Arithmetic or comparison on a blank outside Excel mode. |
+| `blank`          | runtime | Using a blank outside Excel mode: arithmetic, comparison, `to`, a built-in's argument or a lookup key ([§9.7](#97-blank-handling)). |
 | `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |

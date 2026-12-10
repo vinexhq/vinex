@@ -446,7 +446,7 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
         (Value::Bool(x), Value::Bool(y)) => Ok(x == y),
         (Value::Date(x), Value::Date(y)) => Ok(x == y),
         (Value::Num(_), Value::Num(_)) => Ok(compare(a, b, reg, excel)? == Ordering::Equal),
-        (Value::Blank, Value::Blank) => Ok(true),
+        (Value::Blank, Value::Blank) if excel => Ok(true),
         _ if excel => {
             if matches!(a, Value::Blank) || matches!(b, Value::Blank) {
                 let other = if matches!(a, Value::Blank) { b } else { a };
@@ -462,7 +462,7 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
         (Value::Blank, _) | (_, Value::Blank) => Err(Value::err_hint(
             "blank",
             "comparison with a blank value",
-            "check with `ISBLANK(x)` first, or give a default with `x ?? …`",
+            BLANK_HINT,
         )),
         _ => Err(Value::err(
             "type",
@@ -471,11 +471,22 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
     }
 }
 
+/// A blank lookup key is a `blank` error outside Excel mode (§9.7).
+pub fn lookup_key(key: &Value, excel: bool) -> Result<(), Value> {
+    match key {
+        Value::Blank if !excel => Err(Value::err_hint("blank", "a blank lookup key", BLANK_HINT)),
+        _ => Ok(()),
+    }
+}
+
+/// How to get past a `blank` error.
+pub const BLANK_HINT: &str = "check with `ISBLANK(x)` first, or give a default with `x ?? …`";
+
 /// Whether a lookup key (`XLOOKUP`'s, a `SWITCH` subject) matches `b`, a
 /// candidate: values of different kinds and error candidates never match,
 /// but quantities of different dimensions are a `unit-mismatch` (§12.2).
 pub fn matches(key: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, Value> {
-    if b.is_error() {
+    if b.is_error() || matches!(b, Value::Blank) {
         return Ok(false);
     }
     match equal(key, b, reg, excel) {
@@ -529,7 +540,7 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
         (Value::Blank, _) | (_, Value::Blank) => Err(Value::err_hint(
             "blank",
             "comparison with a blank value",
-            "check with `ISBLANK(x)` first, or give a default with `x ?? …`",
+            BLANK_HINT,
         )),
         _ => Err(Value::err(
             "type",

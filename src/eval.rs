@@ -1738,6 +1738,9 @@ impl<'d> Evaluator<'d> {
                     Err(e) => e,
                 },
                 Value::Error(err) => Value::Error(err),
+                Value::Blank if !ctx.excel => {
+                    Value::err_hint("blank", "cannot convert a blank value", ops::BLANK_HINT)
+                }
                 other => Value::err(
                     "type",
                     format!("cannot convert {} to a unit", other.type_name()),
@@ -2019,6 +2022,10 @@ impl<'d> Evaluator<'d> {
                     if m.vals.last().is_some_and(Value::is_error) {
                         return Some(m.pop());
                     }
+                    if let Err(e) = ops::lookup_key(m.vals.last().expect("a subject"), excel) {
+                        m.pop();
+                        return Some(e);
+                    }
                     1
                 } else {
                     let case = m.pop();
@@ -2105,6 +2112,14 @@ impl<'d> Evaluator<'d> {
                     }
                 }
                 let ctx = m.frames[f as usize].scope.ctx;
+                // So is a blank, outside Excel mode, except to the functions
+                // that look at it and the aggregates, which skip blanks (§9.7).
+                if !ctx.excel
+                    && !crate::functions::SEE_BLANKS.contains(&upper)
+                    && vals.iter().any(|v| matches!(v, Value::Blank))
+                {
+                    return Some(crate::functions::blank_argument(upper));
+                }
                 let key = self.range_call(upper, &vals, ctx.excel);
                 if let Some(v) = key
                     .as_ref()

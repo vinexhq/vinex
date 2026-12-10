@@ -3239,3 +3239,64 @@ fn sorting_by_a_column_with_an_error_cell_is_that_error() {
     assert_eq!(e["cause"][0]["name"], "t[2].b", "{out}");
     assert_eq!(e["cause"][0]["line"], 6, "{out}");
 }
+
+#[test]
+fn a_blank_argument_to_a_built_in_is_a_blank_error() {
+    let p = temp_copy("blank-arg.vx", "# vinex 0.1\nx = blank\n");
+    let f = p.to_str().unwrap();
+    for expr in ["CONCAT(\"a\", x)", "LEN(x)", "YEAR(x)", "ROUND(x, 2)"] {
+        let (code, _, err) = vinex(&["eval", expr, "-f", f]);
+        assert_eq!(code, 1, "{expr}: {err}");
+        assert!(err.contains("error[blank]: "), "{expr}: {err}");
+    }
+    // Functions that look at a blank, and aggregates, which skip it.
+    for (expr, shown) in [
+        ("ISBLANK(x)", "true"),
+        ("ISNUMBER(x)", "false"),
+        ("SUM(x, 1)", "1"),
+        ("COUNTBLANK([x, 1])", "1"),
+        ("IF(true, x, 1)", "blank"),
+        ("IFERROR(x, 1)", "blank"),
+        ("x ?? 2", "2"),
+    ] {
+        let (code, out, err) = vinex(&["eval", expr, "-f", f]);
+        assert_eq!((code, out.trim()), (0, shown), "{expr}: {err}");
+    }
+}
+
+#[test]
+fn converting_a_blank_is_a_blank_error() {
+    assert_eq!(
+        eval_error("blank to km"),
+        "error[blank]: cannot convert a blank value"
+    );
+}
+
+#[test]
+fn every_comparison_with_a_blank_is_a_blank_error() {
+    for expr in [
+        "blank == blank",
+        "blank != blank",
+        "1 == blank",
+        "blank < 1",
+    ] {
+        assert_eq!(
+            eval_error(expr),
+            "error[blank]: comparison with a blank value",
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn blank_cells_in_a_lookup_list_never_match_and_a_blank_key_is_an_error() {
+    assert_eq!(eval("XLOOKUP(1, [blank, 1], [3, 4])"), "4");
+    assert_eq!(eval("SWITCH(1, blank, \"x\", 1, \"y\")"), "\"y\"");
+    for expr in ["XLOOKUP(blank, [], [])", "SWITCH(blank, \"z\", 1)"] {
+        assert_eq!(
+            eval_error(expr),
+            "error[blank]: a blank lookup key",
+            "{expr}"
+        );
+    }
+}
