@@ -265,10 +265,11 @@ dates; `XLOOKUP` length `arg`; `MEDIAN([])` `arg` → `domain`; `LOG(x, 1)` `dom
 errors unchanged. Everything else identical.
 
 ## Phase acceptance
-- [ ] cases 24–36 delivered (29 a guard)
-- [ ] full gate green on every commit (`git rebase --exec`)
-- [ ] SPEC §8.2, §8.3, §8.4, §13.4 updated; `calc --check SPEC.md` passes
-- [ ] per-group mutants run; survivors listed in the review
+- [x] cases 24–36 delivered (29 a guard)
+- [x] full gate green on every commit (`git rebase --exec`)
+- [x] SPEC §8.2, §8.3, §8.4, §13.4 updated; `calc --check SPEC.md` passes
+- [ ] per-group mutants run; survivors listed in the review (deferred to phase 7
+      pending the human's decision)
 - [ ] review in `reviews/m3b-builtins/phase-04-numbers-lookups-counts.md`, blockers and
       should-fix resolved; timings, differential and deviations reported
 
@@ -446,3 +447,65 @@ before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedl
   target/release/vinex --enforce aarch64-apple-darwin`: every case within its limit
   (66 s).
 
+
+### Differential (release builds of 0003e88 and f95478f, `calc --json`)
+
+- `SPEC.md`, `README.md` (as Markdown), `examples/pricing.vx`: identical, both at the
+  base's text and at HEAD's, apart from HEAD's new §13.4 example, where the base gives
+  `MOD(10 USD, 3)` `unit-mismatch`, `FLOOR`/`CEILING` `unknown-name` and a `COUNT` with
+  a date 1 (HEAD: 2): the phase's new behaviour.
+- `tests/builtins/finance.vx`, `text.vx`: identical. `maths.vx`, `lookup.vx` (new): the
+  base differs only in the expected classes — `FLOOR`/`CEILING` `unknown-name`; `MOD`
+  with a plain divisor (`unit-mismatch`), of percents (`0.05` → `5%`), of a tiny
+  quotient (`limit` → `true`); `COUNT` with dates (2 → 3, 3 → 4); `MEDIAN([])` `arg` →
+  `domain`; `LOG(8, 1)` `domain` → `div-zero`; `UNITOF(6%/year)` `"year^-1"` →
+  `"%/year"` (so `NUMBER(6%/year, UNITOF(6%/year))` 0.06 → 6); `XLOOKUP` lists of
+  different lengths (values → `arg`).
+- Fuzz corpora `calc`, `eval`, `document` (33,215 inputs naming a changed function, a
+  unit or a currency) and `markdown` (4,934): 4 differ, the same input twice in two
+  corpora each: `ROUND(x, -1683.8404)`'s message gains "found -1,683.8404" and the
+  `ROUNDDOWN`/`ROUND` hint (whole-number messages, expected). `lexer` and `expr` hold
+  expressions, not documents, and weren't run.
+
+### Deviations
+
+For the human: every user-visible change this phase makes beyond the signed-off design
+text, and where the phase stops short of it.
+
+User-visible:
+- **`prev(col, k)`** accepts a lag of any size (it now uses the whole-number check):
+  `prev(a, 1e30)` is blank before the first row (it was `arg`).
+- **Quotient limit**: only a quotient above 10^10000 in size is `limit` (the plan:
+  "beyond 10^±10000"); a tiny one has an exact result, so `MOD(-1e-9999, 1e9999)` is a
+  value (it was `limit`).
+- **SPEC §13.4** leaves out the Excel-mode clauses (truncating whole numbers, `arg` for
+  an empty `AND`/`OR`/`XOR`, `COUNTBLANK("")`) for phase 6, and `WEEKDAY`'s type for
+  phase 5.
+- **Messages**: "MOD cannot mix USD and EUR" (also `FLOOR`/`CEILING`), with the hint
+  `to USD` when a rate converts; "LOG to base 1 divides by zero (LN(1) is 0)";
+  "XLOOKUP's lookup list has 2 items and its return list 1".
+- **Comparison currency hint** ("convert one side with `to EUR`") shows wherever two
+  currencies are compared: `<`, `==`, and also `MIN`, `MAX`, `MEDIAN`, sorts, `XLOOKUP`.
+- **`x to %`** of a rate per time hints "to a monthly rate: `to %/month`", or "to a
+  yearly rate: `to %/year`" when `x` is per month.
+- **Percentage points** hint puts its code in backticks: "to add percentage points per
+  month, write `4%/month + 1%/month`".
+- **A percent per time** is written `%/month` in every message and by `UNITOF`, so
+  `NUMBER(6%/year, UNITOF(6%/year))` is `6` (it was `0.06`, the unit being `year^-1`);
+  finance's rate message says "found %/kg" (it was `kg^-1`).
+- **`TEXT`**'s hint for a format that isn't text suggests `"yyyy-mm-dd"` when `x` is a
+  date (`"0.00"` otherwise).
+- **Case 34** (percent hint per function) left `PENDING` in task 2, not task 4: only
+  `CEILING` was missing.
+- **Harness**: an `excel-doc` reference may state an Excel error (`# ref excel-doc
+  FLOOR: #NUM!`), checked against §13.4's mapping.
+- `FLOOR(-2.5, 2)` and `CEILING(2.5, -2)` aren't examples on Microsoft's pages:
+  closed-form and `vinex-rule §13.4`.
+
+Internal:
+- Tasks 1–4 touched 6–7 files each (test expectations elsewhere that the new messages
+  changed: `tests/cli.rs`, `tests/evaluator.rs` 9c, finance's `%/kg`), over the cap.
+- `converts_by_rate` extracted from finance's money check and shared with `MOD`.
+- The oracle now covers the scalar maths functions (`MOD`, `FLOOR`, `CEILING`, the
+  roundings, `INT`, `ABS`, `POWER`, `SQRT`, `LOG`, the aggregates of literals).
+- Mutation testing deferred to phase 7 pending the human's decision.
