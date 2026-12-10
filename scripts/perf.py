@@ -74,6 +74,11 @@ CEILINGS = {
     # (1,000 cells over 100,000 rows). CI baselines pending, as above.
     "xlookuplengths.vx": 15.0,
     "xlookupmany.vx": 15.0,
+    # M3b phase 4 review F2: XLOOKUP counts the keys it compares, so 10,000
+    # early matches in a 1,000,000-row column fit the step budget (it was
+    # `resource` after 7.3 s, counting both lists per call; 3.6 s after on
+    # a laptop). CI baselines pending, as above.
+    "xlookupearly.vx": 15.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -406,6 +411,9 @@ CASES = [
     ("10,000 cells each XLOOKUP with lists of different lengths (1,000,000 rows)",
      "xlookuplengths.vx",
      lambda: xlookup_readers(1_000_000, 10_000, "IFERROR(XLOOKUP(k, t.a, [k]), 0)"),
+     ["get", "{file}", "n"], "10,000", TIMEOUT_S),
+    ("10,000 cells each XLOOKUP near the start of a 1,000,000-row column",
+     "xlookupearly.vx", lambda: xlookup_readers(1_000_000, 10_000, "XLOOKUP(k, t.a, t.b)"),
      ["get", "{file}", "n"], "10,000", TIMEOUT_S),
     ("1,000 cells each XLOOKUP near the end of a 100,000-row column", "xlookupmany.vx",
      lambda: xlookup_readers(100_000, 1_000, "XLOOKUP(98999 + k, t.a, t.b)"),

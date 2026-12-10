@@ -2103,11 +2103,13 @@ impl<'d> Evaluator<'d> {
                 if let Err(e) = crate::functions::xlookup_lengths(&vals[1], &vals[2]) {
                     return Some(e);
                 }
-                if !crate::limits::step(work(&vals)) {
+                // It counts the keys it compares as it goes.
+                let found = self.xlookup(&vals[0], &vals[1], &vals[2], excel);
+                if !crate::limits::step(0) {
                     self.stop(m);
                     return None;
                 }
-                match self.xlookup(&vals[0], &vals[1], &vals[2], excel) {
+                match found {
                     Ok(Some(v)) => Some(v),
                     Ok(None) if args.len() == 4 => {
                         m.tail(f, id, args[3]);
@@ -3255,7 +3257,7 @@ fn work(args: &[Value]) -> u64 {
 
 /// The bytes of text a built-in reads or makes in one evaluation step: a
 /// step is roughly 100 ns, and scanning a byte under 1 ns.
-const TEXT_STEP: usize = 100;
+pub(crate) const TEXT_STEP: usize = 100;
 
 fn as_table(v: Value) -> Result<Rc<TableVal>, Value> {
     match v {
@@ -4269,11 +4271,24 @@ mod tests {
             list(49_999),
             list(50_000)
         );
-        // Building two lists fits the budget; reading both again doesn't.
-        let budget = 150_000;
+        // Building two lists fits the budget; comparing every key doesn't.
+        let budget = 140_000;
         assert!(!runs_out_of_steps(&decls, &["L", "N"], budget));
-        assert!(runs_out_of_steps(&decls, &["XLOOKUP(1, L, N)"], budget));
+        assert!(runs_out_of_steps(&decls, &["XLOOKUP(2, L, N)"], budget));
         assert!(!runs_out_of_steps(&decls, &["XLOOKUP(1, L, M)"], budget));
+    }
+
+    #[test]
+    fn an_xlookup_counts_the_keys_it_compares_not_its_lists() {
+        let list = (1..=50_000).map(|k| k.to_string()).collect::<Vec<_>>();
+        let decls = format!("L = [{}]\nN = L\n", list.join(", "));
+        // Building the list fits the budget, and so does finding its first
+        // key; comparing all 50,000 keys doesn't.
+        let budget = 80_000;
+        assert!(!runs_out_of_steps(&decls, &["L", "N"], budget));
+        assert!(!runs_out_of_steps(&decls, &["XLOOKUP(1, L, N)"], budget));
+        assert!(runs_out_of_steps(&decls, &["XLOOKUP(50000, L, N)"], budget));
+        assert!(runs_out_of_steps(&decls, &["XLOOKUP(0, L, N)"], budget));
     }
 
     #[test]

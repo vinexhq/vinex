@@ -1339,11 +1339,26 @@ impl<'d> Evaluator<'d> {
         };
         same_lengths(keys, vals)?;
         ops::lookup_key(key, excel)?;
-        for (k, v) in keys.iter().zip(vals.iter()) {
+        // A step for the key and for each key compared, and for the value
+        // returned, with their text (§14.6), counted as the scan goes: an
+        // early match is cheap. Out of steps, it stops; the caller sees the
+        // budget run out.
+        let cost = |v: &Value| match v {
+            Value::Text(s) => 1 + (s.len() / crate::eval::TEXT_STEP) as u64,
+            _ => 1,
+        };
+        let mut owed = cost(key);
+        for (i, (k, v)) in keys.iter().zip(vals.iter()).enumerate() {
+            owed += cost(k);
+            if i % 1024 == 1023 && !crate::limits::step(std::mem::take(&mut owed)) {
+                return Ok(None);
+            }
             if ops::matches(key, k, &self.reg, excel)? {
+                crate::limits::step(owed + cost(v));
                 return Ok(Some(v.clone()));
             }
         }
+        crate::limits::step(owed);
         Ok(None)
     }
 

@@ -2591,8 +2591,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
   A step is a node of an expression evaluated, a cell a column, range or table
   operator reads, or a value given to a built-in (`SUM` over 1,000 values
-  takes 1,000 steps), with one more for every 100 bytes (UTF-8) of a text a
-  built-in is given (alone or in a list) or makes (`LEN` of a 1,000,000-character text takes about
+  takes 1,000 steps; `XLOOKUP` counts the keys it compares and the value it
+  returns, so an early match is cheap), with one more for every 100 bytes
+  (UTF-8) of a text a built-in is given (alone or in a list) or makes (`LEN` of a 1,000,000-character text takes about
   10,000). The default is roughly 15 minutes of work: it stops
   runaway formulas, not real models; `--timeout` is the usual way to bound
   time. Once the time is up, every file not yet done fails. Memory is every byte vinex has
