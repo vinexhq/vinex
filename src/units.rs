@@ -672,7 +672,7 @@ impl Registry {
 
     /// Conversion factor from one currency to another through declared
     /// rates (§8.5). Currencies connected by rates form a component; when a
-    /// loop in it doesn't multiply to 1 (within one part in 10⁹), every
+    /// loop in it doesn't multiply to exactly 1, every
     /// conversion between two of its currencies is a `rate-conflict`.
     /// Otherwise a declared rate converts directly and any other pair
     /// through the component's spanning tree, so results don't depend on
@@ -710,23 +710,7 @@ impl Registry {
             hint: None,
             origin: None,
         };
-        // 1 a = up(a) lca and 1 b = up(b) lca, so 1 a = up(a) / up(b) b.
-        let (mut x, mut y) = (a, b);
-        let (mut fx, mut fy) = ((R::one(), true), (R::one(), true));
-        while x != y {
-            if g.depth[x] >= g.depth[y] {
-                let (p, n) = g.parent[x].as_ref().expect("not the root");
-                fx = chain(fx, n).map_err(range)?;
-                x = *p;
-            } else {
-                let (p, n) = g.parent[y].as_ref().expect("not the root");
-                fy = chain(fy, n).map_err(range)?;
-                y = *p;
-            }
-        }
-        chain(fx, &crate::num::recip(&fy.0))
-            .map(|(v, exact)| Some((v, exact && fy.1)))
-            .map_err(range)
+        g.path(a, b).map(Some).map_err(range)
     }
 
     /// Each component whose rates disagree around a loop: its currencies
@@ -934,6 +918,26 @@ struct RateGraph {
 }
 
 impl RateGraph {
+    /// How many `b` one `a` is worth through the tree (same component), and
+    /// whether that is exact.
+    fn path(&self, a: usize, b: usize) -> Result<(R, bool), NumError> {
+        // 1 a = up(a) lca and 1 b = up(b) lca, so 1 a = up(a) / up(b) b.
+        let (mut x, mut y) = (a, b);
+        let (mut fx, mut fy) = ((R::one(), true), (R::one(), true));
+        while x != y {
+            if self.depth[x] >= self.depth[y] {
+                let (p, n) = self.parent[x].as_ref().expect("not the root");
+                fx = chain(fx, n)?;
+                x = *p;
+            } else {
+                let (p, n) = self.parent[y].as_ref().expect("not the root");
+                fy = chain(fy, n)?;
+                y = *p;
+            }
+        }
+        chain(fx, &crate::num::recip(&fy.0)).map(|(v, exact)| (v, exact && fy.1))
+    }
+
     fn build(rates: &[(String, R, String)]) -> RateGraph {
         let mut g = RateGraph::default();
         let node = |g: &mut RateGraph, c: &str| -> usize {
@@ -995,22 +999,21 @@ impl RateGraph {
                 }
             }
         }
-        // Every other rate closes a loop: 1 f = k t must hold within one
-        // part in 10⁹ of the tree's sizes.
+        // Every other rate closes a loop: 1 f = k t must hold exactly. Exact
+        // agreement composes, so whichever tree is used, every loop then
+        // multiplies to exactly 1. Sizes past the number bounds fall back to
+        // the tree path between the two currencies; a product vinex can't
+        // hold exactly even there counts as disagreeing.
         for (r, (f, k, t)) in rates.iter().enumerate() {
             let (a, b) = (g.idx[f], g.idx[t]);
             if tree[r] || g.conflict[g.comp[a]] {
                 continue;
             }
             let agree = match (&size[a], &size[b]) {
-                (Ok((sa, _)), Ok((sb, _))) => crate::num::mul(k, sb, false)
-                    .and_then(|rhs| {
-                        let diff = crate::num::add(sa, &-rhs, false)?;
-                        let tolerance = crate::num::mul(sa, &crate::num::pow10r(-9), false)?;
-                        Ok(diff.abs() <= tolerance)
-                    })
-                    .unwrap_or(false),
-                _ => false,
+                (Ok((sa, true)), Ok((sb, true))) => {
+                    crate::num::mul(k, sb, true).is_ok_and(|rhs| *sa == rhs)
+                }
+                _ => g.path(a, b).is_ok_and(|(p, exact)| exact && p == *k),
             };
             if !agree {
                 g.conflict[g.comp[a]] = true;
@@ -1118,11 +1121,11 @@ mod tests {
     }
 
     #[test]
-    fn loops_that_agree_within_one_part_in_a_billion_convert_in_any_order() {
+    fn loops_that_agree_exactly_convert_in_any_order() {
         let list = [
             ("EUR", "1.08", "USD"),
             ("USD", "5", "BRL"),
-            ("EUR", "5.4000000001", "BRL"),
+            ("EUR", "5.4", "BRL"),
             ("BRL", "30", "JPY"),
         ];
         let mut back = list.to_vec();
@@ -1135,7 +1138,7 @@ mod tests {
         let reg = rates(&[
             ("EUR", "1.08", "USD"),
             ("USD", "5", "BRL"),
-            ("EUR", "5.41", "BRL"),
+            ("EUR", "5.4000000001", "BRL"),
         ]);
         assert_eq!(reg.rate_conflicts().len(), 1);
     }

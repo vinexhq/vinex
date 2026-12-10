@@ -191,9 +191,19 @@ def rates(count):
     codes = iso_codes()
     pairs = list(itertools.combinations(codes, 2))
     random.Random(1).shuffle(pairs)
-    size = {c: i + 2 for i, c in enumerate(codes)}
+    # Sizes 2^i * 10^j: every rate is an exact decimal, so loops agree exactly.
+    size = {c: (i % 10, i // 10) for i, c in enumerate(codes)}
+
+    def rate(a, b):
+        two, ten = size[a][0] - size[b][0], size[a][1] - size[b][1]
+        if two < 0:  # 2^-k = 5^k / 10^k
+            m, e = 5 ** -two, ten + two
+        else:
+            m, e = 2 ** two, ten
+        return f"{m}e{e}"
+
     out = ["# vinex 0.1"]
-    out += [f"rate {a} = {size[a] / size[b]:.12f} {b}" for a, b in pairs[:count]]
+    out += [f"rate {a} = {rate(a, b)} {b}" for a, b in pairs[:count]]
     out += [f"x = 1 {codes[0]} to {codes[-1]}", f"y = 1 {codes[5]} to {codes[100]}"]
     return "\n".join(out) + "\n"
 

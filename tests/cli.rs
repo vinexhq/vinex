@@ -2936,3 +2936,26 @@ fn excel_text_read_as_a_number_mixing_calendar_and_fixed_time_warns_convention()
     let src = "# vinex 0.1\ntable t excel\n| a | b = a * 2 |\n| - | - |\n| \"20 days/month\" | |\n";
     assert_eq!(conventions("conv-excel.vx", src), [(3, 11)]);
 }
+
+#[test]
+fn rates_around_a_loop_must_agree_exactly_whatever_the_currency_names() {
+    let loop_of = |hub: &str| {
+        format!(
+            "# vinex 0.1\nrate {hub} = 1 CAD\nrate {hub} = 1 CHF\nrate {hub} = 1 DKK\nrate CAD = 1.0000000009 CHF\nrate CHF = 1.0000000009 DKK\nrate DKK = 1.0000000009 CAD\n"
+        )
+    };
+    for hub in ["AUD", "ZAR"] {
+        let p = temp_copy(&format!("tol-{hub}.vx"), &loop_of(hub));
+        let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+        assert_eq!(code, 1, "{hub}: {err}");
+        assert!(err.contains("error[rate-conflict]"), "{hub}: {err}");
+    }
+    let exact = "# vinex 0.1\nrate EUR = 1.08 USD\nrate USD = 5 BRL\nrate EUR = 5.4 BRL\n";
+    let p = temp_copy("tol-exact.vx", exact);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let off = "# vinex 0.1\nrate EUR = 1.08 USD\nrate USD = 5 BRL\nrate EUR = 5.4000000001 BRL\n";
+    let p = temp_copy("tol-off.vx", off);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+}

@@ -1007,7 +1007,10 @@ total    = us_price + (eu_price to USD)  # => 56 USD
   "no rate converts EUR to JPY", hint "declare how many JPY one EUR is worth:
   `rate EUR = n JPY`".
 - Declared rates must agree: around every loop of rates (EUR → USD → BRL →
-  EUR) the rates multiply to 1 within one part in 10⁹. Currencies connected
+  EUR) the rates multiply to exactly 1, so whether a file's rates agree
+  never depends on currency names or declaration order (a loop whose
+  product passes the number limits of [§4.4](#44-literals) counts as
+  disagreeing). Currencies connected
   by rates form a **component**; in a component with a loop that doesn't
   agree, **every** conversion between two of its currencies is a
   `rate-conflict` error, whatever path it would take, while conversions in
