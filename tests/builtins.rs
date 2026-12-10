@@ -20,8 +20,8 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "19", "20", "21", "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38", "40", "41",
-    "42", "43", "44", "45", "46",
+    "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38", "40", "41", "42", "43", "44",
+    "45", "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -2223,6 +2223,34 @@ fn the_oracle_follows_excels_text_rules() {
         ("CONCAT(\"a\", \"b\")", "\"ab\""),
         ("CONCAT()", "!arg"),
         ("LEN(\"👍🏽\")", "2/1"),
+    ] {
+        assert_eq!(oracle_lines(expr)[0], first, "{expr}");
+    }
+}
+
+#[test]
+fn the_oracle_formats_numbers_and_dates() {
+    for (expr, first) in [
+        ("TEXT(5, \"000.0\")", "\"005.0\""),
+        ("TEXT(5, \"0.##\")", "\"5.\""),
+        ("TEXT(0, \"#\")", "\"\""),
+        ("TEXT(0.5, \"#.00\")", "\".50\""),
+        ("TEXT(1234.567, \"#,##0.00\")", "\"1,234.57\""),
+        ("TEXT(5, \"0,000\")", "\"0,005\""),
+        ("TEXT(-0.4, \"0\")", "\"0\""),
+        ("TEXT(-2.5, \"0\")", "\"-3\""),
+        ("TEXT(0.125, \"0.0%\")", "\"12.5%\""),
+        ("TEXT(5 USD, \"0.00\")", "\"5.00\""),
+        ("TEXT(1234, \"#,##0,\")", "!arg"),
+        (
+            "TEXT(2026-03-05, \"dddd d mmmm yyyy\")",
+            "\"Thursday 5 March 2026\"",
+        ),
+        ("TEXT(2026-03-05, \"DD/MM/YY\")", "\"05/03/26\""),
+        ("TEXT(2026-03-05, \"0\")", "!type"),
+        ("TEXT(5, \"yyyy\")", "!type"),
+        ("TEXT(\"abc\", \"0\")", "!type"),
+        ("TEXT(true, \"0\")", "!type"),
     ] {
         assert_eq!(oracle_lines(expr)[0], first, "{expr}");
     }

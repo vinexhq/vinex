@@ -669,6 +669,100 @@ def concat(args):
     return "".join(args)
 
 
+NUMBER_FORMAT = re.compile(r"([#0,]*)(?:\.([0#]*))?(%?)")
+DATE_TOKEN = re.compile(r"y+|m+|d+|[-/., ]", re.IGNORECASE)
+MONTHS = "January February March April May June July August September October November December"
+WEEKDAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday"
+
+
+def number_format(fmt):
+    """`int [. frac] [%]`: (int zeros, grouped, point, frac zeros, frac
+    length, percent), or None."""
+    m = NUMBER_FORMAT.fullmatch(fmt)
+    if not m:
+        return None
+    whole, frac, pct = m.group(1), m.group(2), m.group(3)
+    digits = whole.replace(",", "")
+    if "," in whole and ("" in whole.split(",")):
+        return None  # a comma at either end, or two together
+    if not re.fullmatch(r"#*0*", digits) or not re.fullmatch(r"0*#*", frac or ""):
+        return None
+    if len(digits) + len(frac or "") == 0:
+        return None
+    return (
+        digits.count("0"),
+        "," in whole,
+        frac is not None,
+        (frac or "").count("0"),
+        len(frac or ""),
+        pct == "%",
+    )
+
+
+def format_number(v, f):
+    int_zeros, grouped, point, frac_zeros, frac_len, pct = f
+    if pct:
+        v = v * 100
+    scaled = abs(round_half_away(v, frac_len) * 10**frac_len)
+    digits = str(int(scaled)).rjust(frac_len + 1, "0")
+    whole, frac = digits[: len(digits) - frac_len], digits[len(digits) - frac_len :]
+    frac = frac.rstrip("0").ljust(frac_zeros, "0")
+    whole = whole.lstrip("0").rjust(int_zeros, "0")
+    if grouped:
+        # A comma before every third digit from the right.
+        whole = ",".join(whole[max(i - 3, 0) : i] for i in range(len(whole), 0, -3)[::-1])
+    sign = "-" if v < 0 and scaled != 0 else ""
+    return sign + whole + ("." + frac if point else "") + ("%" if pct else "")
+
+
+def date_format(fmt):
+    """The tokens of a date format, or None."""
+    tokens = DATE_TOKEN.findall(fmt)
+    if "".join(tokens) != fmt or not any(t[0].isalpha() for t in tokens):
+        return None
+    for t in tokens:
+        kind = t[0].lower()
+        if (kind == "y" and len(t) not in (2, 4)) or (kind in "md" and len(t) > 4):
+            return None
+    return [t.lower() for t in tokens]
+
+
+def format_date(d, tokens):
+    month, weekday = MONTHS.split()[d.month - 1], WEEKDAYS.split()[d.weekday()]
+    by_token = {
+        "yyyy": f"{d.year:04}",
+        "yy": f"{d.year % 100:02}",
+        "mmmm": month,
+        "mmm": month[:3],
+        "mm": f"{d.month:02}",
+        "m": str(d.month),
+        "dddd": weekday,
+        "ddd": weekday[:3],
+        "dd": f"{d.day:02}",
+        "d": str(d.day),
+    }
+    return "".join(by_token.get(t, t) for t in tokens)
+
+
+def text(args):
+    """TEXT(x, format): a number (in its own unit) in a number format, a
+    date in a date format; any other `x`, or a format of the other kind,
+    is `type`; any other format `arg`."""
+    x, fmt = args
+    if not isinstance(fmt, str):
+        raise Unsupported("a format that isn't text")
+    if not isinstance(x, (Q, datetime.date)):
+        raise VxError("type", "TEXT formats a number or a date")
+    number, date = number_format(fmt), date_format(fmt)
+    if isinstance(x, Q) and number:
+        return format_number(x.v, number)
+    if isinstance(x, datetime.date) and date:
+        return format_date(x, date)
+    if number or date:
+        raise VxError("type", "a format of the other kind")
+    raise VxError("arg", "unsupported format")
+
+
 TEXT_FUNCTIONS = {
     "LEN": text_len,
     "LEFT": left,
@@ -681,6 +775,7 @@ TEXT_FUNCTIONS = {
     "PROPER": proper,
     "TRIM": trim,
     "CONCAT": concat,
+    "TEXT": text,
 }
 
 ARITY = {
@@ -699,6 +794,7 @@ ARITY = {
     "PROPER": (1, 1),
     "TRIM": (1, 1),
     "CONCAT": (1, None),
+    "TEXT": (2, 2),
 }
 FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv, **TEXT_FUNCTIONS}
 

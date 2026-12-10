@@ -227,8 +227,8 @@ a plain number (`unit` none; percent/per-mille hints allowed) as the canonical J
 - `scripts/oracle.py` (modified: `TEXT` closed form)
 
 **Acceptance criteria:**
-- [ ] cases 19, 20, 21 pass and leave `PENDING`
-- [ ] `vinex eval 'TEXT(5, "0.0 USD")'` → `arg` whose hint lists the supported forms
+- [x] cases 19, 20, 21 pass and leave `PENDING`
+- [x] `vinex eval 'TEXT(5, "0.0 USD")'` → `arg` whose hint lists the supported forms
 
 ### Task 4: Text limits and the large-input shapes
 **Files:**
@@ -322,3 +322,29 @@ unsupported `TEXT`, `CONCAT()`); `TEXT` values, and `arg` → `type` for kind mi
   are missing), so only `"Phoenix, AZ"` and `""` are used. `VALUE("$1,000")` is 1000
   in Excel and `type` in vinex (a data cell doesn't read `$`): a §13.6 entry for
   phase 6.
+
+### Task 3
+
+- `NumberFormat::parse` / `format` and `date_format` / `format_date`
+  (`src/functions.rs`); `text_format` returns the error. Order: an `x` that is neither a
+  number nor a date is `type` whatever the format; then a number format is tried, then
+  a date format; one of the other kind is `type`, neither is `arg`.
+- Messages: "TEXT formats a number or a date, found text" (hint "for text that holds a
+  number, `VALUE(x)`"), "… found bool" (hint "write the number you mean: `IF(x, 1,
+  0)`"), "TEXT cannot format a number with the date format "yyyy-mm-dd"" (hint "use a
+  number format such as `"0.00"`"), "TEXT cannot format a date with the number format
+  "0"" (hint "use a date format such as `"yyyy-mm-dd"`"), "unsupported TEXT format
+  "0.0 USD"" with the design's hint. The hints paste into the call
+  (`a_text_hint_pasted_gives_a_value`). A list, row, table or blank as `x` is `type`
+  without a hint (it was `arg`).
+- **Excel mode** gives the same results until phase 6 (serials, numeric text): the
+  SPEC's mismatch bullet doesn't say "outside Excel mode" yet.
+- Date runs: `yy`/`yyyy` only (`y`, `yyy` are `arg`), `m`…`mmmm`, `d`…`dddd`; Excel's
+  `mmmmm` (first letter) is `arg`.
+- **Microsoft's TEXT page**: the plan's `TEXT(1234.567, "#,##0.00")` → `"1,234.57"` is
+  not on it (the page has `"$#,##0.00"` → `$1,234.57`, and `$` is outside the grammar),
+  so that case is closed-form. The page's tables (number, percent, thousands, leading
+  zeros, the 2016-10-12 date codes) are `excel-doc` rows. `TEXT(12200000, "#,")`
+  (Excel 12200) is a `vinex-rule` `arg`.
+- The oracle's `TEXT` is written from the grammar (regular expressions, its own
+  grouping and English names); `the_oracle_formats_numbers_and_dates`.

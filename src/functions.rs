@@ -974,10 +974,7 @@ impl<'d> Evaluator<'d> {
             "TEXT" => {
                 let v = ev(0);
                 let fmt = text_arg(&ev(1), self)?;
-                Value::Text(
-                    text_format(&v, &fmt)
-                        .ok_or_else(|| arg_err(format!("unsupported TEXT format \"{fmt}\"")))?,
-                )
+                Value::Text(text_format(&v, &fmt)?)
             }
             _ => return Ok(None),
         }))
@@ -1665,39 +1662,231 @@ fn article(word: &str) -> &'static str {
     }
 }
 
-/// `TEXT(x, format)` for a subset of Excel format codes (§13.1).
-fn text_format(v: &Value, fmt: &str) -> Option<String> {
-    use crate::value::fmt_decimal;
+/// The forms of format `TEXT` reads, for its `arg` hint.
+const TEXT_FORMATS: &str =
+    "supported: 0, #, #,##0, 0.00, 0.0#, 0%, and dates such as yyyy-mm-dd or d mmm yyyy";
+
+/// `TEXT(x, format)` (§13.3): a number in a number format, a date in a
+/// date format. Another kind of `x`, or of format for it, is `type`;
+/// another format, `arg`.
+fn text_format(v: &Value, fmt: &str) -> Result<String, Value> {
+    let found = |hint: &str| {
+        let msg = format!("TEXT formats a number or a date, found {}", v.type_name());
+        Err(match hint {
+            "" => Value::err("type", msg),
+            _ => Value::err_hint("type", msg, hint),
+        })
+    };
     match v {
-        Value::Date(d) => {
-            let (y, m, dd) = dates::civil_from_days(*d);
-            const MON: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            match fmt {
-                "yyyy-mm-dd" => Some(format!("{y:04}-{m:02}-{dd:02}")),
-                "dd/mm/yyyy" => Some(format!("{dd:02}/{m:02}/{y:04}")),
-                "mm/dd/yyyy" => Some(format!("{m:02}/{dd:02}/{y:04}")),
-                "mmm yyyy" => Some(format!("{} {y:04}", MON[(m - 1) as usize])),
-                _ => None,
-            }
+        Value::Num(_) | Value::Date(_) => {}
+        Value::Text(_) => return found("for text that holds a number, `VALUE(x)`"),
+        Value::Bool(_) => return found("write the number you mean: `IF(x, 1, 0)`"),
+        _ => return found(""),
+    }
+    let shown = crate::value::quote(&crate::text::brief(fmt));
+    let mismatch = |what: &str, kind: &str, hint: &str| {
+        Err(Value::err_hint(
+            "type",
+            format!("TEXT cannot format {what} with the {kind} format {shown}"),
+            hint,
+        ))
+    };
+    let number = NumberFormat::parse(fmt);
+    let date = match number {
+        Some(_) => None,
+        None => date_format(fmt),
+    };
+    match (v, number, date) {
+        (Value::Num(n), Some(f), _) => Ok(f.format(&n.v)),
+        (Value::Date(d), _, Some(parts)) => Ok(format_date(*d, &parts)),
+        (Value::Num(_), None, Some(_)) => {
+            mismatch("a number", "date", "use a number format such as `\"0.00\"`")
         }
-        Value::Num(n) => {
-            let pct = fmt.ends_with('%');
-            let core = fmt.trim_end_matches('%');
-            let grouped = core.contains(',');
-            let dp = core.split('.').nth(1).map(|d| d.len() as u32).unwrap_or(0);
-            if !core.chars().all(|c| "#0,.".contains(c)) || core.is_empty() {
-                return None;
+        (Value::Date(_), Some(_), None) => mismatch(
+            "a date",
+            "number",
+            "use a date format such as `\"yyyy-mm-dd\"`",
+        ),
+        _ => Err(Value::err_hint(
+            "arg",
+            format!("unsupported TEXT format {shown}"),
+            TEXT_FORMATS,
+        )),
+    }
+}
+
+/// A piece of a date format of `TEXT` (§13.3).
+#[derive(Clone, Copy)]
+enum DatePart {
+    /// `yyyy`, `yy`.
+    Year(usize),
+    /// `m` to `mmmm`.
+    Month(usize),
+    /// `d` to `dddd`.
+    Day(usize),
+    Sep(char),
+}
+
+/// The pieces of a date format: the tokens `yyyy yy mmmm mmm mm m dddd ddd
+/// dd d` in any letter case, separated by `-`, `/`, `.`, `,` or spaces.
+fn date_format(fmt: &str) -> Option<Vec<DatePart>> {
+    let mut parts = Vec::new();
+    let mut chars = fmt.chars().peekable();
+    while let Some(c) = chars.next() {
+        let lower = c.to_ascii_lowercase();
+        if matches!(lower, 'y' | 'm' | 'd') {
+            let mut run = 1;
+            while chars.next_if(|n| n.to_ascii_lowercase() == lower).is_some() {
+                run += 1;
             }
-            let v = if pct { &n.v * int(100) } else { n.v.clone() };
-            let mut s = fmt_decimal(&v, dp, false);
-            if !grouped {
-                s = s.replace(',', "");
-            }
-            Some(if pct { format!("{s}%") } else { s })
+            parts.push(match (lower, run) {
+                ('y', 2 | 4) => DatePart::Year(run),
+                ('m', 1..=4) => DatePart::Month(run),
+                ('d', 1..=4) => DatePart::Day(run),
+                _ => return None,
+            });
+        } else if matches!(c, '-' | '/' | '.' | ',' | ' ') {
+            parts.push(DatePart::Sep(c));
+        } else {
+            return None;
         }
-        _ => None,
+    }
+    parts
+        .iter()
+        .any(|p| !matches!(p, DatePart::Sep(_)))
+        .then_some(parts)
+}
+
+/// Date `d` written with `parts`, in English.
+fn format_date(d: i64, parts: &[DatePart]) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let (y, m, day) = dates::civil_from_days(d);
+    let month = MONTHS[(m - 1) as usize];
+    let weekday = DAYS[(dates::weekday(d) - 1) as usize];
+    let mut s = String::new();
+    for part in parts {
+        match *part {
+            DatePart::Year(4) => s.push_str(&format!("{y:04}")),
+            DatePart::Year(_) => s.push_str(&format!("{:02}", y % 100)),
+            DatePart::Month(1) => s.push_str(&m.to_string()),
+            DatePart::Month(2) => s.push_str(&format!("{m:02}")),
+            DatePart::Month(3) => s.push_str(&month[..3]),
+            DatePart::Month(_) => s.push_str(month),
+            DatePart::Day(1) => s.push_str(&day.to_string()),
+            DatePart::Day(2) => s.push_str(&format!("{day:02}")),
+            DatePart::Day(3) => s.push_str(&weekday[..3]),
+            DatePart::Day(_) => s.push_str(weekday),
+            DatePart::Sep(c) => s.push(c),
+        }
+    }
+    s
+}
+
+/// A number format of `TEXT` (§13.3): `int [ "." frac ] [ "%" ]`, `int`
+/// being `#`s then `0`s (a `,` between two of them groups thousands) and
+/// `frac` `0`s then `#`s.
+struct NumberFormat {
+    /// The `0`s of `int`: the fewest integer digits.
+    int_zeros: usize,
+    grouped: bool,
+    point: bool,
+    /// The `0`s of `frac`, and all its placeholders: the fewest and the
+    /// most decimals.
+    frac_zeros: usize,
+    frac_max: usize,
+    percent: bool,
+}
+
+impl NumberFormat {
+    fn parse(fmt: &str) -> Option<NumberFormat> {
+        let (body, percent) = match fmt.strip_suffix('%') {
+            Some(b) => (b, true),
+            None => (fmt, false),
+        };
+        let (int, frac) = match body.split_once('.') {
+            Some((i, f)) => (i, Some(f)),
+            None => (body, None),
+        };
+        // `int`: `#`s then `0`s, a `,` only between two of them.
+        let placeholders: String = int.chars().filter(|&c| c != ',').collect();
+        let commas_inside = int
+            .split(',')
+            .all(|part| !part.is_empty() || !int.contains(','));
+        let int_ok = placeholders
+            .trim_start_matches('#')
+            .bytes()
+            .all(|b| b == b'0')
+            && int.chars().all(|c| matches!(c, '#' | '0' | ','))
+            && commas_inside;
+        let frac = frac.unwrap_or("");
+        let frac_ok = frac.trim_end_matches('#').bytes().all(|b| b == b'0');
+        if !int_ok || !frac_ok || placeholders.len() + frac.len() == 0 {
+            return None;
+        }
+        Some(NumberFormat {
+            int_zeros: placeholders.bytes().filter(|&b| b == b'0').count(),
+            grouped: int.contains(','),
+            point: body.contains('.'),
+            frac_zeros: frac.bytes().filter(|&b| b == b'0').count(),
+            frac_max: frac.len(),
+            percent,
+        })
+    }
+
+    /// `v` written in this format, rounded half away from zero.
+    fn format(&self, v: &R) -> String {
+        let v = if self.percent {
+            v * int(100)
+        } else {
+            v.clone()
+        };
+        let (neg, ip, fp) = num::fixed_parts(&v, self.frac_max as u32);
+        let fp = fp.trim_end_matches('0');
+        let fp = format!("{fp:0<width$}", width = self.frac_zeros);
+        // The integer digits: at least `int_zeros`, none for a 0 without them.
+        let ip = ip.trim_start_matches('0');
+        let ip = format!("{ip:0>width$}", width = self.int_zeros);
+        let ip = if self.grouped {
+            num::group_thousands(&ip)
+        } else {
+            ip
+        };
+        // No sign when every digit printed is 0 (`neg` is false then).
+        let mut s = String::new();
+        if neg {
+            s.push('-');
+        }
+        s.push_str(&ip);
+        if self.point {
+            s.push('.');
+            s.push_str(&fp);
+        }
+        if self.percent {
+            s.push('%');
+        }
+        s
     }
 }
 
@@ -2324,6 +2513,10 @@ mod tests {
             ("LEN({})", "true"),
             ("MID({}, 1, 4)", "2026-01-05"),
             ("VALUE({})", "false"),
+            ("TEXT({}, \"0\")", "\"5\""),
+            ("TEXT({}, \"0\")", "true"),
+            ("TEXT(5, {})", "\"yyyy-mm-dd\""),
+            ("TEXT(2026-03-05, {})", "\"0\""),
         ];
         for (call, given) in hinted {
             let src = call.replace("{}", given);
@@ -2451,6 +2644,140 @@ mod tests {
             ("RIGHT(\"x👍🏽\", 1)", "\"🏽\""),
             ("MID(\"é👍🏽x\", 3, 2)", "\"🏽x\""),
             ("FIND(\"x\", \"👍🏽x\")", "3"),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
+        }
+    }
+
+    /// Each `TEXT(x, format)` call and the text it gives.
+    fn texts(cases: &[(&str, &str)]) {
+        for (src, want) in cases {
+            assert_eq!(eval(src), format!("\"{want}\""), "{src}");
+        }
+    }
+
+    #[test]
+    fn text_zeros_set_the_minimum_integer_digits() {
+        texts(&[
+            ("TEXT(5, \"00\")", "05"),
+            ("TEXT(1234, \"0000000\")", "0001234"),
+            ("TEXT(12345, \"00\")", "12345"),
+            ("TEXT(5, \"#\")", "5"),
+            ("TEXT(0, \"#\")", ""),
+            ("TEXT(0, \"0\")", "0"),
+            ("TEXT(2.5, \"0\")", "3"),
+            ("TEXT(-2.5, \"0\")", "-3"),
+        ]);
+    }
+
+    #[test]
+    fn text_decimals_are_zeros_then_optional_hashes() {
+        texts(&[
+            ("TEXT(5, \"000.0\")", "005.0"),
+            ("TEXT(5, \"0.0#\")", "5.0"),
+            ("TEXT(5.25, \"0.0#\")", "5.25"),
+            ("TEXT(5.255, \"0.0#\")", "5.26"),
+            ("TEXT(5, \"0.\")", "5."),
+            ("TEXT(5, \"0.##\")", "5."),
+            ("TEXT(0.5, \"#.00\")", ".50"),
+            ("TEXT(0.5, \".00\")", ".50"),
+            ("TEXT(1234.56, \"0.00\")", "1234.56"),
+            ("TEXT(9.995, \"0.00\")", "10.00"),
+        ]);
+    }
+
+    #[test]
+    fn text_groups_thousands_with_a_comma_between_placeholders() {
+        texts(&[
+            ("TEXT(1234.567, \"#,##0.00\")", "1,234.57"),
+            ("TEXT(1234567, \"0,000\")", "1,234,567"),
+            ("TEXT(12200000, \"#,###\")", "12,200,000"),
+            ("TEXT(-1234.56, \"#,##0.00\")", "-1,234.56"),
+            ("TEXT(5, \"0,000\")", "0,005"),
+            ("TEXT(0, \"#,###\")", ""),
+        ]);
+        for fmt in [
+            "#,##0,", ",0", "0,,0", "0.0,", "0#", "0.#0", "", "%", ".", "0 USD", "0%%",
+        ] {
+            let src = format!("TEXT(1234, \"{fmt}\")");
+            assert!(
+                eval(&src).starts_with("!arg: unsupported TEXT format"),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_percent_sign_and_units() {
+        texts(&[
+            ("TEXT(-0.4, \"0\")", "0"),
+            ("TEXT(-0.004, \"0.00\")", "0.00"),
+            ("TEXT(-0.4, \"#\")", ""),
+            ("TEXT(-0.005, \"0.00\")", "-0.01"),
+            ("TEXT(0.125, \"0.0%\")", "12.5%"),
+            ("TEXT(0.244740088, \"0%\")", "24%"),
+            ("TEXT(0.244740088, \"0.00%\")", "24.47%"),
+            ("TEXT(12.5%, \"0%\")", "13%"),
+            ("TEXT(5 USD, \"0.00\")", "5.00"),
+            ("TEXT(1.5 km, \"0\")", "2"),
+            ("TEXT(4%/month, \"0.0%\")", "4.0%"),
+        ]);
+    }
+
+    #[test]
+    fn text_formats_dates_with_tokens_and_separators() {
+        texts(&[
+            (
+                "TEXT(2026-03-05, \"dddd d mmmm yyyy\")",
+                "Thursday 5 March 2026",
+            ),
+            ("TEXT(2026-03-05, \"dd/mm/yy\")", "05/03/26"),
+            ("TEXT(2026-03-05, \"YYYY-MM-DD\")", "2026-03-05"),
+            ("TEXT(2026-03-05, \"mmm yyyy\")", "Mar 2026"),
+            ("TEXT(2026-03-05, \"ddd, d.m.yy\")", "Thu, 5.3.26"),
+            (
+                "TEXT(2016-10-12, \"m mm mmm mmmm d dd ddd dddd yy yyyy\")",
+                "10 10 Oct October 12 12 Wed Wednesday 16 2016",
+            ),
+            ("TEXT(0001-01-01, \"yyyy yy\")", "0001 01"),
+        ]);
+        for fmt in ["yyy", "y", "mmmmm", "ddddd", "yyyy_mm", "hh:mm", "d m Y Q"] {
+            let src = format!("TEXT(2026-03-05, \"{fmt}\")");
+            assert!(
+                eval(&src).starts_with("!arg: unsupported TEXT format"),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_kind_mismatches_are_type_errors_and_other_formats_arg() {
+        for (src, want) in [
+            (
+                "TEXT(\"abc\", \"0\")",
+                "!type: TEXT formats a number or a date, found text \
+                 (hint: for text that holds a number, `VALUE(x)`)",
+            ),
+            (
+                "TEXT(true, \"0\")",
+                "!type: TEXT formats a number or a date, found bool \
+                 (hint: write the number you mean: `IF(x, 1, 0)`)",
+            ),
+            (
+                "TEXT(5, \"yyyy-mm-dd\")",
+                "!type: TEXT cannot format a number with the date format \"yyyy-mm-dd\" \
+                 (hint: use a number format such as `\"0.00\"`)",
+            ),
+            (
+                "TEXT(2026-03-05, \"0\")",
+                "!type: TEXT cannot format a date with the number format \"0\" \
+                 (hint: use a date format such as `\"yyyy-mm-dd\"`)",
+            ),
+            (
+                "TEXT(5, \"0.0 USD\")",
+                "!arg: unsupported TEXT format \"0.0 USD\" (hint: supported: 0, #, #,##0, \
+                 0.00, 0.0#, 0%, and dates such as yyyy-mm-dd or d mmm yyyy)",
+            ),
         ] {
             assert_eq!(eval(src), want, "{src}");
         }

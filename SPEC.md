@@ -1958,9 +1958,8 @@ Notes:
 
 - Optional arguments: `LEFT(t, [n])`, `RIGHT(t, [n])`, `FIND(needle, text, [start])`,
   `SUBSTITUTE(text, old, new, [instance])` ([§13.3](#133-text-functions)).
-- `TEXT(x, format)` accepts a subset of Excel format codes: `0`, `0.00`,
-  `#,##0`, `#,##0.00`, `0%`, `0.0%`, `yyyy-mm-dd`, `dd/mm/yyyy`, `mmm yyyy`.
-  This is a function for building text; it does not change how annotations
+- `TEXT(x, format)` formats a number or a date with a subset of Excel's format codes
+  ([§13.3](#133-text-functions)). It builds text; it doesn't change how annotations
   display ([§17](#17-open-questions)).
 - `VALUE(x)` parses text as a data cell does ([§9.3](#93-data-cells)):
   numbers with optional `,` grouping, percents, quantities with units and
@@ -2092,6 +2091,28 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
 - `FIND(needle, text, [start])`: case-sensitive; `start` from 1 to `LEN(text) + 1`, else
   `arg`; an empty needle gives `start`; no match is `not-found` (so `IFNA` catches it;
   Excel gives `#VALUE!`).
+- **`TEXT(x, format)`** for numbers: the format is `int [ "." frac ] [ "%" ]`.
+  - `int` is `#`s then `0`s; a `,` between two placeholders turns on thousands
+    grouping (`#,##0`, `0,000`); a `,` at either end of `int` (Excel's scaling comma)
+    is `arg`. `frac` is `0`s then `#`s. At least one placeholder in all.
+  - `0`s set the minimum digits, `#`s the optional decimals; the value is rounded half
+    away from zero to the maximum decimals. With a `.` in the format the point is always
+    printed (`TEXT(5, "0.##")` and `TEXT(5, "0.")` are `"5."`, as Excel). With no `0` in
+    `int`, an integer part of 0 prints nothing (`TEXT(0, "#")` is `""`,
+    `TEXT(0.5, "#.00")` is `".50"`).
+  - A negative value whose printed digits are all zero prints no sign
+    (`TEXT(-0.4, "0")` is `"0"`). `%` multiplies by 100 (`TEXT(0.125, "0.0%")` is
+    `"12.5%"`). A quantity is formatted in its own unit, the unit not written
+    (`TEXT(5 USD, "0.00")` is `"5.00"`).
+- **`TEXT` for dates**: the tokens `yyyy yy mmmm mmm mm m dddd ddd dd d`, matched
+  case-insensitively (`"YYYY-MM-DD"` works), separated by `-`, `/`, `.`, `,` or spaces;
+  English names; `m` and `mm` are months (vinex has no times).
+  `TEXT(2026-03-05, "dddd d mmmm yyyy")` is `"Thursday 5 March 2026"`.
+- **`TEXT` mismatches** are `type` with a hint: a date format for a number (hint: a
+  number format such as `"0.00"`), a number format for a date (`"yyyy-mm-dd"`), text
+  (`VALUE(x)`) or a bool (`IF(x, 1, 0)`) as `x`. Any other format is `arg`, listing the
+  supported forms ("supported: 0, #, #,##0, 0.00, 0.0#, 0%, and dates such as
+  yyyy-mm-dd or d mmm yyyy").
 
 ```vinex isolated
 # vinex 0.1
@@ -2100,6 +2121,8 @@ label  = LEN("" & 1234567)          # => 9
 third  = VALUE(1/3) * 3             # => 1
 name   = PROPER("o'neil 2-way")     # => "O'Neil 2-Way"
 second = SUBSTITUTE("a-b-c", "-", "+", 2)  # => "a-b+c"
+money  = TEXT(1234.567, "#,##0.00") # => "1,234.57"
+day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
 ```
 
 ---

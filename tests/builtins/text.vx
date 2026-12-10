@@ -13,6 +13,7 @@
 # docs PROPER https://support.microsoft.com/office/proper-function-52a5a283-e8b2-49be-8506-b2887b889f94
 # docs TRIM https://support.microsoft.com/office/trim-function-410388fa-c5df-49c6-b16c-9e5630b479f9
 # docs SUBSTITUTE https://support.microsoft.com/office/6434944e-a904-4336-a9b0-1e58df3bc332
+# docs TEXT https://support.microsoft.com/office/text-function-20d5ac4d-7b94-49fd-bb38-93d29371225c
 
 # Character functions read a plain number's canonical text (§13.3, §14.3).
 # ref closed-form = 7
@@ -295,3 +296,185 @@ len_code_points = LEN("👍🏽")  # => 2
 
 # vinex-rule §13.3: TEXTJOIN's ignore_empty is a bool
 textjoin_not_bool = TEXTJOIN(", ", "yes", "a")  # => !type
+
+# TEXT (§13.3); Microsoft's examples, the dates' for 2016-10-12.
+# ref excel-doc TEXT: "1234.56"
+# ref closed-form = "1234.56"
+text_doc_fixed = TEXT(1234.56, "0.00")  # => "1234.56"
+
+# ref excel-doc TEXT: "1,235"
+# ref closed-form = "1,235"
+text_doc_grouped = TEXT(1234.56, "#,##0")  # => "1,235"
+
+# ref excel-doc TEXT: "-1,234.56"
+# ref closed-form = "-1,234.56"
+text_doc_negative = TEXT(-1234.56, "#,##0.00")  # => "-1,234.56"
+
+# ref excel-doc TEXT: "24%"
+# ref closed-form = "24%"
+text_doc_percent = TEXT(0.244740088, "0%")  # => "24%"
+
+# ref excel-doc TEXT: "24.5%"
+# ref closed-form = "24.5%"
+text_doc_percent_1 = TEXT(0.244740088, "0.0%")  # => "24.5%"
+
+# ref excel-doc TEXT: "24.47%"
+# ref closed-form = "24.47%"
+text_doc_percent_2 = TEXT(0.244740088, "0.00%")  # => "24.47%"
+
+# ref excel-doc TEXT: "28.5%"
+# ref closed-form = "28.5%"
+text_doc_percent_popular = TEXT(0.285, "0.0%")  # => "28.5%"
+
+# ref excel-doc TEXT: "12,200,000"
+# ref closed-form = "12,200,000"
+text_doc_thousands = TEXT(12200000, "#,###")  # => "12,200,000"
+
+# ref excel-doc TEXT: "12,200,000.00"
+# ref closed-form = "12,200,000.00"
+text_doc_thousands_decimals = TEXT(12200000, "0,000.00")  # => "12,200,000.00"
+
+# ref excel-doc TEXT: "0001234"
+# ref closed-form = "0001234"
+text_doc_leading_zeros = TEXT(1234, "0000000")  # => "0001234"
+
+# ref excel-doc TEXT: "00001"
+# ref closed-form = "00001"
+text_doc_zip_1 = TEXT(1, "00000")  # => "00001"
+
+# ref excel-doc TEXT: "00012"
+# ref closed-form = "00012"
+text_doc_zip_12 = TEXT(12, "00000")  # => "00012"
+
+# ref excel-doc TEXT: "12345"
+# ref closed-form = "12345"
+text_doc_zip_12345 = TEXT(12345, "00000")  # => "12345"
+
+# ref excel-doc TEXT: "10"
+# ref closed-form = "10"
+text_doc_date_m = TEXT(2016-10-12, "m")  # => "10"
+
+# ref excel-doc TEXT: "10"
+# ref closed-form = "10"
+text_doc_date_mm = TEXT(2016-10-12, "mm")  # => "10"
+
+# ref excel-doc TEXT: "Oct"
+# ref closed-form = "Oct"
+text_doc_date_mmm = TEXT(2016-10-12, "mmm")  # => "Oct"
+
+# ref excel-doc TEXT: "October"
+# ref closed-form = "October"
+text_doc_date_mmmm = TEXT(2016-10-12, "mmmm")  # => "October"
+
+# ref excel-doc TEXT: "12"
+# ref closed-form = "12"
+text_doc_date_d = TEXT(2016-10-12, "d")  # => "12"
+
+# ref excel-doc TEXT: "12"
+# ref closed-form = "12"
+text_doc_date_dd = TEXT(2016-10-12, "dd")  # => "12"
+
+# ref excel-doc TEXT: "Wed"
+# ref closed-form = "Wed"
+text_doc_date_ddd = TEXT(2016-10-12, "ddd")  # => "Wed"
+
+# ref excel-doc TEXT: "Wednesday"
+# ref closed-form = "Wednesday"
+text_doc_date_dddd = TEXT(2016-10-12, "dddd")  # => "Wednesday"
+
+# ref excel-doc TEXT: "16"
+# ref closed-form = "16"
+text_doc_date_yy = TEXT(2016-10-12, "yy")  # => "16"
+
+# ref excel-doc TEXT: "2016"
+# ref closed-form = "2016"
+text_doc_date_yyyy = TEXT(2016-10-12, "yyyy")  # => "2016"
+
+# ref closed-form = "05"
+text_two_zeros = TEXT(5, "00")  # => "05"
+
+# ref closed-form = "005.0"
+text_three_zeros_point = TEXT(5, "000.0")  # => "005.0"
+
+# ref closed-form = "5.0"
+text_optional_decimal = TEXT(5, "0.0#")  # => "5.0"
+
+# ref closed-form = "5.26"
+text_optional_decimal_used = TEXT(5.255, "0.0#")  # => "5.26"
+
+# ref closed-form = ""
+text_zero_hash = TEXT(0, "#")  # => ""
+
+# ref closed-form = "5."
+text_point_only = TEXT(5, "0.")  # => "5."
+
+# ref closed-form = "5."
+text_point_hashes = TEXT(5, "0.##")  # => "5."
+
+# ref closed-form = ".50"
+text_no_integer_zero = TEXT(0.5, "#.00")  # => ".50"
+
+# ref closed-form = "1,234.57"
+text_grouped_decimals = TEXT(1234.567, "#,##0.00")  # => "1,234.57"
+
+# ref closed-form = "1,234,567"
+text_grouped_zeros = TEXT(1234567, "0,000")  # => "1,234,567"
+
+# ref closed-form = "0,005"
+text_grouped_padding = TEXT(5, "0,000")  # => "0,005"
+
+# ref closed-form = "-3"
+text_half_away = TEXT(-2.5, "0")  # => "-3"
+
+# ref closed-form = "0"
+text_negative_zero = TEXT(-0.4, "0")  # => "0"
+
+# ref closed-form = "10.00"
+text_carry = TEXT(9.995, "0.00")  # => "10.00"
+
+# ref closed-form = "12.5%"
+text_percent = TEXT(0.125, "0.0%")  # => "12.5%"
+
+# ref closed-form = "5.00"
+text_quantity = TEXT(5 USD, "0.00")  # => "5.00"
+
+# ref closed-form = "Thursday 5 March 2026"
+text_long_date = TEXT(2026-03-05, "dddd d mmmm yyyy")  # => "Thursday 5 March 2026"
+
+# ref closed-form = "05/03/26"
+text_short_date = TEXT(2026-03-05, "dd/mm/yy")  # => "05/03/26"
+
+# ref closed-form = "2026-03-05"
+text_upper_codes = TEXT(2026-03-05, "YYYY-MM-DD")  # => "2026-03-05"
+
+# ref closed-form = "Mar 2026"
+text_month_year = TEXT(2026-03-05, "mmm yyyy")  # => "Mar 2026"
+
+# ref closed-form = "Thu, 5.3.26"
+text_separators = TEXT(2026-03-05, "ddd, d.m.yy")  # => "Thu, 5.3.26"
+
+# ref closed-form = !arg
+text_unsupported = TEXT(5, "0.0 USD")  # => !arg
+
+# ref closed-form = !arg
+text_three_ys = TEXT(2026-03-05, "yyy")  # => !arg
+
+# vinex-rule §13.3: a `,` at the end of `int` (Excel's scaling comma, 12200 there) is `arg`
+# ref closed-form = !arg
+text_scaling_comma = TEXT(12200000, "#,")  # => !arg
+
+# vinex-rule §13.3: TEXT of text is a `type` error
+# ref closed-form = !type
+text_of_text = TEXT("abc", "0")  # => !type
+
+# vinex-rule §13.3: TEXT of a bool is a `type` error
+# ref closed-form = !type
+text_of_bool = TEXT(true, "0")  # => !type
+
+# vinex-rule §13.3: a date format for a number is a `type` error
+# ref closed-form = !type
+text_date_format_for_number = TEXT(5, "yyyy-mm-dd")  # => !type
+
+# vinex-rule §13.3: a number format for a date is a `type` error
+# ref closed-form = !type
+text_number_format_for_date = TEXT(2026-03-05, "0")  # => !type
