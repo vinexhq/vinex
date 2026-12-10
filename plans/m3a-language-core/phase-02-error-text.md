@@ -212,3 +212,18 @@ The first version rendered every stale warning's text under `check --json` too (
 fixed in `6ec10d8`. `scripts/perf.py --enforce aarch64-apple-darwin`: every case within
 its limit (`inputs --json` on 100,000 erroring inputs 1.13 s vs 0.99 s pre-phase).
 
+### After the review (`403c990`..`be30e50`)
+Fixes for S1–S6, N1–N6, N8, N9 and P1 (see the review's Resolution). User-visible changes
+beyond the plan:
+- `--json` (like the limits) may come before the command: `vinex --json check c.vx`.
+- `set --get` takes expressions (labelled `<expr>`/`<expr N>`), ahead of phase 4's C31.
+- `get` prints an error that several requests reach once, naming each in `affects`; an
+  expression is named there by its label. JSON lists an error once per place and name.
+- A `limit` in a `set` value is `<value of x>:1:5: error[limit]` with the value and a caret,
+  and names its target in JSON.
+- The stale hint is ``run `vinex calc <file>` `` everywhere (quoted, `--markdown -`);
+  `check`'s stale warnings end with `affects:`.
+- Carets line up by display width (CJK 2 columns, combining marks 0).
+- `vinex` alone prints the help (exit 2).
+- CRLF Markdown files are evaluated (were refused as `fence-attribute`, pre-existing).
+

@@ -235,4 +235,20 @@ finding the blocks. Needs a bug-fix branch with a CLI test.
 would trip over first.
 
 ## Resolution
-Pending author response.
+- **S1** — fixed in `403c990`: `set` doesn't build or print the stale text under `--json`; `tests/common` now fails every `--json` run that writes to stderr (all commands, all exit codes).
+- **S2** — fixed in `faffad2`: a CLI value beyond the literal limits is `<value of price>:1:5: error[limit]: …` with the value and a caret, and JSON `names: ["price"]` (`t[2].b`, `--rate EUR`); the request-error schema allows that one name.
+- **S3** — fixed in `4e8073a`: the JSON message is clap's first paragraph whole (`…not provided: <FILE>, <NAMES>...`), the hint its tip and usage line; `--json` (with the limits) is a global option, so `vinex --json check c.vx` works.
+- **S4** — fixed in `181e2fb`: `text::display_width` (East Asian wide/fullwidth 2 from a UAX #11 range table, combining marks/ZWJ/variation selectors 0) lines up carets in the shared renderer; no new dependency. Unit test with CJK, `e` + U+0301 and a long CJK line.
+- **S5** — fixed in `355d5b7`: CLI test for 26 places (20 shown, then `… and 10 more cells with errors`); §12.3 documents "the first 20 places in row order" and that line.
+- **S6** — fixed in `82c44ff`: `set --get` evaluates names that aren't values or targets as expressions, labelled `<expr>`/`<expr N>` as in `get`.
+- **N1** — fixed in `794c15c`: one hint, text and JSON: ``run `vinex calc <file>` ``, the path shell-quoted when needed, `--markdown -` for Markdown stdin.
+- **N2** — fixed in `794c15c`: §12.1's `annotations-unchecked` row names `get`, `eval -f`, `set` and `inputs`.
+- **N3** — fixed in `794c15c`: `check`'s stale warnings end with `affects: <value or cell>`.
+- **N4** — fixed in `82c44ff`: an expression is named by its label in `affects` (`affects: x, <expr 2>`).
+- **N5** — fixed in `82c44ff`: an error in a value given to `set` for the shown target prints no `affects` (its label names it). The target as typed vs canonical (`t[ a==1 ].a` vs `t[3].a`) is left as is: names are shown as requested, as in `get`.
+- **N6** — fixed in `faffad2`: §12.1's static `limit` row says "a request-level `limit` error (exit 2) in a CLI value".
+- **N7** — accepted: linear (~125 µs per `isolated` block), required by §11.1/C32; `check` already paid it. Not added to `scripts/perf.py` in this phase; `Evaluator::new`'s fixed cost is a follow-up.
+- **N8** — fixed in `82c44ff`: `get` prints an error several requests reach once per place, naming each; JSON lists it once per place and name.
+- **N9** — fixed in `4e8073a`: `vinex` alone prints clap's help to stderr, exit 2, no `error[usage]:`; `vinex --json` is a JSON `usage` error ("requires a subcommand").
+- **P1** — fixed in `be30e50` (separate commit, CLI reproducing test): the CR of a CRLF fence line is its line ending; a lone CR is still `fence-attribute`.
+
