@@ -83,10 +83,10 @@ user-visible deviations at the end.
 **Files:** `src/doc.rs` (rows, header, separator, indentation), `src/report.rs` (one error
 per cell, located), `tests/cli.rs`, `SPEC.md` (§9.1, Appendix A rows)
 **Acceptance criteria:**
-- [ ] A24's table (`| price: USD | since: date |` / `| 5 EUR | soon |`) → two `type`
+- [x] A24's table (`| price: USD | since: date |` / `| 5 EUR | soon |`) → two `type`
       errors, at 5:3 and 5:16 — case 35
-- [ ] `| a | b` / `| 1 | 2` → two columns, `u[1].b` → `2` — case 37
-- [ ] an indented row → `parse` "unexpected indentation"; a `|`-only header → `parse` "a
+- [x] `| a | b` / `| 1 | 2` → two columns, `u[1].b` → `2` — case 37
+- [x] an indented row → `parse` "unexpected indentation"; a `|`-only header → `parse` "a
       table needs at least one column"; a header with `# note` → ok — case 39
 
 ### Task 3: annotations
@@ -159,3 +159,7 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
   of the header cell.
 - In Excel mode, text `(500)` no longer reads as the number 500 in arithmetic (a data
   literal never has parentheses): it is a `type` error.
+- **Task 2.** One error per cell, at the cell (case 35, A24) was already delivered by
+  phase 2; this task adds no code for it. An indented `|` line inside a table is reported
+  and skipped, and the table goes on (the rows after it stay rows), rather than ending the
+  table there and making each later row "table row without a `table name` line".

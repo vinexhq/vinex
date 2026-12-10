@@ -891,7 +891,12 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 ### 9.1 Syntax
 
 A table is a `table name` line followed by a GitHub-flavoured Markdown table.
-It ends at the first line that does not start with `|`.
+It ends at the first line that does not start with `|`. Rows start at column
+0: an indented `|` line is a `parse` error, "unexpected indentation", and is
+not a row. The header needs at least one column (`parse` "a table needs at
+least one column"). Header, separator and data rows may omit their closing
+pipe (`| a | b`), and header and separator rows may carry a row comment, by
+the rule for data rows below.
 
 ```vinex isolated
 # vinex 0.1
@@ -904,7 +909,18 @@ table customers
 ```
 
 - The separator row (`| --- |`) is optional when parsing; `vinex fmt` always
-  writes it so the file renders as a table on GitHub.
+  writes it so the file renders as a table on GitHub. A row of only dashes
+  and colons right after the header is the separator, so with none written a
+  first data row `| - |` is taken as one: write `"-"` for a dash value.
+
+```vinex isolated
+# vinex 0.1
+table u
+| a | b
+| - | - |  # separator comment
+| 1 | 2
+second = u[1].b   # => 2
+```
 - Cells are delimited only by `|`. A `#` **inside a cell is literal text**
   (`Item #3`), including inside formula cells, so a formula cell cannot carry a
   comment; put it after the row instead.
@@ -2326,11 +2342,13 @@ rate_decl   = "rate" CURRENCY "=" quantity ;
 import_decl = "import" STRING "as" IDENT ;
 
 table_decl  = "table" IDENT [ "excel" ] NL header_row [ sep_row ] { data_row } ;
-header_row  = "|" header_cell { "|" header_cell } "|" NL ;
+(* every row starts with "|" at column 0; the closing "|" of a row is optional *)
+header_row  = "|" header_cell { "|" header_cell } [ "|" [ comment ] ] NL ;
 header_cell = IDENT [ ":" ( type_name | unit_expr | percent_unit ) ] [ "=" expr ] ;
 type_name   = "number" | "text" | "date" | "bool" ;
-sep_row     = "|" { [ ":" ] "-" { "-" } [ ":" ] "|" } NL ;
-data_row    = "|" cell { "|" cell } "|" [ comment ] NL ;  (* cell count: §9.1 *)
+sep_row     = "|" sep_cell { "|" sep_cell } [ "|" [ comment ] ] NL ;
+sep_cell    = [ ":" ] "-" { "-" } [ ":" ] ;
+data_row    = "|" cell { "|" cell } [ "|" [ comment ] ] NL ;  (* cell count: §9.1 *)
 cell        = [ "=" expr | data_literal | bare_text ] ;   (* '#' is literal *)
 
 grid_decl   = "grid" IDENT NL { INDENT CELL_REF ":" grid_value [ comment ] NL } ;

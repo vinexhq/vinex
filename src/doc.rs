@@ -691,6 +691,21 @@ fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
     (all, None)
 }
 
+/// A header or separator row's cells (byte ranges), before its row
+/// comment: between pipes, and after the last one when the row omits its
+/// closing pipe (§9.1).
+fn row_cells(text: &str) -> Vec<(usize, usize)> {
+    let (p, comment) = row_pipes(text);
+    let end = comment.unwrap_or(text.len());
+    let mut cells: Vec<(usize, usize)> = p.windows(2).map(|w| (w[0] + 1, w[1])).collect();
+    if let Some(&last) = p.last() {
+        if last < end && !text[last + 1..end].trim().is_empty() {
+            cells.push((last + 1, end));
+        }
+    }
+    cells
+}
+
 fn is_sep_cell(s: &str) -> bool {
     let t = s.trim();
     let core = t.trim_start_matches(':').trim_end_matches(':');
@@ -1734,7 +1749,20 @@ impl<'a> Builder<'a> {
             && self.lines[j].block == self.lines[i].block
             && self.lines[j].text.trim_start().starts_with('|')
         {
-            rows.push(j);
+            // Rows start at column 0: an indented one is reported and
+            // isn't a row (§9.1).
+            if self.lines[j].text.starts_with('|') {
+                rows.push(j);
+            } else {
+                self.error(
+                    self.lines[j].no,
+                    0,
+                    1,
+                    "parse",
+                    "unexpected indentation",
+                    Some("table rows start at column 0".into()),
+                );
+            }
             j += 1;
         }
         if !valid || !self.claim_name(&name, no) {
@@ -1754,12 +1782,24 @@ impl<'a> Builder<'a> {
         // Header.
         let hl = &self.lines[rows[0]];
         let hl_no = hl.no;
-        let hp = pipes(&hl.text);
         let mut cols: Vec<Column> = Vec::new();
-        for w in hp.windows(2) {
-            let raw = &hl.text[w[0] + 1..w[1]];
+        let cells = row_cells(&hl.text);
+        if cells.iter().all(|&(a, b)| hl.text[a..b].trim().is_empty()) {
+            let len = split_comment(&hl.text).0.trim_end().len().max(1);
+            self.error(
+                hl_no,
+                0,
+                len,
+                "parse",
+                "a table needs at least one column",
+                Some("a header row names its columns: `| plan | price |`".into()),
+            );
+            return j;
+        }
+        for (a, b) in cells {
+            let raw = &hl.text[a..b];
             let lead = raw.len() - raw.trim_start().len();
-            match self.header_cell(raw.trim(), hl.no, w[0] + 1 + lead) {
+            match self.header_cell(raw.trim(), hl.no, a + lead) {
                 Ok(c) => cols.push(c),
                 Err(()) => return j,
             }
@@ -1781,8 +1821,10 @@ impl<'a> Builder<'a> {
         // Separator row.
         if let Some(&s) = body.first() {
             let sl = &self.lines[s];
-            let sp = pipes(&sl.text);
-            let segs: Vec<&str> = sp.windows(2).map(|w| &sl.text[w[0] + 1..w[1]]).collect();
+            let segs: Vec<&str> = row_cells(&sl.text)
+                .into_iter()
+                .map(|(a, b)| &sl.text[a..b])
+                .collect();
             if !segs.is_empty() && segs.iter().all(|c| is_sep_cell(c)) {
                 for (k, seg) in segs.iter().enumerate() {
                     if let Some(c) = cols.get_mut(k) {
@@ -2506,6 +2548,63 @@ mod tests {
             .map(|d| (d.line, d.col, d.code.as_str(), d.hint.as_deref()))
             .collect();
         assert_eq!(d, [(1, 5, "unknown-unit", Some("write `%`"))]);
+    }
+
+    #[test]
+    fn a_header_may_omit_its_closing_pipe() {
+        let doc = doc_of("table u\n| a | b\n| 1 | 2");
+        assert!(doc.diags.is_empty(), "{:?}", doc.diags);
+        let names: Vec<&str> = doc.tables[0].cols.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(texts(&doc, 0), [["1", "2"]]);
+    }
+
+    #[test]
+    fn header_and_separator_rows_may_carry_a_comment_and_omit_the_closing_pipe() {
+        for src in [
+            "table u\n| a | b |  # note\n| - | -: |  # sep\n| 1 | 2 |",
+            "table u\n| a | b\n| - | -:\n| 1 | 2 |",
+        ] {
+            let doc = doc_of(src);
+            assert!(doc.diags.is_empty(), "{:?}", doc.diags);
+            assert_eq!(texts(&doc, 0), [["1", "2"]]);
+            let right: Vec<bool> = doc.tables[0].cols.iter().map(|c| c.right).collect();
+            assert_eq!(right, [false, true]);
+        }
+    }
+
+    #[test]
+    fn table_rows_start_at_column_0() {
+        let doc = doc_of("table t\n| a |\n| - |\n  | 1 |\n| 2 |");
+        let d: Vec<_> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.col, d.code.as_str(), d.msg.as_str()))
+            .collect();
+        assert_eq!(d, [(3, 0, "parse", "unexpected indentation")]);
+        assert_eq!(texts(&doc, 0), [["2"]]);
+    }
+
+    #[test]
+    fn a_table_needs_at_least_one_column() {
+        for src in [
+            "table t\n|\n| 1 |",
+            "table t\n| |\n| 1 |",
+            "table t\n|  # note\n| 1 |",
+        ] {
+            let d = diags_of(src);
+            assert_eq!(
+                d,
+                [(
+                    1,
+                    0,
+                    "parse".into(),
+                    "a table needs at least one column".into()
+                )],
+                "{src:?}"
+            );
+            assert!(doc_of(src).table_idx.is_empty());
+        }
     }
 
     #[test]
