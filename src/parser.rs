@@ -622,8 +622,19 @@ impl<'a> Parser<'a> {
                         if let Some(kind) = (self.known)(&name) {
                             let verb = if c == '/' { "divide" } else { "multiply" };
                             let left = &self.src[lit..at];
+                            // The name with its exponent, as written.
+                            let rest = self.src.get(t.end..).unwrap_or("");
+                            let exp = rest.strip_prefix('^').map_or(0, |x| {
+                                let sign = usize::from(x.starts_with('-'));
+                                let digits = x[sign..].bytes().take_while(u8::is_ascii_digit);
+                                match digits.count() {
+                                    0 => 0,
+                                    n => 1 + sign + n,
+                                }
+                            });
+                            let right = self.src.get(t.start..t.end + exp).unwrap_or(&name);
                             e.hint = Some(format!(
-                                "to {verb} by the {kind} `{name}`, write `{left} {c} {name}`"
+                                "to {verb} by the {kind} `{name}`, write `{left} {c} {right}`"
                             ));
                         }
                     }
@@ -1277,6 +1288,11 @@ mod tests {
         assert_eq!(
             e.hint.as_deref(),
             Some("to multiply by the value `rate`, write `2 h * rate`")
+        );
+        let e = parse_known("100 USD/users^2", 0, &reg, false, &known).unwrap_err();
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("to divide by the value `users`, write `100 USD / users^2`")
         );
         // With a space, or a number after the operator, it is arithmetic.
         assert!(matches!(p("100 USD / users"), Node::Bin(BinOp::Div, ..)));
