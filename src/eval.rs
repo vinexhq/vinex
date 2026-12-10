@@ -1702,7 +1702,11 @@ impl<'d> Evaluator<'d> {
                             None => return m.then_all_loaded(f, id, 0, &args[..3]),
                         },
                         "PREV" => return self.prev(m, f, id, args),
-                        _ => None,
+                        // The others' counts are checked before any argument
+                        // is evaluated.
+                        _ => crate::functions::arity_of(&upper)
+                            .and_then(|(lo, hi)| self.arity(&upper, args.len(), lo, hi))
+                            .map(Some),
                     };
                     match arity {
                         Some(Some(e)) => e,

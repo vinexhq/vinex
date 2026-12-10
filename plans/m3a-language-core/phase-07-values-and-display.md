@@ -162,8 +162,9 @@ description.
    they read is a percent, so `MIN(5%, 1)` is `0.05` (it was `5%`) and
    `MEDIAN(1, 5%, 10%)` is `0.1`. Functions that pick one value (`FIRST`, `IF`, …) keep
    that value's hint, as §8.2 now says.
-9. **An error argument wins over a wrong argument count** for built-ins whose count is
-   checked inside the function: `LEN("a", 1/0)` is `div-zero`, not `arg`.
+9. *(Withdrawn after review F9.)* An error argument won over a wrong argument count for
+   built-ins whose count was checked inside the function. Every built-in's count is now
+   checked before its arguments are evaluated: `LEN("a", 1/0)` is `arg`.
 
 ### Timings (release, aarch64-apple-darwin)
 - 50,000 values near 10^±9900 (61 digits), `get t`: 22.5 s before, 1.1 s after (text);

@@ -1820,7 +1820,9 @@ Warnings don't change the exit code:
   ([§7.1](#71-operators-highest-precedence-first)). Every other built-in, and
   every user function, evaluates all its arguments before the call
   (`fn pick(c, a, b) = IF(c, a, b)`: `pick(true, 1, q)` reads `q`); an
-  unknown or refused function evaluates none.
+  unknown or refused function evaluates none, and neither does a call with
+  the wrong number of arguments, an `arg` error whatever the arguments hold
+  (`ABS(1/0, 2)` is `arg`, not `div-zero`).
   A table read as a whole reads every cell.
 - A built-in given an error as an argument returns it (the first, in
   argument order): `TEXT(1/0, "0.00")`, `COUNT(1, 1/0)` and

@@ -3149,6 +3149,19 @@ fn a_built_in_given_an_error_returns_the_first_one() {
 }
 
 #[test]
+fn a_wrong_argument_count_wins_over_an_error_or_blank_argument() {
+    for (expr, msg) in [
+        ("ABS(1/0, 2)", "ABS takes 1 argument(s), got 2"),
+        ("LEN(\"a\", 1/0)", "LEN takes 1 argument(s), got 2"),
+        ("LEN(blank, 1)", "LEN takes 1 argument(s), got 2"),
+        ("MOD(1/0)", "MOD takes 2 argument(s), got 1"),
+        ("PI(1/0)", "PI takes 0 argument(s), got 1"),
+    ] {
+        assert_eq!(eval_error(expr), format!("error[arg]: {msg}"), "{expr}");
+    }
+}
+
+#[test]
 fn switch_returns_an_error_in_a_case_it_tries() {
     assert_eq!(
         eval_error("SWITCH(1, 1/0, \"x\", \"y\")"),
