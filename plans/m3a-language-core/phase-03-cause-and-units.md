@@ -207,3 +207,19 @@ Internal / process:
 - Task 1's chain and the evaluator hooks were written before their tests ran red (it was
   the POC); each test of tasks 1–2 was then seen failing by breaking the code it covers.
 - `scripts/perf.py` (not in a task's file list) gains two report-only cases.
+
+### After the review (`974039b`..)
+Fixes for B1, S1–S5, N1, N2 (see the review's Resolution). Changes to the notes above:
+- Text `(through …)` follows the design: up to 3 places, else nearest → `… N more …` →
+  first (N the true count between them, `99,997` in case 13's shape); JSON keeps 20.
+- Grid cells are located at the cell (literal or formula), not at their formula.
+- A request that is a read of one value or cell is named as it in `affects`.
+- SPEC §14.3 says exactly which reads `cause` follows; `[]` means "no followed read".
+- JSON output is printed part by part and the memory limit is checked while diagnostics
+  are built: `get t --json` on a 300,000-row chain under `--max-memory 1G` peaks at
+  1.08 GB (was 2.1 GB); `get t` (text) on the 100,000-row chain takes 0.69 s (was 25.9 s;
+  pre-phase 9.5 s).
+
+User-visible deviations from the design now: calls in a command-line expression are
+`f() at <expr 2>:1:1`; grid cells are `cell` frames; errors held in lists, rows and tables
+(and the rest of a cycle) aren't followed; `cause` in `inputs` (always `[]`).

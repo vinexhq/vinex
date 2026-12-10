@@ -109,4 +109,15 @@
 **CHANGES REQUESTED** (1 blocker, 5 should-fix).
 
 ## Resolution
-Pending author response.
+- **B1** fixed in `7bb0d7f`: `errors_json` checks the limit after each diagnostic; the envelope is printed part by part (`print_envelope`/`JsonOut`), never concatenated. 300,000-row chain `get t --json --max-memory 1G`: 2.1 GB → 1.08 GB peak (whole output); 100,000 rows at 350M: 357 MB (whole output), at 250M: exit 2, `resource` only (270 B). Test `the_memory_limit_holds_while_json_output_is_built` (tests/evaluator.rs: 20,000 rows at 50M/80M).
+- **S1** fixed in `0c8b0a6`: names grouped with a `HashSet`, `(through …)` built only for the ≤ 20 names shown. `get t` (text) on the 100,000-row chain: 25.9 s → 0.69 s (pre-phase 9.5 s); in `scripts/perf.py` (0.30 s).
+- **S2** fixed in `d32fa09`: grid cells (literal or formula) are located at the cell (its line and the column where its text starts); `GridCell` records them; SPEC §14.3 says so; tested.
+- **S3** fixed in `d32fa09` by documenting: SPEC §14.3 states a frame is recorded only where a value or cell *is* the error (not where it holds it in a list/row/table, nor for the rest of a cycle) and that `[]` means "no followed read"; the "`[]` = own formula" sentence is gone; unit test `values_holding_an_error_in_a_list_row_or_table_are_not_places_it_passed`.
+- **Text `(through …)`** reverted to the design's form in `0c8b0a6`: up to 3 places, else nearest → `… N more …` → first, with N the true count between them (`t[99999].run → … 99,997 more … → t[1].run`; the design's 99,979 was JSON's `cause_omitted`). JSON keeps 20.
+- **S4** in `0c8b0a6` / `d32fa09` / `06ac7b0`: CLI tests for the elision, call frames in the file, in `<expr 2>` and in `<value of y>`, and `set --json`'s override frame (file null, 1:1); `tests/order.rs` compares `cause` (seen failing with an order-dependent mutation); case 15 checks `display` and `display_hint`; the `None => (0, 0)` branch is gone (a call's site is always in a source, so `place` is `Some`; without one no ` at …` would be written).
+- **S5** fixed in `9abd213`: bytecode removed, `__pycache__/` in `.gitignore`.
+- **N1** fixed in `0c8b0a6`: §12.3 shows the literal one-each-side form.
+- **N2** fixed in `0c8b0a6`: a request that is a read of one value or cell is named as it in `affects` (`t[1200].run (through …)`), in `get`, `eval` and `set --get` (`Evaluator::eval_read`).
+- **N3** not changed: by §12.3 `check` lists `affects:` only when there are several names; pre-existing and as specified.
+- Re-check vs `fcab05e` (3,603 inputs, 18,624 runs): JSON byte-identical except grid-cell frame columns (S2); text differs only in the `(through …)` form.
+
