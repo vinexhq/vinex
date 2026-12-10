@@ -968,6 +968,28 @@ mod tests {
     }
 
     #[test]
+    fn an_override_is_listed_when_its_column_formula_does_not_parse() {
+        let src = "table t\n| a | b = a + |\n| - | - |\n| 1 | = 5 |";
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let found = overrides(&doc, &ev);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].name.as_str(), found[0].formula.as_str()),
+            ("t[1].b", "5")
+        );
+        let Value::Error(e) = &found[0].column_value else {
+            panic!("{:?}", found[0].column_value)
+        };
+        assert_eq!(e.code, "parse");
+    }
+
+    #[test]
     fn a_line_holding_only_a_comment_has_no_annotation() {
         // Inside a declaration, or after it: an ordinary comment.
         let src = "x = SUM([1,\n  # => 5\n  2])  # => 3\ny = 1 +\n    2  # => 3\n    # => 9";

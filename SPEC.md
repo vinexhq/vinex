@@ -1327,7 +1327,7 @@ revenue_total = forecast.B4  # => 331
   `1:1` is row 1 from column A to its last declared column; a range holds at
   most 1,000,000 cells, otherwise a `limit` error, "range too large", that
   wins at the point of reading: `COUNTA(A:A)` and `ISERROR(A:A)` are that
-  error too), and other grids are referenced as `other.B2`. A cell-shaped
+  error too, and so is `A:A` in a grid with a row past 1,000,000), and other grids are referenced as `other.B2`. A cell-shaped
   name refers to the cell; use `$Q1` to reach a top-level value named `Q1`.
 
 ```vinex isolated
@@ -1899,7 +1899,7 @@ $ vinex eval "1 + 1" --json
 | `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
 | `written` | `set` | whether a file was written |
 | `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes, which also has `"removed": true` ([§11.1](#111-annotations)), and for a computed cell that becomes empty |
-| `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row |
+| `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row (its `parse` error when it doesn't parse) |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
 

@@ -97,9 +97,10 @@ per cell, located), `tests/cli.rs`, `SPEC.md` (§9.1, Appendix A rows)
 - [x] `x = 1 +  # => 99` / `    2` / `lit = 5  # => 4` → `check` 2 stale warnings (lines 2,
       4); `calc` → `x = 1 +` / `    2  # => 3` / `lit = 5`; a second `calc` and
       `calc --check` change nothing — case 41
-- [x] `x = 1 + 1  # TODO: syntax is "# => value" here`, `y = 1  # tip: write # => to see
-      results`, `z = 2  # main KPI  # => 9` → `calc` appends `  # => 2` / `  # => 1`,
-      comments intact; `z`'s `9` → `2` — case 42
+- [x] `x = 1 + 1  # TODO: syntax is "# => value" here`, `y = 1 + 0  # tip: write # =>
+      to see results`, `z = 1 + 1  # main KPI  # => 9` → `calc` appends `  # => 2` /
+      `  # => 1`, comments intact; `z`'s `9` → `2` — case 42 (computed values: a literal
+      input isn't annotated, case 41)
 
 ### Task 4: `check --overrides` and index vs condition
 **Files:** `src/main.rs` (flag, output), `src/report.rs` (collect overrides),
@@ -193,7 +194,9 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
   every cell (500,000 diagnostics): 3.5 s / 1.2 GB, 200,000 rows 7.0 s / 2.3 GB (linear;
   pre-phase 3.7 s). `check --overrides` with 100,000 overrides: 0.38 s text, 0.88 s JSON.
   `calc` removing 100,000 stale annotations on multi-line declarations: 0.67 s.
-  `SUM(A:A)` over a 1,000,000-cell column: 1.3 s / 0.86 GB (pre-phase: unsupported).
+  `SUM(A:A)` over a 1,000,000-cell column: 1.3 s / 0.86 GB (pre-phase: unsupported);
+  the memory is the grid's (≈840 bytes a declared cell, pre-existing: the same grid with
+  no formula takes 0.9 s / 0.84 GB), one whole-column aggregate adds ≈57 MB.
   `perf.py --enforce`: every case within its limit; `gridcol` and `overrides` added
   report-only.
 - **Noise check.** 0 hits in SPEC.md, README.md and `examples/` (`calc --check` clean).

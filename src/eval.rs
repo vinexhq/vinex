@@ -414,13 +414,16 @@ impl<'d> Evaluator<'d> {
     }
 
     /// What computed column `c`'s formula gives in row `r`, whatever the
-    /// cell holds (a per-row override, `check --overrides`). `None` when the
-    /// column has no formula that parses.
+    /// cell holds (a per-row override, `check --overrides`): its `parse`
+    /// error when it doesn't parse, `None` when the column has no formula.
     pub fn column_formula_value(&self, t: usize, r: usize, c: usize) -> Option<Value> {
         let table = &self.doc.tables[t];
         let col = &table.cols[c];
-        let (Ok(e), src) = col.formula.as_ref()? else {
-            return None;
+        let (e, src) = col.formula.as_ref()?;
+        // A formula that doesn't parse gives its error in every row.
+        let e = match e {
+            Ok(e) => e,
+            Err(pe) => return Some(parse_error_value(pe, *src)),
         };
         let ctx = Ctx {
             src: *src,
