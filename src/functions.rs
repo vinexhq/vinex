@@ -1678,10 +1678,14 @@ impl<'d> Evaluator<'d> {
 }
 
 /// `PROPER` (§13.3): a letter that follows a non-letter (or starts the
-/// text) is capitalised, every other letter lowercased.
+/// text) is capitalised, every other letter lowercased. A combining mark
+/// is part of the letter before it: kept, and the next letter follows it.
 fn proper(t: &str) -> impl Iterator<Item = char> + '_ {
     t.chars()
         .scan(false, |after_letter, c| {
+            if unicode_normalization::char::is_combining_mark(c) {
+                return Some((c, false, false));
+            }
             let letter = c.is_alphabetic();
             let first = letter && !*after_letter;
             *after_letter = letter;
@@ -3132,5 +3136,11 @@ mod tests {
         assert_eq!(eval_in(&decls, "LOWER(t)"), limit);
         let decls = repeated("t", " \u{390}", 2_500_001);
         assert_eq!(eval_in(&decls, "PROPER(t)"), limit);
+    }
+
+    #[test]
+    fn proper_reads_a_combining_mark_as_part_of_its_letter() {
+        // "école" decomposed: e, U+0301, c, o, l, e.
+        assert_eq!(eval("PROPER(\"e\u{301}cole\") == \"E\u{301}cole\""), "true");
     }
 }

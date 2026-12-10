@@ -16,6 +16,7 @@ Python `str`, indexed by code point as SPEC §13.3 counts characters.
 import datetime
 import re
 import sys
+import unicodedata
 from fractions import Fraction
 
 
@@ -644,10 +645,13 @@ def lower(args):
 
 def proper(args):
     """A letter after a non-letter (or first) is capitalised, the others
-    lowercased."""
+    lowercased; a combining mark is part of the letter before it."""
     out = []
     after_letter = False
     for c in raw_text(args[0]):
+        if unicodedata.category(c).startswith("M"):
+            out.append(c)
+            continue
         if c.isalpha():
             out.append(c.lower() if after_letter else c.upper())
         else:

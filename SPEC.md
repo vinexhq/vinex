@@ -2084,7 +2084,10 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
 - `UPPER`, `LOWER` and `PROPER` use Unicode's full case mappings, which may change the
   length: `UPPER("Straße")` is `"STRASSE"` (Excel's page doesn't document this).
 - `PROPER` capitalises a letter that follows a non-letter and lowercases the others:
-  `PROPER("hello-world o'neil 2-way")` is `"Hello-World O'Neil 2-Way"`.
+  `PROPER("hello-world o'neil 2-way")` is `"Hello-World O'Neil 2-Way"`. A letter is a
+  Unicode `Alphabetic` character; a combining mark (General Category M) is part of the
+  letter before it, so a decomposed `"e\u{301}cole"` gives `"E\u{301}cole"`, as the
+  composed `"école"` gives `"École"`.
 - `TRIM` removes leading and trailing spaces (U+0020) and collapses inner runs of spaces
   to one; tabs and other whitespace stay: `TRIM("  a \t b  ")` is `"a \t b"`.
 - `LEFT(t, [n])`, `RIGHT(t, [n])`: `n` ≥ 0 (default 1); `MID(t, start, n)`: `start` ≥ 1,
