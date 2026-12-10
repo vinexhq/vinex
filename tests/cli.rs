@@ -1721,3 +1721,14 @@ fn inputs_exits_1_when_the_file_has_errors() {
     let good = temp_copy("inputs-fine.vx", "# vinex 0.1\nb = 2\n");
     assert_eq!(vinex(&["inputs", good.to_str().unwrap(), "--json"]).0, 0);
 }
+
+#[test]
+fn spec_md_holds_no_raw_dangerous_or_invisible_characters() {
+    // Examples of such characters are written as escapes (`\u202e`); emoji
+    // sequences keep their joiners (§4.4).
+    let spec = std::fs::read_to_string(root().join("SPEC.md")).unwrap();
+    for (no, line) in spec.lines().enumerate() {
+        let found = vinex::text::refused_anywhere(line).or_else(|| vinex::text::invisible_in(line));
+        assert!(found.is_none(), "SPEC.md:{}: {found:?}", no + 1);
+    }
+}

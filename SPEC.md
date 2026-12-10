@@ -1607,7 +1607,7 @@ the file are not reported by `get` (only `check` sees the whole file).
 
 **Text.** Every JSON string, keys included, in every command writes control,
 reordering, tag and invisible characters as JSON escapes (`\u001b`,
-`‮`, `‍`, a surrogate pair `󠁁` above U+FFFF), so the
+`\u202e`, `\u200d`, a surrogate pair `\udb40\udc41` above U+FFFF), so the
 output's bytes are safe on a terminal and decode to the exact text. Text
 fields meant for reading (`display`, `message`, `hint`, `description`,
 `section`, a change's `old` and `new`) also show them as `\u{…}` escapes, as
