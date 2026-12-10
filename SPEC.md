@@ -1684,13 +1684,15 @@ same = t[1].f == freq  # => true
 
 - Other numbers: 4 decimal places, or 6 significant digits when that shows
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
-- Huge and tiny: a shown number (after scaling for `%` and `‰`) with
-  magnitude at least 10²¹, or non-zero and below 10⁻⁶, is written in
+- Huge and tiny: a shown number (after scaling for `%` and `‰`, and
+  rounded as the rules above round it) with magnitude at least 10²¹, or
+  non-zero and below 10⁻⁶, is written in
   scientific form: 6 significant digits (3 when the small-amount rule above
   applies), trailing zeros trimmed, `e`, the exponent, no grouping:
   `1e30`, `1.60694e60`, `1.5e25 USD`, `2e-8 USD`, `1e-10%`. Below 10²¹ every
   digit shows (`3,300,000,000,000,000 IDR`); `0.000001` is plain, `1e-7`
-  scientific. The form reads back as a literal and as a data cell. JSON
+  scientific; `10^21 - 0.00001` rounds to `1e21` and `0.00000099999999` to
+  `0.000001`, so every display reads back as itself. The form reads back as a literal and as a data cell. JSON
   `value` keeps up to 34 digits ([§14.3](#143-json-output)).
 
 ```vinex isolated

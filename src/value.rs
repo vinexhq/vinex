@@ -546,17 +546,34 @@ fn shown(v: &R, style: Style) -> String {
         Style::Currency(d) => small(v, d, e),
         Style::Percent => small(v, 2, e),
     };
-    if !(SCI_BELOW..SCI_FROM).contains(&e) {
+    // The decimals the plain form shows.
+    let dp = match style {
+        _ if small => sig3_dp(e),
+        Style::Plain if e >= 0 => 4,
+        Style::Plain => (5 - e).max(4) as u32,
+        Style::Currency(d) => d,
+        Style::Percent => 2,
+    };
+    // The shown number's magnitude decides the form: rounding can carry a
+    // value just below 10^21 or 10^-6 up to it (one more digit at most).
+    let shown_e = if e == SCI_FROM - 1 || e == SCI_BELOW - 1 {
+        let q = num::round_scaled(v, dp);
+        if q.is_zero() {
+            e
+        } else {
+            q.to_string().len() as i64 - 1 - dp as i64
+        }
+    } else {
+        e
+    };
+    if !(SCI_BELOW..SCI_FROM).contains(&shown_e) {
         return num::scientific(v, if small { 3 } else { 6 });
     }
     if small {
-        return fmt_decimal(v, sig3_dp(e), true);
+        return fmt_decimal(v, dp, true);
     }
     match style {
-        Style::Plain => {
-            let dp = if e >= 0 { 4 } else { (5 - e).max(4) as u32 };
-            fmt_decimal(v, dp, true)
-        }
+        Style::Plain => fmt_decimal(v, dp, true),
         Style::Currency(d) if (num::round_scaled(v, d) % num::pow10(d)).is_zero() => {
             fmt_decimal(v, 0, true)
         }

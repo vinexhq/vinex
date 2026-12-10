@@ -3450,3 +3450,24 @@ fn excel_mode_counts_error_cells_as_excel_does() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("error[div-zero]"), "{err}");
 }
+
+#[test]
+fn shown_numbers_read_back_as_the_same_display_at_the_scientific_boundaries() {
+    for (expr, shown) in [
+        ("10^21 - 1/100000", "1e21"),
+        ("-(10^21 - 1/100000)", "-1e21"),
+        ("999999999999999999999.999 USD", "1e21 USD"),
+        ("999999999999999999999.4", "999,999,999,999,999,999,999.4"),
+        ("0.00000099999999", "0.000001"),
+        ("9.996e-7 USD", "0.000001 USD"),
+        ("0.0000000099999 to %", "0.000001%"),
+        ("1e-6", "0.000001"),
+        ("0.00000099999949", "9.99999e-7"),
+        ("1e21", "1e21"),
+    ] {
+        assert_eq!(eval(expr), shown, "{expr}");
+        // An annotation written from it reads back as the same display.
+        let back = eval(&shown.replace(',', ""));
+        assert_eq!(back, shown, "{expr} → {shown}");
+    }
+}
