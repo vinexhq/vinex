@@ -192,3 +192,52 @@ are right. The oracle was written (dd0a84b) before the fix (ac8ed79). It reads n
 Verdict: **CHANGES REQUESTED** (no blockers; should-fix F1–F4).
 
 ## Resolution
+
+Fixed by the author in fresh commits on `feat/builtins`, each with a reproducing test seen
+failing first (except F7 and F10, which are spec text). Gates (nextest, clippy, the
+Windows-target clippy, fmt, `calc --check SPEC.md`, `oracle.py --check tests/builtins/`)
+pass on every commit from `eaf863b` (`git rebase --exec`); `perf.py --enforce
+aarch64-apple-darwin` is within every limit.
+
+- **F1 — fixed in c0a27b5.** `check_file` fails on every `parse` error from
+  `calc --check --json`, and reads back every annotated top-level declaration with one
+  `get --json`: its `display` must be its annotation (`<file>:<line>: <name>: annotated
+  12.5779, vinex !parse`). Test: `the_harness_fails_on_an_unparsable_case` (the review's
+  `b` and `c` lines). Grid cells and table rows aren't read back yet (no file has them
+  until phase 6, which adds them for `excel.vx`).
+- **F2 — fixed in 96ba6a6.** `FV`/`PV` with a payment converted into the rate's period
+  and a `type` other than 0 is `arg`: "payments at the start of each month need a monthly
+  rate", hint "give the rate the payment's period: `6%/year to %/month`" (the design's
+  wording, built from the rate as written and the payment's period). §13.2's bullet says
+  so; `finance.vx` has `start = FV(6%/year, 10 years, -100 USD/month, 0 USD, 1)` with
+  `# ref closed-form = !arg` (the oracle agrees). Test:
+  `a_start_of_period_payment_per_a_shorter_period_is_arg`. Case 5 stays in `PENDING`: its
+  other two lines (non-whole payment count, a month that isn't whole weeks) are phase 2's.
+- **F3 — fixed in 8ccd2c4.** The oracle's money rule: two currencies, or a plain
+  non-zero beside a quantity, is `!unit-mismatch`; any other pair of different units
+  (`km`, `m`) is `unsupported`, since vinex converts them and the oracle can't. Test:
+  `the_oracle_mixes_no_units_it_cannot_convert`.
+- **F4 — fixed in 8bdea4b.** A fraction is shown only when short, judged on bit lengths
+  before any digit is built; `sys.set_int_max_str_digits(0)` where it exists; `--check`
+  catches `ValueError` only around reading the stated value and shows an oracle value too
+  long for a fraction as its decimal, "(fraction too long to show)"; any other exception
+  is one line on stderr, exit 1, never a traceback. Test:
+  `the_oracle_shows_a_huge_exact_result` (`FV(6%/year, 99999 years, -1)`, 0.07 s; the
+  `1/2` vs `FV(5%, 5000, -1)` fixture).
+- **F5 — fixed in 31c29d3.** A number with a letter glued to it (`1e5`) and units other
+  than time, currency codes and `kg`, `g`, `km`, `m` are `unsupported`. Test:
+  `the_oracle_refuses_unknown_units_and_exponents`.
+- **F6 — fixed in 34ae7c1.** Both checkers fail on a line that reads as a reference but
+  isn't written exactly (indented, `#ref`, `# vinex-rule` without `§`): "malformed
+  reference". The oracle now reads only the `.vx` files directly in a directory, as the
+  harness does. Tests: `malformed_references_fail_both_checkers`,
+  `the_oracle_reads_a_directory_as_the_harness_does`.
+- **F7 — fixed in a821ec1.** §8.3 rule 6 lists payments converted into the rate's period
+  (`FV(0.5%/month, 30 years, -100 USD/week)`). Phase 2 adds `NPV` values when it ships
+  them.
+- **F8 — fixed in 6bf913d.** `Cx::eval_is` asserts stderr is empty. Test:
+  `eval_is_fails_on_a_warning`.
+- **F9 — fixed in 6bf913d.** Case 2 looks for the whole line
+  `w.vx:2: w: stated 430506.4467654 USD, oracle 436775.6968964 USD` and runs
+  `oracle.py --check` on `finance.vx` (seen failing with the oracle's wording altered).
+- **F10 — fixed in a821ec1.** The `saved` annotation is aligned with `payment`'s.
