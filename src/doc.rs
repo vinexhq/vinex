@@ -1285,6 +1285,10 @@ impl<'a> Builder<'a> {
                 .filter(|r| r.accepted && on_loop.contains(&(r.from.as_str(), r.to.as_str())))
                 .collect();
             decls.sort_by_key(|r| r.line);
+            // An identical duplicate is the same rate: each pair once, at
+            // its first declaration.
+            let mut seen = HashSet::new();
+            decls.retain(|r| seen.insert((r.from.as_str(), r.to.as_str())));
             let Some(last) = decls.last() else { continue };
             const SHOWN: usize = 20;
             let mut listed: Vec<String> = decls

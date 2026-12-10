@@ -3040,3 +3040,15 @@ fn a_reverse_rate_pair_quotes_the_first_rate_as_written() {
         "{err}"
     );
 }
+
+#[test]
+fn a_rate_conflict_lists_and_locates_each_pair_once() {
+    let src = "# vinex 0.1\nrate EUR = 1.08 USD\nrate USD = 5 BRL\nrate EUR = 5.5 BRL\nrate EUR = 1.08 USD\n";
+    let p = temp_copy("conflict-dup.vx", src);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(":4:6: error[rate-conflict]: rates disagree around a loop: EUR → USD (line 2), USD → BRL (line 3), EUR → BRL (line 4)\n"),
+        "{err}"
+    );
+}
