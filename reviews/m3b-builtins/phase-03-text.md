@@ -239,3 +239,52 @@ mutation run this round.
   orders of magnitude. The comment in perf.py records that the CI baselines for both
   are pending. The cheaper `&str` reading the reviewer suggested isn't done: 5.27 s on
   the laptop fits the ceiling.
+
+## Fix re-review (2026-12-10)
+
+- **Reviewer:** the same adversarial review agent, scoped to the fix diff
+  `087e43f..bbb3e2e` and findings F1–F10.
+- **Gates at bbb3e2e:** `cargo nextest run` (598 passed), clippy, fmt,
+  `calc --check SPEC.md`, oracle `--check`: all green.
+
+| Finding | Status | Evidence (release build, bbb3e2e) |
+|---------|--------|-----------------------------------|
+| F1 blocker | **fixed** | The 600,000-row `LEN(CONCAT(t.s))` case (10 `é` a row) takes **1.66 s**; it took 46.5 s when I first ran it, and the Resolution says 48 s. `--max-steps 100000` stops it with `resource` (texts in the list now count). The running character count is linear. |
+| F2 | **fixed** | `FIND(big, "a")` with a 1,000,000-character `big`: the message is 1,044 bytes, not 1,000,104. The 10,000-row `FIND(big, k)` file no longer runs out of memory (see R1 for its time). |
+| F3 | **fixed** | `LEFT([1234567], 3)`, `LEN([5 USD])` and `UPPER(FIRST([["a"]]))` give `type` "… takes text, found list" with the `TEXTJOIN` hint. `LEN(t[1])` gives `type` with the hint `x.name`. `VALUE([5])` gives `type`. `CONCAT([1234567])` and `TEXTJOIN(",", true, [[1,2]])` are unchanged (display text, as SPEC says). |
+| F4 | **fixed** | `TEXT(1234.5, 0.00)` gives `type` "TEXT's format is text, found number". A list or date format gives `type`, a blank format `blank`, an error format passes through (`TEXT(5, 1/0)` is `div-zero`). |
+| F5 | **fixed** | `### Deviations` lists the step rule, the Excel-mode changes, `TEXT` of a list or row, the format rule, the message cut and `PROPER`. The note on `TEXT(blank)` is corrected. |
+| F6 | **fixed** | `text.vx:431` has a `vinex-rule §13.3` tag, and SPEC says "Excel's result is undocumented". |
+| F7 | **fixed** | When the text is over a third of the limit, the mapped length is counted before building; the code returns before `to_uppercase`. My `UPPER` of 8,388,608 `ß` still gives `limit` (0.5 s). The peak RSS in that file is dominated by the 20 doubling declarations, so it can't show the saving; the unit tests pin both sides of the boundary. |
+| F8 | **fixed** | `PROPER("e\u{301}cole")` is `"E\u{301}cole"`. `PROPER("\u{301}ab x\u{301}y")` is `"\u{301}Ab X\u{301}y"`. |
+| F9 | **fixed** (documented) | `vinex-rule` tags on the `SUBSTITUTE` overlap case (`text.vx:255`) and the `UPPER("Straße")` case (`text.vx:71`); SPEC §13.3 states both rules. |
+| F10 | **fixed** | The `findmany.vx` ceiling is 30 s and `concatmany.vx` 10 s; the CI baselines are noted as pending. |
+
+### Regressions and new observations
+
+- **R1 — nit, not caused by the fix:** a long needle in `FIND` costs about 6× what its
+  steps say. `IFNA(FIND(big, "y" & k), 0)` over 1,000 rows, with `big` 1,000,000
+  characters, takes **6.35 s**: 6.3 ms a call for about 10,000 steps, or about 600 ns a
+  step against the stated ~90 ns. It comes from building the searcher over the whole
+  needle (plus a copy), even when the needle is longer than the text. The pre-fix build
+  was the same (8.5 s for the `LEFT(big, k)` variant), so this is not a regression, and
+  `--max-steps` still bounds it, within 6×. Suggested fix: when the needle has more
+  bytes than the text from `start` on, return `not-found` before searching.
+- **R2 — nit, in `quote_brief`** (`src/value.rs`): a text of exactly 999 characters is
+  shown whole but still gets the `…` and loses its closing quote. `FIND("<999 x>", "b")`
+  gives `"xxx…xxx… not found`, which wrongly suggests the text was cut; 998 characters
+  give the closing quote. The cut is also made on the escaped text, so it can split an
+  escape: 600 × `\u{1}` ends in `\u{1…`. Both are cosmetic. Suggested fix: cut only
+  when `head` is shorter than `s`, and cut `head` before quoting it.
+- **R3 — nit:** the hint for a format that isn't text always suggests `"0.00"`, even
+  for a date. `TEXT(2026-01-01, 2026-01-01)` gives the hint "write the format in
+  quotes, such as `"0.00"`". Pasting that gives a `type` mismatch (a number format for
+  a date). Suggested fix: suggest `"yyyy-mm-dd"` when `x` is a date.
+- No regression found in the new `type` paths: errors and blanks keep their own codes,
+  `&`, `CONCAT` and `TEXTJOIN` are unchanged, and the hints paste and give a value
+  (`a_text_hint_pasted_gives_a_value` covers a list, a row and the unquoted format).
+
+### Verdict
+
+**APPROVE.** The blocker and every should-fix are resolved and verified. R1–R3 are nits
+for the author to take or leave.
