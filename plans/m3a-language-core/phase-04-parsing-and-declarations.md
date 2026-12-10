@@ -200,7 +200,8 @@ User-visible (design silent or design text adjusted):
    "unknown escape" like any other: the sentence was removed from §4.4.
 4. **`select` over a shape that isn't known is no longer known** (D13 is normative): in
    `(f(t) select a) where b > 0`, `b` is resolved as over any unknown table.
-5. The refusal message says "this file is written for vinex 0.2" in a Markdown block too.
+5. ~~"this file" in a Markdown block~~: after the review (N9) a Markdown block says "this
+   block is written for vinex 0.2".
 6. Static `ref` wording: "no column `qtty` in `items`" names the table or value written at
    the root (`in \`v\`` for `v.qtty`); over a `select` there is no "in …" and, with no close
    column, the hint is "the columns are a, b" (first 20).

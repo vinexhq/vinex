@@ -158,10 +158,12 @@ show up immediately as a nonsensical unit.
     exit 1 with every requested value being that error (a `set` with only
     `--rate EUR=…` requests `--rate EUR`).
   - A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the
-    version line must come first"); `calc` doesn't insert a second one.
+    version line must come first", or "a second version line" when the first
+    already is one); `calc` doesn't insert a second one.
   - Markdown documents need no pragma. A `# vinex X.Y` at the start of a
     `vinex` block is the pragma of that block's namespace (the shared
-    namespace for shared blocks), refused the same way for another version.
+    namespace for shared blocks), refused the same way for another version
+    ("this block is written for vinex 0.2; …").
 
   ```console
   $ vinex check old.vx

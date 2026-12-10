@@ -929,6 +929,7 @@ impl<'a> Builder<'a> {
             let block = self.lines[k].block;
             let mut first = true;
             let mut leading = true;
+            let mut has_version = false;
             while k < self.lines.len() && self.lines[k].block == block {
                 let l = &self.lines[k];
                 k += 1;
@@ -945,15 +946,24 @@ impl<'a> Builder<'a> {
                     None => continue,
                     Some(Ok("0.1")) => {
                         self.doc.version_lines.insert(l.no);
+                        let again = std::mem::replace(&mut has_version, true);
                         if block == self.lines[0].block && is_first {
                             self.doc.pragma = true;
                         } else if !is_first {
                             self.doc.pragma = true;
+                            let (msg, hint) = if again {
+                                ("a second version line", "delete it")
+                            } else {
+                                (
+                                    "the version line must come first",
+                                    "move `# vinex 0.1` to the first line",
+                                )
+                            };
                             self.doc.diags.push(Diag {
                                 sev: Sev::Warning,
                                 code: "pragma".into(),
-                                msg: "the version line must come first".into(),
-                                hint: Some("move `# vinex 0.1` to the first line".into()),
+                                msg: msg.into(),
+                                hint: Some(hint.into()),
                                 line: l.no,
                                 col: 0,
                                 len: t.len(),
@@ -962,10 +972,16 @@ impl<'a> Builder<'a> {
                         }
                         continue;
                     }
-                    Some(Ok(v)) => (
-                        format!("this file is written for vinex {v}; this vinex reads 0.1"),
-                        None,
-                    ),
+                    Some(Ok(v)) => {
+                        // A Markdown block's lines are offset by its fence.
+                        let markdown =
+                            (self.lines.iter().enumerate()).any(|(k, l)| l.no != k || l.block != 0);
+                        let what = if markdown { "block" } else { "file" };
+                        (
+                            format!("this {what} is written for vinex {v}; this vinex reads 0.1"),
+                            None,
+                        )
+                    }
                     Some(Err(())) => (
                         "malformed version line: write `# vinex 0.1`".to_string(),
                         Some("put other text on a comment line of its own".to_string()),
@@ -2571,9 +2587,14 @@ mod tests {
         );
         let doc = doc_of("\n\n# vinex 0.1\nx = 1");
         assert!(doc.pragma && doc.diags.is_empty());
+        let d = diags_of("# vinex 0.1\n# vinex 0.1\nx = 1");
+        assert_eq!(d, [(1, 0, "pragma".into(), "a second version line".into())]);
         // In Markdown, each block's first line may carry it.
         let doc = blocks_of(&[(0, "x = 1"), (1, "# vinex 0.2"), (1, "y = 1")]);
         assert_eq!(doc.diags.len(), 1);
+        assert!(doc.diags[0]
+            .msg
+            .starts_with("this block is written for vinex 0.2"));
         assert_eq!(
             (doc.diags[0].line, doc.diags[0].code.as_str()),
             (1, "parse")
