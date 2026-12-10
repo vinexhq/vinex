@@ -272,3 +272,8 @@ Run at `610e9c4`; `cargo test` green.
 
 ### Verdict
 **APPROVE**: no blockers or should-fix items left; N10–N12 are nits.
+
+### Resolution of the fix re-review nits
+- **N10** fixed in `12b454a`: the hint reads "to select it too, parenthesise: `(t select a, b)`; to keep it as the next argument: `(t select a), b`" (and the same for `sort by`). SPEC §12.1 row updated.
+- **N11** fixed in `12b454a`: "unknown function `f`" names the function as written, both where `check` finds it and where it is evaluated. The refused-function message ("TODAY() is not available") keeps the upper-case name.
+- **N12** fixed in `12b454a`: a line starting with `unit` or `rate` whose next token (on the same line) is not `=` is `parse` "expected a name after `unit`" (or `rate`) at that token: `unit 5x = 1` (1:6), `rate 1.08`, `rate% EUR = …` (1:5), `unit "x"`. `rate = 5%` and `unit = 3` are still values.
