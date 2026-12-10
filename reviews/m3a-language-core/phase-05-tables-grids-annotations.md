@@ -186,3 +186,56 @@
 **CHANGES REQUESTED** — no blockers; 7 should-fix (S1–S7), 9 nits.
 
 ## Resolution
+
+All gates green at 11ecfb5: 412 tests, clippy, fmt, Windows-target clippy,
+`calc --check SPEC.md`; `perf.py --enforce aarch64-apple-darwin` every case within its
+limit; 60 s fuzz of `calc` (19,000 runs) and `document` (26,780 runs) clean.
+
+- **S1** — fixed in 625dd3a. One helper (`util::past_sheet`) for grid lines, ranges (in
+  the parser: both ends of `A1:B2`, `A:C`, `1:3`, `g.A1:B2`), cell-shaped names in grid
+  formulas and `grid.REF` (resolver, and the evaluator for what it can't see):
+  `parse` "`XFE1` is past column XFD" / "`A2000000` is past row 1,048,576". CLI test with
+  every form; SPEC §10.1.
+- **S2** — fixed in d7b8e9c. A range too large to build wins at the point of reading, like
+  a cycle: `COUNT`, `COUNTA`, `COUNTBLANK`, `ISERROR`, `IFERROR` over it are the `limit`
+  error. Unit test; SPEC §10.1, §12.2.
+- **S3** — fixed in 5e148ea. A grid range is a memoised key (like a declared column),
+  gathered from the declared cells in bounds only (other places blank, never read); a
+  built-in applied only to range lists is kept, so `= Ai / SUM(A:A)` sums once. Release,
+  before → after: share of total 2,000 rows 1.57 s / 109 MB → 0.40 s (0.02 s user) /
+  10 MB; 5,000 rows 7.6 s / 809 MB → 0.03 s / 18 MB; 10,000 rows 17.3 s then out of
+  memory → 0.05 s / 32 MB; 100,000 rows → 0.60 s / 270 MB; 100 `SUM(A:A)` over a sparse
+  million-row column 5.4 s then out of memory → 0.01 s / 61 MB. CLI test with a step
+  limit (fails before); perf.py cases `gridshare.vx` (100,000 rows) and `gridsparse.vx`
+  (1,000 sums) with a 2 s limit. A cycle through a range now names it in the path
+  (`g.C1 → g.A1:C2 → g.C1`), as a table column does.
+- **S4** — fixed in 533d734. A nested `u[…]` of a declared table is decided by the same
+  rule; when it's an index its names count for the outer bracket. One iterative walk
+  (brackets nest at most 256 deep; the first, recursive version was exponential and
+  hung the deepest-file test). Resolver and evaluator tests; SPEC §7.4.
+- **S5** — fixed in 819a01f. Hint: "`[parent]` names the column `parent` of `t`, so it is
+  a row condition; for a row number write `[@parent]` (this row's value) or `[$parent]`
+  (the top-level value)", each way only when it applies, else "compare it, e.g.
+  `[parent > 0]`". CLI test; SPEC §7.4. The `t[col]`-as-index break goes in the PR's
+  user-visible changes.
+- **S6** — fixed in 7c308a7. Removed annotations carry `"removed": true` (additive field
+  of `Change` in schema v1, validated by the closed overlay). CLI test; SPEC §11.1, §14.3.
+- **S7** — fixed in 83bad2b for grid value cells (a literal input: stale, removed).
+  For `fn`, `unit`, `rate` lines and table rows the spec now says plainly that `# =>` is
+  an ordinary comment (the review's second option): those declarations have no
+  annotation model, and adding one is beyond the phase. Recorded as a deviation.
+- **N1** — fixed in 312336e (hint only in unit and `number` columns; SPEC §9.3).
+- **N2** — fixed in 11ecfb5 (listed, `column_value` the `parse` error; SPEC §14.3).
+- **N3** — fixed in 312336e (hint "a whole row is written only inside its grid; from
+  outside, name its cells, e.g. `grid.A1:D1`"; SPEC §10.1).
+- **N4** — documented in 11ecfb5 (SPEC §10.1: `A:A` is too large in a grid with a row past
+  1,000,000). Counting only declared cells would change the range limit's meaning; left
+  for the importer's milestone, where whole-column formulas from real sheets arrive.
+- **N5** — fixed in 312336e: a line holding only a comment has no annotation, inside or
+  after a declaration (SPEC §11.1), so no empty line is left in an expression. Deleting
+  lines would need a new kind of edit in the write engine.
+- **N6** — not fixed: pre-existing (7b047e1 behaves the same), belongs to the phase that
+  owns typed computed columns.
+- **N7** — fixed in 11ecfb5 (phase file reworded to the tested inputs).
+- **N8** — fixed in 11ecfb5 (timings note says the memory is the grid's).
+- **N9** — fixed in 312336e (SPEC §14.1 names stderr).
