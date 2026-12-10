@@ -328,6 +328,39 @@ fn first_line_len(text: &str) -> usize {
     text.lines().next().map_or(0, str::len)
 }
 
+/// What a column-0 code line (comment removed, not blank, not a comment or
+/// heading) starts, as `Builder::declarations` reads it.
+#[derive(PartialEq)]
+enum TopLevel {
+    Table,
+    Grid,
+    UnitOrRate,
+    /// A value or `fn` declaration (or a line read as one).
+    Expression,
+    /// An `import`, or nothing that continues.
+    Other,
+}
+
+fn top_level(code: &str) -> TopLevel {
+    if code.starts_with('#') {
+        return TopLevel::Other;
+    }
+    let toks = lex_head(code).unwrap_or_default();
+    let kw = match toks.first().map(|t| &t.tok) {
+        Some(Tok::Ident(s)) => s.as_str(),
+        _ => "",
+    };
+    let second = toks.get(1).map(|t| &t.tok);
+    let block_head = toks.get(1).is_some_and(|t| t.sp) && second != Some(&Tok::Sym("="));
+    match kw {
+        "table" if block_head => TopLevel::Table,
+        "grid" if block_head => TopLevel::Grid,
+        "unit" | "rate" if matches!(second, Some(Tok::Ident(_))) => TopLevel::UnitOrRate,
+        "import" if matches!(second, Some(Tok::Str(_))) => TopLevel::Other,
+        _ => TopLevel::Expression,
+    }
+}
+
 /// A column-0 line that starts a declaration or a section (§4.5): `name =`
 /// (not `==`), `table`/`grid`/`fn`/`unit`/`rate` followed by a name,
 /// `import` followed by a path, or a `##` heading.
@@ -938,16 +971,30 @@ impl<'a> Builder<'a> {
     /// file can use them, whatever their position.
     fn units_and_rates(&mut self) {
         let mut pending: Vec<(usize, String)> = Vec::new();
-        for (i, l) in self.lines.iter().enumerate() {
-            let (code, _) = split_comment(&l.text);
-            let t = code.trim_end();
-            if t.starts_with("unit ") || t.starts_with("rate ") {
-                let Ok(toks) = lex_head(t) else { continue };
-                if toks.len() >= 2 && toks[1].tok != Tok::Sym("=") {
-                    let text = self.source_of(&self.continuation(i)).text;
-                    pending.push((l.no, text.trim_end().to_string()));
-                }
+        // One forward pass over the top-level declarations, skipping the
+        // lines each one takes, as `declarations` reads them.
+        let mut i = 0;
+        while i < self.lines.len() {
+            let l = &self.lines[i];
+            let t = split_comment(&l.text).0.trim_end();
+            if t.trim().is_empty() || t.starts_with(char::is_whitespace) || t.starts_with('|') {
+                i += 1;
+                continue;
             }
+            i = match top_level(t) {
+                TopLevel::UnitOrRate => {
+                    let idx = self.continuation(i);
+                    let text = self.source_of(&idx).text;
+                    pending.push((l.no, text.trim_end().to_string()));
+                    idx.last().unwrap() + 1
+                }
+                TopLevel::Expression => self.continuation(i).last().unwrap() + 1,
+                TopLevel::Table => self.block_end(i, |x| x.trim_start().starts_with('|')),
+                TopLevel::Grid => self.block_end(i, |x| {
+                    x.trim().is_empty() || x.starts_with(char::is_whitespace)
+                }),
+                TopLevel::Other => i + 1,
+            };
         }
         // Bare units first, then derived units and rates, retrying until
         // nothing changes so declarations may reference each other.
@@ -974,6 +1021,17 @@ impl<'a> Builder<'a> {
                 .unwrap_or_else(|| DeclError::parse("invalid declaration".into(), None));
             self.decl_error(no, &text, e);
         }
+    }
+
+    /// The line after the block starting at line `i`: the lines after it
+    /// that `inside` accepts, in the same Markdown block.
+    fn block_end(&self, i: usize, inside: impl Fn(&str) -> bool) -> usize {
+        let block = self.lines[i].block;
+        let mut j = i + 1;
+        while j < self.lines.len() && self.lines[j].block == block && inside(&self.lines[j].text) {
+            j += 1;
+        }
+        j
     }
 
     fn decl_error(&mut self, no: usize, text: &str, e: DeclError) {
@@ -1204,13 +1262,14 @@ impl<'a> Builder<'a> {
             };
             let second = toks.get(1).map(|t| t.tok.clone());
             let second_is_ident = matches!(second, Some(Tok::Ident(_)));
-            // `table name`, `grid name`: a word after a space, whatever it is
-            // (a name that isn't one is an error at it), but not `=`.
-            let block_head = toks.get(1).is_some_and(|t| t.sp) && second != Some(Tok::Sym("="));
             let d = std::mem::take(&mut desc);
+            // `table name`, `grid name`: a word after a space, whatever it is
+            // (a name that isn't one is an error at it), but not `=`. The
+            // same reading as `units_and_rates`.
+            let what = top_level(code.trim_end());
             i = match kw {
-                "table" if block_head => self.table(i, d, section.clone()),
-                "grid" if block_head => self.grid(i),
+                "table" if what == TopLevel::Table => self.table(i, d, section.clone()),
+                "grid" if what == TopLevel::Grid => self.grid(i),
                 "fn" if second_is_ident => {
                     let before = self.doc.diags.len();
                     let next = self.function(i);
@@ -1219,9 +1278,7 @@ impl<'a> Builder<'a> {
                     }
                     next
                 }
-                "unit" | "rate" if second.is_some() && second != Some(Tok::Sym("=")) => {
-                    self.continuation(i).last().unwrap() + 1
-                }
+                _ if what == TopLevel::UnitOrRate => self.continuation(i).last().unwrap() + 1,
                 "import" if matches!(second, Some(Tok::Str(_))) => {
                     self.error(
                         no,
@@ -2607,6 +2664,23 @@ mod tests {
             let doc = doc_of(src);
             assert!(doc.tables.is_empty() && doc.grids.is_empty(), "{src}");
         }
+    }
+
+    #[test]
+    fn unit_and_rate_lines_are_read_once_in_one_pass() {
+        // Each `rate (` line used to join every line after it: 20,000 of
+        // them took 95 s.
+        for kw in ["rate (", "unit ["] {
+            let src = format!("{kw}\n").repeat(20_000);
+            let start = std::time::Instant::now();
+            let doc = doc_of(&src);
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "{kw}");
+            assert!(!doc.diags.is_empty());
+        }
+        // A column-0 `rate (2)]` inside an open bracket is part of the value,
+        // not also a rate declaration.
+        let doc = doc_of("fn rate(x) = x * 2\nx = [1,\nrate (2)]");
+        assert!(doc.diags.is_empty(), "{:?}", doc.diags);
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {
