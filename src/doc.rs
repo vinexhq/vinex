@@ -485,10 +485,21 @@ fn annot_marker(c: &str) -> Option<usize> {
     if c.starts_with("# =>") {
         return Some(0);
     }
+    marker_candidates(c).last()
+}
+
+/// Every `# =>` in comment `c` that the marker rule could pick (SPEC §11.1).
+fn marker_candidates(c: &str) -> impl Iterator<Item = usize> + '_ {
     c.match_indices("# =>")
         .map(|(k, _)| k)
-        .filter(|&k| c[..k].ends_with("  ") || c[..k].ends_with('\t'))
-        .last()
+        .filter(|&k| k == 0 || c[..k].ends_with("  ") || c[..k].ends_with('\t'))
+}
+
+/// Where removing an annotation from `text` starts: the first `# =>` that
+/// could be an annotation, so nothing left behind becomes one.
+pub fn annot_cut(text: &str) -> Option<usize> {
+    let (code, comment) = split_comment(text);
+    marker_candidates(comment?).next().map(|k| code.len() + k)
 }
 
 fn annot_for(text: &str, line: usize) -> Annot {

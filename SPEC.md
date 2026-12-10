@@ -1416,6 +1416,9 @@ big = customers where seats > 20   # => table (2 rows)
   value is already visible: an annotation on one is stale, and `calc` removes
   it with the spaces before it. Other inputs, constant expressions, are
   annotated (`fee = 2 * 5 USD  # => 10 USD`).
+- When `calc` removes an annotation, it cuts the line at the first `# =>` the
+  rule above could pick, so nothing left behind becomes an annotation:
+  `lit = 5  # n  # => 1  # => 4` becomes `lit = 5  # n`.
 
 ```vinex skip
 # before calc

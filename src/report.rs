@@ -272,7 +272,8 @@ pub fn overrides(doc: &Doc, ev: &Evaluator) -> Vec<Override> {
 /// Removes the annotation `a` (`calc`), with the spaces before it: it is
 /// in a place no annotation goes (§11.1), as `why` says.
 fn unannotate(name: &str, a: &Annot, why: &'static str, line_text: &str, out: &mut Analysis) {
-    let Some(k) = a.at else { return };
+    let Some(at) = a.at else { return };
+    let k = crate::doc::annot_cut(line_text).map_or(at, |c| c.min(at));
     out.changes.push(Change {
         name: name.to_string(),
         line: a.line,
@@ -936,6 +937,15 @@ mod tests {
             ]
         );
         assert_eq!(calc_of(src), "x = 1 +\n    2  # => 3\nlit = 5");
+        assert_eq!(changes_of(&calc_of(src)), []);
+    }
+
+    #[test]
+    fn removing_an_annotation_leaves_no_annotation_behind_it() {
+        // Cut only at the last marker, the earlier `# =>` would become the
+        // annotation, and a second calc would remove it too.
+        let src = "lit = 5  # n  # => 1  (old)  # => 4\nx = 1 +  # a  # => 2  # => 9\n  2";
+        assert_eq!(calc_of(src), "lit = 5  # n\nx = 1 +  # a\n  2  # => 3");
         assert_eq!(changes_of(&calc_of(src)), []);
     }
 
