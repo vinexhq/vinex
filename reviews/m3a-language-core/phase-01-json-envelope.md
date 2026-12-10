@@ -246,3 +246,48 @@ here). N4 is the only avoidable cost found.
 - **N6** deferred to phase 2 (`<expr N>`): a command-line value's position will be named there.
 - **N7** fixed (`52f09fa`): `inputs` exits 1 on any static error or erroring input, text and JSON; SPEC §14.4 says so.
 - Case 55's two accepted codes: to pin in phase 6.
+
+## Fix re-review (2026-12-10)
+
+Scope: `git diff 84bec21..646c239`, checked against the findings above. Gates re-run at
+646c239: `cargo test`, clippy, fmt and `calc --check SPEC.md` all pass. I also re-ran the
+earlier scratch batteries (eval values, multi-file check/calc, `set` paths, resource and
+50 MB paths) against the new schema: all valid. A fresh 480-file corpus sweep found no
+invalid output, no `ok`/exit mismatch, and no error ref without a location in a file.
+
+| # | Status | Checked |
+|---|--------|---------|
+| B1 | fixed | 20,000 erroring inputs, `inputs --json`, debug: 1.8 s (was 118.7 s), exit 1, 20,000 errors, valid |
+| B2 | fixed | `perf.py target/release/vinex --enforce aarch64-apple-darwin`: every case within its limit, exit 0 (`get --json t` 5.98 s, new `inputs --json` case 0.99 s) |
+| S1 | fixed | `get o.vx t --json`: each data-cell error at its cell (6:7, 6:11, 6:20, 7:7, 7:17) with `file` |
+| S2 | fixed | `check o.vx`: one diagnostic per cell with its own message; text points at the cell |
+| S3 | fixed | escapes restored; the only remaining match in SPEC is the allowed emoji ZWJ example (line 293) |
+| S4 | fixed | `get`/`set`/`inputs`/`eval -f` on Markdown with no shared block: request-error envelope, `path`, exit 2, valid |
+| S5 | fixed | 160,002 errors on one line: 4.15 s (was 6.7 s); first and last columns correct (11 and 800,011, with a non-ASCII character before them) |
+| S6 | fixed | `subcommand` skips global option values; an unknown command with `--json` is now an error |
+| S7 | fixed | no fallback for check/calc; `request-error` restricted to stopping codes with `names: []`; SPEC and schema list `limit`/`parse` |
+| N1 | fixed | canonical patterns: plain exponent −6…33, scientific outside, no `-0`, `0/1` for zero; earlier values still validate |
+| N2 | fixed | `stale-annotation` names `["x"]` and `["t[1].b"]` |
+| N3 | fixed | `get c.vx total total` and `set … --get total --get total`: one diagnostic each |
+| N4 | fixed | read only, not measured |
+| N5 | fixed | the helper refuses `peak_memory()` with `limit()` |
+| N6 | deferred to phase 2 | accepted |
+| N7 | fixed, with a gap (R1) | `inputs` exits 1 with `ok: false` on parse/domain errors and on erroring inputs; exits 0 on a clean file |
+
+### New finding
+
+**R1 — should-fix: `inputs` misses the static errors that only `check`'s analysis finds**
+- **Where:** `src/main.rs` `cmd_inputs`, which takes its static errors from `doc.diags`
+  only.
+- **Scenario:** a file with `a = 1` and `x = IF(false, nosuch, 1)`.
+  `vinex inputs un2.vx --json` gives `{"ok": true, "errors": []}` and exit 0, while
+  `vinex check un2.vx` exits 1 with `unknown-name`. This contradicts SPEC §14.3
+  ("`inputs`: … every static error") and the §14.4 sentence the N7 fix added
+  ("`inputs`: any static error"). The phase didn't introduce it, but the N7 fix now
+  promises it in the spec.
+- **Fix:** take the static errors from the same source `check` uses (the analysis's static
+  diagnostics), or narrow the SPEC wording. Add a case with `x = IF(false, nosuch, 1)`.
+
+### Verdict
+No blockers left. **APPROVE once R1 is resolved**, either fixed or with the SPEC wording
+narrowed and the change recorded. Everything else is verified.
