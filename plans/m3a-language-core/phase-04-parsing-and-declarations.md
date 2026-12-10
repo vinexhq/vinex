@@ -218,7 +218,7 @@ User-visible (design silent or design text adjusted):
     name, the error is at the earlier line, naming the later one.
 12. `fn g(x y)`: "expected `,` or `)` after the parameter `x`".
 
-### Differential check (pre-phase `0834e35` vs phase end `39cf70f`, release)
+### Differential check (pre-phase `0834e35` vs `f6301f3`, release; `39cf70f` only changes `table:`/`grid:` glued to a symbol)
 61,047 inputs: SPEC.md, README.md, `examples/`, and **every** file of the six fuzz corpora
 (`markdown` as `.md`, the others as `.vx`), each run with `check --json` and `calc -`
 (stdout, stderr, exit). 4,667 inputs differ (after `f6301f3`; 4,719 before it). Every one
