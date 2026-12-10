@@ -33,7 +33,7 @@ pub struct Parser<'a> {
     reg: &'a Registry,
     src: &'a str,
     /// Names of values in scope, for hints.
-    known: &'a dyn Fn(&str) -> bool,
+    known: &'a dyn Fn(&str) -> Option<&'static str>,
     /// Where the number literal whose unit is being read starts.
     lit_start: Option<usize>,
     end: usize,
@@ -97,24 +97,24 @@ pub fn parse_expression(src: &str, reg: &Registry) -> PResult<Expr> {
 /// Parses `src` from byte `from` (just after a declaration's `=`) to its end.
 /// A lex error anywhere in that text wins over a parse error.
 pub fn parse_from(src: &str, from: usize, reg: &Registry) -> PResult<Expr> {
-    parse_in(src, from, reg, false, &|_| false)
+    parse_in(src, from, reg, false, &|_| None)
 }
 
 /// Parses the formula of a computed column or a table cell, where `@name`
 /// may be a column of the current row.
 pub fn parse_in_row(src: &str, reg: &Registry) -> PResult<Expr> {
-    parse_in(src, 0, reg, true, &|_| false)
+    parse_in(src, 0, reg, true, &|_| None)
 }
 
-/// [`parse_from`] (or, `in_row`, [`parse_in_row`]) where `known` tells the
-/// names of values in scope: a unit literal naming one hints how to divide
-/// or multiply by it (§8.3).
+/// [`parse_from`] (or, `in_row`, [`parse_in_row`]) where `known` tells what
+/// a name in scope is (`value`, `parameter`, `cell`): a unit literal naming
+/// one hints how to divide or multiply by it (§8.3).
 pub fn parse_known(
     src: &str,
     from: usize,
     reg: &Registry,
     in_row: bool,
-    known: &dyn Fn(&str) -> bool,
+    known: &dyn Fn(&str) -> Option<&'static str>,
 ) -> PResult<Expr> {
     parse_in(src, from, reg, in_row, known)
 }
@@ -124,7 +124,7 @@ fn parse_in(
     from: usize,
     reg: &Registry,
     in_row: bool,
-    known: &dyn Fn(&str) -> bool,
+    known: &dyn Fn(&str) -> Option<&'static str>,
 ) -> PResult<Expr> {
     let mut p = Parser::new(src, from, reg, known);
     let r = p.whole_expression();
@@ -181,7 +181,7 @@ pub fn at_without_row(name: &str) -> (String, String) {
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
 pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, Hint)> {
-    let mut p = Parser::new(src, 0, reg, &|_| false);
+    let mut p = Parser::new(src, 0, reg, &|_| None);
     let r = p.parse_unit_target().and_then(|r| match p.peek() {
         Some(t) => Err(perr(
             format!("unexpected {}", describe(&t.tok)),
@@ -212,7 +212,7 @@ impl<'a> Parser<'a> {
         src: &'a str,
         from: usize,
         reg: &'a Registry,
-        known: &'a dyn Fn(&str) -> bool,
+        known: &'a dyn Fn(&str) -> Option<&'static str>,
     ) -> Parser<'a> {
         let mut p = Parser {
             lx: Lexer::at(src, from),
@@ -619,11 +619,11 @@ impl<'a> Parser<'a> {
                     let mut e = unknown_unit(self.reg, &name, (t.start, t.end));
                     // `100 USD/users` where `users` is a value (§8.3).
                     if let (Some((c, at)), Some(lit)) = (op, self.lit_start) {
-                        if (self.known)(&name) {
+                        if let Some(kind) = (self.known)(&name) {
                             let verb = if c == '/' { "divide" } else { "multiply" };
                             let left = &self.src[lit..at];
                             e.hint = Some(format!(
-                                "to {verb} by the value `{name}`, write `{left} {c} {name}`"
+                                "to {verb} by the {kind} `{name}`, write `{left} {c} {name}`"
                             ));
                         }
                     }
@@ -1264,13 +1264,16 @@ mod tests {
         let e = parse_expression(src, &reg).unwrap_err();
         assert_eq!((e.code, e.span), ("unknown-unit", (8, 13)));
         assert_eq!(e.msg, "unknown unit `users`");
-        let known = |n: &str| n == "users";
+        let known = |n: &str| (n == "users").then_some("value");
         let e = parse_known(src, 0, &reg, false, &known).unwrap_err();
         assert_eq!(
             e.hint.as_deref(),
             Some("to divide by the value `users`, write `100 USD / users`")
         );
-        let e = parse_known("2 h*rate", 0, &reg, false, &|n| n == "rate").unwrap_err();
+        let e = parse_known("2 h*rate", 0, &reg, false, &|n| {
+            (n == "rate").then_some("value")
+        })
+        .unwrap_err();
         assert_eq!(
             e.hint.as_deref(),
             Some("to multiply by the value `rate`, write `2 h * rate`")
@@ -1380,7 +1383,7 @@ mod tests {
     /// Parses `src` allowing at most `n` items in a list or a call.
     fn parse_with_max_items(src: &str, n: usize) -> PResult<Expr> {
         let reg = Registry::new();
-        let mut p = Parser::new(src, 0, &reg, &|_| false);
+        let mut p = Parser::new(src, 0, &reg, &|_| None);
         p.max_items = n;
         p.whole_expression()
     }

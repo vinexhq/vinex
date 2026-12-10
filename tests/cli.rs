@@ -3052,3 +3052,28 @@ fn a_rate_conflict_lists_and_locates_each_pair_once() {
         "{err}"
     );
 }
+
+#[test]
+fn grid_and_set_formulas_hint_how_to_use_a_value_or_cell_written_in_a_unit() {
+    let src = "# vinex 0.1\nseats = 4\nx = 1\ntable t\n| a | b |\n| - | - |\n| 1 | 2 |\ngrid f\n  A1: 3\n  B1: = 2 USD*A1\n  B3: = 10 USD/seats\n";
+    let p = temp_copy("unit-names-grid.vx", src);
+    let f = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["check", f]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("hint: to multiply by the cell `A1`, write `2 USD * A1`"),
+        "{err}"
+    );
+    assert!(
+        err.contains("hint: to divide by the value `seats`, write `10 USD / seats`"),
+        "{err}"
+    );
+    for target in ["x=10 USD/seats", "t[1].b= = 10 USD/seats"] {
+        let (code, _, err) = vinex(&["set", f, target]);
+        assert_eq!(code, 2, "{err}");
+        assert!(
+            err.contains("to divide by the value `seats`, write `10 USD / seats`"),
+            "{target}: {err}"
+        );
+    }
+}

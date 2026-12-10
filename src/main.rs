@@ -687,7 +687,7 @@ fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize, Option<String>) {
     if let Some(v) = &ev.doc.refused {
         return (v.clone(), src, None);
     }
-    let known = |n: &str| ev.doc.value_idx.contains_key(n);
+    let known = |n: &str| ev.doc.value_idx.contains_key(n).then_some("value");
     match vinex::parser::parse_known(text, 0, &ev.reg, false, &known) {
         Ok(e) => {
             let (v, read) = ev.eval_read(&e, Ctx::top(src));
@@ -1269,6 +1269,22 @@ fn cmd_set(
         2u8
     };
     let fail = |msg: String| fail_with("usage", msg);
+    // A value or formula that doesn't parse, with the parser's hint.
+    let unparsed = |text: &str, pe: &vinex::parser::ParseError| {
+        let msg = format!("cannot parse `{text}`: {}", pe.msg);
+        if json {
+            let j = diagnostic("usage", &msg, pe.hint.as_deref(), None, None, None);
+            print_envelope(&[j], &[], &[]);
+        } else {
+            eprintln!("error[usage]: {}", esc(&msg));
+            if let Some(h) = &pe.hint {
+                eprintln!("  hint: {}", esc(h));
+            }
+        }
+        2u8
+    };
+    // A unit literal naming a value hints how to use it (§8.3).
+    let known = |n: &str| doc.value_idx.contains_key(n).then_some("value");
     // A number beyond the literal limits at bytes `span` of `text`, the
     // value given for `target` (§12.1): named by it, located in it.
     let too_big = |target: &str, text: &str, span: (usize, usize), msg: String| {
@@ -1380,12 +1396,12 @@ fn cmd_set(
                 text: value.clone(),
                 map: vec![(0, usize::MAX, 0)],
             });
-            let e = parse_expression(&value, &ev.reg);
+            let e = vinex::parser::parse_known(&value, 0, &ev.reg, false, &known);
             match &e {
                 Err(pe) if pe.code == "limit" => {
                     return too_big(&name, &value, pe.span, pe.msg.clone())
                 }
-                Err(pe) => return fail(format!("cannot parse `{value}`: {}", pe.msg)),
+                Err(pe) => return unparsed(&value, pe),
                 Ok(_) => {}
             }
             ev.value_overrides.insert(i, (e, src));
@@ -1509,12 +1525,12 @@ fn cmd_set(
                         "the value must not contain control or invisible characters".into(),
                     );
                 }
-                let parsed = parse_in_row(&f, &ev.reg);
+                let parsed = vinex::parser::parse_known(&f, 0, &ev.reg, true, &known);
                 match &parsed {
                     Err(pe) if pe.code == "limit" => {
                         return too_big(&shown_target, &f, pe.span, pe.msg.clone())
                     }
-                    Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
+                    Err(pe) => return unparsed(&f, pe),
                     Ok(_) => {}
                 }
                 let src = ev.add_source(Source {

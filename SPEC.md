@@ -845,7 +845,9 @@ may appear in it, plus integer exponents after `^`. It continues across every
 `*` and `/` written without spaces before a name, and each such name must be
 a unit: `100 USD/users` is an `unknown-unit` error at `users`, with the hint
 "to divide by the value `users`, write `100 USD / users`" when `users` is a
-value. With spaces (`100 USD / users`), or a number after the operator
+value (or a function's parameter). In a grid, `2 USD*A1` is likewise an
+`unknown-unit` error at `A1`, hint "to multiply by the cell `A1`, write
+`2 USD * A1`". With spaces (`100 USD / users`), or a number after the operator
 (`20 days/2`), it is arithmetic. Repeated dimensions in a literal's unit
 combine left to right, the first unit of each dimension winning as in `*`
 (below): `1 km*m` is `0.001 km^2`, `3 h/min` is `180`.

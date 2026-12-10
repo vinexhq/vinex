@@ -1759,7 +1759,7 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let known = |n: &str| self.value_names.contains(n);
+        let known = |n: &str| self.value_names.contains(n).then_some("value");
         let expr = parse_known(&src.text, toks[1].end, &self.doc.reg, false, &known);
         if let Err(e) = &expr {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
@@ -1914,7 +1914,13 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let known = |n: &str| params.iter().any(|p| p == n) || self.value_names.contains(n);
+        let known = |n: &str| {
+            if params.iter().any(|p| p == n) {
+                Some("parameter")
+            } else {
+                self.value_names.contains(n).then_some("value")
+            }
+        };
         let body = parse_known(&src.text, toks[k].end, &self.doc.reg, false, &known);
         if let Err(e) = &body {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
@@ -2247,7 +2253,7 @@ impl<'a> Builder<'a> {
         };
         let formula = formula.map(|(off, f)| {
             let src = Source::single(f, line, col + off);
-            let known = |n: &str| self.value_names.contains(n);
+            let known = |n: &str| self.value_names.contains(n).then_some("value");
             let r = parse_known(f, 0, &self.doc.reg, true, &known);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, Some(name)));
@@ -2276,7 +2282,7 @@ impl<'a> Builder<'a> {
         let lead = raw.len() - raw.trim_start().len();
         if let Some(f) = t.strip_prefix('=') {
             let src = Source::single(f, line, start + lead + 1);
-            let known = |n: &str| self.value_names.contains(n);
+            let known = |n: &str| self.value_names.contains(n).then_some("value");
             let r = parse_known(f, 0, &self.doc.reg, true, &known);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, None));
@@ -2480,7 +2486,15 @@ impl<'a> Builder<'a> {
             }
             let (content, annot) = if let Some(f) = value.strip_prefix('=') {
                 let src = Source::single(f, l.no, vstart + 1);
-                let r = parse_expression(f, &self.doc.reg);
+                // In a grid, a name in a unit may be a cell (`2 USD*A1`).
+                let known = |n: &str| {
+                    if crate::util::is_cell_ref(n) {
+                        Some("cell")
+                    } else {
+                        self.value_names.contains(n).then_some("value")
+                    }
+                };
+                let r = parse_known(f, 0, &self.doc.reg, false, &known);
                 if let Err(e) = &r {
                     self.doc.diags.push(diag_from(e, &src, None));
                 }
