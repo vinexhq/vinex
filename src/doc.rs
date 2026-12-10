@@ -361,6 +361,12 @@ fn top_level(code: &str) -> TopLevel {
     }
 }
 
+/// An indented line starting with `=` (not `==`): never a continuation.
+fn stray_equals(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with('=') && !t.starts_with("==")
+}
+
 /// A column-0 line that starts a declaration or a section (§4.5): `name =`
 /// (not `==`), `table`/`grid`/`fn`/`unit`/`rate` followed by a name,
 /// `import` followed by a path, or a `##` heading.
@@ -1308,7 +1314,12 @@ impl<'a> Builder<'a> {
             let t = &self.lines[j].text;
             let blank = t.trim().is_empty();
             let indented = !blank && t.starts_with(char::is_whitespace);
-            if !(blank || indented || depth > 0) || (!blank && !indented && starts_declaration(t)) {
+            // An indented declaration (or `= …`) is one indented by mistake:
+            // it ends this one, and is "unexpected indentation" itself.
+            if !(blank || indented || depth > 0)
+                || (!blank && !indented && starts_declaration(t))
+                || (indented && (starts_declaration(t.trim_start()) || stray_equals(t)))
+            {
                 break;
             }
             idx.push(j);
@@ -2681,6 +2692,27 @@ mod tests {
         // not also a rate declaration.
         let doc = doc_of("fn rate(x) = x * 2\nx = [1,\nrate (2)]");
         assert!(doc.diags.is_empty(), "{:?}", doc.diags);
+    }
+
+    #[test]
+    fn an_indented_declaration_is_unexpected_indentation_not_a_continuation() {
+        let stray = |line| {
+            (
+                line,
+                0,
+                "parse".to_string(),
+                "unexpected indentation".to_string(),
+            )
+        };
+        assert_eq!(diags_of("unit seat\n\n    x = 1\ny = 2 seat"), [stray(2)]);
+        assert_eq!(diags_of("x = 1\n\n    y = 2"), [stray(2)]);
+        assert_eq!(diags_of("cac = 180\n\n   = 180\nz = cac"), [stray(2)]);
+        assert_eq!(
+            diags_of("x = (1 +\n  fn f(a) = a"),
+            [(0, 4, "parse".into(), "unclosed `(`".into()), stray(1)]
+        );
+        // `name ==` is a comparison, not a declaration.
+        assert!(diags_of("x =\n    y == 2\ny = 2").is_empty());
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {

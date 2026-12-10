@@ -352,7 +352,10 @@ Each declaration starts at column 0. A value, `fn`, `unit` or `rate`
 declaration continues onto each following line that is **blank**,
 **indented**, or — while a `(` or `[` is open — at column 0, **unless** that
 line starts a declaration (`name =`, not `==`; `table`, `grid`, `fn`, `unit`,
-`rate` or `import` followed by a name or path) or a `##` heading. Blank and
+`rate` or `import` followed by a name or path) or a `##` heading, at column 0
+or indented. An indented line that starts a declaration, or starts with `=`
+(not `==`), is a declaration indented by mistake: it ends the one above and
+is itself a `parse` error, "unexpected indentation". Blank and
 comment lines at its end aren't part of it. Inside an open bracket a
 column-0 `)`, `]` or `# comment` line continues it. An indented comment line
 after a declaration is a comment, not part of it:
