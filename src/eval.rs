@@ -2070,8 +2070,10 @@ impl<'d> Evaluator<'d> {
     fn row_error(&self, ast: &Expr, pred: NodeId, err: Rc<VxError>, i: usize, src: usize) -> Value {
         let inside = |(a, b): Span, (x, y): Span| a <= x && y <= b;
         match err.origin {
+            // A static error reads the same everywhere (§12.1).
             Some((s, at))
                 if s == src
+                    && !err.wins
                     && !ast
                         .inner_predicates(pred)
                         .any(|p| inside(ast[p].span(), at)) =>
@@ -3268,6 +3270,18 @@ mod tests {
         // A command-line expression reads it the same way.
         let got = results_in_small_stack(decls.into(), vec!["IFERROR(items.qtty, 0)".into()]);
         assert!(got[0].starts_with(qtty), "{}", got[0]);
+    }
+
+    #[test]
+    fn a_static_missing_column_reads_the_same_inside_a_condition() {
+        let decls = "table items\n| name | qty |\n| - | - |\n| x | 1 |\n| y | 2 |\n\
+                     s = items where qty > 1 and items.qtty > 0\n";
+        let got = results_in_small_stack(decls.into(), vec!["s".into()]);
+        assert!(
+            got[0].starts_with("!ref: no column `qtty` in `items`"),
+            "{}",
+            got[0]
+        );
     }
 
     #[test]

@@ -1430,7 +1430,11 @@ Warnings don't change the exit code:
   catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`, and
   `IFERROR(SUM(items.qtty), 0)` is `ref` when `items` is a declared table
   without a column `qtty` ([§12.1](#121-codes)); a missing column found only
-  when evaluating (`fn f(t) = IFERROR(SUM(t.qtty), 0)`) stays catchable.
+  when evaluating (`fn f(t) = IFERROR(SUM(t.qtty), 0)`) stays catchable. A
+  static `ref` is met when its column is read: if what it is read from fails
+  first (`IFERROR(items[99].qtty, 0)`, a row that doesn't exist), that error
+  is what is read, and `IFERROR` catches it, though `check` still reports the
+  column.
   Reading means
   evaluating. `IF`, `IFS` and `SWITCH` evaluate their conditions (`SWITCH`:
   its subject and the cases it tries) and only the branch they return;
