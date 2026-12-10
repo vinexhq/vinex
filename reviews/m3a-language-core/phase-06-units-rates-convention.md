@@ -352,3 +352,29 @@ its limit (`rates.vx` 0.07 s, `convention.vx` 0.49 s). Fuzz 60 s: `calc` 15,014 
 `document` 20,048 runs, no crash. A 100,000-row `days` column of `1 month` cells: `check`
 0.51 s, `get` of its `SUM` 0.50 s, one warning.
 
+
+## Fix re-review (2026-12-10)
+
+Scoped to `git diff ce46908..2060b1a` (70078bb..2060b1a). Release build at 2060b1a,
+original scenarios re-run, plus probes on the changed lines. `cargo test`: all suites green
+(lib 297, cli 137, the rest green).
+
+| Finding | Status | Evidence |
+|---------|--------|----------|
+| B1 | fixed | `20 days/month`, `160 h/month`, `1 h*month` and `2 USD/h*month` each give exactly 1 warning. `5 days`, `3 months`, `100 USD/month`, `1 km*m`, `2 USD/month*year` and `1 year/month` give 0. `(20 days/month) + (30 days/month)` gives 1 (once per formula and pair). `b = a * 2` reading `a = 20 days/month` doesn't warn again. Data cell `20 days/month` and grid cell `A1: 160 h/month` warn once, at the cell; `get g.B1` reports the grid cell's warning. |
+| S1 | fixed (exact agreement) | `tol_AUD.vx` and `tol_ZAR.vx` are both `rate-conflict` at 7:6; `r4.vx` gives 1 conflict. **Noise:** SPEC.md, README.md and `examples/pricing.vx` have 0 `rate-conflict`; their only rates are a single `rate EUR = 1.08 USD` (no loops anywhere); `calc --check SPEC.md` ok. **Timing (release, `check`):** 2,500 / 5,000 / 10,000 / 13,001 rates took 0.02 / 0.03 / 0.07 / 0.08 s, so linear; with a conflict 0.07–0.08 s, one error. The 151-rate chain with 50,000 conversions took 5.3 s (4.9 s before; it depends on the conversions, not the graph). User-visible deviation from the signed-off 1-in-10⁹ rule: correctly flagged in Resolution for the human. |
+| S2 | fixed | `two.vx` warns at 5:3 and 9:3. |
+| S3 | fixed | `pad.vx`: 5:4 with excerpt `\|é\|1 month\|`, 6:13 with `\|ü   \|      1 month \|`. With `--write`: 6:8, the caret on `1 month` in the written line. Cosmetic: the excerpt is `\|ü   \| 1 month \|`, while the file reads `\|ü   \| 1 month     \|` (padding differs, column right). Not a finding. |
+| S4 | fixed | `get leak4.vx total` reports 5:3; `eval -f leak4.vx "t.d"` gives 1 warning. `get reg.vx u` (reads the column twice) and `get reg.vx s u` give 1 warning, not duplicated. |
+| S5 | fixed | `+ 1 quarter` and `+ 1 cycle` give the `type` error with the EDATE hint, and no `convention`. |
+| S6 | fixed | "already declared as rate GBP = 150.4 JPY". |
+| S7 | fixed | `multi.vx`: the conflict is at 7:6 and lists EUR → USD once (line 5). |
+| S8 | fixed | Grid: "to multiply by the cell `A1`, write `2 USD * A1`" and "to divide by the value `seats`, write `10 USD / seats`". `set "x=100 USD/users"` gives the value hint; a function body gives "the parameter `x`". |
+| N1 | accepted (not fixed) | `big.vx` is still a conflict; SPEC §8.5 now states the limit. Reasonable. |
+
+No regression found in the changed lines: 5 runs of `check --json` gave identical output,
+and the convention dedupe across reads, grids and untyped columns behaves as specified.
+
+**Verdict: APPROVE.** No blockers or should-fix items remain. One item for the human: S1's
+change from a 1-in-10⁹ tolerance to exact agreement is a user-visible deviation from the
+signed-off design (D2).
