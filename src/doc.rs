@@ -1204,12 +1204,13 @@ impl<'a> Builder<'a> {
             };
             let second = toks.get(1).map(|t| t.tok.clone());
             let second_is_ident = matches!(second, Some(Tok::Ident(_)));
+            // `table name`, `grid name`: a word after a space, whatever it is
+            // (a name that isn't one is an error at it), but not `=`.
+            let block_head = toks.get(1).is_some_and(|t| t.sp) && second != Some(Tok::Sym("="));
             let d = std::mem::take(&mut desc);
             i = match kw {
-                "table" if second.is_some() && second != Some(Tok::Sym("=")) => {
-                    self.table(i, d, section.clone())
-                }
-                "grid" if second.is_some() && second != Some(Tok::Sym("=")) => self.grid(i),
+                "table" if block_head => self.table(i, d, section.clone()),
+                "grid" if block_head => self.grid(i),
                 "fn" if second_is_ident => {
                     let before = self.doc.diags.len();
                     let next = self.function(i);
@@ -2597,6 +2598,15 @@ mod tests {
         assert!(diags_of("x = 1\n    # about x\ny = 2").is_empty());
         assert!(diags_of("x = 1\n\n  # about x\n\ny = 2").is_empty());
         assert_eq!(extents(&doc_of("x = 1\n    # about x\ny = 2"))[0].1, [0]);
+    }
+
+    #[test]
+    fn a_keyword_glued_to_what_follows_is_no_table_or_grid() {
+        // Fuzz: `grid:x` panicked looking for the grid's name.
+        for src in ["grid:x\n  A1: 1", "table:x\n| a |", "grid(x)", "table[1]"] {
+            let doc = doc_of(src);
+            assert!(doc.tables.is_empty() && doc.grids.is_empty(), "{src}");
+        }
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {
