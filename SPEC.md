@@ -1201,6 +1201,25 @@ exact value.
 - Currencies: the currency's minor unit (USD 2 decimals, JPY 0), with `.00`
   dropped for whole amounts: `725 USD`, `12.50 USD`.
 - Percent: up to 2 decimals, trailing zeros trimmed: `4%`, `42.31%`.
+- Units after the number and a space, plural for a single full-word unit:
+  `6.2 months`, `5 km/h`. A unit with only negative exponents is written
+  with them, never plural: `5 / 1 s` is `5 s^-1`, `1 / (1 s * 1 m)` is
+  `1 s^-1*m^-1`; both read back, in an expression and in a data cell. A
+  percent per something keeps its `/`: `4%/month`.
+
+```vinex isolated
+# vinex 0.1
+freq = 5 / 1 s  # => 5 s^-1
+back = freq * 1 s  # => 5
+
+table t
+| f      |
+| ------ |
+| 5 s^-1 |
+
+same = t[1].f == freq  # => true
+```
+
 - Other numbers: 4 decimal places, or 6 significant digits when that shows
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
 - Dates: ISO `2026-12-07`. Text: quoted, with the escapes of
@@ -1666,7 +1685,7 @@ the file are not reported by `get` (only `check` sees the whole file).
 
 | `type` | Other fields |
 |--------|--------------|
-| `number` | `value`, `fraction`, `unit` (a unit, or `null`), `display_hint` (`"percent"` or `null`), `exact` |
+| `number` | `value`, `fraction`, `unit` (a unit expression, or `null`), `display_hint` (`"percent"` or `null`), `exact` |
 | `text` | `value` (the exact text) |
 | `bool` | `value` (`true`/`false`) |
 | `date` | `value` (`"YYYY-MM-DD"`) |
@@ -1682,6 +1701,9 @@ the file are not reported by `get` (only `check` sees the whole file).
   the decimal exponent is from −6 to 33 (`"0.000001"`, `"725"`, `"12.5"`),
   otherwise scientific with a mantissa in [1, 10) (`"1e-7"`,
   `"1.606938044258990275541962092341163e60"` for `2^200`).
+- `unit` is a unit expression (Appendix A) with canonical names (`"day"`,
+  not `"days"`), its factors in the order the unit was built: `5 / 1 s` →
+  `"s^-1"`, `4%/month` → `"month^-1"` with `display_hint` `"percent"`.
 - `fraction` is authoritative when present: the exact value `"n/d"` in lowest
   terms, when the value is exact and its numerator and denominator each have
   at most 1,000 digits ([§8.1](#81-exact-arithmetic)); otherwise `null`, with

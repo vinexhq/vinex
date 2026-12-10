@@ -445,12 +445,10 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     if n.pct {
         let v = &n.v * num::int(100);
         let s = fmt_decimal(&v, 2, true);
-        let per = if n.unit.is_none() {
-            String::new()
-        } else if n.unit.0.iter().all(|(_, e)| *e < 0) {
-            reg.display(&n.unit)
-        } else {
-            format!(" {}", reg.display(&n.unit))
+        let per = match reg.display_per(&n.unit) {
+            Some(per) => per,
+            None if n.unit.is_none() => String::new(),
+            None => format!(" {}", reg.display(&n.unit)),
         };
         return format!("{s}%{per}");
     }
@@ -480,9 +478,6 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     };
     if n.unit.is_none() {
         return s;
-    }
-    if n.unit.0.iter().all(|(_, e)| *e < 0) {
-        return format!("{s}{}", reg.display(&n.unit));
     }
     let is_one = s == "1" || s == "-1";
     format!("{s} {}", reg.display_plural(&n.unit, is_one))
@@ -1547,6 +1542,41 @@ mod tests {
         assert_eq!(fmt_num(&p, &reg), "4%/month");
         let months = Num::with_unit(parse_decimal("6.2068").unwrap(), Unit::single("month"));
         assert_eq!(fmt_num(&months, &reg), "6.2068 months");
+    }
+
+    #[test]
+    fn units_with_only_negative_exponents_read_back() {
+        let reg = Registry::new();
+        let per = |pairs: &[(&str, i32)], v: &str| {
+            let unit = Unit(pairs.iter().map(|(u, e)| (u.to_string(), *e)).collect());
+            let n = Num::with_unit(parse_decimal(v).unwrap(), unit);
+            (
+                fmt_num(&n, &reg),
+                to_json(&Value::from(n), &reg)["unit"].clone(),
+            )
+        };
+        assert_eq!(per(&[("s", -1)], "5"), ("5 s^-1".into(), json!("s^-1")));
+        assert_eq!(per(&[("s", -1)], "1"), ("1 s^-1".into(), json!("s^-1")));
+        assert_eq!(
+            per(&[("month", -1)], "2"),
+            ("2 month^-1".into(), json!("month^-1"))
+        );
+        assert_eq!(
+            per(&[("s", -1), ("m", -2)], "5"),
+            ("5 s^-1*m^-2".into(), json!("s^-1*m^-2"))
+        );
+        assert_eq!(
+            per(&[("km", 1), ("h", -1)], "5"),
+            ("5 km/h".into(), json!("km/h"))
+        );
+        let mut p = n("0.04");
+        p.pct = true;
+        p.unit = Unit(vec![("month".into(), -1)]);
+        let j = to_json(&Value::from(p), &reg);
+        assert_eq!(
+            (&j["display"], &j["unit"]),
+            (&json!("4%/month"), &json!("month^-1"))
+        );
     }
 
     #[test]

@@ -648,12 +648,35 @@ impl Registry {
                 .filter(|(_, e)| *e < 0)
                 .map(|(n, e)| fmt(n, -e))
                 .collect();
+        // Only negative exponents: `s^-1`, which reads back as a unit
+        // (`/s` wouldn't).
+        if pos.is_empty() {
+            return u
+                .0
+                .iter()
+                .map(|(n, e)| format!("{n}^{e}"))
+                .collect::<Vec<_>>()
+                .join("*");
+        }
         let mut s = pos.join("*");
         for n in neg {
             s.push('/');
             s.push_str(&n);
         }
         s
+    }
+
+    /// What a percent is per, after `%`: `/month` for `4%/month`; empty
+    /// for a unit with a positive exponent (written after a space).
+    pub fn display_per(&self, u: &Unit) -> Option<String> {
+        if u.is_none() || u.0.iter().any(|(_, e)| *e > 0) {
+            return None;
+        }
+        let per = |(n, e): &(String, i32)| match -e {
+            1 => format!("/{n}"),
+            e => format!("/{n}^{e}"),
+        };
+        Some(u.0.iter().map(per).collect())
     }
 
     /// `6.2 months`: plural only for a single full-word unit to the first power.
