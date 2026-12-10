@@ -2185,8 +2185,9 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
   blanks (an error inside a list too); `COUNTBLANK` blanks (`""` is text, not blank).
 - `XLOOKUP`'s lookup and return lists must have the same length, else `arg`, found
   before any item is read: "XLOOKUP's lookup list has 2 items and its return list 1".
-- **Empty inputs.** `SUM` is `0`, `PRODUCT` `1`, `MIN` and `MAX` `0` (as Excel);
-  `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
+- **Empty inputs.** `SUM` is `0`; `MIN` and `MAX` `0` (as Excel); `PRODUCT` `1`, the
+  empty product (Microsoft's page doesn't say what Excel gives; Excel mode follows this
+  rule until §13.6 settles it); `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
   `div-zero` (Excel `#DIV/0!`). `AND`, `OR`, `XOR` with no `true`/`false` value are
   `true`, `false`, `false` (a filter that matches nothing; Excel gives `#VALUE!`).
 - **Excel's error values** map to vinex codes: `#DIV/0!` → `div-zero`, `#N/A` →
