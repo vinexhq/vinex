@@ -264,10 +264,10 @@ longer, `arg` otherwise or with a plain rate; payment and `NPV` conversions go t
 `ops::value_in` so calendar ↔ fixed warns `convention` once per formula and unit pair.
 
 **Acceptance criteria:**
-- [ ] cases 3, 11, 12 pass and leave `PENDING`
-- [ ] `vinex eval "FV(0.5%/month, 30 years, -100 USD/week)" --json` has exactly one
+- [x] cases 3, 11, 12 pass and leave `PENDING`
+- [x] `vinex eval "FV(0.5%/month, 30 years, -100 USD/week)" --json` has exactly one
       warning, code `convention`
-- [ ] `cargo run -q -- calc --check SPEC.md` passes with the new isolated block
+- [x] `cargo run -q -- calc --check SPEC.md` passes with the new isolated block
 
 ## Timings (release; Notes, not assertions)
 
@@ -361,3 +361,28 @@ each class and list it in Notes.
 - `finance.vx` has every row of the verified table (`fv_kg` stands for `FV(5%, 10, -100)`
   too), the `-12000 USD/year` lines with a count and with `type` 1, and the `!arg` rows
   for a partial year, a month that isn't whole weeks and `USD/month^2`.
+
+### Task 4
+
+- Cases 3 and 12 were already out of `PENDING` (phase 1); case 11 leaves it here.
+- `NPV` reads its values through `finance_payment` (no period count: a value per a longer
+  period is `arg`, "an NPV value is one month's cash flow, found USD/year") and the same
+  money rule (values named "value 1", "value 2": "value 2 is a plain number, value 1 is
+  in USD", hint "write `121 USD`").
+- **`NPV` no longer computes a power per value** (`num::discounted_sum`, also a 5th file
+  of the task: `src/num.rs`). Before, each value was discounted by its own
+  `pow_int(1 + r, i)`: 14 µs a value at a rate like 0.001%, 1.4 s per 100,000-value call,
+  so the plan's N × M shape (10,000 cells) would have run about 4 hours under the default
+  limits (each value is one step; 10⁹ steps are within the 10¹⁰ default). Now Horner's
+  rule from the last value: exact while every value is and `(1 + r)^n` and the sum stay
+  within the 1,000-digit bound (the same exactness as before), otherwise
+  34 + ⌈log10 n⌉ + 10 working digits rounded to 34 (the power's own guarantee, at least
+  30 correct digits). SPEC §8.1 says so.
+- Consequences (user-visible): a long series at a positive rate whose discount passes
+  10⁻¹⁰⁰⁰⁰ is now a value, its tail too small to count (`NPV(1000%, t.v)` over 10,000
+  ones is `0.1`; it was `limit`, "beyond 10^10000"); a negative rate whose terms pass
+  10¹⁰⁰⁰⁰ is `limit` "beyond 10^10000" (it said "below 10^-10000"). Inexact results may
+  differ from the old ones past the 30th digit.
+- A list's values are classified and converted once per unit (the last unit's factor is
+  kept), so a 100,000-value list per week costs one conversion and one `convention`
+  note, not 100,000.

@@ -6,7 +6,6 @@ use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
 use crate::value::{text_limit_error, to_text_around, too_long, Hint, Num, Value, MAX_TEXT};
-use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -336,7 +335,7 @@ fn float_result(f: f64) -> Value {
 /// argument that gave it and its value as written.
 struct Money<'a> {
     name: &'a str,
-    first: Option<(Unit, &'static str, Num)>,
+    first: Option<(Unit, String, Num)>,
 }
 
 impl Money<'_> {
@@ -914,33 +913,9 @@ impl<'d> Evaluator<'d> {
 
     /// Finance (§13.2).
     fn finance(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Option<Value>, Value> {
-        let reg = &self.reg;
-        let ev = |i: usize| args[i].clone();
         Ok(Some(match name {
-            // ---- finance -----------------------------------------------
             "PMT" | "PV" | "FV" => self.finance_annuity(name, args)?,
-            "NPV" => {
-                let (r, _) = self.finance_rate(&ev(0))?;
-                let base = R::one() + &r;
-                if base.is_zero() {
-                    return Err(finance_div_zero(name));
-                }
-                // Each value is discounted by (1 + r)^k with the power of
-                // §8.1, so long series never build huge exact values.
-                let one = Num::plain(R::one());
-                let mut terms = Vec::new();
-                for (k, v) in self.numbers(&args[1..], ctx, name)?.into_iter().enumerate() {
-                    let (q, exact) = num::pow_int(&base, &BigInt::from(k + 1))
-                        .map_err(|_| ops::range_error(base > R::one()))?;
-                    let q = Num {
-                        v: q,
-                        exact,
-                        ..one.clone()
-                    };
-                    terms.push(ops::mul(&v, &q, reg, true)?);
-                }
-                Value::from(self.sum(&terms)?)
-            }
+            "NPV" => self.finance_npv(args, ctx)?,
             _ => return Ok(None),
         }))
     }
@@ -1061,21 +1036,28 @@ impl<'d> Evaluator<'d> {
     /// ignored: it is an `arg` error. A payment per a longer time is
     /// returned as it is, with `k` = its time over the period. An amount is
     /// one payment per period.
+    ///
+    /// `count` is the period count and the argument giving it, for `FV` and
+    /// `PV`; `None` for an `NPV` value, which is one period's cash flow, so
+    /// never per a longer time.
     fn finance_payment(
         &self,
         pmt: Num,
         period: &Option<Unit>,
         typ: &R,
-        n: &R,
-        args: &[Value],
+        count: Option<(&R, &Value)>,
+        rate: &Value,
     ) -> Result<(Num, R), Value> {
-        let rate = &args[0];
+        let (the, a) = match count {
+            Some(_) => ("the payment", "a payment"),
+            None => ("an NPV value", "an NPV value"),
+        };
         let i = match self.finance_time(&pmt.unit) {
             Ok(None) => return Ok((pmt, R::one())),
             Ok(Some(i)) if pmt.unit.0[i].1 == -1 => i,
             _ => {
                 return Err(arg_err(format!(
-                    "the payment must be an amount or an amount per time, found {}",
+                    "{the} must be an amount or an amount per time, found {}",
                     self.reg.display(&pmt.unit)
                 )))
             }
@@ -1085,7 +1067,7 @@ impl<'d> Evaluator<'d> {
             let r = num_arg(rate, "the rate")?.v * int(100);
             return Err(Value::err_hint(
                 "arg",
-                "a payment per time needs a rate with a period",
+                format!("{a} per time needs a rate with a period"),
                 format!(
                     "give the rate a period: `{}%/{}`",
                     num::to_decimal_string(&r),
@@ -1100,6 +1082,13 @@ impl<'d> Evaluator<'d> {
         // size(Q) / size(P): no more than 1 for a period no longer.
         let (ratio, _) = self.reg.ratio(&Unit::single(q), p).map_err(ops::range_of)?;
         if ratio > R::one() {
+            let Some((n, nper)) = count else {
+                return Err(arg_err(format!(
+                    "{the} is one {}'s cash flow, found {}",
+                    self.reg.display(p),
+                    self.reg.display(&pmt.unit)
+                )));
+            };
             if !num::is_integer(&ratio) {
                 let q = self.reg.display(&Unit::single(q));
                 let article = if q.starts_with(['a', 'e', 'i', 'o', 'u']) {
@@ -1123,10 +1112,8 @@ impl<'d> Evaluator<'d> {
                     "h" => "hourly payments".to_string(),
                     _ => format!("payments per {q}"),
                 };
-                let nper = match &args[1] {
-                    Value::Num(x) if !x.unit.is_none() => {
-                        crate::value::display(&args[1], &self.reg)
-                    }
+                let nper = match nper {
+                    Value::Num(x) if !x.unit.is_none() => crate::value::display(nper, &self.reg),
                     _ => crate::value::display(
                         &Value::from(Num::with_unit(n.clone(), p.clone())),
                         &self.reg,
@@ -1191,6 +1178,9 @@ impl<'d> Evaluator<'d> {
     /// Where time is in `unit`: the index of its one time unit, or `None`
     /// when it has none. More than one is `Err(())`.
     fn finance_time(&self, unit: &Unit) -> Result<Option<usize>, ()> {
+        if unit.is_none() {
+            return Ok(None);
+        }
         let time = self.reg.dims(&Unit::single("s"));
         let mut found = None;
         for (i, (u, _)) in unit.0.iter().enumerate() {
@@ -1245,14 +1235,14 @@ impl<'d> Evaluator<'d> {
         given: &Num,
         v: R,
         unit: Unit,
-        role: &'static str,
+        role: &dyn Fn() -> String,
     ) -> Result<R, Value> {
         if unit.is_none() && v.is_zero() {
             return Ok(v);
         }
         let reg = &self.reg;
         let Some((first, first_role, first_given)) = &money.first else {
-            money.first = Some((unit, role, given.clone()));
+            money.first = Some((unit, role(), given.clone()));
             return Ok(v);
         };
         if *first == unit {
@@ -1268,9 +1258,9 @@ impl<'d> Evaluator<'d> {
         }
         if first.is_none() || unit.is_none() {
             let (plain, plain_role, quantity, quantity_role) = if unit.is_none() {
-                (given, role, first, *first_role)
+                (given, role(), first, first_role.clone())
             } else {
-                (first_given, *first_role, &unit, role)
+                (first_given, first_role.clone(), &unit, role())
             };
             // The plain number as written, with the money unit.
             let written = reg.mul(quantity, &plain.unit, 1).map_err(ops::range_of)?.2;
@@ -1302,6 +1292,57 @@ impl<'d> Evaluator<'d> {
     /// `PMT`, `FV` and `PV` (§13.2): Excel's formulas, with `k` of the
     /// rate's periods per payment of `FV` and `PV`, and `N = n / k`
     /// payments earning `R = (1 + r)^k - 1` per payment period.
+    /// `NPV(rate, values…)` (§13.2): each value is one period's cash flow,
+    /// discounted by `(1 + r)^i` (`num::discounted_sum`, §8.1).
+    fn finance_npv(&self, args: &[Value], ctx: Ctx) -> Result<Value, Value> {
+        let (r, period) = self.finance_rate(&args[0])?;
+        let base = R::one() + &r;
+        if base.is_zero() {
+            return Err(finance_div_zero("NPV"));
+        }
+        let mut money = Money {
+            name: "NPV",
+            first: None,
+        };
+        let values = self.numbers(&args[1..], ctx, "NPV")?;
+        let mut flows = Vec::with_capacity(values.len());
+        // The last unit read, with its factor into the rate's period and
+        // the money unit it gives: a list's values are classified and
+        // converted once, not once each.
+        let mut last: Option<(Unit, R, bool, Unit)> = None;
+        for (i, v) in values.into_iter().enumerate() {
+            let (x, exact, unit) = match &last {
+                Some((u, f, f_exact, to)) if *u == v.unit => {
+                    let exact = v.exact && *f_exact;
+                    let x = num::mul(&v.v, f, exact).map_err(ops::range_of)?;
+                    (x, exact, to.clone())
+                }
+                _ => {
+                    let (flow, _) =
+                        self.finance_payment((*v).clone(), &period, &R::zero(), None, &args[0])?;
+                    if !v.unit.is_none() {
+                        let (f, f_exact) =
+                            self.reg.ratio(&v.unit, &flow.unit).map_err(ops::range_of)?;
+                        let to = self.finance_untimed(&flow);
+                        last = Some((v.unit.clone(), f, f_exact, to));
+                    }
+                    let unit = self.finance_untimed(&flow);
+                    (flow.v, flow.exact, unit)
+                }
+            };
+            let role = || format!("value {}", i + 1);
+            let x = self.finance_money(&mut money, &v, x, unit, &role)?;
+            flows.push((x, exact));
+        }
+        let (v, exact) = num::discounted_sum(&flows, &base).map_err(ops::range_of)?;
+        Ok(Value::from(ops::fit(Num {
+            v,
+            unit: money.unit(),
+            hint: crate::value::Hint::None,
+            exact,
+        })?))
+    }
+
     fn finance_annuity(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
         let reg = &self.reg;
         let (r, period) = self.finance_rate(&args[0])?;
@@ -1317,9 +1358,11 @@ impl<'d> Evaluator<'d> {
             (R::zero(), R::one())
         } else {
             let given = num_arg(&args[2], "an amount")?;
-            let (pmt, k) = self.finance_payment(given.clone(), &period, &typ, &n, args)?;
+            let (pmt, k) =
+                self.finance_payment(given.clone(), &period, &typ, Some((&n, &args[1])), &args[0])?;
             let unit = self.finance_untimed(&pmt);
-            let v = self.finance_money(&mut money, &given, pmt.v, unit, "the payment")?;
+            let v =
+                self.finance_money(&mut money, &given, pmt.v, unit, &|| "the payment".into())?;
             (v, k)
         };
         let power = |e: &R| {
@@ -1365,7 +1408,7 @@ impl<'d> Evaluator<'d> {
                 return Ok(R::zero());
             }
             let n = self.finance_amount(num_arg(&args[i], "an amount")?, role)?;
-            self.finance_money(money, &n, n.v.clone(), n.unit.clone(), role)
+            self.finance_money(money, &n, n.v.clone(), n.unit.clone(), &|| role.to_string())
         };
         let one = R::one();
         let timing = add(&one, &mul(&big_r, &typ)?)?;
@@ -1695,6 +1738,69 @@ mod tests {
         assert_eq!(
             eval("FV(0%/s, 2629746, -1 USD/month)"),
             "1 USD [convention month ↔ s]"
+        );
+    }
+
+    #[test]
+    fn an_npv_value_is_one_periods_cash_flow() {
+        assert_eq!(eval("NPV(5%/month, 100 USD/month)"), "95.24 USD");
+    }
+
+    #[test]
+    fn an_npv_value_per_time_needs_a_period_no_longer_than_the_rates() {
+        assert_eq!(
+            eval("NPV(5%, 100 USD/month)"),
+            "!arg: an NPV value per time needs a rate with a period \
+             (hint: give the rate a period: `5%/month`)"
+        );
+        assert_eq!(
+            eval("NPV(5%/month, 100 USD/year)"),
+            "!arg: an NPV value is one month's cash flow, found USD/year"
+        );
+        assert_eq!(
+            eval("NPV(5%/month, 100 USD/month^2)"),
+            "!arg: an NPV value must be an amount or an amount per time, found USD/month^2"
+        );
+        assert_eq!(eval("NPV(5%/year, 100 USD/month)"), "1,142.86 USD");
+    }
+
+    #[test]
+    fn the_values_of_npv_have_one_unit() {
+        assert_eq!(
+            eval_in("rate EUR = 1.1 USD", "NPV(10%, 110 USD, 121 EUR)"),
+            "!unit-mismatch: NPV cannot mix USD and EUR \
+             (hint: convert one of them with `to USD` first)"
+        );
+        assert_eq!(
+            eval("NPV(10%, 110 USD, 121)"),
+            "!unit-mismatch: value 2 is a plain number, value 1 is in USD \
+             (hint: write `121 USD`)"
+        );
+        assert_eq!(
+            eval("NPV(10%, 0, [121 USD, 1331 m])"),
+            "!unit-mismatch: NPV cannot mix USD and m"
+        );
+        assert_eq!(eval("NPV(10%, 0, [121 km, 1331 m])"), "101 km");
+    }
+
+    #[test]
+    fn converting_npv_values_between_calendar_and_fixed_time_warns_once() {
+        assert_eq!(
+            eval("NPV(1%/month, 100 USD/week, 200 USD/week)"),
+            "1,283 USD [convention month ↔ week]"
+        );
+    }
+
+    #[test]
+    fn a_long_npv_whose_tail_is_too_small_to_count_is_a_value() {
+        // 11^10000 is beyond 10^10000: the discount of the last values
+        // is below the range, so small it can't change the sum.
+        let mut decls = "table t\n| v |\n| - |\n".to_string();
+        decls.push_str(&"| 1 |\n".repeat(10_000));
+        assert_eq!(eval_in(&decls, "NPV(1000%, t.v)"), "0.1");
+        assert_eq!(
+            eval_in(&decls, "NPV(-95%, t.v)"),
+            "!limit: result is out of range (beyond 10^10000)"
         );
     }
 }

@@ -754,7 +754,10 @@ Three rules bound every number:
    any size uses repeated squaring, about log₂ n multiplications; once past
    the bound, intermediate values carry 34 + ⌈log₁₀ n⌉ + 10 digits, so at
    least 30 digits of the result are correct. Finance compounding
-   (`(1 + rate)^n` in `PMT`, `PV`, `FV`, `NPV`) uses the same power.
+   (`(1 + rate)^n` in `PMT`, `PV`, `FV`) uses the same power. `NPV` adds its
+   values from the last, dividing by `1 + rate` after each, exact while the
+   sum stays within the bound and otherwise with the same working digits: a
+   few operations per value, and a tail too small to count is never built.
 3. **A fixed magnitude range.** Every non-zero number has magnitude between
    10⁻¹⁰⁰⁰⁰ and 10¹⁰⁰⁰⁰, bounds included. A result outside it is a `limit`
    error ("result is out of range (beyond 10^10000)", or "below
@@ -947,9 +950,9 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
    Every conversion counts: a unit literal that combines them (`20 days/month`,
    `1 h*month`, also in a cell or read by `VALUE`); `to`; aligning units for `+`, `-` and comparisons,
    including those made by `where`, `sort by` and `t[pred]`; the first unit
-   winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments
-   (`PMT(0.5%/month, 52 weeks, 1000 USD)`) and payments converted into the
-   rate's period (`FV(0.5%/month, 30 years, -100 USD/week)`,
+   winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments,
+   payments and `NPV` values (`PMT(0.5%/month, 52 weeks, 1000 USD)`,
+   `FV(0.5%/month, 30 years, -100 USD/week)`,
    [§13.2](#132-finance-functions-and-units)); `SUM`, `MIN` and `MAX` over mixed
    units; a data cell converted into its column's unit (`1 month` in a
    `d: days` column); a computed column's result converted into its header's
@@ -1755,7 +1758,7 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
-| `arg`            | runtime | Wrong number or kind of function arguments. For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period; a payment per a longer period than the rate's that isn't a whole number of periods, or a period count that isn't a whole number of such payments; `type` 1 with a payment per a shorter period. |
+| `arg`            | runtime | Wrong number or kind of function arguments. For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period; an `NPV` value per a longer period than the rate's; a payment per a longer period than the rate's that isn't a whole number of periods, or a period count that isn't a whole number of such payments; `type` 1 with a payment per a shorter period. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
 | `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a request-level `limit` error (exit 2) in a CLI value ([§14.1](#141-commands)). |
 
@@ -2009,6 +2012,9 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   - **When `R = 0`** (a zero rate, or −200% with an even `k`) each payment is added:
     `FV = −(pv·(1 + r)^n + pmt·N)`, `PV = −(fv + pmt·N) / (1 + r)^n`; `type` makes no
     difference. `FV(0%/month, 30 years, -12000 USD/year)` is `360,000 USD`.
+  - The values of `NPV` are each one period's cash flow: a value per a period shorter
+    than or equal to the rate's is converted to the rate's period
+    (`NPV(5%/month, 100 USD/month)` is `95.24 USD`); a longer period is `arg`.
 - **`type`** (the payment timing) is `0` (end of period) or `1` (start); anything else
   is `arg` "the payment timing must be 0 (end of period) or 1 (start of period),
   found 2".
@@ -2031,8 +2037,11 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 ```vinex isolated
 # vinex 0.1
 loan    = 300_000 USD
-payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
-saved   = FV(6%/year, 10 years, -100 USD/month)    # => 15,816.95 USD
+payment = PMT(6%/year to %/month, 30 years, loan)          # => -1,798.65 USD/month
+due     = PMT(0.5%/month, 360 months, loan, 0, 1)          # => -1,789.70 USD/month
+saved   = FV(6%/year, 10 years, -100 USD/month)            # => 15,816.95 USD
+monthly = FV(6%/year to %/month, 10 years, -100 USD/month) # => 16,387.93 USD
+yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
 ```
 
 ---

@@ -143,3 +143,24 @@ partial_period = FV(1%/week, 52, -100 USD/month)  # => !arg
 
 # ref closed-form = !arg
 squared_period = FV(5%, 10, -100 USD/month^2)  # => !arg
+
+# Each NPV value is one period's cash flow: an amount, or per a time no longer
+# than the rate's period, converted to it.
+# ref closed-form = 2000/21 USD
+npv_monthly = NPV(5%/month, 100 USD/month)  # => 95.24 USD
+
+# ref closed-form = 8000/7 USD
+npv_summed = NPV(5%/year, 100 USD/month)  # => 1,142.86 USD
+
+# A plain 0 goes with any unit.
+# ref closed-form = 2000/11 USD
+npv_zero = NPV(10%, 0, 110 USD, 121 USD)  # => 181.82 USD
+
+# ref closed-form = !arg
+npv_plain_rate = NPV(5%, 100 USD/month)  # => !arg
+
+# ref closed-form = !arg
+npv_longer = NPV(5%/month, 100 USD/year)  # => !arg
+
+# vinex-rule §13.2: a plain number other than 0 beside a quantity is a mismatch
+npv_plain_beside = NPV(10%, 110 USD, 121)  # => !unit-mismatch
