@@ -42,3 +42,6 @@ saved = FV(6%/year, 10 years, -100 USD/month)  # => 15,816.95 USD
 
 # ref closed-form = 8832.10 USD
 pv_monthly = PV(6%/year, 10 years, -100 USD/month)  # => 8,832.10 USD
+
+# ref closed-form = !arg
+start = FV(6%/year, 10 years, -100 USD/month, 0 USD, 1)  # => !arg

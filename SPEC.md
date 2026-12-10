@@ -1980,7 +1980,11 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   rate's is converted into the rate's period: the payments made during a period are
   summed and earn interest from the period's end. `FV(6%/year, 10 years,
   -100 USD/month)` is Excel's `FV(6%, 10, -1200)`: `15,816.95 USD`. Converting between
-  calendar and fixed time warns `convention` ([§8.3](#83-units)).
+  calendar and fixed time warns `convention` ([§8.3](#83-units)). The payment timing
+  must then be 0: a payment made anywhere in a period earns from its end, so `type` 1
+  would be ignored. It is an `arg` error, "payments at the start of each month need a
+  monthly rate", with the hint "give the rate the payment's period:
+  `6%/year to %/month`".
 - `IRR` returns a dimensionless per-period rate; `XIRR` returns `%/year`.
 - **Zero periods and zero divisors.** `PMT` with zero periods is a `domain`
   error ("PMT needs a non-zero number of periods"); `FV` and `PV` with zero

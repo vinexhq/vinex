@@ -1829,14 +1829,35 @@ fn the_oracle_refuses_a_huge_number_of_periods() {
 fn the_harness_fails_on_an_unparsable_case() {
     let text = finance_with("", "")
         + "\nb = FV(5%, 10, -1  # => 12.5779\nc = FV(5%, 10, -1) +* 2  # => 99\n";
+    let b = text.lines().count() - 1;
     let f = fixture("unparsable", "finance.vx", &text);
     let e = check_file(&f).unwrap_err();
-    assert!(
-        e.contains("finance.vx:46: b: annotated 12.5779, vinex !parse"),
-        "{e}"
-    );
-    assert!(
-        e.contains("finance.vx:47: c: annotated 99, vinex !parse"),
-        "{e}"
-    );
+    for needle in [
+        format!("finance.vx:{b}: parse error"),
+        format!("finance.vx:{b}: b: annotated 12.5779, vinex !parse"),
+        format!("finance.vx:{}: c: annotated 99, vinex !parse", b + 1),
+    ] {
+        assert!(e.contains(&needle), "{needle}: {e}");
+    }
+}
+
+/// Under §13.2 a payment made during a period earns from its end, so
+/// `type` 1 with a shorter payment period would be silently ignored: it is
+/// `arg` (review F2).
+#[test]
+fn a_start_of_period_payment_per_a_shorter_period_is_arg() {
+    for f in ["FV", "PV"] {
+        let expr = format!("{f}(6%/year, 10 years, -100 USD/month, 0 USD, 1)");
+        let j = run_json(&["eval", &expr, "--json"]).unwrap();
+        let e = &j["value"]["error"];
+        assert_eq!(e["code"], "arg", "{expr}: {j}");
+        assert_eq!(
+            e["message"], "payments at the start of each month need a monthly rate",
+            "{expr}: {j}"
+        );
+        assert_eq!(
+            e["hint"], "give the rate the payment's period: `6%/year to %/month`",
+            "{expr}: {j}"
+        );
+    }
 }

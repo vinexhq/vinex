@@ -972,8 +972,16 @@ impl<'d> Evaluator<'d> {
     /// A payment per a time shorter than the rate's period, converted into
     /// that period (§13.2): the payments of each period are summed and earn
     /// from its end. `-100 USD/month` with a `%/year` rate is
-    /// `-1,200 USD/year`. Any other payment is returned as it is.
-    fn payment_per_period(&self, pmt: Num, period: &Option<Unit>) -> Result<Num, Value> {
+    /// `-1,200 USD/year`. Any other payment is returned as it is. Such a
+    /// payment earns from the period's end wherever it is made in it, so a
+    /// `type` other than 0 would be ignored: it is an `arg` error.
+    fn payment_per_period(
+        &self,
+        pmt: Num,
+        period: &Option<Unit>,
+        typ: &R,
+        rate: &Value,
+    ) -> Result<Num, Value> {
         let Some(p) = period else {
             return Ok(pmt);
         };
@@ -993,6 +1001,25 @@ impl<'d> Evaluator<'d> {
         let (ratio, _) = self.reg.ratio(&Unit::single(q), p).map_err(ops::range_of)?;
         if ratio > R::one() {
             return Ok(pmt);
+        }
+        if !typ.is_zero() {
+            let q = self.reg.display(&Unit::single(q));
+            let adjective = match q.as_str() {
+                "year" => "a yearly rate".to_string(),
+                "month" => "a monthly rate".to_string(),
+                "week" => "a weekly rate".to_string(),
+                "day" => "a daily rate".to_string(),
+                "h" => "an hourly rate".to_string(),
+                _ => format!("a rate per {q}"),
+            };
+            return Err(Value::err_hint(
+                "arg",
+                format!("payments at the start of each {q} need {adjective}"),
+                format!(
+                    "give the rate the payment's period: `{} to %/{q}`",
+                    crate::value::display(rate, &self.reg)
+                ),
+            ));
         }
         let mut unit = pmt.unit.clone();
         unit.0[i].0 = p_name.clone();
@@ -1092,7 +1119,8 @@ impl<'d> Evaluator<'d> {
                 finish(v, per(&pv.unit, -1)?)
             }
             "FV" | "PV" => {
-                let pmt = self.payment_per_period(money_arg(2)?.unwrap(), &period)?;
+                let pmt =
+                    self.payment_per_period(money_arg(2)?.unwrap(), &period, &typ, &args[0])?;
                 let money = per(&pmt.unit, 1)?;
                 let other = match money_arg(3)? {
                     Some(x) => to_unit(&x, &money)?,

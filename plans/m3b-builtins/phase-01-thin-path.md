@@ -484,9 +484,12 @@ plain rates, `PMT`.
 User-visible:
 - Case 3 (planned for phase 2) is delivered here: `PV` with a shorter-period payment and
   `FV` with `-100 USD/week` and a `%/month` rate follow the shorter-period rule now.
-- `FV`/`PV` with a shorter-period payment and `type` 1
-  (`FV(6%/year, 10 years, -100 USD/month, 0, 1)`) still evaluates (it is `unit-mismatch`
-  for its plain `0` pv, as before); the design's `arg` comes in phase 2 (case 5).
+- `FV`/`PV` with a shorter-period payment and a `type` other than 0
+  (`FV(6%/year, 10 years, -100 USD/month, 0 USD, 1)`) is already the design's `arg`
+  ("payments at the start of each month need a monthly rate", hint "give the rate the
+  payment's period: `6%/year to %/month`"), from phase 2 (review F2). With a plain `0`
+  pv it is still `unit-mismatch`, as before, until phase 2's money rule. Case 5 stays
+  pending (its other lines are phase 2's).
 
 Internal:
 - `finance.vx`'s `vinex-rule` case is `zero_periods` (§13.2), not `type_two` (phase 2).
