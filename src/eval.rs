@@ -2173,7 +2173,8 @@ impl<'d> Evaluator<'d> {
 
     /// The cells of a grid range, as a list: the value of node `id`.
     fn range<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, g: usize, a: &str, b: &str) {
-        let (Some((c1, r1)), Some((c2, r2))) = (parse_cell_ref(a), parse_cell_ref(b)) else {
+        let last = self.doc.grids[g].last;
+        let Some([c1, c2, r1, r2]) = crate::util::range_bounds(a, b, last) else {
             return self.done(
                 m,
                 f,
@@ -2181,13 +2182,12 @@ impl<'d> Evaluator<'d> {
                 Value::err("ref", format!("invalid range {a}:{b}")),
             );
         };
-        let (r1, r2) = (r1.min(r2), r1.max(r2));
-        let (c1, c2) = (c1.min(c2), c1.max(c2));
-        let n = (r2 - r1 + 1) * (c2 - c1 + 1);
+        let width = (c2 + 1).saturating_sub(c1);
+        let n = (r2 + 1).saturating_sub(r1).saturating_mul(width);
         if n > 1_000_000 {
             return self.done(m, f, id, Value::err("limit", "range too large"));
         }
-        let many = Many::Range(g, r1, c1, c2 - c1 + 1);
+        let many = Many::Range(g, r1, c1, width);
         self.gather(m, Box::new(Gather::new(many, n, Some((f, id)))));
     }
 
@@ -3769,5 +3769,23 @@ table t
             "{got:?}"
         );
         assert!(got[2].starts_with("!arg: a row index must be a whole number, found bool"));
+    }
+
+    #[test]
+    fn whole_column_and_row_ranges_end_at_the_last_declared_cell() {
+        let decls = "grid g\n  A1: 1\n  A2: 2\n  B1: 3\n  C1: = SUM(A:A)\n  C2: = SUM(1:1)\n";
+        assert_eq!(
+            shown(decls, &["g.C1", "g.C2", "SUM(g.A:A)"]),
+            ["3", "7", "3"]
+        );
+    }
+
+    #[test]
+    fn whole_columns_and_rows_of_an_empty_grid_hold_no_cell() {
+        let decls = "grid g\n\ngrid h\n  A1: = SUM(B:B) + SUM(2:2)\n";
+        assert_eq!(
+            shown(decls, &["g.A:B", "h.A1", "h.A:A"]),
+            ["[]", "0", "[0]"]
+        );
     }
 }

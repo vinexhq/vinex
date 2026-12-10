@@ -212,6 +212,9 @@ pub struct GridDecl {
     pub name: String,
     pub cells: BTreeMap<(usize, usize), (String, GridCell)>,
     pub line: usize,
+    /// The last declared row and column (0 when none): where `A:A` and
+    /// `1:1` end (§10.1).
+    pub last: (usize, usize),
 }
 
 /// A `rate FROM = n TO` declaration: its line and the end of its code.
@@ -847,6 +850,10 @@ fn bad_date(column_type: &str, v: &Value) -> Option<String> {
         _ => None,
     }
 }
+
+/// Excel's last column (`XFD`) and row: a grid's cells are within them.
+pub const MAX_GRID_COL: usize = 16_384;
+pub const MAX_GRID_ROW: usize = 1_048_576;
 
 struct Builder<'a> {
     lines: &'a [SrcLine],
@@ -2190,17 +2197,21 @@ impl<'a> Builder<'a> {
                 j += 1;
                 continue;
             }
-            let Some(colon) = body.find(':') else {
-                self.error(
-                    l.no,
-                    lead,
-                    body.len(),
-                    "parse",
-                    "expected `CELL: value`",
-                    None,
-                );
-                j += 1;
-                continue;
+            // One cell reference, then `:` (§10.1): a second `:` in the
+            // reference part (`A1:B1: 7`) is a range, not a cell.
+            let head = body
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == ':' || c == '$'))
+                .map_or(body, |k| &body[..k]);
+            let colon = match body.find(':') {
+                Some(k) if head.matches(':').count() < 2 => k,
+                _ => {
+                    let len = head.len().max(1);
+                    let hint = "one cell per line, e.g. `A1: 7`".to_string();
+                    let msg = "a grid line is `REF: value`";
+                    self.error(l.no, lead, len, "parse", msg, Some(hint));
+                    j += 1;
+                    continue;
+                }
             };
             let r = body[..colon].trim();
             let Some(pos) = crate::util::parse_cell_ref(r) else {
@@ -2215,6 +2226,20 @@ impl<'a> Builder<'a> {
                 j += 1;
                 continue;
             };
+            // Excel's sheet size: columns up to XFD, rows up to 1,048,576.
+            let past = if pos.0 > MAX_GRID_COL {
+                Some("past column XFD".to_string())
+            } else if pos.1 > MAX_GRID_ROW {
+                Some("past row 1,048,576".to_string())
+            } else {
+                None
+            };
+            if let Some(past) = past {
+                let msg = format!("`{r}` is {past}");
+                self.error(l.no, lead, r.len(), "parse", msg, None);
+                j += 1;
+                continue;
+            }
             let rest = &body[colon + 1..];
             let rlead = rest.len() - rest.trim_start().len();
             let value = rest.trim();
@@ -2285,10 +2310,14 @@ impl<'a> Builder<'a> {
             let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
             self.site(&name, NameKind::Grid, no, at, at + words[1].len());
             self.doc.grid_idx.insert(name.clone(), self.doc.grids.len());
+            let last = cells
+                .keys()
+                .fold((0, 0), |(r, c), &(row, col)| (r.max(row), c.max(col)));
             self.doc.grids.push(GridDecl {
                 name,
                 cells,
                 line: no,
+                last,
             });
         }
         j
@@ -2654,6 +2683,28 @@ mod tests {
             (Some(11), Some("9 # => 8".into()))
         );
         assert_eq!(at("s = \"# => 1\""), (None, None));
+    }
+
+    #[test]
+    fn a_grid_line_is_one_cell_reference_and_a_value() {
+        for (src, col, msg) in [
+            ("grid h\n  A1:B1: 7", 2, "a grid line is `REF: value`"),
+            ("grid h\n  A1:B1:7", 2, "a grid line is `REF: value`"),
+            ("grid h\n  A1 7", 2, "a grid line is `REF: value`"),
+            ("grid k\n  XFE1: 5", 2, "`XFE1` is past column XFD"),
+            (
+                "grid k\n  A1048577: 5",
+                2,
+                "`A1048577` is past row 1,048,576",
+            ),
+        ] {
+            assert_eq!(
+                diags_of(src),
+                [(1, col, "parse".into(), msg.into())],
+                "{src:?}"
+            );
+        }
+        assert!(diags_of("grid k\n  XFD1048576: 5\n  A1: 12:30").is_empty());
     }
 
     #[test]

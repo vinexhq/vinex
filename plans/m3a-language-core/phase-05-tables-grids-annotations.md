@@ -118,7 +118,7 @@ per cell, located), `tests/cli.rs`, `SPEC.md` (§9.1, Appendix A rows)
 **Files:** `src/doc.rs` (grid lines), `src/util.rs` (cell refs), `src/eval.rs` (`A:A`,
 `1:1`), `tests/cli.rs`, `SPEC.md` (§10.1)
 **Acceptance criteria:**
-- [ ] grid `g` with `  A1: 1`, `  A2: 2`, `  B1: 3`, `  C1: = SUM(A:A)`, `  C2: = SUM(1:1)`
+- [x] grid `g` with `  A1: 1`, `  A2: 2`, `  B1: 3`, `  C1: = SUM(A:A)`, `  C2: = SUM(1:1)`
       → `C1` `3`, `C2` `7`; `grid h` / `  A1:B1: 7` → `parse` "a grid line is `REF:
       value`"; `grid k` / `  XFE1: 5` → `parse` "past column XFD" — case 45
 
@@ -177,3 +177,10 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
   decided when the table is known; the parser (`@name` depth) and `inner_predicates` count
   a bracket that names anything as a possible condition, and the resolver decides with the
   known shape's columns, or, for an unknown shape, any declared table's.
+- **Task 5.** The reference part of a grid line is read up to the first space: two `:` in
+  it (`A1:B1: 7`, `A1:B1:7`, `A1:12:30`) is "a grid line is `REF: value`", hint "one cell
+  per line, e.g. `A1: 7`"; a line with no `:` gets the same message (was "expected `CELL:
+  value`"). Write `A1: 12:30` for that text. A row past 1,048,576 is "`A1048577` is past row
+  1,048,576". `A:C` and `1:3` parse anywhere (as `B1:B3` does) and are a `ref` error outside
+  a grid; from outside, `g.A:A` works, a whole row only inside its grid (`g.1:1` would read
+  `.1` as a number). An empty grid's `A:A` is the empty list.

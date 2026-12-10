@@ -4,7 +4,7 @@ use crate::ast::{BinOp, Builder, Call, Expr, Node, NodeId, Range, Span};
 use crate::lexer::{LexError, Lexer, Tok, Token};
 use crate::num::{int, parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
-use crate::util::is_cell_ref;
+use crate::util::{is_range, is_row_ref};
 use crate::value::{Hint, Num};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -748,8 +748,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let name = self.expect_ident("a name after `.`")?;
                 let is_range = self.is_sym(":")
-                    && is_cell_ref(&name)
-                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_cell_ref(n));
+                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_range(&name, n));
                 if is_range {
                     self.bump();
                     let to = self.expect_ident("a cell")?;
@@ -821,6 +820,26 @@ impl<'a> Parser<'a> {
         let t = self.bump();
         let span = (t.start, t.end);
         match t.tok {
+            // `1:3`: whole rows of a grid (§10.1).
+            Tok::Num(text)
+                if is_row_ref(&text)
+                    && self.is_sym_tight(":")
+                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Num(n), sp: false, .. }) if is_row_ref(n)) =>
+            {
+                self.bump();
+                let to = match self.bump().tok {
+                    Tok::Num(n) => n,
+                    _ => unreachable!("checked"),
+                };
+                Ok(self.b.add(Node::Range(
+                    Box::new(Range {
+                        grid: None,
+                        from: text,
+                        to,
+                    }),
+                    (span.0, self.prev_end()).into(),
+                )))
+            }
             Tok::Num(text) => self.parse_number(&text, span),
             Tok::Str(s) if crate::value::too_long(&[&s]) => Err(ParseError {
                 code: "limit",
@@ -853,8 +872,7 @@ impl<'a> Parser<'a> {
                     )));
                 }
                 let is_range = self.is_sym(":")
-                    && is_cell_ref(&name)
-                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_cell_ref(n));
+                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_range(&name, n));
                 if is_range {
                     self.bump();
                     let to = self.expect_ident("a cell")?;

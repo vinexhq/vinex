@@ -1305,14 +1305,33 @@ revenue_total = forecast.B4  # => 331
 ```
 
 - The block ends at the first non-indented line. One cell per line:
-  `REF: value` or `REF: = formula`.
+  `REF: value` or `REF: = formula`, with a single cell reference: anything
+  else (`A1:B1: 7`) is a `parse` error, "a grid line is `REF: value`".
+  Columns go up to `XFD` and rows up to 1,048,576, as in Excel; a reference
+  past them is a `parse` error ("`XFE1` is past column XFD").
 - Cell values follow table data-cell rules ([§9.3](#93-data-cells)), except
   that `#` starts a comment; quote text that contains `#`.
 - **Cell references are only recognised inside grids** and after a grid name
   (`forecast.B2`). Inside a grid, `B2`, `B1:B12`, `A:A` and `1:1` refer to that
-  grid's cells, and other grids are referenced as `other.B2`. A cell-shaped
+  grid's cells (`A:A` is column A from row 1 to the grid's last declared row,
+  `1:1` is row 1 from column A to its last declared column; a range holds at
+  most 1,000,000 cells, otherwise a `limit` error), and other grids are referenced as `other.B2`. A cell-shaped
   name refers to the cell; use `$Q1` to reach a top-level value named `Q1`.
-- From outside: `forecast.B4`, `SUM(forecast.B1:B12)`.
+
+```vinex isolated
+# vinex 0.1
+grid g
+  A1: 1
+  A2: 2
+  B1: 3
+  C1: = SUM(A:A)   # => 3
+  C2: = SUM(1:1)   # => 7
+
+column_a = SUM(g.A:A)   # => 3
+```
+
+- From outside: `forecast.B4`, `SUM(forecast.B1:B12)`, `SUM(forecast.A:A)`.
+  A whole row (`1:1`) is written only inside its grid.
 - `$` absolute markers (`$B$1`) are removed on import; they mean nothing
   without copy-paste.
 
@@ -2410,7 +2429,9 @@ cell        = [ "=" expr | data_literal | bare_text ] ;   (* '#' is literal *)
 
 grid_decl   = "grid" IDENT NL { INDENT CELL_REF ":" grid_value [ comment ] NL } ;
 grid_value  = "=" grid_expr | data_literal | bare_text ;
-(* grid_expr is expr with CELL_REF and CELL_RANGE also allowed as primaries *)
+(* grid_expr is expr with CELL_REF and CELL_RANGE also allowed as primaries;
+   CELL_RANGE is CELL_REF ":" CELL_REF, COLUMN ":" COLUMN (A:C) or ROW ":" ROW (1:3);
+   CELL_REF is a column of 1-3 letters up to XFD and a row up to 1,048,576 *)
 
 expr        = table_expr ;
 table_expr  = or_expr { "where" or_expr
