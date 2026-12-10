@@ -3537,6 +3537,32 @@ mod tests {
     }
 
     #[test]
+    fn limits_and_indexes_take_whole_numbers_of_any_size() {
+        let decls = "table t\n| a |\n| - |\n| 1 |\n| 2 |";
+        assert_eq!(eval_in(decls, "ROWS(t limit 1e30)"), "2");
+        assert_eq!(
+            eval("[1, 2][1e30]"),
+            "!ref: row 1e30 is out of range (1 to 2)"
+        );
+        assert_eq!(
+            eval_in(decls, "t[-1e30]"),
+            "!ref: row -1e30 is out of range (1 to 2)"
+        );
+        assert_eq!(
+            eval("[1, 2, 3][3 / 2]"),
+            "!arg: a list index must be a whole number, found 1.5 \
+             (hint: round it first: `ROUNDDOWN(3 / 2)` (toward zero, as Excel does) \
+             or `ROUND(3 / 2)`)"
+        );
+        assert_eq!(
+            eval_in(decls, "ROWS(t limit 1.5)"),
+            "!arg: `limit` must be a whole number, found 1.5 \
+             (hint: round it first: `ROUNDDOWN(1.5)` (toward zero, as Excel does) \
+             or `ROUND(1.5)`)"
+        );
+    }
+
+    #[test]
     fn mod_takes_a_plain_divisor_in_the_dividends_unit() {
         assert_eq!(eval("MOD(10 USD, 3)"), "1 USD");
     }

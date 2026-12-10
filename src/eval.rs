@@ -1861,30 +1861,32 @@ impl<'d> Evaluator<'d> {
             (Node::Index(_, idx, _), _) => {
                 let iv = m.pop();
                 match m.pop() {
-                    Value::Table(t) => match ops::as_int(&iv, "a row index")
-                        .and_then(|i| resolve_index(i, t.rows.len() as i64))
-                    {
-                        Ok(r) => Value::Row(Rc::new(t.row(r))),
-                        // Not a number: say why it was read as an index (§7.4).
-                        Err(Value::Error(e)) if !matches!(iv, Value::Num(_) | Value::Error(_)) => {
-                            let written = self.source(ctx.src).slice(ast[*idx].span()).trim();
-                            let col = t.cols.first().map_or("col", String::as_str);
-                            let mut e = (*e).clone();
-                            e.hint = Some(format!(
-                                "`[{}]` names no column of the table, so it is a row index; \
+                    Value::Table(t) => {
+                        match self.index_of(&iv, "a row index", t.rows.len(), ast, *idx, ctx.src) {
+                            Ok(r) => Value::Row(Rc::new(t.row(r))),
+                            // Not a number: say why it was read as an index (§7.4).
+                            Err(Value::Error(e))
+                                if !matches!(iv, Value::Num(_) | Value::Error(_)) =>
+                            {
+                                let written = self.source(ctx.src).slice(ast[*idx].span()).trim();
+                                let col = t.cols.first().map_or("col", String::as_str);
+                                let mut e = (*e).clone();
+                                e.hint = Some(format!(
+                                    "`[{}]` names no column of the table, so it is a row index; \
                                  a row condition names one, as in `[{col} == …]`",
-                                crate::text::brief(written)
-                            ));
-                            Value::Error(Rc::new(e))
+                                    crate::text::brief(written)
+                                ));
+                                Value::Error(Rc::new(e))
+                            }
+                            Err(e) => e,
                         }
-                        Err(e) => e,
-                    },
-                    Value::List(items) => match ops::as_int(&iv, "a list index")
-                        .and_then(|i| resolve_index(i, items.len() as i64))
-                    {
-                        Ok(i) => items[i].clone(),
-                        Err(e) => e,
-                    },
+                    }
+                    Value::List(items) => {
+                        match self.index_of(&iv, "a list index", items.len(), ast, *idx, ctx.src) {
+                            Ok(i) => items[i].clone(),
+                            Err(e) => e,
+                        }
+                    }
                     other => other,
                 }
             }
@@ -1943,9 +1945,17 @@ impl<'d> Evaluator<'d> {
                 }
                 Err(e) => e,
             },
-            (Node::Limit(..), _) => {
+            (Node::Limit(_, count, _), _) => {
                 let n = m.pop();
-                match (m.pop(), ops::as_int(&n, "`limit`")) {
+                let whole = crate::functions::whole(&n, "`limit`", &self.reg).map_err(|e| {
+                    self.with_round_hint(
+                        crate::functions::round_arg(e, 0),
+                        ast,
+                        std::slice::from_ref(count),
+                        ctx.src,
+                    )
+                });
+                match (m.pop(), whole) {
                     (Value::Table(t), Ok(n)) if n >= 0 => {
                         let n = (n as usize).min(t.rows.len());
                         let rows = match &t.rows {
@@ -2783,9 +2793,45 @@ impl<'d> Evaluator<'d> {
     }
 
     /// The row of declared table `t` that index value `i` selects.
-    fn row_of(&self, t: usize, i: &Value) -> Result<usize, Value> {
-        let n = self.doc.tables[t].rows.len() as i64;
-        resolve_index(ops::as_int(i, "a row index")?, n)
+    fn row_of(
+        &self,
+        t: usize,
+        i: &Value,
+        ast: &Expr,
+        sel: NodeId,
+        src: usize,
+    ) -> Result<usize, Value> {
+        let n = self.doc.tables[t].rows.len();
+        self.index_of(i, "a row index", n, ast, sel, src)
+    }
+
+    /// The item or row of `n` that index value `iv`, written at `idx`,
+    /// selects: a whole number of any size (§8.4), from the end when
+    /// negative; a fraction hints to round it as written.
+    fn index_of(
+        &self,
+        iv: &Value,
+        what: &str,
+        n: usize,
+        ast: &Expr,
+        idx: NodeId,
+        src: usize,
+    ) -> Result<usize, Value> {
+        let i = crate::functions::whole(iv, what, &self.reg).map_err(|e| {
+            let e = crate::functions::round_arg(e, 0);
+            self.with_round_hint(e, ast, std::slice::from_ref(&idx), src)
+        })?;
+        resolve_index(i, n as i64).map_err(|e| match i {
+            // Beyond `i64`, named as written.
+            i64::MIN | i64::MAX => Value::err(
+                "ref",
+                format!(
+                    "row {} is out of range (1 to {n})",
+                    crate::value::display(iv, &self.reg)
+                ),
+            ),
+            _ => e,
+        })
     }
 }
 
@@ -3282,7 +3328,7 @@ impl<'d> Evaluator<'d> {
         let ctx = Ctx::top(src);
         let view = Rc::new(self.view(t));
         if !ast.is_condition_with(sel, &view.cols, &self.cols_of(ast)) {
-            return self.row_of(t, &self.eval_at(ast, sel, ctx));
+            return self.row_of(t, &self.eval_at(ast, sel, ctx), ast, sel, src);
         }
         let mut found = Vec::new();
         for i in 0..view.rows.len() {
