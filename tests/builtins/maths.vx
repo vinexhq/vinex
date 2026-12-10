@@ -459,3 +459,87 @@ xor_odd = XOR([true, true, true])  # => true
 
 # ref excel-doc ABS: 2
 abs_doc_positive = ABS(2)  # => 2
+
+# The percent hint, per function (§8.2). Kept: the value's own.
+# vinex-rule §8.2: ABS keeps its value's percent
+abs_percent = ABS(-5%)  # => 5%
+
+# vinex-rule §8.2: ROUNDUP keeps its value's percent
+roundup_percent = ROUNDUP(12.1%, 2)  # => 13%
+
+# vinex-rule §8.2: ROUNDDOWN keeps its value's percent
+rounddown_percent = ROUNDDOWN(12.9%, 2)  # => 12%
+
+# vinex-rule §8.2: ROUNDBANK keeps its value's percent
+roundbank_percent = ROUNDBANK(12.5%, 2)  # => 12%
+
+# vinex-rule §8.2: CEILING keeps its first argument's percent
+ceiling_percent = CEILING(12.5%, 1%)  # => 13%
+
+# vinex-rule §8.2: CEILING keeps its first argument's percent, not the significance's
+ceiling_plain_by_percent = CEILING(0.125, 1%)  # => 0.13
+
+# vinex-rule §8.2: FIRST keeps the value's percent
+first_percent = FIRST([5%, 1])  # => 5%
+
+# vinex-rule §8.2: LAST keeps the value's percent
+last_percent = LAST([1, 5%])  # => 5%
+
+# vinex-rule §8.2: IF keeps the value's percent
+if_percent = IF(true, 5%, 1)  # => 5%
+
+# vinex-rule §8.2: IFS keeps the value's percent
+ifs_percent = IFS(false, 1, true, 5%)  # => 5%
+
+# vinex-rule §8.2: SWITCH keeps the value's percent
+switch_percent = SWITCH(1, 1, 5%)  # => 5%
+
+# vinex-rule §8.2: IFERROR keeps the value's percent
+iferror_percent = IFERROR(1/0, 5%)  # => 5%
+
+# vinex-rule §8.2: IFNA keeps the value's percent
+ifna_percent = IFNA(5%, 1)  # => 5%
+
+# vinex-rule §8.2: VALUE keeps a percent
+value_percent = VALUE("5%")  # => 5%
+
+# vinex-rule §8.2: MIN keeps a percent when every number is one
+min_percent = MIN(5%, 2%)  # => 2%
+
+# vinex-rule §8.2: MAX drops the percent when a number isn't one
+max_mixed = MAX(5%, 0.01)  # => 0.05
+
+# vinex-rule §8.2: SUM keeps a percent when every number is one
+sum_percent = SUM(5%, 10%)  # => 15%
+
+# vinex-rule §8.2: SUM drops the percent when a number isn't one
+sum_mixed = SUM(5%, 1)  # => 1.05
+
+# Dropped by every other function.
+# vinex-rule §8.2: POWER drops the percent
+power_percent = POWER(50%, 2)  # => 0.25
+
+# vinex-rule §8.2: SIGN drops the percent
+sign_percent = SIGN(-5%)  # => -1
+
+# vinex-rule §8.2: LOG drops the percent
+log_percent = LOG(50%, 2)  # => -1
+
+# vinex-rule §8.2: NUMBER drops the percent
+number_percent = NUMBER(5%, "%")  # => 5
+
+# vinex-rule §8.2: COUNT drops the percent
+count_percent = COUNT(5%, 10%)  # => 2
+
+# A percent per time (§8.2).
+# vinex-rule §8.2: UNITOF writes a percent per time as written
+unitof_rate = UNITOF(6%/year)  # => "%/year"
+
+# vinex-rule §8.2: NUMBER reads UNITOF's text back
+number_unitof = NUMBER(6%/year, UNITOF(6%/year))  # => 6
+
+# vinex-rule §8.2: a percent per time plus a plain percent is a mismatch
+rate_plus_percent = 4%/month + 1%  # => !unit-mismatch
+
+# vinex-rule §8.2: a percent per time has no plain percent
+rate_to_percent = 6%/year to %  # => !unit-mismatch

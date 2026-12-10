@@ -2,7 +2,7 @@
 
 use crate::ast::BinOp;
 use crate::num::{self, int, R};
-use crate::units::{Registry, Unit};
+use crate::units::{Dims, Registry, Unit};
 use crate::value::{fmt_num, Hint, Num, Value};
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -15,7 +15,16 @@ pub fn describe_unit(n: &Num, reg: &Registry) -> String {
             "a plain number".into()
         }
     } else {
-        reg.display(&n.unit)
+        unit_text(n, reg)
+    }
+}
+
+/// `n`'s unit as it is written (§8.2): a percent per time is `%/month`, not
+/// `month^-1`.
+pub fn unit_text(n: &Num, reg: &Registry) -> String {
+    match reg.display_per(&n.unit) {
+        Some(per) if n.hint.is_some() => format!("{}{per}", n.hint.symbol()),
+        _ => reg.display(&n.unit),
     }
 }
 
@@ -36,20 +45,7 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
                 describe_unit(b, reg)
             )
         };
-        let ca = reg.currencies(&a.unit);
-        let cb = reg.currencies(&b.unit);
-        let hint = if !ca.is_empty() && !cb.is_empty() && ca != cb {
-            Some(format!(
-                "convert one side with `to {}`",
-                reg.display(&a.unit)
-            ))
-        } else {
-            None
-        };
-        return Err(match hint {
-            Some(h) => Value::err_hint("unit-mismatch", msg, h),
-            None => Value::err("unit-mismatch", msg),
-        });
+        return Err(mismatch(msg, a, b, reg));
     }
     let (bv, b_exact) = value_in(b, &a.unit, reg)?;
     let exact = a.exact && b_exact;
@@ -67,6 +63,19 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
         hint: a.hint.join(b.hint),
         exact,
     })
+}
+
+/// The `unit-mismatch` of `a` and `b` in `+`, `-` or a comparison: with
+/// two currencies, the hint to convert to the left side's (§8.5).
+fn mismatch(msg: String, a: &Num, b: &Num, reg: &Registry) -> Value {
+    let ca = reg.currencies(&a.unit);
+    let cb = reg.currencies(&b.unit);
+    if !ca.is_empty() && !cb.is_empty() && ca != cb {
+        let hint = format!("convert one side with `to {}`", reg.display(&a.unit));
+        Value::err_hint("unit-mismatch", msg, hint)
+    } else {
+        Value::err("unit-mismatch", msg)
+    }
 }
 
 pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
@@ -249,10 +258,24 @@ pub fn convert(n: &Num, target: &Unit, hint: Hint, reg: &Registry) -> Result<Num
         } else {
             reg.display(target)
         };
-        return Err(Value::err(
-            "unit-mismatch",
-            format!("cannot convert {} to {what}", describe_unit(n, reg)),
-        ));
+        let msg = format!("cannot convert {} to {what}", describe_unit(n, reg));
+        // A rate per time has no plain percent: offer one per another period.
+        let per_time = reg.dims(&n.unit) == Dims::from([("time".to_string(), -1)]);
+        return Err(match &n.unit.0[..] {
+            [(per, -1)] if per_time && target.is_none() && hint.is_some() => {
+                let (other, rate) = if per == "month" {
+                    ("year", "yearly")
+                } else {
+                    ("month", "monthly")
+                };
+                Value::err_hint(
+                    "unit-mismatch",
+                    msg,
+                    format!("to a {rate} rate: `to {what}/{other}`"),
+                )
+            }
+            _ => Value::err("unit-mismatch", msg),
+        });
     }
     let (v, exact) = value_in(&src, target, reg)?;
     fit(Num {
@@ -324,7 +347,7 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         if reg.dims(&n.unit) != reg.dims(&Unit::single("day")) {
             return Value::err(
                 "unit-mismatch",
-                format!("cannot add {} to a date", reg.display(&n.unit)),
+                format!("cannot add {} to a date", unit_text(n, reg)),
             );
         }
         match value_in(n, &Unit::single("day"), reg) {
@@ -502,14 +525,12 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
     match (a, b) {
         (Value::Num(x), Value::Num(y)) => {
             if reg.dims(&x.unit) != reg.dims(&y.unit) {
-                return Err(Value::err(
-                    "unit-mismatch",
-                    format!(
-                        "cannot compare {} with {}",
-                        describe_unit(x, reg),
-                        describe_unit(y, reg)
-                    ),
-                ));
+                let msg = format!(
+                    "cannot compare {} with {}",
+                    describe_unit(x, reg),
+                    describe_unit(y, reg)
+                );
+                return Err(mismatch(msg, x, y, reg));
             }
             let (yv, _) = value_in(y, &x.unit, reg)?;
             Ok(x.v.cmp(&yv))

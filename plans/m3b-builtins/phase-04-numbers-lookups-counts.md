@@ -232,8 +232,8 @@ CEILING LOG COUNT COUNTA COUNTBLANK AVERAGE MEDIAN AND OR XOR NUMBER UNITOF`; `l
 - `tests/builtins.rs` (modified: `PENDING`)
 
 **Acceptance criteria:**
-- [ ] cases 34, 35 pass and leave `PENDING`
-- [ ] `cargo run -q -- calc --check SPEC.md` passes (the §8.2 example unchanged)
+- [x] cases 34, 35 pass and leave `PENDING` (34 left it in task 2)
+- [x] `cargo run -q -- calc --check SPEC.md` passes (the §8.2 example unchanged)
 
 ### Task 5: Every arity entry tested; per-group mutants
 **Files:**
@@ -374,4 +374,35 @@ before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedl
   3 and 4, `COUNTA` 5, `COUNTBLANK` 2), `MIN`/`MAX` of nothing (the pages say "If the
   arguments contain no numbers, MIN returns 0"), the empty inputs and `XOR`'s page
   examples (bools: annotation only, the harness has no bool reference).
+
+### Task 4
+
+- The per-function hint rule was already today's behaviour, apart from `MOD`, `FLOOR`
+  and `CEILING` (task 2): case 34 needed only `CEILING`. SPEC §8.2 now lists every
+  function; `maths.vx` has a `vinex-rule §8.2` case per function (kept: `ABS`, the
+  four roundings, `INT`, `FLOOR`, `CEILING`, `FIRST`, `LAST`, `IF`, `IFS`, `SWITCH`,
+  `IFERROR`, `IFNA`, `VALUE`, `SUM`/`MIN`/`AVERAGE`/`MEDIAN` of percents, `MOD` of two;
+  dropped: `PRODUCT`, `POWER`, `SQRT`, `SIGN`, `LOG`, `NUMBER`, `COUNT`, mixed
+  aggregates), `XLOOKUP` in `lookup.vx`.
+- `ops::unit_text(n, reg)`: a value's unit as written, `%/month` for a percent (or per
+  mille) per time, used by `describe_unit` (`+`, `-`, comparisons, `to`, `MOD`), by
+  `UNITOF` and by the messages that named `n.unit` raw (`plain_arg`, `SQRT`, the
+  character functions' `type` and its `NUMBER` hint, finance's rate, period, payment and
+  amount messages, a date plus a quantity). Tests
+  `messages_name_a_percent_per_time_as_written`,
+  `every_message_names_a_percent_per_time_as_written`,
+  `a_percent_per_time_in_a_character_function_is_named_as_written`,
+  `unitof_a_percent_per_time_is_written_as_one`. `a_rate_per_a_unit_other_than_time_is_not_a_rate`
+  now expects "found %/kg" (it was `kg^-1`).
+- `+`/`-` of a percent per time and a plain percent: hint "to add percentage points per
+  month, write `4%/month + 1%/month`" ("subtract … `6%/year - 5‰/year`"); the code is in
+  backticks. `price + 7%` keeps its hint, unchanged.
+- `x to %` (or `‰`) of a rate per one time unit: hint "to a monthly rate: `to %/month`",
+  or "to a yearly rate: `to %/year`" when `x` is per month. Only for a single time unit
+  to the power −1; other mismatches keep no hint.
+- A comparison of two currencies hints "convert one side with `to EUR`" (the left
+  side's), shared with `+` in `ops::mismatch`. `MIN`, `MAX`, `MEDIAN`, sorts and
+  `XLOOKUP` compare the same way, so they give the hint too. SPEC §8.5 says so.
+- Files: also `src/eval.rs` (the `+` hint lives in the evaluator, which knows the
+  source text) and `tests/builtins/maths.vx`: seven files.
 

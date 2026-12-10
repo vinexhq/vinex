@@ -2330,18 +2330,33 @@ impl<'d> Evaluator<'d> {
             }
             _ => None,
         };
+        // `/month` when the left side is a percent per time (`4%/month`).
+        let pct_per_lhs = match &av {
+            Value::Num(n) if n.hint.is_some() => reg.display_per(&n.unit),
+            _ => None,
+        };
         let r = ops::binary(op, av, bv, reg, ctx.excel);
-        // Hint for `price + 7%` (§8.2).
+        // Hint for `price + 7%` and `4%/month + 1%` (§8.2).
         if let (Value::Error(err), Some(p), BinOp::Add | BinOp::Sub) = (&r, pct_rhs, op) {
             if err.code == "unit-mismatch" && err.hint.is_none() {
                 let left = self.source(ctx.src).slice(ast[a].span()).trim().to_string();
-                let (verb, sign) = if op == BinOp::Add {
-                    ("increase", "+")
-                } else {
-                    ("decrease", "-")
+                let add = op == BinOp::Add;
+                let sign = if add { "+" } else { "-" };
+                let hint = match pct_per_lhs {
+                    Some(per) => {
+                        let verb = if add { "add" } else { "subtract" };
+                        let words = per.trim_start_matches('/').replace('/', " per ");
+                        format!(
+                            "to {verb} percentage points per {words}, write `{left} {sign} {p}{per}`"
+                        )
+                    }
+                    None => {
+                        let verb = if add { "increase" } else { "decrease" };
+                        format!("to {verb} by {p}, write  {left} * (1 {sign} {p})")
+                    }
                 };
                 let mut err = (**err).clone();
-                err.hint = Some(format!("to {verb} by {p}, write  {left} * (1 {sign} {p})"));
+                err.hint = Some(hint);
                 return Value::Error(Rc::new(err));
             }
         }

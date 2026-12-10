@@ -222,7 +222,7 @@ fn plain_arg(v: &Value, what: &str, ev: &Evaluator) -> Result<R, Value> {
             "unit-mismatch",
             format!(
                 "{what} must be a plain number, found {}",
-                ev.reg.display(&n.unit)
+                ops::unit_text(&n, &ev.reg)
             ),
         ));
     }
@@ -241,7 +241,7 @@ fn raw_text_arg(name: &str, v: &Value, ev: &Evaluator, excel: bool) -> Result<St
     match v {
         Value::Num(n) if n.unit.is_none() => Ok(num::to_decimal_string(&n.v)),
         Value::Num(n) => {
-            let unit = ev.reg.display(&n.unit);
+            let unit = ops::unit_text(n, &ev.reg);
             Err(Value::err_hint(
                 "type",
                 format!("{name} takes text, found a quantity in {unit}"),
@@ -853,7 +853,7 @@ impl<'d> Evaluator<'d> {
                 if n.unit.0.iter().any(|(_, e)| e % 2 != 0) {
                     return Err(Value::err(
                         "unit-mismatch",
-                        format!("cannot take the square root of {}", reg.display(&n.unit)),
+                        format!("cannot take the square root of {}", ops::unit_text(&n, reg)),
                     ));
                 }
                 let unit = Unit(n.unit.0.iter().map(|(u, e)| (u.clone(), e / 2)).collect());
@@ -947,7 +947,8 @@ impl<'d> Evaluator<'d> {
                 Value::Text(if n.hint.is_some() && n.unit.is_none() {
                     n.hint.symbol().into()
                 } else {
-                    reg.display(&n.unit)
+                    // `%/year`, which `NUMBER` reads back (§8.2).
+                    ops::unit_text(&n, reg)
                 })
             }
             _ => return Ok(None),
@@ -1316,7 +1317,7 @@ impl<'d> Evaluator<'d> {
             }
             _ => Err(arg_err(format!(
                 "a rate must be a plain number or a percent per time (e.g. 6%/year), found {}",
-                self.reg.display(&n.unit)
+                ops::unit_text(&n, &self.reg)
             ))),
         }
     }
@@ -1330,7 +1331,7 @@ impl<'d> Evaluator<'d> {
         if self.reg.dims(&n.unit) != time {
             return Err(arg_err(format!(
                 "the number of periods must be a count or a time, found {}",
-                self.reg.display(&n.unit)
+                ops::unit_text(&n, &self.reg)
             )));
         }
         match period {
@@ -1412,13 +1413,13 @@ impl<'d> Evaluator<'d> {
             Timed::NoPeriod => {
                 return Err(arg_err(format!(
                     "{the} is per time but names no period, found {}",
-                    self.reg.display(&pmt.unit)
+                    ops::unit_text(&pmt, &self.reg)
                 )))
             }
             Timed::Other => {
                 return Err(arg_err(format!(
                     "{the} must be an amount or an amount per time, found {}",
-                    self.reg.display(&pmt.unit)
+                    ops::unit_text(&pmt, &self.reg)
                 )))
             }
         };
@@ -1446,7 +1447,7 @@ impl<'d> Evaluator<'d> {
                 return Err(arg_err(format!(
                     "{the} is one {}'s cash flow, found {}",
                     self.finance_period_name(p_name).0,
-                    self.reg.display(&pmt.unit)
+                    ops::unit_text(&pmt, &self.reg)
                 )));
             };
             if !num::is_integer(&ratio) {
@@ -1558,7 +1559,7 @@ impl<'d> Evaluator<'d> {
     fn finance_amount(&self, n: Num, role: &str) -> Result<Num, Value> {
         let msg = format!(
             "{role} must be an amount, found {}",
-            self.reg.display(&n.unit)
+            ops::unit_text(&n, &self.reg)
         );
         match self.finance_time(&n.unit) {
             Timed::Amount => Ok(n),
@@ -2585,7 +2586,7 @@ mod tests {
         assert_eq!(
             eval("FV(5%/kg, 10, -100)"),
             "!arg: a rate must be a plain number or a percent per time (e.g. 6%/year), \
-             found kg^-1"
+             found %/kg"
         );
     }
 
@@ -3467,6 +3468,112 @@ mod tests {
             eval("LOG(8, 0)"),
             "!domain: LOG needs a positive base other than 1"
         );
+    }
+
+    #[test]
+    fn messages_name_a_percent_per_time_as_written() {
+        assert_eq!(
+            eval("5 USD + 4%/month"),
+            "!unit-mismatch: cannot add USD and %/month"
+        );
+        assert_eq!(
+            eval("6%/year < 5‰/year * 1 m"),
+            "!unit-mismatch: cannot compare %/year with m/year"
+        );
+    }
+
+    #[test]
+    fn adding_a_percent_to_a_percent_per_time_hints_percentage_points() {
+        assert_eq!(
+            eval("4%/month + 1%"),
+            "!unit-mismatch: cannot add %/month and a dimensionless percent \
+             (hint: to add percentage points per month, write `4%/month + 1%/month`)"
+        );
+        assert_eq!(
+            eval("6%/year - 5‰"),
+            "!unit-mismatch: cannot subtract a dimensionless percent from %/year \
+             (hint: to subtract percentage points per year, write `6%/year - 5‰/year`)"
+        );
+        assert_eq!(eval("4%/month + 1%/month"), "5%/month");
+        assert_eq!(eval("6%/year - 5‰/year"), "5.5%/year");
+    }
+
+    #[test]
+    fn a_rate_per_time_to_a_percent_hints_a_rate_per_another_period() {
+        assert_eq!(
+            eval("6%/year to %"),
+            "!unit-mismatch: cannot convert %/year to % (hint: to a monthly rate: `to %/month`)"
+        );
+        assert_eq!(
+            eval("6%/month to ‰"),
+            "!unit-mismatch: cannot convert %/month to ‰ (hint: to a yearly rate: `to ‰/year`)"
+        );
+        assert_eq!(eval("6%/year to %/month"), "0.5%/month");
+        assert_eq!(eval("6%/month to ‰/year"), "720‰/year");
+    }
+
+    #[test]
+    fn unitof_a_percent_per_time_is_written_as_one() {
+        assert_eq!(eval("UNITOF(6%/year)"), "\"%/year\"");
+        assert_eq!(eval("UNITOF(5‰/month)"), "\"‰/month\"");
+        assert_eq!(eval("NUMBER(6%/year, UNITOF(6%/year))"), "6");
+        assert_eq!(eval("UNITOF(5%)"), "\"%\"");
+        assert_eq!(eval("UNITOF(6 year^-1)"), "\"year^-1\"");
+    }
+
+    #[test]
+    fn comparing_two_currencies_hints_the_left_ones() {
+        assert_eq!(
+            eval("25 EUR > 1 USD"),
+            "!unit-mismatch: cannot compare EUR with USD \
+             (hint: convert one side with `to EUR`)"
+        );
+        assert_eq!(
+            eval_in("rate EUR = 1.1 USD", "25 EUR > (1 USD to EUR)"),
+            "true"
+        );
+        assert_eq!(
+            eval("25 EUR > 1 m"),
+            "!unit-mismatch: cannot compare EUR with m"
+        );
+    }
+
+    #[test]
+    fn a_percent_per_time_in_a_character_function_is_named_as_written() {
+        assert_eq!(
+            eval("UPPER(4%/month)"),
+            "!type: UPPER takes text, found a quantity in %/month \
+             (hint: for its digits use `TEXT(x, \"0.00\")`; for the number, `NUMBER(x, \"%/month\")`)"
+        );
+    }
+
+    #[test]
+    fn every_message_names_a_percent_per_time_as_written() {
+        let msg = |src: &str| eval(src).split(" (hint").next().unwrap().to_string();
+        for (src, want) in [
+            (
+                "LN(5%/month)",
+                "!unit-mismatch: the value must be a plain number, found %/month",
+            ),
+            (
+                "SQRT(5%/month)",
+                "!unit-mismatch: cannot take the square root of %/month",
+            ),
+            (
+                "PMT(5%, 10, 4%/month)",
+                "!arg: the present value must be an amount, found %/month",
+            ),
+            (
+                "PMT(5%, 4%/month, 100)",
+                "!arg: the number of periods must be a count or a time, found %/month",
+            ),
+            (
+                "2026-01-01 + 4%/day",
+                "!unit-mismatch: cannot add %/day to a date",
+            ),
+        ] {
+            assert_eq!(msg(src), want, "{src}");
+        }
     }
 
     #[test]

@@ -820,11 +820,19 @@ c = ROUND(1234.5678, -2)                   # => 1,200
 ### 8.2 Percent
 
 `7%` is the number `0.07` with a percent **display hint**. The hint is kept by
-`+`/`-` between two percent values, by `to %`, by the aggregates `SUM`,
-`MIN`, `MAX`, `AVERAGE` and `MEDIAN` when every number they read is a percent
-(`MIN(5%, 1)` is `0.05`), and by functions that change or pick one value
-(`ABS`, `ROUND` and its kin, `FIRST`, `LAST`, `XLOOKUP`, `IF`), which keep that
-value's hint; any other operation drops it.
+`+`/`-` between two percent values, by `to %`; by `SUM`, `MIN`, `MAX`, `AVERAGE`
+and `MEDIAN` when every number they read is a percent (`MIN(5%, 1)` is `0.05`); by
+the functions that change or pick one value, which keep that value's hint: `ABS`,
+`ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK`, `INT`, `FLOOR` and `CEILING` (the first
+argument's), `FIRST`, `LAST`, `XLOOKUP`, `IF`, `IFS`, `SWITCH`, `IFERROR`, `IFNA`,
+`VALUE`; and by `MOD` when both arguments are percents. Every other operation drops it
+(`PRODUCT(10%, 20%)` is `0.02`).
+
+A percent per time is written as such in messages and by `UNITOF`, never as its
+unit (`year^-1`): `UNITOF(6%/year)` is `"%/year"`, so `NUMBER(x, UNITOF(x))` is `6`;
+`4%/month + 1%` is "cannot add %/month and a dimensionless percent", hint "to add
+percentage points per month, write `4%/month + 1%/month`"; `6%/year to %` is "cannot
+convert %/year to %", hint "to a monthly rate: `to %/month`".
 
 Per mille works the same way: `5‰` is `0.005` shown as per mille, `to ‰`
 converts, and a `‰` column scales bare numbers by 1/1000 ([§9.2](#92-header-cells)).
@@ -1026,7 +1034,8 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 ```
 
 `us_price + eu_price` would be `error[unit-mismatch]` with the hint
-"convert one side with `to USD`".
+"convert one side with `to USD`", and so would `us_price > eu_price` (a comparison
+hints the left side's currency too).
 
 - `rate X = n Y` declares that 1 X = n Y. Rates work in both directions
   (`to EUR` from USD divides by 1.08).
