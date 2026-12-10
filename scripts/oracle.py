@@ -554,7 +554,10 @@ def check_file(path):
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
     for n, line in enumerate(lines, start=1):
-        if line.startswith("# ref ") or line.startswith("# vinex-rule "):
+        if malformed(line):
+            failures.append(f"{path}:{n}: malformed reference: `{line}`")
+            continue
+        if line.startswith("# ref ") or line.startswith("# vinex-rule §"):
             in_block = True
             rest = line[len("# ref ") :]
             for prefix, tolerance in (
@@ -593,6 +596,17 @@ def check_file(path):
     return failures
 
 
+def malformed(line):
+    """A line that reads as a reference but isn't written exactly: indented,
+    `#ref`, or `# vinex-rule` without `§`."""
+    t = line.lstrip()
+    if not t.startswith("#"):
+        return False
+    body = t[1:].lstrip()
+    looks = body.startswith(("ref ", "ref:", "vinex-rule"))
+    return looks and not line.startswith(("# ref ", "# vinex-rule §"))
+
+
 def dangling(path, waiting):
     return [f"{path}:{r}: a reference must be followed by its declaration" for r, _, _ in waiting]
 
@@ -601,10 +615,9 @@ def vx_files(target):
     import os
 
     if os.path.isdir(target):
-        found = []
-        for d, _, names in os.walk(target):
-            found.extend(os.path.join(d, x) for x in names if x.endswith(".vx"))
-        return sorted(found)
+        # The files directly in it, as tests/builtins.rs reads them.
+        names = sorted(x for x in os.listdir(target) if x.endswith(".vx"))
+        return [os.path.join(target, x) for x in names if os.path.isfile(os.path.join(target, x))]
     return [target]
 
 

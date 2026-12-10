@@ -375,6 +375,9 @@ fn references(text: &str) -> Result<Vec<Ref>, String> {
         .collect();
     for (i, line) in text.lines().enumerate() {
         let n = i + 1;
+        check(!malformed_reference(line), || {
+            format!("{n}: malformed reference: `{line}` (write `# ref …` or `# vinex-rule §N: …` at the start of the line)")
+        })?;
         let rule = line
             .strip_prefix("# vinex-rule §")
             .map(|r| match r.split_once(": ") {
@@ -417,6 +420,19 @@ fn references(text: &str) -> Result<Vec<Ref>, String> {
         )),
         None => Ok(refs),
     }
+}
+
+/// A line that reads as a reference but isn't one written exactly: indented,
+/// `#ref`, or `# vinex-rule` without `§`.
+fn malformed_reference(line: &str) -> bool {
+    let t = line.trim_start();
+    let Some(body) = t.strip_prefix('#') else {
+        return false;
+    };
+    let body = body.trim_start();
+    let looks =
+        body.starts_with("ref ") || body.starts_with("ref:") || body.starts_with("vinex-rule");
+    looks && !(line.starts_with("# ref ") || line.starts_with("# vinex-rule §"))
 }
 
 fn ref_kind(rest: &str) -> Result<RefKind, String> {
@@ -1911,4 +1927,49 @@ fn the_oracle_refuses_unknown_units_and_exponents() {
             out.describe()
         );
     }
+}
+
+/// A reference that isn't written exactly is an error, not a comment
+/// (review F6).
+#[test]
+fn malformed_references_fail_both_checkers() {
+    let cases = [
+        (
+            "# ref excel-doc NPV: 1188.44",
+            "  # ref excel-doc NPV: 9999.99",
+        ),
+        ("# vinex-rule §13.2:", "# vinex-rule 99.9:"),
+        ("# ref closed-form = 17400000/14641", "#ref closed-form = 1"),
+    ];
+    for (i, (from, to)) in cases.iter().enumerate() {
+        let f = fixture(
+            &format!("malformed-{i}"),
+            "finance.vx",
+            &finance_with(from, to),
+        );
+        let e = check_file(&f).expect_err(to);
+        assert!(e.contains("malformed reference"), "{to}: {e}");
+        let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+        assert_eq!(out.code, Some(1), "{to}: {}", out.describe());
+        assert!(
+            out.stdout.contains("malformed reference"),
+            "{to}: {}",
+            out.describe()
+        );
+    }
+}
+
+/// Both checkers read the `.vx` files directly in a directory, not below.
+#[test]
+fn the_oracle_reads_a_directory_as_the_harness_does() {
+    let f = fixture(
+        "oracle-dir",
+        "a.vx",
+        "# vinex 0.1\n# ref closed-form = 2\nx = 1 + 1  # => 2\n",
+    );
+    let dir = f.parent().unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/b.vx"), "# ref closed-form = 3\nx = 1 + 1\n").unwrap();
+    let out = oracle(&["--check", dir.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
 }
