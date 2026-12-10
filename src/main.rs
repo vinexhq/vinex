@@ -451,11 +451,17 @@ impl<'a> Locator<'a> {
         let len = span.1.saturating_sub(span.0);
         if self.in_file(src) {
             let (line, col) = source.loc(span.0);
+            // A cell a command writes is shown as its line will read.
+            let text = if src < ev.doc.sources.len() {
+                ev.doc.line_text.get(&line).map_or("", String::as_str)
+            } else {
+                source.text.as_str()
+            };
             return Some(report::Place {
                 file: self.file.unwrap_or_default(),
                 line: line + 1,
                 col: ev.doc.file_col(line, col),
-                text: ev.doc.line_text.get(&line).map_or("", String::as_str),
+                text,
                 span: (col, col + len),
             });
         }
@@ -1527,13 +1533,37 @@ fn cmd_set(
         };
         // A literal converted into the column's unit between calendar and
         // fixed time warns, at the cell (§8.3).
+        // Its source is the cell's line with the new text: where `--write`
+        // puts it (after one blank), or else where the cell's text is now.
         if ev.reg.noted() {
             let cell = &table.rows[r][c];
+            let line = doc.line_text.get(&cell.line).map_or("", String::as_str);
+            let raw = line.get(cell.start..cell.end).unwrap_or("");
+            let (before, after) = (
+                line.get(..cell.start).unwrap_or(""),
+                line.get(cell.end..).unwrap_or(""),
+            );
+            let (text, from) = if write {
+                (format!("{before} {shown} {after}"), cell.start + 1)
+            } else if raw.trim().is_empty() {
+                let k = raw.len().min(1);
+                (
+                    format!("{before}{}{shown}{after}", &raw[..k]),
+                    cell.start + k,
+                )
+            } else {
+                let lead = raw.len() - raw.trim_start().len();
+                let tail = &raw[raw.trim_end().len()..];
+                (
+                    format!("{before}{}{shown}{tail}{after}", &raw[..lead]),
+                    cell.start + lead,
+                )
+            };
             let src = ev.add_source(Source {
-                text: shown.clone(),
-                map: vec![(0, cell.line, cell.start + 1)],
+                text,
+                map: vec![(0, cell.line, 0)],
             });
-            ev.conventions(WarnScope::Column(t, c), (src, (0, shown.len())));
+            ev.conventions(WarnScope::Column(t, c), (src, (from, from + shown.len())));
         }
         ev.cell_overrides.insert((t, r, c), content);
         cell_writes.push((t, r, c, shown));

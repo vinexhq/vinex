@@ -2965,3 +2965,30 @@ fn data_cell_convention_warnings_are_once_per_column_of_each_table() {
     let src = "# vinex 0.1\ntable t\n| d: days |\n|---|\n| 1 month |\ntable u\n| d: days |\n|---|\n| 2 months |\n";
     assert_eq!(conventions("conv-two-tables.vx", src), [(5, 3), (9, 3)]);
 }
+
+#[test]
+fn set_places_a_cells_convention_warning_at_its_text_and_shows_the_new_text() {
+    let src =
+        "# vinex 0.1\ntable t\n| name | d: days |\n|---|---|\n|é|3 days|\n|ü   |      4 days |\n";
+    for (target, write, at, shown) in [
+        ("t[1].d=1 month", false, "pad.vx:5:4:", " 5 | |é|1 month|"),
+        (
+            "t[2].d=2 months",
+            false,
+            "pad.vx:6:13:",
+            " 6 | |ü   |      2 months |",
+        ),
+        ("t[1].d=1 month", true, "pad.vx:5:5:", " 5 | |é| 1 month |"),
+    ] {
+        let p = temp_copy("pad.vx", src);
+        let dir = p.parent().unwrap();
+        let mut args = vec!["set", "pad.vx", target];
+        if write {
+            args.push("--write");
+        }
+        let out = common::vinex(&args).dir(dir).run();
+        assert_eq!(out.code, Some(0), "{}", out.describe());
+        assert!(out.stderr.contains(at), "{target}: {}", out.stderr);
+        assert!(out.stderr.contains(shown), "{target}: {}", out.stderr);
+    }
+}
