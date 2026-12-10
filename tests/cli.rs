@@ -1869,3 +1869,29 @@ fn stale_annotation_warnings_name_their_value_or_cell() {
         );
     }
 }
+
+#[test]
+fn a_value_requested_twice_is_reported_once_in_json() {
+    let p = temp_copy("twice.vx", "# vinex 0.1\nx = 1 / 0\n");
+    let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "x", "x", "--json"]);
+    assert_eq!(code, 1);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["errors"].as_array().unwrap().len(), 1, "{j}");
+}
+
+#[test]
+fn a_value_set_and_requested_twice_is_reported_once_in_json() {
+    let p = temp_copy("twice-set.vx", "# vinex 0.1\nx = 1\ny = 1 / (x - 2)\n");
+    let (code, out, _) = vinex(&[
+        "set",
+        p.to_str().unwrap(),
+        "x=2",
+        "--get",
+        "y",
+        "y",
+        "--json",
+    ]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["errors"].as_array().unwrap().len(), 1, "{j}");
+}

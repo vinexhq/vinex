@@ -683,6 +683,10 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         // A name is shown as its NFKC form (§4.3); an expression as typed.
         let normal = vinex::text::ident(name).map(|n| n.into_owned());
         let name = normal.as_ref().unwrap_or(name);
+        // JSON has one entry per request: a repeated one is reported once.
+        if json && values.contains_key(name) {
+            continue;
+        }
         let (v, src) = match ev.value_by_name(name) {
             Some(v) => (v, None),
             None => {
@@ -1167,6 +1171,10 @@ fn cmd_set(
     let mut out = serde_json::Map::new();
     let mut errors = Vec::new();
     for name in &shown {
+        // JSON has one entry per request: a repeated one is reported once.
+        if json && out.contains_key(name) {
+            continue;
+        }
         let lookup = |e: &Evaluator| -> Value {
             if let Some((_, t)) = targets.iter().find(|(n, _)| n == name) {
                 return match t {
