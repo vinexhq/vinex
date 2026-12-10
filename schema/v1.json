@@ -227,14 +227,18 @@
               "description": "decimal, at most 34 significant digits, may be rounded; scientific outside 1e-6 … 1e34",
               "type": "string",
               "anyOf": [
-                { "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$" },
-                { "pattern": "^-?[1-9](\\.[0-9]*[1-9])?e-?[1-9][0-9]*$" }
+                {
+                  "pattern": "^(0|-?(0\\.0{0,5}[1-9]([0-9]*[1-9])?|[1-9][0-9]{0,33}(\\.[0-9]*[1-9])?))$"
+                },
+                {
+                  "pattern": "^-?[1-9](\\.[0-9]*[1-9])?e(-([7-9]|[1-9][0-9]+)|3[4-9]|[4-9][0-9]|[1-9][0-9]{2,})$"
+                }
               ]
             },
             "fraction": {
               "description": "the exact value `n/d` in lowest terms; null when not exact or beyond 1,000 digits",
               "anyOf": [
-                { "type": "string", "pattern": "^-?(0|[1-9][0-9]*)/[1-9][0-9]*$" },
+                { "type": "string", "pattern": "^(0/1|-?[1-9][0-9]*/[1-9][0-9]*)$" },
                 { "type": "null" }
               ]
             },

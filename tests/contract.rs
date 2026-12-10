@@ -1523,6 +1523,49 @@ fn the_published_schema_is_open_and_the_overlay_closed() {
         let (o, c) = both(&eval(v.clone()));
         assert!(o.is_err() && c.is_err(), "{v} is accepted: {o:?} {c:?}");
     }
+    // Only canonical numbers.
+    let number = |value: &str, fraction: &str| {
+        let mut n = two.clone();
+        n["value"] = json!(value);
+        n["fraction"] = json!(fraction);
+        eval(n)
+    };
+    for value in [
+        "0",
+        "-1.5",
+        "0.000001",
+        "1234567890123456789012345678901234",
+        "1e34",
+        "-1.5e-7",
+        "1e-30",
+    ] {
+        assert!(
+            validate(&open, "eval", &number(value, "1/1")).is_ok(),
+            "{value}"
+        );
+    }
+    for value in [
+        "-0",
+        "1e5",
+        "1.5e0",
+        "0.0000001",
+        "12345678901234567890123456789012345",
+        "1e-6",
+        "01",
+        "1.0",
+    ] {
+        assert!(
+            validate(&open, "eval", &number(value, "1/1")).is_err(),
+            "{value}"
+        );
+    }
+    assert!(validate(&open, "eval", &number("0", "0/1")).is_ok());
+    for fraction in ["-0/1", "0/2", "1/0", "01/2"] {
+        assert!(
+            validate(&open, "eval", &number("0", fraction)).is_err(),
+            "{fraction}"
+        );
+    }
 }
 
 /// The schema's known codes are exactly those SPEC §12.1 lists.
