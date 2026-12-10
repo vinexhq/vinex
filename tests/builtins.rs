@@ -1856,6 +1856,19 @@ fn the_oracle_reads_exponents_and_declared_units() {
 }
 
 #[test]
+fn the_oracle_reads_declared_time_units_by_size() {
+    let f = fixture(
+        "oracle-quarter",
+        "q.vx",
+        "# vinex 0.1\nunit qtr = 3 months\nunit quarter = 3 months\n\
+         # ref closed-form = 83685272684360901/100000000000000 USD\n\
+         x = FV(1%/qtr, 8, -100 USD/quarter, 0, 1)  # => 836.85 USD\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+}
+
+#[test]
 fn the_oracle_agrees_with_every_closed_form_reference() {
     let dir = root().join("tests/builtins");
     let out = oracle(&["--check", dir.to_str().unwrap()]).unwrap();

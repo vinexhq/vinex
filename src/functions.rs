@@ -1076,11 +1076,15 @@ impl<'d> Evaluator<'d> {
             ));
         };
         let p_name = &p.0[0].0;
-        if q == p_name {
-            return Ok((pmt, R::one()));
-        }
         // size(Q) / size(P): no more than 1 for a period no longer.
         let (ratio, _) = self.reg.ratio(&Unit::single(q), p).map_err(ops::range_of)?;
+        // Periods of one size are one period, whatever their names.
+        if ratio.is_one() {
+            if let Some(pair) = self.reg.convention(&Unit::single(q), p) {
+                self.reg.note(pair);
+            }
+            return Ok((pmt, R::one()));
+        }
         if ratio > R::one() {
             let Some((n, nper)) = count else {
                 return Err(arg_err(format!(
@@ -1801,6 +1805,20 @@ mod tests {
         assert_eq!(
             eval_in(&decls, "NPV(-95%, t.v)"),
             "!limit: result is out of range (beyond 10^10000)"
+        );
+    }
+
+    #[test]
+    fn periods_of_one_size_are_one_period_whatever_their_names() {
+        let decls = "unit qtr = 3 months\nunit quarter = 3 months\n\
+                     unit fortnight = 2 weeks\nunit biweek = 14 days";
+        assert_eq!(
+            eval_in(decls, "FV(1%/qtr, 8, -100 USD/quarter, 0, 1)"),
+            "836.85 USD"
+        );
+        assert_eq!(
+            eval_in(decls, "FV(1%/fortnight, 10, -100 USD/biweek, 0, 1)"),
+            "1,056.68 USD"
         );
     }
 }

@@ -588,13 +588,34 @@ def compare(stated, tolerance, text, declared=()):
 
 def check_file(path):
     """The failures of one file, each `<file>:<line>: <name>: <what>`."""
-    failures = []
-    waiting = []  # (line, stated text, tolerance) of closed-form references
-    in_block = False
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
     # `unit seat`: a base unit of the file's own.
     declared = [x.split()[1] for x in lines if len(x.split()) == 2 and x.split()[0] == "unit"]
+    # `unit quarter = 3 months`: a time unit of the file's own, its size in
+    # days (SPEC §8.3), read while the file is checked.
+    times = {}
+    for x in lines:
+        words = x.split()
+        if len(words) == 5 and words[0] == "unit" and words[2] == "=" and time_unit(words[4]):
+            try:
+                size = Fraction(words[3].replace("_", ""))
+            except ValueError:
+                continue  # not a size the oracle reads: its uses are unsupported
+            times[words[1]] = size * DAYS[time_unit(words[4])]
+    DAYS.update(times)
+    try:
+        return check_lines(path, lines, declared)
+    finally:
+        for name in times:
+            del DAYS[name]
+
+
+def check_lines(path, lines, declared):
+    """The failures of the file `path`, read as `lines`."""
+    failures = []
+    waiting = []  # (line, stated text, tolerance) of closed-form references
+    in_block = False
     for n, line in enumerate(lines, start=1):
         if malformed(line):
             failures.append(f"{path}:{n}: malformed reference: `{line}`")

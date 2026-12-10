@@ -1992,7 +1992,8 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   "convert one of them with `to USD` first"). A plain `0` goes with any unit; another
   plain number beside a quantity is `unit-mismatch` (`PMT(5%, 10, 100 USD, 10)`: hint
   "write `10 USD`").
-- **A payment per time** whose period `Q` differs from the rate's period `P`. A payment
+- **A payment per time** whose period `Q` differs from the rate's period `P` (periods
+  are compared by size). A payment
   earns interest from the first period end at or after it is paid:
   - `Q` shorter than `P` (monthly payments, yearly rate): the payments made during a
     period are summed and earn from the period's end, which is converting the payment's
@@ -2008,7 +2009,9 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
     `PV = −(fv + pmt·(1 + R·type)·((1 + r)^n − 1) / R) / (1 + r)^n`.
     `k` and `N` must be whole numbers, else `arg` ("30.5 years is not a whole number of
     yearly payments"; "a month is not a whole number of weeks").
-  - `Q` equal to `P`: Excel's formula unchanged.
+  - `Q` the same size as `P`: Excel's formula unchanged, whatever their names (with
+    `unit qtr = 3 months` and `unit quarter = 3 months`, `USD/quarter` payments and a
+    `%/qtr` rate are one period).
   - **When `R = 0`** (a zero rate, or −200% with an even `k`) each payment is added:
     `FV = −(pv·(1 + r)^n + pmt·N)`, `PV = −(fv + pmt·N) / (1 + r)^n`; `type` makes no
     difference. `FV(0%/month, 30 years, -12000 USD/year)` is `360,000 USD`.

@@ -164,3 +164,10 @@ npv_longer = NPV(5%/month, 100 USD/year)  # => !arg
 
 # vinex-rule §13.2: a plain number other than 0 beside a quantity is a mismatch
 npv_plain_beside = NPV(10%, 110 USD, 121)  # => !unit-mismatch
+
+# Periods of one size are one period, whatever their names.
+unit qtr = 3 months
+unit quarter = 3 months
+
+# ref closed-form = 83685272684360901/100000000000000 USD
+same_size_period = FV(1%/qtr, 8, -100 USD/quarter, 0, 1)  # => 836.85 USD
