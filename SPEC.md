@@ -975,8 +975,10 @@ never overflows or wraps.
   whole number of days (`24 h`, `86400 s`, `2 weeks`) → date. A fraction of
   a day is a `type` error: "dates move by whole days; 36 h is 1.5 days". To
   add a computed count, give it a unit: `start + n * 1 day`.
-- `date + 3 months` and `date + 1 year` are errors with the hint "use
-  `EDATE(date, n)`", because calendar months have different lengths.
+- `date + 3 months`, `date + 1 year` and units declared from them
+  (`date + 1 quarter` with `unit quarter = 3 months`) are errors with the
+  hint "use `EDATE(date, n)`", because calendar months have different
+  lengths.
 - There is no `TODAY()`/`NOW()`: calling one is an `unknown-name` error
   ([§13.1](#131-functions)). Declare an input such as `as_of = 2026-12-07`, so
   evaluation is reproducible.

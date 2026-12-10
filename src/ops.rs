@@ -310,7 +310,8 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         }
         n.v.clone()
     } else {
-        if n.unit.0.iter().any(|(u, _)| u == "month" || u == "year") {
+        // Calendar time (`month`, `year`, units declared from them, §8.3).
+        if reg.calendar(&n.unit) != 0 {
             return Value::err_hint(
                 "type",
                 "calendar months and years have different lengths",

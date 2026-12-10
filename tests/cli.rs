@@ -3009,3 +3009,18 @@ fn get_and_eval_report_the_data_cell_conversions_their_request_reads() {
     assert!(!err.contains("convention"), "{err}");
     assert_eq!(conventions("conv-get-cells.vx", src), [(5, 3), (10, 7)]);
 }
+
+#[test]
+fn a_date_moved_by_a_unit_declared_from_months_or_years_needs_edate() {
+    let src = "# vinex 0.1\nunit quarter = 3 months\nunit cycle = 400 years\na = 2026-01-01 + 1 quarter\nb = 2000-01-01 + 1 cycle\n";
+    let p = temp_copy("date-calendar-units.vx", src);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err.matches("calendar months and years have different lengths")
+            .count(),
+        2,
+        "{err}"
+    );
+    assert!(!err.contains("convention"), "{err}");
+}
