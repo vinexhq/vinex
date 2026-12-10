@@ -421,3 +421,26 @@ functions on numbers (`LEN(1234567)` 9 → 7, `LEFT(1234.5, 2)` "1," → "12", `
 Unchanged: `&`, `CONCAT` and `TEXTJOIN` of numbers (display text), `UPPER(5)`,
 `LEN(10%)`, `FIND("", "abc")`, `VALUE` of text, `TEXT` with the formats the old build
 knew (`#,##0.00`, `0.0%`, the four date formats), `TEXT(1/0, "0.00")`.
+
+### Mutants (last step, after the four tasks)
+
+`cargo mutants -f src/functions.rs --re 'text|NumberFormat|date_format|format_date|fixed_digits|proper|at_least' --exclude-re 'finance|convention_text' --test-tool nextest -j 3`
+(the text group: the regex is broader than `text` so it reaches the helpers TEXT and the
+character functions call): **21 min**, 180 mutants, 159 caught, 6 unviable, 15 missed.
+
+- `SUBSTITUTE`'s limit guard (6 missed). One was a real bug: the guard compared byte
+  lengths, so `SUBSTITUTE(t, "é", "ab")` on 8,388,608 `é` built 16,777,216 characters
+  with no `limit` error. Fixed in `fix(builtins): SUBSTITUTE counts characters against
+  the text limit`: the check now counts the characters each occurrence adds
+  (`grow != 0`, so no equivalent `>`/`>=` mutant is left), with a test on each side of
+  exactly 10,000,000 characters. The bug predates the phase (task 4 only moved it).
+- `TEXT` of a list, row or table: the no-hint `type` arm (1 missed). Test added.
+- `TEXT`'s exact length for one-digit months and days, and the date and number
+  `len > MAX_TEXT` boundaries (8 missed): a result of exactly 10,000,000 characters is
+  allowed, one character more is `limit`. Tests added (March/October, day 5/day 10,
+  `"0"` × 10,000,000).
+- The 6 unviable mutants return `Default::default()` for types without one.
+
+Each new test was seen failing against the mutant it targets (applied by hand), then
+put back. A confirming run on the changed lines (lines 900–919, 1680–1689, 1790–1819 and 1920–1929,
+finance excluded): **5.5 min**, 39 mutants, 39 caught.
