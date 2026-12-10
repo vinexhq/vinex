@@ -7,12 +7,13 @@
 //! `PENDING`. Pending cases that could harm the machine today (hangs, `/dev/zero`)
 //! are `unsafe_while_pending` and are not run until delivered.
 
+mod common;
+
+use common::Out;
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Case ids not yet delivered. M1a is done when this is empty.
 const PENDING: &[&str] = &[];
@@ -47,40 +48,7 @@ struct Cx {
     timed_out: Cell<bool>,
 }
 
-struct Out {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-    timed_out: bool,
-}
-
 impl Out {
-    /// A panic, a stack overflow, or an exit that isn't one of vinex's codes
-    /// (§14.4: 0–3) — e.g. killed by a signal, or a Windows exception status
-    /// (a Windows stack overflow prints nothing). Only the runtime's own
-    /// `thread '…'` lines count, not source lines vinex echoes in an error.
-    fn crashed(&self) -> bool {
-        !matches!(self.code, Some(0..=3))
-            || self.stderr.lines().any(|l| {
-                l.starts_with("thread '")
-                    && (l.contains(" panicked at ") || l.contains(" has overflowed its stack"))
-            })
-    }
-
-    fn all(&self) -> String {
-        format!("{}{}", self.stdout, self.stderr)
-    }
-
-    fn describe(&self) -> String {
-        format!(
-            "exit {:?}{}\n--- stdout\n{}\n--- stderr\n{}",
-            self.code,
-            if self.timed_out { " (timed out)" } else { "" },
-            truncate(&self.stdout),
-            truncate(&self.stderr)
-        )
-    }
-
     /// Finished in time with this exit code.
     fn exit(&self, code: i32) -> Result<&Self, String> {
         if self.timed_out || self.code != Some(code) {
@@ -114,17 +82,6 @@ impl Out {
         serde_json::from_str(&self.stdout)
             .map_err(|e| format!("stdout is not JSON ({e}): {}", self.describe()))
     }
-}
-
-fn truncate(s: &str) -> String {
-    if s.len() <= 2000 {
-        return s.to_string();
-    }
-    let mut end = 2000;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}… ({} bytes)", &s[..end], s.len())
 }
 
 fn check(cond: bool, msg: impl FnOnce() -> String) -> Result<(), String> {
@@ -167,57 +124,12 @@ impl Cx {
 
     /// Runs the binary in the case directory, killing it after `self.limit`.
     fn vinex_stdin(&self, args: &[&str], stdin: Option<Vec<u8>>) -> Out {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
-            .args(args)
-            .current_dir(&self.dir)
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn vinex");
-        let writer = stdin.map(|bytes| {
-            let mut pipe = child.stdin.take().unwrap();
+        let mut run = common::vinex(args).dir(&self.dir).limit(self.limit);
+        if let Some(bytes) = stdin {
             // The child may stop reading early (size limit) or be killed.
-            std::thread::spawn(move || {
-                let _ = pipe.write_all(&bytes);
-            })
-        });
-        let drain = |mut r: Box<dyn Read + Send>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                String::from_utf8_lossy(&buf).into_owned()
-            })
-        };
-        let out = drain(Box::new(child.stdout.take().unwrap()));
-        let err = drain(Box::new(child.stderr.take().unwrap()));
-        let start = Instant::now();
-        let mut timed_out = false;
-        let status = loop {
-            if let Some(s) = child.try_wait().expect("wait for vinex") {
-                break Some(s);
-            }
-            if start.elapsed() > self.limit {
-                let _ = child.kill();
-                let _ = child.wait();
-                timed_out = true;
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        if let Some(w) = writer {
-            let _ = w.join();
+            run = run.stdin(bytes);
         }
-        let out = Out {
-            code: status.and_then(|s| s.code()),
-            stdout: out.join().unwrap(),
-            stderr: err.join().unwrap(),
-            timed_out,
-        };
+        let out = run.run();
         if out.timed_out {
             self.timed_out.set(true);
         } else if out.crashed() {
@@ -298,12 +210,9 @@ fn line(text: &str, n: usize) -> String {
     text.lines().nth(n - 1).unwrap_or_default().to_string()
 }
 
-/// The `errors` (or `warnings`) of the first file in a `check --json` report.
+/// The `errors` (or `warnings`) of a `check --json` report.
 fn diags(report: &Json, kind: &str) -> Vec<Json> {
-    report["files"][0][kind]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    report[kind].as_array().cloned().unwrap_or_default()
 }
 
 #[cfg(unix)]
@@ -363,7 +272,7 @@ fn cases() -> Vec<Case> {
             unsafe_while_pending: false,
             run: |cx| {
                 let v = cx.eval_json("2^5000")?;
-                starts_with(&v, "value", "1412467032139426")?;
+                starts_with(&v, "value", "1.412467032139426")?;
                 field_is(&v, "exact", Json::Bool(false))?;
                 Ok(Done::Passed)
             },
@@ -381,7 +290,7 @@ fn cases() -> Vec<Case> {
                 field_is(&cx.get_err_json("sq.vx", "a3")?, "type", "number".into())?;
                 for i in 4..=7 {
                     let v = cx.get_err_json("sq.vx", &format!("a{i}"))?;
-                    field_is(&v, "code", "limit".into())?;
+                    field_is(&v["error"], "code", "limit".into())?;
                 }
                 Ok(Done::Passed)
             },
@@ -444,7 +353,7 @@ fn cases() -> Vec<Case> {
             unsafe_while_pending: false,
             run: |cx| {
                 let v = cx.eval_json("SQRT(2 * 10^400)")?;
-                starts_with(&v, "value", "1414213562373")?;
+                starts_with(&v, "value", "1.414213562373")?;
                 field_is(&v, "exact", Json::Bool(false))?;
                 Ok(Done::Passed)
             },
@@ -461,9 +370,9 @@ fn cases() -> Vec<Case> {
                     "2026-01-011",
                 ] {
                     let out = cx.eval(expr);
-                    out.exit(1)?.stderr_has("error[parse]")?;
+                    out.exit(1)?.stderr_has("<expr>:1:1: error[parse]")?;
                     // The caret under the source line starts at column 1.
-                    check(out.stderr.lines().any(|l| l.starts_with("  | ^")), || {
+                    check(out.stderr.lines().any(|l| l.starts_with("   | ^")), || {
                         format!("{expr}: error not at column 1: {}", out.describe())
                     })?;
                 }
@@ -522,7 +431,7 @@ fn cases() -> Vec<Case> {
                 cx.write("model.vx", src);
                 cx.vinex(&["set", "model.vx", "--rate", "EUR=0 USD"])
                     .exit(2)?
-                    .stderr_has("error[domain]")?;
+                    .stderr_has("error[usage]: a rate must be positive")?;
                 cx.unchanged("model.vx", src)?;
                 Ok(Done::Passed)
             },
@@ -1178,14 +1087,10 @@ fn calc_keeps_a_locked_file() {
         .share_mode(0x1 | 0x2)
         .open(&p)
         .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_vinex"))
-        .args(["calc", "a.vx"])
-        .current_dir(&dir)
-        .output()
-        .unwrap();
+    let out = common::vinex(["calc", "a.vx"]).dir(&dir).run();
     drop(hold);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{err}");
+    let err = &out.stderr;
+    assert_eq!(out.code, Some(2), "{err}");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "x = 1\n");
     let names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
@@ -1253,9 +1158,8 @@ fn m1a_acceptance() {
 fn an_error_quoting_crash_words_is_not_a_crash() {
     let out = |code, stderr: &str| Out {
         code,
-        stdout: String::new(),
         stderr: stderr.to_string(),
-        timed_out: false,
+        ..Out::default()
     };
     // vinex echoes the source line, which may contain any text.
     let echoed = "f.vx:2:5: error[type]: cannot multiply text and number\n \

@@ -143,7 +143,35 @@ show up immediately as a nonsensical unit.
 - Version pragma on the first line: `# vinex 0.1`. If it is missing, tools
   assume the latest version and warn, and `vinex fmt` and `vinex calc` insert
   it. Files should always carry it, so results stay reproducible when
-  semantics change.
+  semantics change. The rules:
+  - The pragma is the **first non-blank line** (after a byte order mark).
+    There, `# vinex` followed by text starting with a digit must be exactly
+    `N.N` (trailing spaces allowed); anything else (`# vinex 0.1 pricing
+    model`, `# vinex 1`) is a malformed version line, a `parse` error.
+  - A later line of the file's leading comment block (the comment and blank
+    lines before the first declaration) counts only when it is exactly
+    `# vinex N.N`; `# vinex 2 seats per user` there is a comment.
+  - A version other than 0.1 is a `parse` error at its line ("this file is
+    written for vinex 0.2; this vinex reads 0.1"), and so is a malformed
+    one: nothing else in the file is read, evaluated or written (`calc` and
+    `set --write` leave it byte-identical), and `get`, `eval -f` and `set`
+    exit 1 with every requested value being that error (a `set` with only
+    `--rate EUR=…` requests `--rate EUR`).
+  - A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the
+    version line must come first", or "a second version line" when the first
+    already is one); `calc` doesn't insert a second one.
+  - Markdown documents need no pragma. A `# vinex X.Y` at the start of a
+    `vinex` block is the pragma of that block's namespace (the shared
+    namespace for shared blocks), refused the same way for another version
+    ("this block is written for vinex 0.2; …").
+
+  ```console
+  $ vinex check old.vx
+  old.vx:1:1: error[parse]: this file is written for vinex 0.2; this vinex reads 0.1
+   1 | # vinex 0.2
+     | ^^^^^^^^^^^
+  old.vx: failed, 1 error(s)
+  ```
 - vinex code may also be embedded in Markdown as fenced blocks
   ([§14.5](#145-markdown-files)).
 
@@ -266,7 +294,11 @@ show up immediately as a nonsensical unit.
   - `to where sort by asc desc select limit` are operators only in operator
     position, that is directly after a complete operand. In operand position
     they are names: `t where seats > limit limit 5` is legal, if unkind.
-  - Unit names may not be contextual keywords.
+  - Unit names may not be keywords, reserved or contextual (`unit table` is
+    a `parse` error at `table`); columns and parameters may not be reserved
+    words (a column `and`, `fn h(true)`).
+- Table and grid names must be identifiers: `table sales-2026` is a `parse`
+  error at the name, and the block is skipped.
 - Built-in function names are case-insensitive (`SUM`, `sum` and `Sum` are the
   same; a function you declare can't take one of them, [§6.2](#62-functions));
   `vinex fmt` writes built-in functions in uppercase.
@@ -286,18 +318,21 @@ total = price * x2   # => 30
 
 | Kind      | Examples                                    | Notes |
 |-----------|---------------------------------------------|-------|
-| Number    | `42`, `3.14`, `1_000_000`, `1.5e6`, `.5`    | `.` is always the decimal point. In expressions `_` is the only digit separator, because `,` separates function arguments. Data cells also accept `,` grouping ([§9.3](#93-data-cells)). At most 1,000 digits, leading zeros included (exponent digits, `_` and `,` not counted), and a non-zero number's magnitude must be within 10⁻¹⁰⁰⁰⁰ … 10¹⁰⁰⁰⁰, bounds included. In an expression, only the value counts, after `%`, `‰` or a dimensionless unit has scaled the written number: `1e-10000%` is out of range, `1e10002%` (exactly 10¹⁰⁰⁰⁰) is not. In a data cell, the written number must be in range too, so `1e10002` in a `%` column is a `limit` error. Otherwise a `limit` error. This applies wherever a number is read: expressions, data and grid cells, `VALUE()`, CLI values. |
+| Number    | `42`, `3.14`, `1_000_000`, `1.5e6`, `.5`    | `.` is always the decimal point. In expressions `_` is the only digit separator, because `,` separates function arguments. `_` goes only between two digits: `1_`, `1__2`, `1_.5` and `1._5` are `parse` errors ("invalid number"), wherever a number is read. Data cells also accept `,` grouping ([§9.3](#93-data-cells)). At most 1,000 digits, leading zeros included (exponent digits, `_` and `,` not counted), and a non-zero number's magnitude must be within 10⁻¹⁰⁰⁰⁰ … 10¹⁰⁰⁰⁰, bounds included. In an expression, only the value counts, after `%`, `‰` or a dimensionless unit has scaled the written number: `1e-10000%` is out of range, `1e10002%` (exactly 10¹⁰⁰⁰⁰) is not. In a data cell, the written number must be in range too, so `1e10002` in a `%` column is a `limit` error. Otherwise a `limit` error. This applies wherever a number is read: expressions, data and grid cells, `VALUE()`, CLI values. |
 | Percent   | `7%`, `0.5%`, `4%/month`                    | `7%` ≡ `0.07`, dimensionless, shown as a percent. `%` and `‰` attach to the number with no space. |
 | Basis points | `25 bp`                                  | `bp` is an ordinary unit word: `25 bp` ≡ `0.0025`. |
 | Quantity  | `29 USD`, `5 km/h`, `9.81 m/s^2`            | A number, a space, then a unit expression ([§8.3](#83-units)). |
-| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error. A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Reordering, line-structure and tag characters written raw are `parse` errors ([§4.2](#42-comments-headings-and-descriptions)); their escapes (`\u{202e}`, `\u{2028}`) are the way to put them in text. Any other invisible character written raw in a string (after a backslash too: `\` + U+200B is U+200B) or a bare text cell is kept, with a warning (`invisible-text`, once per declaration, table column or grid), except inside an emoji (UTS #51): a zero width joiner inside a recognised emoji ZWJ sequence (`RGI_Emoji_ZWJ_Sequence` of Emoji 18.0, with VS16 and skin tones on the emoji that take them; VS15 or a skin tone elsewhere breaks it), and VS15/VS16 right after an `Extended_Pictographic` character or before the keycap mark U+20E3 (`"👨‍👩‍👧 ❤️ 🏳️‍🌈 1️⃣"`). Anywhere else a joiner or a variation selector is an invisible character like any other: `"admin"` + U+200D warns and displays as `"admin\u{200d}"`, and so does a joiner between two emoji that no recognised sequence joins (`"👍\u{200d}👍"` shows as two thumbs, unlike `"👍👍"`). Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
+| Text      | `"hello"`, `"say \"hi\""`, `"\u{e9}"`        | Escapes: `\" \\ \n \t \|`, and `\u{…}` with 1 to 6 hex digits naming a Unicode scalar value (`\u{1b}` is ESC); a malformed `\u{…}` is a `parse` error, and so is any other escape (`\q`, `\r`: "unknown escape"). A string ends on its line: a line break inside the quotes is a `parse` error ("text can't span lines"); write `\n`. Reordering, line-structure and tag characters written raw are `parse` errors ([§4.2](#42-comments-headings-and-descriptions)); their escapes (`\u{202e}`, `\u{2028}`) are the way to put them in text. Any other invisible character written raw in a string or a bare text cell is kept, with a warning (`invisible-text`, once per declaration, table column or grid), except inside an emoji (UTS #51): a zero width joiner inside a recognised emoji ZWJ sequence (`RGI_Emoji_ZWJ_Sequence` of Emoji 18.0, with VS16 and skin tones on the emoji that take them; VS15 or a skin tone elsewhere breaks it), and VS15/VS16 right after an `Extended_Pictographic` character or before the keycap mark U+20E3 (`"👨‍👩‍👧 ❤️ 🏳️‍🌈 1️⃣"`). Anywhere else a joiner or a variation selector is an invisible character like any other: `"admin"` + U+200D warns and displays as `"admin\u{200d}"`, and so does a joiner between two emoji that no recognised sequence joins (`"👍\u{200d}👍"` shows as two thumbs, unlike `"👍👍"`). Text is displayed with the same escapes, control characters included ([§14.6](#146-limits-and-safety)), so displayed text reads back as the same text. |
 | Boolean   | `true`, `false`                             | |
 | Date      | `2026-12-07`                                | `YYYY-MM-DD`, from `0001-01-01` to `9999-12-31`. Four or more digits, `-`, digits, `-`, digits with no spaces is always a date token (`2026-1-5`, `20260-01-01` too); anything but a valid `YYYY-MM-DD` date in that range is a `parse` error, never subtraction. Write `2026 - 12 - 7` for subtraction. A shorter first group is a number: `100-20-5` is `75`. |
 | Blank     | `blank`                                     | Rarely needed; empty table cells are blank. |
 | List      | `[1, 2, 3]`, `[10 USD, 20 USD]`             | |
 
 Currency **symbols** (`$`, `€`, `R$`) are not supported, because `$` is
-ambiguous (USD, CAD, AUD…). Use ISO 4217 codes.
+ambiguous (USD, CAD, AUD…). Use ISO 4217 codes. `$` before a digit, a space
+or the end of the expression, and any currency symbol character (Unicode
+category `Sc`: `€`, `¥`, `₹`, `₩`…) outside text, is a `parse` error at the
+symbol: "currency symbols are not supported; use ISO codes such as USD".
 
 ```vinex isolated
 # vinex 0.1
@@ -316,13 +351,52 @@ error[parse]: 2026-02-29 is not a valid date (February 2026 has 28 days)
 
 ### 4.5 Lines and continuation
 
-Each declaration starts at column 0. An expression continues onto following
-lines when the next line is indented, or while a `(` or `[` is open:
+Each declaration starts at column 0. A value, `fn`, `unit` or `rate`
+declaration continues onto each following line that is **blank**,
+**indented**, or — while a `(` or `[` is open — at column 0, **unless** that
+line starts a declaration (`name =`, not `==`; `table`, `grid`, `fn`, `unit`,
+`rate` or `import` followed by a name or path) or a `##` heading, at column 0
+or indented. An indented line that starts a declaration, or starts with `=`
+(not `==`), is a declaration indented by mistake: it ends the one above and
+is itself a `parse` error, "unexpected indentation". Blank and
+comment lines at its end aren't part of it. Inside an open bracket a
+column-0 `)`, `]` or `# comment` line continues it. An indented comment line
+after a declaration is a comment, not part of it:
 
 ```vinex skip
 gross_margin =
     (revenue - cogs)
+
     / revenue
+```
+
+A bracket still open where the declaration ends is a `parse` error at the
+bracket, "unclosed `(`" (or `[`), and the next declaration is read as usual:
+
+```vinex skip
+a = SUM(1, 2        # error[parse]: unclosed `(`, at the `(`
+
+b = 10              # still declared
+```
+
+So a missing `)` reaches no further than the next column-0 declaration or
+heading. Tables end at the first line that doesn't start with `|`
+([§9.1](#91-syntax)); grids at the first non-blank line that isn't indented
+([§10.1](#101-syntax)).
+
+```vinex isolated
+# vinex 0.1
+total = SUM([
+  1,
+
+  2
+]) +
+    3
+
+    + (4 +
+# a comment inside the bracket
+5
+)  # => 15
 ```
 
 Expressions nest at most **256** deep: each open bracket, function call, index
@@ -396,6 +470,23 @@ fn with_tax(amount, rate) = amount * (1 + rate)
   `duplicate-name` error ("`abs` conflicts with the built-in function
   `ABS`"): built-in names are case-insensitive, so `abs(…)` and `ABS(…)`
   would call different functions.
+- Parameters are names separated by commas (`fn g(x y)` is a `parse` error
+  at `y`), each at most once (`fn f(a, a)` is `duplicate-name`), and none a
+  reserved word (`fn h(true)` is a `parse` error at `true`).
+- A call to a function whose declaration was rejected is that
+  declaration's error, never "unknown function":
+
+  ```console
+  $ cat f.vx
+  # vinex 0.1
+  fn f(a, a) = a
+  r = f(1, 2)
+  $ vinex get f.vx r
+  f.vx:2:9: error[duplicate-name]: parameter `a` appears twice in `f`
+   2 | fn f(a, a) = a
+     |         ^
+    affects: r
+  ```
 
 ### 6.3 Units and rates
 
@@ -418,6 +509,48 @@ its base units, is a number like any other: within 10⁻¹⁰⁰⁰⁰ … 10¹�
 conversion factor (between units, a rate to a power, or a chain of rates) is
 estimated before it is built: a factor or a result beyond 10^±10000 is a
 `limit` error, so `unit a = 1e9000 m` is valid but `1 a^100 to m^100` is not.
+
+A unit's name must not be a built-in unit name or alias ([§8.3](#83-units);
+compared case-sensitively, as unit names are): `unit hour` is a
+`duplicate-name` error, "`hour` is a built-in unit (`h`)", while `unit Hour`
+is a new unit. A declared unit is written in the plural for any amount but 1,
+and accepted in the plural on input: English's regular plural, `+es` after
+`s`, `x`, `z`, `ch` or `sh` (`box` → `boxes`), a consonant and `y` becoming
+`ies` (`city` → `cities`, but `key` → `keys`), otherwise `+s`. Another plural
+is declared in parentheses after the name: `unit person (people)`, and
+`unit dozen (dozen) = 12` for one that doesn't change. A unit named like
+another unit's name or plural (`unit box`, then `unit boxes`) is a
+`duplicate-name` error.
+
+```vinex isolated
+# vinex 0.1
+unit box
+unit person (people)
+unit dozen (dozen) = 12
+crates = 3 box * 1              # => 3 boxes
+team   = 2 people + 1 person    # => 3 people
+eggs   = 2 dozen to dozen       # => 2 dozen
+```
+
+A unit or rate declared twice must be declared the same way: identical
+duplicates are allowed (as across imports, [§6.5](#65-imports)), differing
+ones are a `duplicate-name` error at the later name in file order (whatever
+order units are resolved in), the hint naming the line of the first, which
+is the one that applies. A rate is shown as the first declaration writes it:
+
+```
+rates.vx:3:6: error[duplicate-name]: rate EUR is already declared as 1.08 USD
+ 3 | rate EUR = 1.10 USD
+   |      ^^^
+  hint: first declared on line 2
+```
+
+One rate converts both ways, so a pair declared in both directions
+(`rate EUR = 1.08 USD`, then `rate USD = 0.93 EUR`) is a `duplicate-name`
+error at the later name ("the rate between USD and EUR is already declared
+as rate EUR = 1.08 USD", hint "first declared on line 2; one rate converts
+both ways"), and a rate from a currency to itself (`rate EUR = 1.08 EUR`) is a
+`parse` error.
 
 ```vinex isolated
 # vinex 0.1
@@ -546,7 +679,8 @@ total = a to km + b to km           # parse error, hint: add parentheses
 label = "ARR: " & total_arr to EUR  # ok: `to` binds tighter than `&`
 ```
 
-`to %` and `to %/month` convert to percent display.
+`to %` and `to %/month` convert to percent display, `to ‰` to per mille
+([§8.2](#82-percent)).
 
 ### 7.3 Conditionals
 
@@ -566,6 +700,33 @@ tier     = IFS(seats >= 100, "enterprise", seats >= 20, "team", true, "pro")
 - `table[3]`: 3rd row (**1-based**, like Excel); `table[-1]` is the last row
 - `table[plan == "pro"]`: the **single** row matching the predicate.
   No match → `not-found`; more than one → `ambiguous`.
+- **Index or condition.** `t[…]` is a row condition when it names a column
+  of `t` (a bare name read as [§9.5](#95-name-resolution-inside-a-row) step
+  1, outside conditions nested in it), and otherwise a row index:
+  `t[ISBLANK(since)]` is a condition, `t[n]` with a top-level `n` an index.
+  A nested `u[…]` of a declared table `u` is decided by the same rule, and
+  when it is an index its names count for the outer bracket: in
+  `t[u[k].x == 20]`, `u` having no column `k`, `k` is `t`'s column and the
+  bracket a condition. A nested `where`, or `…[…]` of anything else, is
+  taken as a condition.
+  A condition must be `true` or `false` for each row ("the row condition
+  must be true or false", with a hint naming the column that makes it one
+  and how to write a row number instead: `[@parent]` for the current row's
+  value, `[$parent]` for a top-level one), an index a whole number ("a row
+  index must be a whole number", with a hint saying the bracket names no
+  column of the table).
+
+```vinex isolated
+# vinex 0.1
+table subs
+| plan | since: date |
+| ---- | ----------- |
+| a    | 2026-01-01  |
+| b    |             |
+n       = 1
+first   = subs[n].plan                 # => "a"
+undated = subs[ISBLANK(since)].plan    # => "b"
+```
 - `row.col`: field of a row
 - `list[i]`: element (1-based)
 - `grid.B2`, `grid.B1:B12`: grid cell or range ([§10](#10-grids))
@@ -648,7 +809,26 @@ c = ROUND(1234.5678, -2)                   # => 1,200
 ### 8.2 Percent
 
 `7%` is the number `0.07` with a percent **display hint**. The hint is kept by
-`+`/`-` between two percent values and by `to %`; any other operation drops it.
+`+`/`-` between two percent values, by `to %`, by the aggregates `SUM`,
+`MIN`, `MAX`, `AVERAGE` and `MEDIAN` when every number they read is a percent
+(`MIN(5%, 1)` is `0.05`), and by functions that change or pick one value
+(`ABS`, `ROUND` and its kin, `FIRST`, `LAST`, `XLOOKUP`, `IF`), which keep that
+value's hint; any other operation drops it.
+
+Per mille works the same way: `5‰` is `0.005` shown as per mille, `to ‰`
+converts, and a `‰` column scales bare numbers by 1/1000 ([§9.2](#92-header-cells)).
+`+`/`-` keep `‰` between two per mille values, and give a percent when one
+side is a percent.
+
+```vinex isolated
+# vinex 0.1
+share = 0.005 to ‰      # => 5‰
+sum   = 5‰ + 2‰         # => 7‰
+mix   = 5‰ + 1%         # => 1.5%
+low   = MIN(5%, 2%)     # => 2%
+mixed = MIN(5%, 1)      # => 0.05
+mid   = MEDIAN(5%, 10%) # => 7.5%
+```
 
 ```vinex skip
 margin = (revenue - cost) / revenue to %     # => 42.3%
@@ -668,7 +848,22 @@ error[unit-mismatch]: cannot add USD/month and a dimensionless percent
 
 A unit expression follows a numeric literal after one space, and contains
 **no spaces itself**: `km/h`, `m/s^2`, `USD/month`, `kg*m/s^2`. Only unit names
-may appear in it, plus integer exponents after `^`.
+may appear in it, plus integer exponents after `^`. It continues across every
+`*` and `/` written without spaces before a name, and each such name must be
+a unit: `100 USD/users` is an `unknown-unit` error at `users`, with the hint
+"to divide by the value `users`, write `100 USD / users`" when `users` is a
+value (or a function's parameter). In a grid, `2 USD*A1` is likewise an
+`unknown-unit` error at `A1`, hint "to multiply by the cell `A1`, write
+`2 USD * A1`". With spaces (`100 USD / users`), or a number after the operator
+(`20 days/2`), it is arithmetic. Repeated dimensions in a literal's unit
+combine left to right, the first unit of each dimension winning as in `*`
+(below): `1 km*m` is `0.001 km^2`, `3 h/min` is `180`.
+
+```vinex isolated
+# vinex 0.1
+area = 2 * 1 km*m       # => 0.002 km^2
+side = SQRT(4 km*m)     # => 0.0632456 km
+```
 
 A unit's exponent, in a literal (`m^2`, `m^60*m^60` counts as `m^120`) or in
 any result (`(1 m)^200`, `1 m^100 * 1 m`), is within ±100; beyond that is a
@@ -692,9 +887,37 @@ names. To give a computed number a unit, multiply: `n * 1 day`,
 | energy, power | `J kJ kWh W kW MW` |
 | currency    | every ISO 4217 code (`USD EUR BRL JPY …`). Each currency is its own dimension. |
 
-Full words and plurals are accepted (`days`, `hours`, `months`, `meters`).
-Display uses the plural of a full word when the value isn't 1
-(`6.2069 months`).
+Currencies are the codes of ISO 4217 List One as published by SIX on
+2026-09-17 (withdrawn codes from List Three of 2026-01-01), generated into
+the implementation by `scripts/iso4217.py`; `XTS` (testing) and `XXX` (no
+currency) are left out, and say so in their `unknown-unit` hint. A currency shows its minor unit's decimals
+([§11.2](#112-display-rules)): `JPY` none, `USD` 2, `KWD` 3, `CLF` and `UYW`
+4; a code with no minor unit (`XAU`, `XDR`) shows like a plain number. A
+withdrawn code is an `unknown-unit` error whose hint names its successor:
+`1 ZWL` → "`ZWL` was withdrawn from ISO 4217 in 2024-09; use `ZWG`" (`ANG` →
+`XCG`, `BGN` → `EUR`).
+
+Each unit is also accepted under these names (case-sensitive, like every
+unit name):
+
+| Unit | Also written |
+|------|--------------|
+| `m` `km` `cm` `mm` `um` `nm` | `meter(s)` `metre(s)`, `kilometer(s)` `kilometre(s)`, `centimeter(s)` `centimetre(s)`, `millimeter(s)` `millimetre(s)`, `micrometer(s)` `micrometre(s)`, `nanometer(s)` `nanometre(s)` |
+| `mi` `yd` `ft` `in` | `mile(s)`, `yard(s)`, `foot` `feet`, `inch` `inches` |
+| `g` `kg` `mg` `t` `lb` `oz` | `gram(s)` `gramme(s)`, `kilogram(s)` `kilogramme(s)`, `milligram(s)` `milligramme(s)`, `tonne(s)`, `lbs` `pound(s)`, `ounce(s)` |
+| `s` `ms` `min` `h` | `sec(s)` `second(s)`, `millisecond(s)`, `mins` `minute(s)`, `hr(s)` `hour(s)` |
+| `day` `week` `month` `year` | `days`, `weeks`, `months`, `years` `yr(s)` |
+| `bit` `B` `KB` `MB` `GB` `TB` `PB` | `bits`, `byte(s)`, `kilobyte(s)`, `megabyte(s)`, `gigabyte(s)`, `terabyte(s)`, `petabyte(s)` |
+| `L` `mL` `gal` | `l` `liter(s)` `litre(s)`, `ml` `milliliter(s)` `millilitre(s)`, `gallon(s)` |
+| `J` `kJ` `W` `kW` `MW` | `joule(s)`, `kilojoule(s)`, `watt(s)`, `kilowatt(s)`, `megawatt(s)` |
+
+Display uses the plural of a full word (`day`, `week`, `month`, `year` and
+declared units) when the value isn't 1 (`6.2069 months`, `3 boxes`).
+
+An unknown unit's hint suggests the nearest units ignoring case, within two
+edits, those nearer in case first, one name per unit and at most 3: `3 foo`
+→ "did you mean `foot`?". Currency codes are suggested only for input in
+upper case, or that differs from a code by case alone (`3 usd` → `USD`).
 
 #### Unit algebra
 
@@ -715,6 +938,32 @@ Display uses the plural of a full word when the value isn't 1
    units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
    `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
    need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
+6. **Calendar and fixed time.** `month` is 1/12 of a 365.2425-day year, which
+   is not a calendar month. A conversion between calendar time (`month`,
+   `year`, and units declared from them, `unit quarter = 3 months`) and
+   fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, and units declared
+   from them) gives its value and warns `convention`
+   ([§12.1](#121-codes)); `month` ↔ `year` and fixed ↔ fixed never warn.
+   Every conversion counts: a unit literal that combines them (`20 days/month`,
+   `1 h*month`, also in a cell or read by `VALUE`); `to`; aligning units for `+`, `-` and comparisons,
+   including those made by `where`, `sort by` and `t[pred]`; the first unit
+   winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments
+   (`PMT(0.5%/month, 52 weeks, 1000 USD)`); `SUM`, `MIN` and `MAX` over mixed
+   units; a data cell converted into its column's unit (`1 month` in a
+   `d: days` column); a computed column's result converted into its header's
+   unit (`d: days = m`). The warning is given once per formula (or column, for
+   data cells) and unit pair, at the converting expression (at the first such
+   data cell): a computed column of 100,000 rows warns once. `1 year to months`
+   and `PMT(6%/year to %/month, 30 years, 300000 USD)` don't warn.
+
+   ```console
+   $ vinex eval "3 months to days"
+   91.3106 days
+   <expr>:1:10: warning[convention]: months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)
+    1 | 3 months to days
+      |          ^^^^^^^
+     hint: for calendar months, use EDATE(date, n)
+   ```
 
 ### 8.4 Dates
 
@@ -730,10 +979,15 @@ is an `arg` error. Arithmetic on dates
 never overflows or wraps.
 
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
-- `date + n` where `n` is in `days` or `weeks` → date. To add a computed count,
-  give it a unit: `start + n * 1 day`.
-- `date + 3 months` and `date + 1 year` are errors with the hint "use
-  `EDATE(date, n)`", because calendar months have different lengths.
+- `date + n` and `date - n`, where `n` is a fixed-length time (`days`,
+  `weeks`, `h`, `min`, `s`, `ms`, or a unit declared from them) that is a
+  whole number of days (`24 h`, `86400 s`, `2 weeks`) → date. A fraction of
+  a day is a `type` error: "dates move by whole days; 36 h is 1.5 days". To
+  add a computed count, give it a unit: `start + n * 1 day`.
+- `date + 3 months`, `date + 1 year` and units declared from them
+  (`date + 1 quarter` with `unit quarter = 3 months`) are errors with the
+  hint "use `EDATE(date, n)`", because calendar months have different
+  lengths.
 - There is no `TODAY()`/`NOW()`: calling one is an `unknown-name` error
   ([§13.1](#131-functions)). Declare an input such as `as_of = 2026-12-07`, so
   evaluation is reproducible.
@@ -759,10 +1013,31 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 
 - `rate X = n Y` declares that 1 X = n Y. Rates work in both directions
   (`to EUR` from USD divides by 1.08).
-- Conversions may chain through declared rates (EUR → USD → BRL). If two
-  paths give results that differ by more than one part in 10⁹, it is a
-  `rate-conflict` error unless a direct rate between the two currencies is
-  declared; a direct rate always wins.
+- Conversions may chain through declared rates (EUR → USD → BRL). With no
+  path between two currencies, `1 EUR to JPY` is a `unit-mismatch` error,
+  "no rate converts EUR to JPY", hint "declare how many JPY one EUR is worth:
+  `rate EUR = n JPY`".
+- Declared rates must agree: around every loop of rates (EUR → USD → BRL →
+  EUR) the rates multiply to exactly 1, so whether a file's rates agree
+  never depends on currency names or declaration order (a loop whose
+  product passes the number limits of [§4.4](#44-literals) counts as
+  disagreeing). Currencies connected
+  by rates form a **component**; in a component with a loop that doesn't
+  agree, **every** conversion between two of its currencies is a
+  `rate-conflict` error, whatever path it would take, while conversions in
+  other components work. So results never depend on the order rates are
+  declared in. The conflict is reported once per component, without
+  evaluating, at the last rate in file order that lies on a loop, listing
+  the rates on loops; conversions in the component are errors located there.
+  In practice rates form a tree: quotes rounded to 4 decimals never close a
+  loop exactly, so declare one path between two currencies:
+
+  ```
+  rates.vx:4:6: error[rate-conflict]: rates disagree around a loop: EUR → USD (line 2), USD → BRL (line 3), EUR → BRL (line 4)
+   4 | rate EUR = 5.5 BRL
+     |      ^^^
+    hint: vinex converts through a tree of rates; keep one path between two currencies by deleting one of the rates on the loop
+  ```
 - No rates are built in. Live rates are a tooling concern: `vinex fx update`
   ([§14](#14-cli)) writes `rate` lines with a dated comment, so the file stays
   self-contained and reproducible.
@@ -774,7 +1049,12 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 ### 9.1 Syntax
 
 A table is a `table name` line followed by a GitHub-flavoured Markdown table.
-It ends at the first line that does not start with `|`.
+It ends at the first line that does not start with `|`. Rows start at column
+0: an indented `|` line is a `parse` error, "unexpected indentation", and is
+not a row. The header needs at least one column (`parse` "a table needs at
+least one column"). Header, separator and data rows may omit their closing
+pipe (`| a | b`), and header and separator rows may carry a row comment, by
+the rule for data rows below.
 
 ```vinex isolated
 # vinex 0.1
@@ -787,7 +1067,18 @@ table customers
 ```
 
 - The separator row (`| --- |`) is optional when parsing; `vinex fmt` always
-  writes it so the file renders as a table on GitHub.
+  writes it so the file renders as a table on GitHub. A row of only dashes
+  and colons right after the header is the separator, so with none written a
+  first data row `| - |` is taken as one: write `"-"` for a dash value.
+
+```vinex isolated
+# vinex 0.1
+table u
+| a | b
+| - | - |  # separator comment
+| 1 | 2
+second = u[1].b   # => 2
+```
 - Cells are delimited only by `|`. A `#` **inside a cell is literal text**
   (`Item #3`), including inside formula cells, so a formula cell cannot carry a
   comment; put it after the row instead.
@@ -850,21 +1141,27 @@ total = SUM(colors.n)   # => 3
 |--------------------------|---------|
 | `name`                   | Data column. Cell types are inferred. |
 | `name: type`             | Data column with a type: `number text date bool`. |
-| `name: unit`             | Data column; bare numbers get this unit (`seat_price: USD/month`, `churn: %`, `churn: %/month`). In a `%` column, `4` means `4%`. A formula cell (`= 1/3`) whose result is a plain number gets the unit too, unscaled (in a `%` column it is converted, so `= 0.04` is `4%`); other results convert within the dimension. |
+| `name: unit`             | Data column; bare numbers get this unit (`seat_price: USD/month`, `churn: %`, `churn: %/month`). In a `%` column, `4` means `4%`, and in a `‰` column `5` means `5‰`; in a `%/month` column, `4` and `4%` both mean `4%/month`. A cell written with a unit is converted into the column's unit and isn't scaled again: `2 dozen` in a `dozen` column is `24`, as `2` is; `25 bp` in a `%` column is `0.25%`; `1 km` in an `m` column is `1,000 m`. A formula cell (`= 1/3`) whose result is a plain number gets the unit too, unscaled (in a `%` column it is converted, so `= 0.04` is `4%`); other results convert within the dimension. |
 | `name = expression`      | **Computed column**: evaluated once per row. |
 | `name: unit = expression`| Computed column. The result is converted to `unit` within the same dimension. A different currency is a `unit-mismatch` error with the hint "write `= (expression) to USD`". The header never converts currencies. |
 
 Column names follow identifier rules and must be unique within the table.
+A unit in a header is a unit expression as after `to` ([§7.2](#72-conversion-with-to)),
+so `p: percent` is an `unknown-unit` error at `percent` (hint "write `%`").
 
 ```vinex isolated
 # vinex 0.1
 table prices
-| item | price: USD | churn: % |
-| ---- | ---------- | -------- |
-| a    | 29.999     | 4        |
-| b    | = 1/3      | = 0.04   |
-third = prices[2].price * 3   # => 1 USD
-same  = prices[1].churn == prices[2].churn   # => true
+| item | price: USD | churn: % | fee: ‰ |
+| ---- | ---------- | -------- | ------ |
+| a    | 29.999     | 4        | 5      |
+| b    | = 1/3      | = 0.04   | 0.5%   |
+| c    | 5 USD      | 25 bp    |        |
+third  = prices[2].price * 3   # => 1 USD
+same   = prices[1].churn == prices[2].churn   # => true
+spread = prices[3].churn       # => 0.25%
+fee    = prices[1].fee         # => 5‰
+equal  = prices[1].fee == prices[2].fee   # => true
 ```
 
 ### 9.3 Data cells
@@ -873,19 +1170,49 @@ A cell in a data column is parsed, in order, as:
 
 1. empty → `blank`
 2. starting with `=` → formula
-3. number, percent or quantity. Here `,` grouping in strict groups of three
-   is accepted (`1,204,000`, `4,276 USD/month`), so results copied from
-   display output read back correctly.
+3. number, percent or quantity. Here `,` grouping is accepted in the
+   integer part (`1,204,000`, `4,276 USD/month`), so results copied from
+   display output read back correctly: a first group of 1 to 3 digits not
+   starting with `0`, then strict groups of three. `1,000.123,456` and
+   `0,001` (perhaps a decimal comma) are text.
 4. date
 5. `true` / `false`
 6. a quoted string
 7. otherwise **bare text** (`pro`, `São Paulo`, `Item #3`)
 
+A data cell is a literal ([§4.4](#44-literals)), never an expression:
+`(500)` is the text `(500)`, and in a typed column a `type` error, with the
+hint "for a negative number write -500" in a column of numbers (one with a
+unit, or `number`). In a `: text` column every
+non-empty cell is text as written (`02134` is `"02134"`, `true` is
+`"true"`), a quoted cell is the text inside the quotes (`""` is the empty
+text), and an empty cell is still `blank`.
+
+```vinex isolated
+# vinex 0.1
+table people
+| zip: text | note  | n         |
+| --------- | ----- | --------- |
+| 02134     | (500) | 1,204,000 |
+| true      |       | 0,001     |
+first_zip = people[1].zip   # => "02134"
+second    = people[2].zip   # => "true"
+note      = people[1].note  # => "(500)"
+grouped   = people[1].n     # => 1,204,000
+comma     = people[2].n     # => "0,001"
+```
+
 Quote text that would otherwise parse as something else: `"12"`, `"true"`.
 A quoted cell uses the text escapes of [§4.4](#44-literals) (`\"`, `\\`,
-`\n`, `\t`, `\u{…}`), and in any cell `|` is written `\|`.
+`\n`, `\t`, `\u{…}`), and in any cell `|` is written `\|`. Any other escape in
+a quoted cell (`"x\qy"`), or a malformed `\u{…}`, is a `parse` error at the
+cell; an unquoted cell keeps its backslashes (`C:\temp`).
 A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
-`type` error on that cell.
+`type` error on that cell, naming the column's unit in full: "column `churn`
+holds %/month values, found EUR". A formula's result is checked the same way,
+in a cell (`= "x"` in a `: number` column) or a computed column
+(`k: USD = "w"`): "column `n` holds number values, found text", at the
+formula.
 
 ### 9.4 Computed columns and overrides
 
@@ -904,7 +1231,9 @@ A typed column (`: number`, `: USD`, …) rejects incompatible cells with a
   below).
 - A cell **with** a leading `=` is a **per-row override** for that row only:
   `= 3000 USD/month` or `= seats * seat_price * 0.8`. `vinex check --overrides`
-  lists them. This is the vinex equivalent of "the one row someone edited by
+  lists them, each with what the column's formula would give in that row
+  ([§14.1](#141-commands)). An unquoted `=…` cell is an override, whoever
+  wrote it; computed text starting with `=` is written quoted (`"=100"`). This is the vinex equivalent of "the one row someone edited by
   hand in Excel", made visible.
 
 ```vinex isolated
@@ -1031,10 +1360,29 @@ summary = customers where plan != "pro" select plan, mrr
   (the innermost condition's row, when conditions nest).
   Rows are never dropped silently. Handle blanks explicitly:
   `where not ISBLANK(since) and since > d` (`and` short-circuits) or
-  `where (since ?? 1900-01-01) > d`.
-- `t sort by col [asc|desc], …`: stable sort. Blanks sort last.
-- `t select col, …`: keep only these columns, in this order.
+  `where (since ?? 1900-01-01) > d`. A comparison with a blank cell of the
+  rows tested names its column and hints both ways out:
+
+  ```
+  t.vx:8:14: error[blank]: row 2: `r` is blank: comparison with a blank value
+   8 | eu = t where r == "EU"
+     |              ^^^^^^^^^
+    hint: skip blank rows with `where not ISBLANK(r) and r == "EU"`, or give a default with `where (r ?? "") == "EU"`
+  ```
+- `t sort by col [asc|desc], …`: stable sort. Blanks sort last. A key
+  cell that is an error makes the whole expression that error (the first,
+  located where it started, with the cell in its cause).
+- `t select col, …`: keep only these columns, in this order. A column
+  selected twice is a `duplicate-name` error at the second.
 - `t limit n`: first `n` rows.
+
+Inside call arguments and `[ … ]` lists, `,` ends a `sort by` or `select`
+list: it separates the arguments. `IF(c, t select a, b)` is
+`IF(c, (t select a), b)`, and `ROWS(t sort by a desc, n)` is `ROWS` with two
+arguments (an `arg` error). To select or sort by several columns in an
+argument, parenthesise: `ROWS((t select a, b))`. When the next argument is a
+bare name that is also a column of that table, `check` warns
+`ambiguous-select`.
 
 Aggregates take columns: `SUM(customers.mrr)`,
 `AVERAGE((customers where plan == "team").seats)`.
@@ -1052,8 +1400,8 @@ condition uses, `sort by` its key columns, `t[i].col` and `.col` one column.
 `ISNUMBER` and `ISTEXT` read none (so `ISERROR(t)` is `false` even when some
 of `t`'s cells are errors: a table is not an error), nor do `IF`, `IFERROR`,
 `SWITCH` and the like, which pass a table through. Other functions that take
-a table (`SUM(t)`, `COUNT(t)`, `CONCAT(t)`, …), `&` and showing a table read
-all of its cells. So a computed column may filter or sort its own table, as
+a table (`SUM(t)`, `COUNT(t)`, `CONCAT(t)`, …) and showing a table read
+all of its cells (`&` with a table is a `type` error, [§12.2](#122-semantics)). So a computed column may filter or sort its own table, as
 long as it doesn't read its own value for the row being computed:
 
 ```vinex isolated
@@ -1077,9 +1425,32 @@ active = (customers where ROWS(orders where customer == id) > 0).id  # => [1, 3]
 
 ### 9.7 Blank handling
 
-Outside Excel mode, arithmetic or comparison on `blank` is a `blank` error, because
-a missing input should not quietly become zero. Aggregates (`SUM`, `AVERAGE`,
-`COUNT`, …) skip blanks. Use `x ?? 0` to opt into a default.
+Outside Excel mode, a missing input should not quietly become zero or empty
+text, so using a `blank` is a `blank` error:
+
+- arithmetic, `&`, `to` (`x to km`), and every comparison, `blank == blank`
+  included (hint `ISBLANK(x)`);
+- a blank argument to a built-in (`LEN(x)`, `CONCAT("a", x)`, `YEAR(x)`),
+  except `ISBLANK`, `ISERROR`, `ISNUMBER` and `ISTEXT`, which look at it, and
+  the aggregates (`SUM`, `PRODUCT`, `MIN`, `MAX`, `AVERAGE`, `MEDIAN`,
+  `COUNT`, `COUNTA`, `COUNTBLANK`), which skip blanks, in lists and columns
+  too;
+- a blank lookup key (`XLOOKUP(x, …)`, `SWITCH(x, …)`); blank cells in a
+  lookup list never match.
+
+`x ?? d`, the branches of `IF`, `IFS` and `SWITCH`, and the values of
+`IFERROR` and `IFNA` pass a blank through. Use `x ?? 0` to opt into a
+default.
+
+```vinex isolated
+# vinex 0.1
+x     = blank
+total = SUM([1, x, 2])                    # => 3
+size  = IFERROR(LEN(x), 0)                # => 0
+known = ISBLANK(x)                        # => true
+found = XLOOKUP(2, [x, 2], ["a", "b"])    # => "b"
+same  = ISERROR(x == blank)               # => true
+```
 
 ---
 
@@ -1109,14 +1480,38 @@ revenue_total = forecast.B4  # => 331
 ```
 
 - The block ends at the first non-indented line. One cell per line:
-  `REF: value` or `REF: = formula`.
+  `REF: value` or `REF: = formula`, with a single cell reference: anything
+  else (`A1:B1: 7`) is a `parse` error, "a grid line is `REF: value`".
+  Columns go up to `XFD` and rows up to 1,048,576, as in Excel; a reference
+  past them is a `parse` error ("`XFE1` is past column XFD") wherever it is
+  written: a grid line, a formula (`A2000000`), `forecast.XFE1`, either end of
+  a range (`A1:XFE1`, `ZZZ:ZZZ`, `1:2000000`).
 - Cell values follow table data-cell rules ([§9.3](#93-data-cells)), except
   that `#` starts a comment; quote text that contains `#`.
 - **Cell references are only recognised inside grids** and after a grid name
   (`forecast.B2`). Inside a grid, `B2`, `B1:B12`, `A:A` and `1:1` refer to that
-  grid's cells, and other grids are referenced as `other.B2`. A cell-shaped
+  grid's cells (`A:A` is column A from row 1 to the grid's last declared row,
+  `1:1` is row 1 from column A to its last declared column; a range holds at
+  most 1,000,000 cells, otherwise a `limit` error, "range too large", that
+  wins at the point of reading: `COUNTA(A:A)` and `ISERROR(A:A)` are that
+  error too, and so is `A:A` in a grid with a row past 1,000,000), and other grids are referenced as `other.B2`. A cell-shaped
   name refers to the cell; use `$Q1` to reach a top-level value named `Q1`.
-- From outside: `forecast.B4`, `SUM(forecast.B1:B12)`.
+
+```vinex isolated
+# vinex 0.1
+grid g
+  A1: 1
+  A2: 2
+  B1: 3
+  C1: = SUM(A:A)   # => 3
+  C2: = SUM(1:1)   # => 7
+
+column_a = SUM(g.A:A)   # => 3
+```
+
+- From outside: `forecast.B4`, `SUM(forecast.B1:B12)`, `SUM(forecast.A:A)`.
+  A whole row (`1:1`) is written only inside its grid: `forecast.1:1` is a
+  `parse` error whose hint says so.
 - `$` absolute markers (`$B$1`) are removed on import; they mean nothing
   without copy-paste.
 
@@ -1134,6 +1529,12 @@ formulas give Excel's results:
 - text comparison is case-insensitive
 - `SUM`, `AVERAGE` and the like skip text and booleans inside ranges but
   convert direct arguments, as Excel does
+- `COUNT` skips error arguments, `COUNTA` counts them and `COUNTBLANK`
+  doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); other
+  functions return the first error ([§12.2](#122-semantics))
+- lookups never match an empty cell, as Excel's don't:
+  `XLOOKUP(0, A3:A4, A1:A2, "none")` with `A3:A4` empty is `"none"` (a blank
+  key or `SWITCH` subject is `0` or `""`, as in arithmetic and text)
 - `&` formats numbers with Excel's General format
 - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
   are available
@@ -1172,18 +1573,69 @@ bad = 1 / 0                    # => !div-zero
 big = customers where seats > 20   # => table (2 rows)
 ```
 
-- `calc` replaces everything from `# =>` to the end of the line, keeping the
-  annotation's column if one exists, otherwise placing it two spaces after the
-  code. It never realigns other lines.
+- **Which `# =>` is the annotation.** A line's comment starts at its first
+  `#` outside strings. If the comment starts with `# =>`, that is the
+  annotation; otherwise the annotation is the last `# =>` preceded by two or
+  more spaces or a tab (`calc` always writes two). So
+  `# main KPI  # => 725 USD` has one, while `# tip: write # => to see results`
+  and `syntax is "# => value"` have none: `calc` appends one after them.
+- `calc` replaces everything from the annotation's `# =>` to the end of the
+  line, keeping the annotation's column if one exists, otherwise placing it
+  two spaces after the code (and after a comment). It never realigns other
+  lines.
+- An annotation belongs on the last line of a declaration. One on another of
+  its lines is stale, and `calc` removes it with the spaces before it. A
+  line holding only a comment has no annotation: `# =>` there, inside a
+  declaration or after it, is an ordinary comment.
 - Annotations are **never parsed as input**. Deleting them all changes nothing.
-- Every command that reads a file (`get`, `query`, `explain`, `inputs`,
-  `check`, and their MCP equivalents) reports a `stale-annotations` warning
-  with the count and line numbers if any annotation differs from the current
-  value.
+- Every command that reads a file (`get`, `eval -f`, `set`, `inputs`,
+  `query`, `explain`, `check`, and their MCP equivalents) reports an
+  annotation that differs from the current value as a `stale-annotation`
+  warning, counting every `vinex` block of a Markdown file, `isolated` ones
+  included. `check` gives one per annotation, at its `# =>` (or the cell's
+  text); the others one summary at the first, with the count and at most 20
+  line numbers: `m.vx:5:22: warning[stale-annotation]: 3 stale annotations
+  (lines 5, 9, 12)`, hint `` run `vinex calc m.vx` `` ([§12.1](#121-codes)). In JSON every command
+  lists one warning per stale annotation.
 - `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
   keep committed results up to date.
-- Inputs are not annotated (the value is already visible), unless the input
-  is a constant expression (`fee = 2 * 5 USD  # => 10 USD`).
+- A literal input (a literal of [§4.4](#44-literals), optionally negated, or
+  a list of them: `fee = 20 USD`, `l = [1, -2]`) is not annotated, since its
+  value is already visible: an annotation on one is stale, and `calc` removes
+  it with the spaces before it. Other inputs, constant expressions, are
+  annotated (`fee = 2 * 5 USD  # => 10 USD`). A grid cell that holds a
+  value rather than a formula (`A1: 5`, `A2: Revenue`) is a literal input
+  too.
+- Value declarations and grid formulas are annotated; nothing else is. On a
+  `fn`, `unit` or `rate` line, or after a table row, `# =>` is an ordinary
+  comment: `calc` neither writes nor checks it.
+- When `calc` removes an annotation, it cuts the line at the first `# =>` the
+  rule above could pick, so nothing left behind becomes an annotation:
+  `lit = 5  # n  # => 1  # => 4` becomes `lit = 5  # n`.
+
+```vinex skip
+# before calc
+x = 1 +  # => 99
+    2
+lit = 5  # => 4
+
+# after calc; a second calc changes nothing
+x = 1 +
+    2  # => 3
+lit = 5
+```
+
+`check` reports an annotation `calc` would remove as `stale-annotation`:
+"`4` is removed: a literal input isn't annotated", and `calc --check` as
+"would change: `4` → removed". In JSON, its change has `new` `""` and
+`"removed": true` (a computed cell that becomes empty also has `new` `""`,
+without `removed`).
+
+```vinex isolated
+# vinex 0.1
+tip = 1 + 1  # tip: write # => to see results  # => 2
+kpi = 2 * 3  # main KPI  # => 6
+```
 
 ### 11.2 Display rules
 
@@ -1195,9 +1647,72 @@ exact value.
   this form back ([§9.3](#93-data-cells)); expressions do not.
 - Currencies: the currency's minor unit (USD 2 decimals, JPY 0), with `.00`
   dropped for whole amounts: `725 USD`, `12.50 USD`.
-- Percent: up to 2 decimals, trailing zeros trimmed: `4%`, `42.31%`.
+- Percent and per mille: up to 2 decimals, trailing zeros trimmed: `4%`,
+  `42.31%`, `5‰`.
+- Small amounts: when a currency's minor unit (`d` decimals) or a percent's
+  or per mille's 2 decimals would show a non-zero value as 0 or with one
+  significant digit (its magnitude is below `10^(1-d)`: 0.1 USD, 10 JPY,
+  0.1%) and rounding to them changes it, it shows 3 significant digits
+  instead, trailing zeros trimmed: `0.015 USD`, `0.0004 USD/kWh`, `0.4 JPY`,
+  `0.0137%`. `0.05 USD` is exact at 2 decimals and `0.123 USD` is above
+  0.1 USD, so they show as usual (`0.05 USD`, `0.12 USD`).
+- Display rounds half away from zero (`0.125 USD` is `0.13 USD`); the
+  arithmetic's half-even rounding ([§8.1](#81-exact-arithmetic)) is
+  unaffected.
+
+```vinex isolated
+# vinex 0.1
+energy = 0.0004 USD/kWh * 1  # => 0.0004 USD/kWh
+fee    = 0.015 USD * 1       # => 0.015 USD
+tiny   = 0.000137 to %       # => 0.0137%
+cents  = 12.345 USD * 1      # => 12.35 USD
+round  = 5.001 USD * 1       # => 5 USD
+half   = 0.125 USD * 1       # => 0.13 USD
+third  = 1/3 to %            # => 33.33%
+```
+- Units after the number and a space, plural for a single full-word unit:
+  `6.2 months`, `5 km/h`. A unit with only negative exponents is written
+  with them, never plural: `5 / 1 s` is `5 s^-1`, `1 / (1 s * 1 m)` is
+  `1 s^-1*m^-1`; both read back, in an expression and in a data cell. A
+  percent per something keeps its `/`: `4%/month`.
+
+```vinex isolated
+# vinex 0.1
+freq = 5 / 1 s  # => 5 s^-1
+back = freq * 1 s  # => 5
+
+table t
+| f      |
+| ------ |
+| 5 s^-1 |
+
+same = t[1].f == freq  # => true
+```
+
 - Other numbers: 4 decimal places, or 6 significant digits when that shows
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
+- Huge and tiny: a shown number (after scaling for `%` and `‰`, and
+  rounded as the rules above round it) with magnitude at least 10²¹, or
+  non-zero and below 10⁻⁶, is written in
+  scientific form: 6 significant digits (3 when the small-amount rule above
+  applies), trailing zeros trimmed, `e`, the exponent, no grouping:
+  `1e30`, `1.60694e60`, `1.5e25 USD`, `2e-8 USD`, `1e-10%`. Below 10²¹ every
+  digit shows (`3,300,000,000,000,000 IDR`); `0.000001` is plain, `1e-7`
+  scientific; `10^21 - 0.00001` rounds to `1e21` and `0.00000099999999` to
+  `0.000001`, so every display reads back as itself. The form reads back as a literal and as a data cell. JSON
+  `value` keeps up to 34 digits ([§14.3](#143-json-output)).
+
+```vinex isolated
+# vinex 0.1
+big     = 2^200                 # => 1.60694e60
+budget  = 3.3e15 IDR * 1        # => 3,300,000,000,000,000 IDR
+debt    = 1.5e25 USD * 1        # => 1.5e25 USD
+tiny    = 1e-30 * 1             # => 1e-30
+cost    = 2e-8 USD * 1          # => 2e-8 USD
+micro   = 1e-6 * 1              # => 0.000001
+less    = 1e-7 * 1              # => 1e-7
+same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
+```
 - Dates: ISO `2026-12-07`. Text: quoted, with the escapes of
   [§4.4](#44-literals); control, reordering, tag and invisible characters
   are shown as `\u{…}` escapes ([§14.6](#146-limits-and-safety)), so
@@ -1211,7 +1726,8 @@ exact value.
   of an expression, [§4.5](#45-lines-and-continuation); only values that hold
   each other, such as `v2 = [v1]`, go deeper) show as `…`.
 - Text made from a value (`&`, `CONCAT`, `TEXTJOIN`) uses this display, `…`
-  and `row (…)` included.
+  and `row (…)` included, unless the value holds an error
+  ([§12.2](#122-semantics)).
 - `--precision N` and `--exact` override this on the CLI.
 
 ---
@@ -1224,60 +1740,81 @@ exact value.
 |------------------|---------|------|
 | `parse`          | static  | Syntax error, a file that isn't UTF-8 text ([§4.1](#41-files)), or a character that changes how text displays ([§4.2](#42-comments-headings-and-descriptions)). |
 | `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
-| `duplicate-name` | static  | Name, unit or rate defined twice with different definitions, or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
+| `duplicate-name` | static  | Name defined twice, a unit or rate declared twice with differing definitions (identical ones are allowed, [§6.3](#63-units-and-rates)), a rate between two currencies declared in both directions, or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
-| `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
+| `rate-conflict`  | static  | Declared rates disagree around a loop ([§8.5](#85-currencies)): one error per component of currencies connected by rates, at the last rate on a loop in file order, listing the rates on loops; hint "vinex converts through a tree of rates; keep one path between two currencies by deleting one of the rates on the loop". Every conversion between two currencies of that component is this error. |
 | `import`         | static  | Missing file, path outside the project root, or import cycle. |
 | `fence-attribute` | static | A ```` ```vinex ```` fence with an attribute other than `isolated` or `skip` (e.g. ```` ```vinex isolate ````), or a lone carriage return on its fence line; the block is not evaluated ([§14.5](#145-markdown-files)). |
 | `type`           | runtime | Wrong value type for the operation. |
 | `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
 | `div-zero`       | runtime | Division by zero. |
-| `blank`          | runtime | Arithmetic or comparison on a blank outside Excel mode. |
+| `blank`          | runtime | Using a blank outside Excel mode: arithmetic, comparison, `to`, a built-in's argument or a lookup key ([§9.7](#97-blank-handling)). |
 | `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
-| `ref`            | runtime | Invalid row index, column or cell. |
+| `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
-| `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a usage error in a CLI value ([§14.1](#141-commands)). |
+| `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a request-level `limit` error (exit 2) in a CLI value ([§14.1](#141-commands)). |
 
 Request-level errors are not about a file's content. They stop work on that
 file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
-(`check`, `calc`), the others are still processed:
+(`check`, `calc`), the others are still processed. With `--json` anywhere on
+the command line they are the JSON report's only error; `--help` and
+`--version` are not errors (they print text and exit 0, `--json` or not):
 
 | Code   | When |
 |--------|------|
-| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable. Nothing from the file is printed. |
+| `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal. `` error[usage]: `nosuch` is not a value in p.vx ``. |
+| `limit` | A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
+| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)). Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
 | `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
-Warnings don't change the exit code. Besides stale annotations
-([§11.1](#111-annotations)):
+Warnings don't change the exit code:
 
 | Code   | When |
 |--------|------|
-| `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
+| `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file (`calc` adds it), or is not its first non-blank line ([§4.1](#41-files)). |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
 | `confusable-name` | A declared name looks like another one or a built-in function or unit: their UTS #39 skeletons are equal and one of them isn't ASCII ([§4.3](#43-identifiers-and-keywords)). Once per group of look-alikes. |
 | `case-name` | Two names declared in the same scope differ only by case ([§4.3](#43-identifiers-and-keywords)). Once per group. |
 | `invisible-text` | A string or bare text cell holds an invisible character written raw, so `role = "admin"` + U+200B is not `"admin"` though it looks it ([§4.4](#44-literals)). Once per declaration, table column or grid; the hint gives its `\u{…}` escape. |
+| `ambiguous-select` | Inside call arguments or a `[ … ]` list, a `,` ended a `select` or `sort by` list and the next argument is a bare name that is a column of the table selected or sorted (a known shape, [§12.1](#121-codes)): `SUM(t select a, b)` sums `t select a` and `b`, where `b` may have been meant as a second column ([§9.6](#96-table-operators)). Hint: parenthesise, `(t select a, b)`, or `(t select a), b` to keep `b` as the next argument. Found without evaluating. |
 | `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, in a formula that doesn't write `$name` ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one, and `@name` where it keeps the column (of the current or an enclosing row), which silences the warning. Also a condition comparing a column of the row being tested with itself (`customer == customer`, `<`, `!=`, …) while an enclosing row has that column: hint `@customer` for the enclosing row's value. Found without evaluating, like `unknown-name`; a column hiding a name in a function body's condition over a table only known when the function is called is found when it is evaluated. In a function body, reported once per name and kind (a column hiding a parameter; a column hiding a top-level name; …); in a table column (its formula and the cell formulas in it), once per name and kind, with the cells it affects. |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
+| `stale-annotation` | An annotation or computed cell output that differs from its value ([§11.1](#111-annotations)), at its `# =>` (or the cell's text), naming the value or cell (`affects:` in text). Its hint is one command to paste: `` run `vinex calc 'my model.vx'` `` (the path quoted when a shell needs it; `--markdown -` for Markdown read from stdin). |
+| `annotations-unchecked` | `get`, `eval -f`, `set` or `inputs` couldn't check the file's annotations: its check (which evaluates the whole file and shows each annotated value) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
+| `convention` | A conversion between calendar time (`month`, `year`, units declared from them) and fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, units declared from them) uses `month` = 1/12 of a 365.2425-day year ([§8.3](#83-units)): "months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)", hint "for calendar months, use EDATE(date, n)"; for years, "years to days uses 1 year = 365.2425 days", hint "for calendar years, use EDATE(date, 12 * n)". Once per formula (or column, for data cells) and unit pair, at the converting expression (for data cells, the first such cell). `check` and `calc` report every one; `get`, `eval` and `set` those raised while evaluating what was asked (the values it reads, data cells included), and a cell `set` writes (they evaluate the request before checking the file's annotations). Never changes the exit code. |
 
 ### 12.2 Semantics
 
 - Static errors affect only the declarations involved and their dependents.
 - Runtime errors are **values**. Any operation on an error returns that error
   (the first in evaluation order). `IFERROR(x, d)` and `ISERROR(x)` handle
-  them. Errors keep the location where they started, so a message on `total`
-  can say "caused by `churn` at model.vx:3".
-- **`cycle` and `unknown-name` win at the point of reading.** A value, cell or
+  them. Errors keep the location where they started, the place to fix
+  them, and the values, cells and user-function calls they passed through
+  to reach the value they are reported for (its **cause**): `total = ltv *
+  2` with `ltv = price / churn` and `churn` 0 is the `div-zero` that
+  started in `ltv`'s formula, reported for `total` through `ltv`
+  ([§12.3](#123-message-format), [§14.3](#143-json-output)).
+- **`cycle`, `unknown-name`, a static `ref` and a grid range too large to
+  build (`limit`, [§10.1](#101-syntax)) win at the point of reading.**
+  A value, cell or
   column whose evaluation reads a value that is one of them, or meets one
   itself, **is** that error, whatever it does with it: `IFERROR`, `IFNA`,
   `ISERROR`, `ISNUMBER`, `COUNT`, `&`, `XLOOKUP`, `AND`/`OR` and `??` can't
-  catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`. Reading means
+  catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`, and
+  `IFERROR(SUM(items.qtty), 0)` is `ref` when `items` is a declared table
+  without a column `qtty` ([§12.1](#121-codes)); a missing column found only
+  when evaluating (`fn f(t) = IFERROR(SUM(t.qtty), 0)`) stays catchable. A
+  static `ref` is met when its column is read: if what it is read from fails
+  first (`IFERROR(items[99].qtty, 0)`, a row that doesn't exist), that error
+  is what is read, and `IFERROR` catches it, though `check` still reports the
+  column.
+  Reading means
   evaluating. `IF`, `IFS` and `SWITCH` evaluate their conditions (`SWITCH`:
   its subject and the cases it tries) and only the branch they return;
   `IFERROR` and `IFNA` their first argument, and the second only when they
@@ -1286,18 +1823,97 @@ Warnings don't change the exit code. Besides stale annotations
   ([§7.1](#71-operators-highest-precedence-first)). Every other built-in, and
   every user function, evaluates all its arguments before the call
   (`fn pick(c, a, b) = IF(c, a, b)`: `pick(true, 1, q)` reads `q`); an
-  unknown or refused function evaluates none.
+  unknown or refused function evaluates none, and neither does a call with
+  the wrong number of arguments, an `arg` error whatever the arguments hold
+  (`ABS(1/0, 2)` is `arg`, not `div-zero`).
   A table read as a whole reads every cell.
+- A built-in given an error as an argument returns it (the first, in
+  argument order): `TEXT(1/0, "0.00")`, `COUNT(1, 1/0)` and
+  `XLOOKUP(1/0, keys, values)` are `div-zero` (in Excel mode, the counts
+  take errors as Excel does, [§10.2](#102-excel-mode)). The exceptions look at errors
+  (`ISERROR`, `ISBLANK`, `ISNUMBER`, `ISTEXT`) or see only what they
+  evaluate (`IF`, `IFS`, `SWITCH`, `IFERROR`, `IFNA`, above):
+  `SWITCH(1, 1/0, "x", "y")` is the `div-zero` of the case it tries. Errors
+  inside a list or column argument are each function's to handle: `SUM`
+  returns the first, `COUNT` doesn't count them.
+- `XLOOKUP` and `SWITCH` match their key as `==` does, except that values
+  of different kinds (a number and a text) and error cells never match; a
+  quantity of another dimension is a `unit-mismatch`
+  (`XLOOKUP(5, [1 USD, 5 USD], [3, 4])`).
+- Text made from a value that holds an error, at any depth
+  ([§11.2](#112-display-rules)), is that error: `"a" & [1, 1/0]` and
+  `CONCAT([[1, 1/0]])` are `div-zero`. `&` with a table is a `type` error
+  ("cannot join a table to text", hint `TEXTJOIN(", ", true, t.column)`),
+  and so is a table where a text function takes text (`UPPER(t)`,
+  `LEN(t)`: "cannot make text of a table"); `CONCAT` and `TEXTJOIN` read a
+  table argument's cells.
+
+```vinex isolated
+# vinex 0.1
+a = IFERROR(TEXT(1/0, "0.00"), "n/a")       # => "n/a"
+b = ISERROR(SWITCH(1, 1/0, "x", "y"))       # => true
+c = XLOOKUP("b", [1, "b"], [3, 4])          # => 4
+d = IFERROR("total: " & [1, 1/0], "n/a")    # => "n/a"
+```
 
 ### 12.3 Message format
 
-Messages follow the compiler layout models already know:
+Every command prints every error and warning in the compiler layout models
+already know:
 
 ```
 model.vx:9:18: error[unit-mismatch]: cannot add USD/month and a dimensionless percent
-   9 | price_with_tax = price + 7%
-     |                  ^^^^^^^^^^
+ 9 | price_with_tax = price + 7%
+   |                  ^^^^^^^^^^
   hint: to increase by 7%, write  price * (1 + 7%)
+```
+
+That is `<file>:<line>:<col>: <severity>[<code>]: <message>`, then the source
+line after one space, the line number and ` | `, and a caret under the span in
+the same gutter, lined up by display width (an East Asian wide character takes
+two columns, a combining mark none; a tab is kept as a tab); then `  hint: …`
+and `  affects: …`. The source line and
+caret are left out when there is no position, the hint and `affects` when
+there is nothing to say. A diagnostic with no position (a request-level
+error, [§12.1](#121-codes)) is `error[<code>]: <message>`; one about a file
+names the file in its message.
+
+- A command-line expression is named `<expr>` when the command has one
+  (`eval`), and `<expr N>` when it has several (`get f.vx 'a/0' 'b/0'` →
+  `<expr 1>`, `<expr 2>`, N its position among the requested names); its
+  line and column count within the expression. A value given to `set` is
+  named `<value of churn>` by its target.
+- `affects:` names what the diagnostic is reported for: the values, cells
+  (`t[2].b`) and grid cells it affects, the first 20, then
+  `and 99,980 more`. `check` and `calc` list them when there are several.
+  `get`, `eval` and `set` name the requested values (or their cells), a
+  command-line expression by its label (`affects: <expr 2>`), except for an
+  error that started in the request's own command-line text (an expression,
+  or a value given to `set`), which its label already names. An error several
+  requests reach is printed once, naming each (in JSON, once per place and
+  name). `set --get` takes expressions as `get` does. Each name is followed
+  by the error's cause ([§14.3](#143-json-output)): up to 3 places, as
+  `affects: total (through ltv)` or `affects: y (through g() at 3:5 → f()
+  at 2:11)` (a call at its line and column; in a command-line expression,
+  `f() at <expr 2>:1:1`), else the nearest and the first with how many are
+  between: `affects: t[100000].run (through t[99999].run → … 99,997 more …
+  → t[1].run)`. A request that is a read of one value or cell
+  (`t[-1].run`) is named as that value or cell. Errors are printed once
+  per place they started: the first 20 places in row order, then one line
+  `… and 10 more cells with errors` counting the cells whose places weren't
+  shown (JSON lists every cell).
+
+```console
+$ vinex get c.vx total
+c.vx:4:7: error[div-zero]: division by zero
+ 4 | ltv = price / churn
+   |       ^^^^^^^^^^^^^
+  affects: total (through ltv)
+$ vinex eval "29 USD + 7%"
+<expr>:1:1: error[unit-mismatch]: cannot add USD and a dimensionless percent
+ 1 | 29 USD + 7%
+   | ^^^^^^^^^^^
+  hint: to increase by 7%, write  29 USD * (1 + 7%)
 ```
 
 Every error has a code, a location, and when possible a **hint containing
@@ -1387,8 +2003,14 @@ Binary: `vinex`. Every command accepts `--json`, and the resource limits
 ([§14.6](#146-limits-and-safety)).
 File arguments accept `-` for
 stdin, which is read as `.vx`, or as Markdown with `--markdown` (`--markdown`
-with any other file argument, or none, is a usage error). Which files vinex
-reads and writes: [§14.6](#146-limits-and-safety).
+with any other file argument, or none, is a usage error). A wrong command line
+(an unknown option, a missing argument) is `error[usage]` followed by the
+command's usage lines, or a JSON report with that one error when `--json` is
+anywhere on the command line (its message names what is wrong, its hint gives
+the tip and usage line); `--help` and `--version` print text and exit 0, and
+`vinex` alone prints the help and exits 2. `--json` and the limits may come
+before or after the command (`vinex --json check model.vx`).
+Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 
 ### 14.1 Commands
 
@@ -1396,10 +2018,10 @@ reads and writes: [§14.6](#146-limits-and-safety).
 |---------|---------|
 | `vinex eval <expr> [-f file]` | Evaluate an expression, optionally in the context of a file. The "calculator" entry point. |
 | `vinex get <file> <name\|expr>…` | Print values. |
-| `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name…] [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). |
+| `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name]… [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). `--get` takes one name or expression, as `get` accepts them (`customers[1].mrr`, `ltv * 2`), and may be repeated (`--get ltv --get payback`). |
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
-| `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. |
-| `vinex inputs <file>` | List inputs with their values, sections and descriptions. |
+| `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. `--overrides` also lists every per-row override ([§9.4](#94-computed-columns-and-overrides)), one line each, `pricing.vx:25:50: override: customers[3].mrr = 3000 USD/month (the column formula gives 3,600 USD/month)`, and counts them in the summary (`pricing.vx: ok, 1 override(s)`); like the rest of `check`'s report, these lines go to stderr (`--json` puts them in `overrides` on stdout). It doesn't change the exit code. |
+| `vinex inputs <file>` | List inputs with their values, sections and descriptions. Every input declaration is listed, one with a static error as that error (`b = !parse`); the file's static errors, the inputs' errors and its stale annotations are reported as `get` reports them. |
 | `vinex explain <file> <name>` | Show how a value is computed, step by step. |
 | `vinex add <file> <table> col=value…` | Append a row. |
 | `vinex delete <file> <table>[<index\|predicate>] [--all]` | Delete a row. A predicate must match exactly one row unless `--all` is given. |
@@ -1416,10 +2038,17 @@ is the JSON report and the document is its `content` field (for `calc`, in the
 file's entry), with `"stdout": true` and `"written": false`, since nothing is
 written to disk. The document is not escaped.
 
+An assignment is split at its first `=` outside strings and brackets that
+isn't part of `==`, `!=`, `<=` or `>=`: `'t[k == "a=b"].v=5'` sets `v`.
+`t[1].b==5` is refused (`error[usage]`, hint "to write an override, write
+`t[1].b= =5`").
+
 Values given on the command line (`set`, `add`) are expressions, except that a
 plain number with `,` grouping is accepted as in data cells. A value that doesn't
 parse, or holds a number beyond the literal limits ([§4.4](#44-literals)), is a
-usage error (exit 2, `error[limit]` for the limits) and nothing is written.
+usage error (exit 2, `error[usage]`, or `error[limit]` for the limits, located
+in the value and named by its target) and nothing is written. Every refusal of `set` described
+here is `error[usage]` ([§12.1](#121-codes)).
 
 A value for a **table cell** is a data cell: `set` writes what was typed,
 never a display form, read in this order:
@@ -1497,63 +2126,171 @@ added row 4 to customers (mrr = 145 USD/month)
 
 ### 14.3 JSON output
 
+With `--json`, every command prints one JSON object, described by the JSON
+Schema (2020-12) [`schema/v1.json`](schema/v1.json): its `$defs` hold the
+envelope of each command (`eval`, `get`, `set`, `check`, `calc`, `inputs`,
+and `request-error`) and the shapes below.
+
+```console
+$ vinex eval "1 + 1" --json
+{"schema":1,"ok":true,"errors":[],"warnings":[],"value":{"type":"number","value":"2","fraction":"2/1","unit":null,"display_hint":null,"exact":true,"display":"2"}}
+```
+
+**Envelope.**
+
+| Field | Always | Meaning |
+|-------|--------|---------|
+| `schema` | yes | `1` |
+| `ok` | yes | `true` exactly when `errors` is empty, which is exactly when the exit code is 0 or 3 ([§14.4](#144-exit-codes)): "no errors", not "up to date" (`calc --check` with stale annotations exits 3 with `ok` true) |
+| `errors` | yes | diagnostics that make the exit code 1 or 2 (below) |
+| `warnings` | yes | diagnostics |
+| `value` | `eval` | the value |
+| `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
+| `written` | `set` | whether a file was written |
+| `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes, which also has `"removed": true` ([§11.1](#111-annotations)), and for a computed cell that becomes empty |
+| `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row (its `parse` error when it doesn't parse) |
+| `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
+| `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
+
+When an error stops `eval`, `get`, `set` or `inputs` before it produces its
+result, its own fields are absent: a request-level error (`path`,
+`resource`, `internal`, a usage error, [§12.1](#121-codes)), or an error that
+stops reading the file (the 50 MB `limit`, or `parse` for a file that isn't
+UTF-8 text, both exit 1). Such errors name nothing (`names` is `[]`).
+`check` and `calc` always give each file its entry in `files`, its errors in
+`errors`.
+
+**Which errors.** `check` and `calc`: one diagnostic per origin, for every
+static error and every value or cell that is an error, with every affected
+name in `names`. `get`, `eval` and `set`: one per requested value that is an
+error, or that is a table or row holding one (one per erroring cell), the set
+[§14.4](#144-exit-codes) uses for the exit code. Static errors elsewhere in
+the file are not reported by `get` (only `check` sees the whole file).
+`inputs`: one per input whose value is an error, and every static error.
+
+**Diagnostic**: every error and warning has the same fields:
+
 ```json
 {
-  "ok": true,
-  "values": {
-    "ltv": {
-      "type": "number",
-      "value": "725",
-      "fraction": "725/1",
-      "unit": "USD",
-      "display_hint": null,
-      "display": "725 USD",
-      "exact": true
-    }
-  },
-  "errors": [],
-  "warnings": []
+  "severity": "error",
+  "code": "div-zero",
+  "message": "division by zero",
+  "hint": null,
+  "file": "c.vx",
+  "line": 4,
+  "col": 7,
+  "names": ["total"],
+  "cause": [],
+  "cause_omitted": 0
 }
 ```
 
-- `fraction` is authoritative when present (exact values only). `value` is a
-  decimal string with at most 34 significant digits and may be rounded.
-- `display_hint` is `"percent"` or `null`.
-- Every JSON string, keys included, in every command writes control,
-  reordering, tag and invisible characters as JSON escapes (`\u001b`,
-  `\u202e`, `\u200d`, a surrogate pair `\udb40\udc41` above U+FFFF), so the
-  output's bytes are safe on a terminal and decode to the exact text. Text
-  fields meant for reading (`display`, `message`, `hint`, `description`,
-  `section`, a change's `old` and `new`) also show them as `\u{…}` escapes,
-  as text output does ([§14.6](#146-limits-and-safety)); a text `value`, a
-  `file` and a `name` (and the keys of `values`) are exact, so a file or
-  name reads back as written.
-- Errors: `{ "code", "message", "hint", "file", "line", "col", "name", "cause" }`.
-  Warnings have the same fields. In `check` and `calc`, `name` lists the
-  declarations involved, comma-separated (`total, t[2].c`): those whose formula
-  contains the problem and those whose value is that error because they read
-  it. It doesn't mean each of them has an error value: `x = IF(false, nosuch,
-  1)` gives an `unknown-name` error named `x` while `x` is `1`. It is `null`
-  when the problem is only in a function body no value reads.
-- A file that can't be read or written (`path`, or `limit` for one over 50
-  MB), or whose work runs out of a resource limit (`resource`), is reported in
-  JSON too: `check` and `calc` give it an entry in `files` with that one
-  error; the other commands print `{ "ok": false, "errors": [ … ] }`. `line`
-  and `col` are `null` for `path` and `resource`.
-- Tables: `{ "type": "table", "columns": [...], "rows": [[...]] }`, with every
-  cell encoded like a value.
-- A row or table of a table already being shown around it (`c = t` in
-  table `t`), and a list, row or table nested more than 256 levels deep, is
-  shown short, as in its display ([§11.2](#112-display-rules)), and marked:
+- `severity` is `"error"` or `"warning"`; `code` is one of [§12.1](#121-codes).
+- `file`, `line`, `col` are where the problem **started**: the place to fix
+  it. `line` and `col` are 1-based, `col` counting Unicode scalar values.
+  `file` is the path as given whenever the problem is about a file, including
+  `path`, `resource` and the 50 MB `limit`; it is `null` only for usage and
+  `internal` errors and for command-line expressions, where `line` and `col`
+  are within the expression's text. `line` and `col` are `null` when there is
+  no position (`path`, `resource`, `internal`, `annotations-unchecked`, usage
+  errors); the 50 MB `limit` is at line 1, `col` `null`.
+- `names` is what the diagnostic is reported for: declarations and cells
+  (`t[2].b`), or, for a command-line expression, the expression as written.
+  In `check` and `calc`, every value whose formula holds the problem or whose
+  value is that error (`["ltv", "total"]`). It doesn't mean each of them has
+  an error value: `x = IF(false, nosuch, 1)` gives an `unknown-name` error
+  named `x` while `x` is `1`. `[]` when nothing names it (a problem only in a
+  function body no value reads).
+- `cause` lists the values, cells and user-function calls an error passed
+  through on its way to `names[0]`, nearest `names[0]` first, as
+  `{"kind", "name", "file", "line", "col"}` frames:
+  - `"value"`: a value, located where its formula starts;
+  - `"cell"`: a table cell (`t[2].b`) or a grid cell (`g.A1`), located at
+    the cell (its line, and the column where its text or formula starts);
+  - `"call"`: a call to a user function the error came back from, named by
+    the function and located at the call.
+
+  With `fn f(x) = 1 / x` / `y = f(0)` on lines 2 and 3, `get y` reports the
+  error at `1 / x` (2:11), with
+  `cause` `[{"kind": "call", "name": "f", …, "line": 3, "col": 5}]`.
+
+  **Which reads are followed.** A frame is recorded when an error is read
+  from a value or cell whose value **is** that error, and when a user
+  function returns one. Not followed: values and cells whose value **holds**
+  the error in a list, row or table, and the other members of a cycle. So
+  with `t` a table whose `t[2].b` is an error, `c = t.b`, `r = t[2]` and
+  `x = [1, 1 / 0]`: `SUM(c)` and `r.b + 1` give `[t[2].b]` (neither `c` nor
+  `r`), `SUM(x)` gives `[]`, and a member of a cycle gives `[]` (the error is
+  located at the formula of the cycle's first member), its readers the
+  member they read. `[]` therefore means **no followed read**: the error
+  started in `names[0]`'s own formula, or reached it only in ways not
+  followed; `file`, `line` and `col` always say where it started. `cause` is
+  always `[]` in `check` and `calc` (one diagnostic per origin, every
+  affected name in `names`). What a request is, it is reported as: `get f.vx
+  't[-1].run'` is that cell, so its own cell isn't in its `cause`. At most 20
+  frames: every frame of up to 20, else the 10 nearest `names[0]` and the 10
+  nearest the origin, with `cause_omitted` counting those left out between
+  them (`0` otherwise). An error value inside `values` has no `cause`.
+
+**Value**: every value has `type` and `display`:
+
+| `type` | Other fields |
+|--------|--------------|
+| `number` | `value`, `fraction`, `unit` (a unit expression, or `null`), `display_hint` (`"percent"`, `"permille"` or `null`), `exact` |
+| `text` | `value` (the exact text) |
+| `bool` | `value` (`true`/`false`) |
+| `date` | `value` (`"YYYY-MM-DD"`) |
+| `blank` | `value` (`null`) |
+| `error` | `error`: `{"code", "message", "hint", "file", "line", "col"}`, where it started, located as diagnostics are |
+| `list` | `items`, `truncated` |
+| `row` | `columns`, `values`, `truncated` |
+| `table` | `columns`, `rows` (arrays of values), `truncated` |
+| `grid` | none |
+
+- A number's `value` is canonical: at most 34 significant digits (it may be
+  rounded), no trailing fractional zeros, no `-0`, no grouping; plain when
+  the decimal exponent is from −6 to 33 (`"0.000001"`, `"725"`, `"12.5"`),
+  otherwise scientific with a mantissa in [1, 10) (`"1e-7"`,
+  `"1.606938044258990275541962092341163e60"` for `2^200`).
+- `unit` is a unit expression (Appendix A) with canonical names (`"day"`,
+  not `"days"`), its factors in the order the unit was built: `5 / 1 s` →
+  `"s^-1"`, `4%/month` → `"month^-1"` with `display_hint` `"percent"`.
+- `fraction` is authoritative when present: the exact value `"n/d"` in lowest
+  terms, when the value is exact and its numerator and denominator each have
+  at most 1,000 digits ([§8.1](#81-exact-arithmetic)); otherwise `null`, with
+  `exact` unchanged (`1e5000` is exact: `"value": "1e5000"`, `"fraction":
+  null`).
+- `truncated` is `true` for a list, row or table shown short, as in its
+  display ([§11.2](#112-display-rules)): a row or table of a table already
+  being shown around it (`c = t` in table `t`), or one nested more than 256
+  levels deep. It then has `display` and no `items`, `values` or `rows`:
   `{ "type": "row", "columns": [...], "display": "row (…)", "truncated": true }`,
   `{ "type": "list", "display": "…", "truncated": true }`.
+
+**Text.** Every JSON string, keys included, in every command writes control,
+reordering, tag and invisible characters as JSON escapes (`\u001b`,
+`\u202e`, `\u200d`, a surrogate pair `\udb40\udc41` above U+FFFF), so the
+output's bytes are safe on a terminal and decode to the exact text. Text
+fields meant for reading (`display`, `message`, `hint`, `description`,
+`section`, a change's `old` and `new`) also show them as `\u{…}` escapes, as
+text output does ([§14.6](#146-limits-and-safety)); a text `value`, a `file`
+and `names` (and the keys of `values`) are exact, so a file or name reads
+back as written.
+
+**An open schema.** The published schema allows properties it doesn't list,
+and its sets of codes, value types, display hints and `cause` kinds are open.
+Clients must ignore fields they don't know, show a value of an unknown `type`
+by its `display`, and treat an unknown `code` by its `severity`. A later
+vinex may add fields and values under `"schema": 1`; removing or renaming a
+field, or changing its type or meaning, needs `"schema": 2`. vinex's own
+tests validate every output against a closed version of the schema.
 
 ### 14.4 Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, with `name`, and `ok` is `false`). |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names`, and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
@@ -1659,9 +2396,11 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   output is built: a value can be shown in more ways than fit (`v2 = [v1,
   v1]`, …, 40 levels deep holds 2^40 numbers), and its display or JSON then
   runs out of memory. A plain number is stored once however many times it is
-  written. When `get`'s check for stale annotations (which evaluates the whole
-  file) runs out, the values asked for are still printed, with `warning:
-  annotations not checked: …`.
+  written. When the check for stale annotations of `get`, `eval -f`, `set` or
+  `inputs` (which evaluates the whole file, but shows only the values that
+  carry an annotation) runs out, the values asked for are
+  still printed, with `warning[annotations-unchecked]: annotations not
+  checked: …`.
 - **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or
   `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
   (`-`). This applies to every file argument, including `eval -f`. Symlinks are
@@ -1758,7 +2497,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 ## 15. MCP server and agent integration
 
 `vinex mcp` exposes the CLI as MCP tools. Each returns the same JSON as the
-CLI, including `stale-annotations` warnings.
+CLI, including `stale-annotation` warnings.
 
 | Tool | Arguments |
 |------|-----------|
@@ -1919,8 +2658,9 @@ every loss. `export -o file.csv` requires a single table (or `--table name`).
 1. **Implementation language.** TypeScript (npm, easy MCP, runs in browsers)
    vs Rust (single fast binary, WASM for browsers). The spec is independent of
    the choice; a conformance test suite will define behaviour.
-2. **`month` as 1/12 year.** It's convenient for SaaS maths (`USD/month`) but
-   isn't a calendar month. Should `month` require an explicit opt-in?
+2. **`month` as 1/12 year.** Resolved: `month` stays 1/12 of a 365.2425-day
+   year, convenient for SaaS maths (`USD/month`), and converting it to or from
+   fixed-length time warns `convention` ([§8.3](#83-units), unit algebra 6).
 3. **Display formats.** v0.1 has fixed display rules. Do annotations need
    per-value formats, probably reusing `TEXT` format codes?
 4. **Inline values in Markdown prose** (e.g. `` `=ltv` `` rendered as
@@ -1950,21 +2690,26 @@ decl        = value_decl | fn_decl | unit_decl | rate_decl
 
 value_decl  = IDENT "=" expr ;
 fn_decl     = "fn" IDENT "(" [ IDENT { "," IDENT } ] ")" "=" expr ;
-unit_decl   = "unit" UNIT_NAME [ "=" quantity ] ;
+unit_decl   = "unit" UNIT_NAME [ "(" UNIT_NAME ")" ] [ "=" quantity ] ;
+(* the parenthesised name is the unit's plural *)
 rate_decl   = "rate" CURRENCY "=" quantity ;
 import_decl = "import" STRING "as" IDENT ;
 
 table_decl  = "table" IDENT [ "excel" ] NL header_row [ sep_row ] { data_row } ;
-header_row  = "|" header_cell { "|" header_cell } "|" NL ;
+(* every row starts with "|" at column 0; the closing "|" of a row is optional *)
+header_row  = "|" header_cell { "|" header_cell } [ "|" [ comment ] ] NL ;
 header_cell = IDENT [ ":" ( type_name | unit_expr | percent_unit ) ] [ "=" expr ] ;
 type_name   = "number" | "text" | "date" | "bool" ;
-sep_row     = "|" { [ ":" ] "-" { "-" } [ ":" ] "|" } NL ;
-data_row    = "|" cell { "|" cell } "|" [ comment ] NL ;  (* cell count: §9.1 *)
+sep_row     = "|" sep_cell { "|" sep_cell } [ "|" [ comment ] ] NL ;
+sep_cell    = [ ":" ] "-" { "-" } [ ":" ] ;
+data_row    = "|" cell { "|" cell } [ "|" [ comment ] ] NL ;  (* cell count: §9.1 *)
 cell        = [ "=" expr | data_literal | bare_text ] ;   (* '#' is literal *)
 
 grid_decl   = "grid" IDENT NL { INDENT CELL_REF ":" grid_value [ comment ] NL } ;
 grid_value  = "=" grid_expr | data_literal | bare_text ;
-(* grid_expr is expr with CELL_REF and CELL_RANGE also allowed as primaries *)
+(* grid_expr is expr with CELL_REF and CELL_RANGE also allowed as primaries;
+   CELL_RANGE is CELL_REF ":" CELL_REF, COLUMN ":" COLUMN (A:C) or ROW ":" ROW (1:3);
+   CELL_REF is a column of 1-3 letters up to XFD and a row up to 1,048,576 *)
 
 expr        = table_expr ;
 table_expr  = or_expr { "where" or_expr
@@ -1985,7 +2730,7 @@ power       = coalesce [ "^" unary ] ;
 coalesce    = postfix { "??" [ "-" | "+" ] postfix } ;
 postfix     = primary { "." IDENT [ ":" IDENT ]
                       | "[" expr "]" | "(" [ args ] ")" } ;
-args        = expr { "," expr } ;
+args        = expr { "," expr } ;   (* in args, "," ends a sort/select list: §9.6 *)
 primary     = literal | IDENT | "$" IDENT | "@" IDENT
             | "(" expr ")" | "[" [ args ] "]" ;
 

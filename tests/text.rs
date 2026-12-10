@@ -7,12 +7,14 @@
 //! `tests/safety.rs`). Cases that already hold before M2 (no warning on
 //! ordinary names, the timing bound) are guards: delivered from the start.
 
+mod common;
+
+use common::Out;
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Case ids not yet delivered. M2 is done when this is empty.
 const PENDING: &[&str] = &[];
@@ -48,38 +50,7 @@ struct Cx {
     timed_out: Cell<bool>,
 }
 
-struct Out {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-    timed_out: bool,
-    elapsed: Duration,
-}
-
 impl Out {
-    /// A panic, a stack overflow, or an exit that isn't one of vinex's codes.
-    fn crashed(&self) -> bool {
-        !matches!(self.code, Some(0..=3))
-            || self.stderr.lines().any(|l| {
-                l.starts_with("thread '")
-                    && (l.contains(" panicked at ") || l.contains(" has overflowed its stack"))
-            })
-    }
-
-    fn all(&self) -> String {
-        format!("{}{}", self.stdout, self.stderr)
-    }
-
-    fn describe(&self) -> String {
-        format!(
-            "exit {:?}{}\n--- stdout\n{}\n--- stderr\n{}",
-            self.code,
-            if self.timed_out { " (timed out)" } else { "" },
-            truncate(&self.stdout),
-            truncate(&self.stderr)
-        )
-    }
-
     fn exit(&self, code: i32) -> Result<&Self, String> {
         if self.timed_out || self.code != Some(code) {
             return Err(format!("expected exit {code}, got {}", self.describe()));
@@ -122,17 +93,6 @@ impl Out {
         serde_json::from_str(&self.stdout)
             .map_err(|e| format!("stdout is not JSON ({e}): {}", self.describe()))
     }
-}
-
-fn truncate(s: &str) -> String {
-    if s.len() <= 2000 {
-        return s.to_string();
-    }
-    let mut end = 2000;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}… ({} bytes)", &s[..end], s.len())
 }
 
 fn check(cond: bool, msg: impl FnOnce() -> String) -> Result<(), String> {
@@ -182,58 +142,11 @@ impl Cx {
 
     /// Runs the binary in the case directory, killing it after `self.limit`.
     fn vinex_stdin(&self, args: &[&str], stdin: Option<Vec<u8>>) -> Out {
-        let start = Instant::now();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
-            .args(args)
-            .current_dir(&self.dir)
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn vinex");
-        let writer = stdin.map(|bytes| {
-            let mut pipe = child.stdin.take().unwrap();
-            std::thread::spawn(move || {
-                let _ = pipe.write_all(&bytes);
-            })
-        });
-        let drain = |mut r: Box<dyn Read + Send>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                String::from_utf8_lossy(&buf).into_owned()
-            })
-        };
-        let out = drain(Box::new(child.stdout.take().unwrap()));
-        let err = drain(Box::new(child.stderr.take().unwrap()));
-        let mut timed_out = false;
-        let status = loop {
-            if let Some(s) = child.try_wait().expect("wait for vinex") {
-                break Some(s);
-            }
-            if start.elapsed() > self.limit {
-                let _ = child.kill();
-                let _ = child.wait();
-                timed_out = true;
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        let elapsed = start.elapsed();
-        if let Some(w) = writer {
-            let _ = w.join();
+        let mut run = common::vinex(args).dir(&self.dir).limit(self.limit);
+        if let Some(bytes) = stdin {
+            run = run.stdin(bytes);
         }
-        let out = Out {
-            code: status.and_then(|s| s.code()),
-            stdout: out.join().unwrap(),
-            stderr: err.join().unwrap(),
-            timed_out,
-            elapsed,
-        };
+        let out = run.run();
         if out.timed_out {
             self.timed_out.set(true);
         } else if out.crashed() {
@@ -282,13 +195,13 @@ fn unreadable(cx: &Cx, name: &str, at: &str, says: &str, secret: &str) -> Outcom
         format!("a source line is printed: {}", out.describe())
     })?;
     let j = cx.vinex(&["check", name, "--json"]).json()?;
-    let e = &j["files"][0]["errors"][0];
+    let e = &j["errors"][0];
     let (line, col) = at.split_once(':').unwrap();
     check(
         e["code"] == "parse"
             && e["line"] == line.parse::<u64>().unwrap()
             && e["col"] == col.parse::<u64>().unwrap()
-            && j["files"][0]["errors"].as_array().map(Vec::len) == Some(1),
+            && j["errors"].as_array().map(Vec::len) == Some(1),
         || format!("JSON: {j}"),
     )?;
     cx.vinex(&["calc", name]).exit(1)?.all_lacks(secret)?;
@@ -702,12 +615,10 @@ fn cases() -> Vec<Case> {
                 let out = cx.vinex(&args);
                 out.exit(0)?;
                 let j = out.json()?;
-                for f in j["files"].as_array().into_iter().flatten() {
-                    check(
-                        f["errors"] == Json::Array(vec![]) && f["warnings"] == Json::Array(vec![]),
-                        || format!("{}: {f}", f["file"]),
-                    )?;
-                }
+                check(
+                    j["errors"] == Json::Array(vec![]) && j["warnings"] == Json::Array(vec![]),
+                    || format!("diagnostics: {j}"),
+                )?;
                 check(
                     j["files"].as_array().map(Vec::len) == Some(files.len()),
                     || format!("not every file checked: {j}"),

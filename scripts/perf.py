@@ -16,7 +16,10 @@ TARGET when there is one. It then prints the times measured, to record as
 TARGET's baselines from a CI run. Standard library only.
 """
 
+import itertools
 import os
+import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,6 +33,25 @@ CEILINGS = {
     "balance.vx": 10.0,
     "grid.vx": 2.0,
     "decls.vx": 3.0,
+    # Not from the roadmap: whole-column ranges stay linear (M3a phase 5
+    # review S3; quadratic, they ran out of memory at 10,000 rows).
+    "gridshare.vx": 2.0,
+    "gridsparse.vx": 2.0,
+    # Not from the roadmap (M3a phase 6): the rate graph is built and checked
+    # in near-linear time, and a convention warning costs once per column.
+    "rates.vx": 2.0,
+    "convention.vx": 2.0,
+    # Not from the roadmap (M3a phase 7): showing a number costs divisions
+    # on its own size, never a gcd or all the digits of 10^±10000 (20 s
+    # before, in text and JSON).
+    "magnitudes.vx": 5.0,
+    "magnitudes_json.vx": 6.0,
+    # M3a phase 7 review F1: text made from a list looks through it once,
+    # not once per row (35 s before).
+    "textlist.vx": 3.0,
+    # M3a phase 7 review F8: each value holding a shared list with errors
+    # is named once, not once per error (out of memory if it were).
+    "holders.vx": 3.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -54,6 +76,8 @@ BASELINES = {
     },
 }
 BASELINE_FACTOR = 3
+# Runs more of a case over its limit, when enforcing (see `main`).
+RETRIES = 2
 
 
 def table_with_share(rows):
@@ -117,14 +141,134 @@ def distinct_names(count):
     return "\n".join(out) + "\n"
 
 
+def erroring_inputs(count):
+    """`count` inputs whose values are errors (M3a review B1)."""
+    out = ["# vinex 0.1"] + [f"x{i} = 1/0" for i in range(count)]
+    return "\n".join(out) + "\n"
+
+
+def error_chain(rows):
+    """A `rows`-row prev() chain whose row 1 is an error (M3a case 13)."""
+    out = ["# vinex 0.1", "table t", "| a | run = (prev(run) ?? 0) + 1 / a |",
+           "| - | - |", "| 0 | |"]
+    out += ["| 1 | |"] * (rows - 1)
+    return "\n".join(out) + "\n"
+
+
+def values_reading_one_error(count):
+    """`count` values each reading the error `e` (M3a phase 3)."""
+    out = ["# vinex 0.1", "e = 1 / 0"] + [f"v{i} = e + {i}" for i in range(count)]
+    return "\n".join(out) + "\n"
+
+
+def grid_column(cells):
+    """A grid column of `cells` cells summed with `A:A` (M3a phase 5)."""
+    out = ["# vinex 0.1", "grid g"] + [f"  A{i}: 1" for i in range(1, cells + 1)]
+    out += ["  B1: = SUM(A:A)", "total = g.B1"]
+    return "\n".join(out) + "\n"
+
+
+def grid_share(rows):
+    """A grid's share of total: `Bi: = Ai / SUM(A:A)` down `rows` rows."""
+    out = ["# vinex 0.1", "grid g"] + [f"  A{i}: {i}" for i in range(1, rows + 1)]
+    out += [f"  B{i}: = A{i} / SUM(A:A)" for i in range(1, rows + 1)]
+    return "\n".join(out) + "\n"
+
+
+def grid_sparse(cells):
+    """`cells` cells summing column A of a grid with two numbers in it, a
+    million rows apart."""
+    out = ["# vinex 0.1", "grid g", "  A1: 1", "  A1000000: 2"]
+    out += [f"  B{i}: = SUM(A:A)" for i in range(1, cells + 1)]
+    return "\n".join(out) + "\n"
+
+
+def overrides(rows):
+    """A computed column with a per-row override in each of `rows` rows."""
+    out = ["# vinex 0.1", "table t", "| a | b = a * 2 |", "| - | - |"]
+    out += [f"| {i} | = {i} |" for i in range(rows)]
+    return "\n".join(out) + "\n"
+
+
+def iso_codes():
+    """The ISO 4217 codes vinex knows, read from its generated table."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "..", "src", "iso4217.rs"), encoding="utf-8") as f:
+        table = f.read().split("CURRENCIES", 1)[1].split("WITHDRAWN", 1)[0]
+    return sorted(set(re.findall(r'\("([A-Z]{3})"', table)))
+
+
+def rates(count):
+    """`count` consistent rates between distinct pairs of every ISO 4217
+    currency (loops everywhere), and two conversions that use them."""
+    codes = iso_codes()
+    pairs = list(itertools.combinations(codes, 2))
+    random.Random(1).shuffle(pairs)
+    # Sizes 2^i * 10^j: every rate is an exact decimal, so loops agree exactly.
+    size = {c: (i % 10, i // 10) for i, c in enumerate(codes)}
+
+    def rate(a, b):
+        two, ten = size[a][0] - size[b][0], size[a][1] - size[b][1]
+        if two < 0:  # 2^-k = 5^k / 10^k
+            m, e = 5 ** -two, ten + two
+        else:
+            m, e = 2 ** two, ten
+        return f"{m}e{e}"
+
+    out = ["# vinex 0.1"]
+    out += [f"rate {a} = {rate(a, b)} {b}" for a, b in pairs[:count]]
+    out += [f"x = 1 {codes[0]} to {codes[-1]}", f"y = 1 {codes[5]} to {codes[100]}"]
+    return "\n".join(out) + "\n"
+
+
+def convention_column(rows):
+    """A computed column converting months to days in each of `rows` rows:
+    one `convention` warning."""
+    out = ["# vinex 0.1", "table t", "| m: months | d = m to days |", "| - | - |"]
+    out += ["| 1 | |"] * rows
+    out.append("s = SUM(t.d)")
+    return "\n".join(out) + "\n"
+
+
+def magnitudes(rows):
+    """A table of `rows` 61-digit numbers near 10^9900 and 10^-9900, plain,
+    in USD and in percent: every one shown in scientific form."""
+    rng = random.Random(7)
+    out = ["# vinex 0.1", "table t", "| a |", "| - |"]
+    for i in range(rows):
+        digits = "".join(rng.choice("0123456789") for _ in range(60))
+        exp = 9900 if i % 2 == 0 else -9900
+        unit = ["", " USD", "%"][i % 3]
+        out.append(f"| 1.{digits}e{exp}{unit} |")
+    return "\n".join(out) + "\n"
+
+
+def list_holders(holders, errors):
+    """`holders` values each holding one list of `errors` distinct errors."""
+    items = ", ".join(["1/0"] * errors)
+    out = ["# vinex 0.1", f"x = [{items}]"]
+    out += [f"y{i} = [x]" for i in range(holders)]
+    return "\n".join(out) + "\n"
+
+
+def text_of_list(rows, items):
+    """A list of `items` items joined to text in each of `rows` rows."""
+    out = ["# vinex 0.1", "L = [" + ",".join(["1"] * items) + "]", "table t",
+           '| a | s = TEXT(a, "0") & L |', "| - | - |"]
+    out += ["| 1 | |"] * rows
+    out.append("n = COUNTA(t.s)")
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
 
 
-# (name, file, generate, command after the file, expected stdout, timeout).
-# Every case must exit 0: these files have no errors and fit within the
-# default resource limits.
+# (name, file, generate, command after the file, expected stdout, timeout,
+# and optionally the exit code expected). Every case exits 0 unless it says
+# otherwise: these files fit within the default resource limits, and have
+# no errors unless the case is about them.
 CASES = [
     ("100,000-row table, prev() balance + share of total", "share.vx",
      lambda: table_with_share(100_000), ["check"], None, TIMEOUT_S),
@@ -147,11 +291,52 @@ CASES = [
     # JSON of a large table within the default memory limit (review S3).
     ("1,000,000-row balance, `get --json t`", "balance_json.vx",
      lambda: running_balance(1_000_000), ["get", "--json", "{file}", "t"],
-     '{"errors":[],"ok":true,', TIMEOUT_S),
+     '{"schema":1,"ok":true,"errors":[],', TIMEOUT_S),
+    # M3a: one JSON error per erroring input, in linear time (review B1).
+    ("100,000 erroring inputs, `inputs --json`", "inputs.vx",
+     lambda: erroring_inputs(100_000), ["inputs", "--json", "{file}"],
+     '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    # M3a: `cause` costs O(1) per cell an error passes, O(20) to show.
+    ("1,000,000-row prev() chain of an error, `get --json 't[-1].run'`", "errchain.vx",
+     lambda: error_chain(1_000_000), ["get", "--json", "{file}", "t[-1].run"],
+     '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    ("100,000-row prev() chain of an error, `get t` (text)", "errchain_text.vx",
+     lambda: error_chain(100_000), ["get", "{file}", "t"], None, TIMEOUT_S, 1),
+    # M3a phase 5: whole-column ranges and `check --overrides`.
+    ("1,000,000-cell grid column, `get total` of `SUM(A:A)`", "gridcol.vx",
+     lambda: grid_column(1_000_000), ["get", "{file}", "total"], "1,000,000", TIMEOUT_S),
+    ("100,000-row grid share of total, `= Ai / SUM(A:A)`", "gridshare.vx",
+     lambda: grid_share(100_000), ["check"], None, TIMEOUT_S),
+    ("1,000 `SUM(A:A)` over a sparse million-row column", "gridsparse.vx",
+     lambda: grid_sparse(1_000), ["check"], None, TIMEOUT_S),
+    ("100,000 per-row overrides, `check --overrides --json`", "overrides.vx",
+     lambda: overrides(100_000), ["check", "--overrides", "--json", "{file}"],
+     '{"schema":1,"ok":true,', TIMEOUT_S),
+    # 3,000 names keep the command line under Windows' 32,767-character limit.
+    ("50,000 values reading one error, `get --json` of 3,000", "readers.vx",
+     lambda: values_reading_one_error(50_000),
+     ["get", "--json", "{file}"] + [f"v{i}" for i in range(0, 48_000, 16)],
+     '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    # M3a phase 6: the rate graph and the `convention` warning.
+    ("10,000 rates between the 176 ISO 4217 currencies", "rates.vx",
+     lambda: rates(10_000), ["check"], None, TIMEOUT_S),
+    ("100,000-row column converting months to days", "convention.vx",
+     lambda: convention_column(100_000), ["check"], None, TIMEOUT_S),
+    # M3a phase 7: display of huge and tiny magnitudes.
+    ("50,000 values near 10^±9900, `get t` (text)", "magnitudes.vx",
+     lambda: magnitudes(50_000), ["get", "{file}", "t"], None, TIMEOUT_S),
+    ("50,000 values near 10^±9900, `get --json t`", "magnitudes_json.vx",
+     lambda: magnitudes(50_000), ["get", "--json", "{file}", "t"],
+     '{"schema":1,"ok":true,', TIMEOUT_S),
+    ("10,000 rows each joining a 1,000,000-item list to text", "textlist.vx",
+     lambda: text_of_list(10_000, 1_000_000), ["get", "{file}", "n"], "10,000", TIMEOUT_S),
+    ("300 values each holding a 100,000-error list, `check --json`", "holders.vx",
+     lambda: list_holders(300, 100_000), ["check", "--json", "{file}"],
+     '{"schema":1,"ok":false,', TIMEOUT_S, 1),
 ]
 
 
-def run_case(vinex, path, command, expected, timeout):
+def run_case(vinex, path, command, expected, timeout, exit_code=0):
     """(seconds or None, note): None when it didn't finish normally."""
     args = [a.replace("{file}", path) for a in command]
     if "{file}" not in command:
@@ -167,8 +352,8 @@ def run_case(vinex, path, command, expected, timeout):
     except subprocess.TimeoutExpired:
         return None, "timeout"
     elapsed = time.monotonic() - start
-    # 1 would mean errors appeared, 2 a resource limit (or an abort).
-    if proc.returncode != 0:
+    # Otherwise 1 would mean errors appeared, 2 a resource limit (or an abort).
+    if proc.returncode != exit_code:
         return None, f"exit {proc.returncode}"
     if expected is not None:
         got = proc.stdout.decode("utf-8", "replace").strip()
@@ -196,21 +381,32 @@ def main():
     failed = []
     measured = {}
     with tempfile.TemporaryDirectory(prefix="vinex-perf-") as tmp:
-        for name, filename, generate, command, expected, timeout in CASES:
+        for name, filename, generate, command, expected, timeout, *exit_code in CASES:
             path = os.path.join(tmp, filename)
-            try:
-                with open(path, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(generate())
-                size = f"{os.path.getsize(path) / 1_000_000:.1f} MB"
-                seconds, note = run_case(vinex, path, command, expected, timeout)
-                if seconds is not None and filename in CEILINGS:
-                    measured[filename] = round(seconds, 2)
-            except Exception as e:  # reported, and a failure when enforcing
-                size, seconds, note = "-", None, f"error ({e})"
             limits = [CEILINGS[filename]] if filename in CEILINGS else []
             if filename in baselines:
                 limits.append(BASELINE_FACTOR * baselines[filename])
             limit = min(limits) if limits else None
+            try:
+                with open(path, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(generate())
+                size = f"{os.path.getsize(path) / 1_000_000:.1f} MB"
+                seconds, note = run_case(vinex, path, command, expected, timeout, *exit_code)
+                # Shared CI runners have noisy moments (a 4.5x outlier on
+                # macOS): a case over its limit runs twice more and keeps
+                # its fastest time. A real slowdown is slow every time.
+                for _ in range(RETRIES if target else 0):
+                    if seconds is None or limit is None or seconds <= limit:
+                        break
+                    again, why = run_case(vinex, path, command, expected, timeout, *exit_code)
+                    if again is None:  # a run that fails fails the case
+                        seconds, note = None, why
+                        break
+                    seconds = min(seconds, again)
+                if seconds is not None and (filename in CEILINGS or filename in baselines):
+                    measured[filename] = round(seconds, 2)
+            except Exception as e:  # reported, and a failure when enforcing
+                size, seconds, note = "-", None, f"error ({e})"
             if seconds is None:
                 result, ok = note, False
             else:

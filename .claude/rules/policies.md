@@ -34,6 +34,9 @@
 - No panics on user input: malformed files, values or arguments produce vinex errors
   (SPEC §12) or CLI usage errors (exit 2), never a crash.
 - Evaluation must stay safe on large inputs: no unbounded recursion, no quadratic paths.
+  Any new code that walks a collection gets timed on the N × M shape: many readers of
+  one large value (10,000 cells reading a 1,000,000-item list or a whole column), not
+  only one large value read once. Per-item work counts towards `--max-steps`.
 
 ## Secrets
 

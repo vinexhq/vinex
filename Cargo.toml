@@ -37,6 +37,15 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
+[dev-dependencies]
+# Tests validate every `--json` output against `schema/v1.json` (JSON Schema
+# 2020-12, with `unevaluatedProperties` for the closed overlay). Chosen over
+# `jsonschema` in the M3a phase 1 POC: half the build time. Test-only.
+boon = "=0.6.1"
+# The tests read JSON values nested 256 levels deep (§14.3), deeper than
+# serde_json's default recursion limit. Test builds only.
+serde_json = { version = "1", features = ["unbounded_depth"] }
+
 [features]
 # Allocator POC (M1a phase 1): CI builds musl with and without it to compare.
 mimalloc = ["dep:mimalloc"]

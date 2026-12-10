@@ -3,13 +3,13 @@
 use crate::ast::BinOp;
 use crate::num::{self, int, R};
 use crate::units::{Registry, Unit};
-use crate::value::{fmt_num, Num, Value};
+use crate::value::{fmt_num, Hint, Num, Value};
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 
 pub fn describe_unit(n: &Num, reg: &Registry) -> String {
     if n.unit.is_none() {
-        if n.pct {
+        if n.hint.is_some() {
             "a dimensionless percent".into()
         } else {
             "a plain number".into()
@@ -64,7 +64,7 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
     fit(Num {
         v,
         unit,
-        pct: a.pct && b.pct,
+        hint: a.hint.join(b.hint),
         exact,
     })
 }
@@ -87,7 +87,7 @@ pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
     fit(Num {
         v,
         unit,
-        pct: false,
+        hint: Hint::None,
         exact: exact && folded_exact,
     })
 }
@@ -117,7 +117,7 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
         return fit(Num {
             v,
             unit,
-            pct: false,
+            hint: Hint::None,
             exact: exact && folded_exact && a.exact && b.exact,
         });
     }
@@ -143,7 +143,7 @@ pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
     Ok(Num {
         v: num::pow_frac(&a.v, &e).map_err(range_of)?,
         unit: Unit::none(),
-        pct: false,
+        hint: Hint::None,
         exact: false,
     })
 }
@@ -191,13 +191,16 @@ pub fn value_in(n: &Num, to: &Unit, reg: &Registry) -> Result<(R, bool), Value> 
     if n.unit == *to {
         return Ok((n.v.clone(), n.exact));
     }
+    if let Some(pair) = reg.convention(&n.unit, to) {
+        reg.note(pair);
+    }
     let (f, f_exact) = reg.ratio(&n.unit, to).map_err(range_of)?;
     let exact = n.exact && f_exact;
     Ok((num::mul(&n.v, &f, exact).map_err(range_of)?, exact))
 }
 
 /// `x to unit` (§7.2, §8.5).
-pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num, Value> {
+pub fn convert(n: &Num, target: &Unit, hint: Hint, reg: &Registry) -> Result<Num, Value> {
     let mut src = n.clone();
     // Explicit currency conversion through declared rates.
     let sc = reg.currencies(&src.unit);
@@ -206,12 +209,16 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
         let (from, e) = sc[0].clone();
         let to = tc[0].0.clone();
         match reg.find_rate(&from, &to) {
-            Err((code, m)) => return Err(Value::err(code, m)),
+            Err(e) => {
+                return Err(Value::Error(std::rc::Rc::new(crate::value::VxError::new(
+                    e.code, e.msg, e.hint, e.origin,
+                ))))
+            }
             Ok(None) => {
                 return Err(Value::err_hint(
                     "unit-mismatch",
                     format!("no rate converts {from} to {to}"),
-                    format!("declare one, e.g. `rate {from} = 1.08 {to}`"),
+                    format!("declare how many {to} one {from} is worth: `rate {from} = n {to}`"),
                 ))
             }
             Ok(Some((rate, rate_exact))) => {
@@ -234,8 +241,8 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
     }
     if reg.dims(&src.unit) != reg.dims(target) {
         let what = if target.is_none() {
-            if pct {
-                "%".to_string()
+            if hint.is_some() {
+                hint.symbol().to_string()
             } else {
                 "a plain number".to_string()
             }
@@ -251,7 +258,7 @@ pub fn convert(n: &Num, target: &Unit, pct: bool, reg: &Registry) -> Result<Num,
     fit(Num {
         v,
         unit: target.clone(),
-        pct,
+        hint,
         exact,
     })
 }
@@ -269,8 +276,13 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
     match v {
         Value::Blank => Value::num(int(0)),
         Value::Bool(b) => Value::num(int(*b as i64)),
-        Value::Text(s) => match crate::doc::parse_data_literal(s, reg) {
-            Some(v @ (Value::Num(_) | Value::Error(_))) => v,
+        Value::Text(s) => match crate::doc::data_literal(s, reg) {
+            (Some(v @ (Value::Num(_) | Value::Error(_))), pair) => {
+                if let Some(pair) = pair {
+                    reg.note(pair);
+                }
+                v
+            }
             _ => Value::err(
                 "type",
                 format!("cannot use text {} as a number", crate::value::quote(s)),
@@ -298,7 +310,8 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         }
         n.v.clone()
     } else {
-        if n.unit.0.iter().any(|(u, _)| u == "month" || u == "year") {
+        // Calendar time (`month`, `year`, units declared from them, §8.3).
+        if reg.calendar(&n.unit) != 0 {
             return Value::err_hint(
                 "type",
                 "calendar months and years have different lengths",
@@ -317,7 +330,13 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         }
     };
     if !num::is_integer(&days) {
-        return Value::err("type", "dates can only move by whole days");
+        let msg = if n.unit.is_none() || n.unit == Unit::single("day") {
+            "dates move by whole days".to_string()
+        } else {
+            let shown = fmt_num(&Num::with_unit(days, Unit::single("day")), reg);
+            format!("dates move by whole days; {} is {shown}", fmt_num(n, reg))
+        };
+        return Value::err("type", msg);
     }
     let moved = num::to_i64(&days)
         .and_then(|k| {
@@ -427,7 +446,7 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
         (Value::Bool(x), Value::Bool(y)) => Ok(x == y),
         (Value::Date(x), Value::Date(y)) => Ok(x == y),
         (Value::Num(_), Value::Num(_)) => Ok(compare(a, b, reg, excel)? == Ordering::Equal),
-        (Value::Blank, Value::Blank) => Ok(true),
+        (Value::Blank, Value::Blank) if excel => Ok(true),
         _ if excel => {
             if matches!(a, Value::Blank) || matches!(b, Value::Blank) {
                 let other = if matches!(a, Value::Blank) { b } else { a };
@@ -443,12 +462,36 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
         (Value::Blank, _) | (_, Value::Blank) => Err(Value::err_hint(
             "blank",
             "comparison with a blank value",
-            "check with `ISBLANK(x)` first, or give a default with `x ?? …`",
+            BLANK_HINT,
         )),
         _ => Err(Value::err(
             "type",
             format!("cannot compare {} with {}", a.type_name(), b.type_name()),
         )),
+    }
+}
+
+/// A blank lookup key is a `blank` error outside Excel mode (§9.7).
+pub fn lookup_key(key: &Value, excel: bool) -> Result<(), Value> {
+    match key {
+        Value::Blank if !excel => Err(Value::err_hint("blank", "a blank lookup key", BLANK_HINT)),
+        _ => Ok(()),
+    }
+}
+
+/// How to get past a `blank` error.
+pub const BLANK_HINT: &str = "check with `ISBLANK(x)` first, or give a default with `x ?? …`";
+
+/// Whether a lookup key (`XLOOKUP`'s, a `SWITCH` subject) matches `b`, a
+/// candidate: values of different kinds and error candidates never match,
+/// but quantities of different dimensions are a `unit-mismatch` (§12.2).
+pub fn matches(key: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, Value> {
+    if b.is_error() || matches!(b, Value::Blank) {
+        return Ok(false);
+    }
+    match equal(key, b, reg, excel) {
+        Err(Value::Error(e)) if e.code == "type" => Ok(false),
+        r => r,
     }
 }
 
@@ -497,7 +540,7 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
         (Value::Blank, _) | (_, Value::Blank) => Err(Value::err_hint(
             "blank",
             "comparison with a blank value",
-            "check with `ISBLANK(x)` first, or give a default with `x ?? …`",
+            BLANK_HINT,
         )),
         _ => Err(Value::err(
             "type",
@@ -535,6 +578,10 @@ pub fn sort_keys(
     });
     let several = values.iter().filter(|v| !matches!(v, Value::Blank)).count() > 1;
     let mut keys = Vec::with_capacity(values.len());
+    // A key cell that is an error is the sort's error (§9.6).
+    if let Some(e) = values.iter().find(|v| v.is_error()) {
+        return Err((*e).clone());
+    }
     for &v in values {
         if matches!(v, Value::Blank) {
             keys.push(None);
@@ -714,7 +761,7 @@ mod tests {
         assert_eq!(err_of(add(&big, &big, &reg, false)).0, "limit");
         let km = Num::with_unit(num::parse_decimal("9e9999").unwrap(), Unit::single("km"));
         assert_eq!(
-            err_of(convert(&km, &Unit::single("mm"), false, &reg)).0,
+            err_of(convert(&km, &Unit::single("mm"), Hint::None, &reg)).0,
             "limit"
         );
         assert!(mul(&big, &tiny, &reg, false).is_ok());
@@ -755,14 +802,14 @@ mod tests {
         let eur = Num::with_unit(int(1), Unit(vec![("EUR".into(), 100)]));
         let usd = Unit(vec![("USD".into(), 100)]);
         let t = std::time::Instant::now();
-        assert_eq!(err_of(convert(&eur, &usd, false, &reg)).0, "limit");
+        assert_eq!(err_of(convert(&eur, &usd, Hint::None, &reg)).0, "limit");
         assert!(t.elapsed().as_millis() < 500);
     }
 
     #[test]
     fn a_chain_of_huge_rates_is_a_limit_error() {
         let codes = [
-            "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+            "AED", "AFN", "ALL", "AMD", "AOA", "BAM", "ARS", "AUD", "AWG", "AZN",
         ];
         let mut reg = Registry::new();
         for w in codes.windows(2) {
@@ -771,7 +818,7 @@ mod tests {
         }
         let one = Num::with_unit(int(1), Unit::single("AED"));
         let t = std::time::Instant::now();
-        let (code, _) = err_of(convert(&one, &Unit::single("AZN"), false, &reg));
+        let (code, _) = err_of(convert(&one, &Unit::single("AZN"), Hint::None, &reg));
         assert_eq!(code, "limit");
         assert!(t.elapsed().as_millis() < 500);
     }
@@ -782,8 +829,8 @@ mod tests {
         let m = Unit::single("m");
         for i in 0..40 {
             let size = |s: &str| Some((num::parse_decimal(s).unwrap(), m.clone()));
-            reg.define(&format!("u{i}"), size("3e99")).unwrap();
-            reg.define(&format!("v{i}"), size("7e-100")).unwrap();
+            reg.define(&format!("u{i}"), size("3e99"), None).unwrap();
+            reg.define(&format!("v{i}"), size("7e-100"), None).unwrap();
         }
         let power = |p: &str| {
             Num::with_unit(
@@ -802,7 +849,7 @@ mod tests {
         assert!(
             matches!(compare(&Value::from(a.clone()), &Value::from(b.clone()), &reg, false), Err(Value::Error(e)) if e.code == "limit")
         );
-        assert_eq!(err_of(convert(&a, &b.unit, false, &reg)).0, "limit");
+        assert_eq!(err_of(convert(&a, &b.unit, Hint::None, &reg)).0, "limit");
         assert_eq!(err_of(mul(&a, &b, &reg, true)).0, "limit");
         assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
     }
@@ -817,7 +864,7 @@ mod tests {
         reg.add_rate("USD", long("2", "91"), "GBP").unwrap();
         let eur = Num::with_unit(int(1), Unit::single("EUR"));
         // Each rate has 999 digits; their product has ~2,000: rounded.
-        let v = convert(&eur, &Unit::single("GBP"), false, &reg).unwrap();
+        let v = convert(&eur, &Unit::single("GBP"), Hint::None, &reg).unwrap();
         assert!(!v.exact);
         // A short chain stays exact.
         let mut reg = Registry::new();
@@ -826,9 +873,57 @@ mod tests {
         reg.add_rate("GBP", num::parse_decimal("1.3").unwrap(), "USD")
             .unwrap();
         assert!(
-            convert(&eur, &Unit::single("GBP"), false, &reg)
+            convert(&eur, &Unit::single("GBP"), Hint::None, &reg)
                 .unwrap()
                 .exact
+        );
+    }
+
+    #[test]
+    fn a_missing_rate_says_how_to_declare_it() {
+        let reg = Registry::new();
+        let eur = Num::with_unit(int(1), Unit::single("EUR"));
+        let Err(Value::Error(e)) = convert(&eur, &Unit::single("JPY"), Hint::None, &reg) else {
+            panic!("expected an error");
+        };
+        assert_eq!(e.code, "unit-mismatch");
+        assert_eq!(e.msg, "no rate converts EUR to JPY");
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("declare how many JPY one EUR is worth: `rate EUR = n JPY`")
+        );
+    }
+
+    #[test]
+    fn dates_move_by_any_fixed_length_time_that_is_whole_days() {
+        let reg = Registry::new();
+        let d = crate::dates::date(2026, 1, 1).unwrap();
+        let q = |n: &str, u: &str| Num::with_unit(num::parse_decimal(n).unwrap(), Unit::single(u));
+        assert_eq!(
+            date_shift(d, &q("24", "h"), &reg, false, false),
+            Value::Date(d + 1)
+        );
+        assert_eq!(
+            date_shift(d, &q("86400", "s"), &reg, false, false),
+            Value::Date(d + 1)
+        );
+        assert_eq!(
+            date_shift(d, &q("2", "week"), &reg, false, true),
+            Value::Date(d - 14)
+        );
+        let Value::Error(e) = date_shift(d, &q("36", "h"), &reg, false, false) else {
+            panic!("expected an error");
+        };
+        assert_eq!(
+            (e.code, e.msg.as_str()),
+            ("type", "dates move by whole days; 36 h is 1.5 days")
+        );
+        let Value::Error(e) = date_shift(d, &q("1", "month"), &reg, false, false) else {
+            panic!("expected an error");
+        };
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("use `EDATE(date, n)` to move by months")
         );
     }
 }

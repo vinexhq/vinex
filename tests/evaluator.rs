@@ -7,18 +7,23 @@
 //! move it out of `PENDING`. Pending cases that could exhaust the stack or
 //! memory today are `unsafe_while_pending` and are not run until delivered.
 
+mod common;
+
+use common::Out;
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M1b is done when this is empty.
 const PENDING: &[&str] = &[];
 
 /// "No hang": a delivered case's commands each finish within this (debug build).
-const NO_HANG: Duration = Duration::from_secs(30);
+/// It catches hangs, not slowness (the perf job times release builds): case 1
+/// takes 7 s on a laptop and passed 30 s on a loaded CI runner running the
+/// other cases alongside it.
+const NO_HANG: Duration = Duration::from_secs(60);
 /// Pending cases are only run to see them fail; don't wait long.
 const PENDING_LIMIT: Duration = Duration::from_secs(5);
 
@@ -45,38 +50,7 @@ struct Cx {
     timed_out: Cell<bool>,
 }
 
-struct Out {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-    timed_out: bool,
-}
-
 impl Out {
-    /// A panic, a stack overflow, or an exit that isn't one of vinex's codes
-    /// (§14.4: 0–3), e.g. killed by a signal.
-    fn crashed(&self) -> bool {
-        !matches!(self.code, Some(0..=3))
-            || self.stderr.lines().any(|l| {
-                l.starts_with("thread '")
-                    && (l.contains(" panicked at ") || l.contains(" has overflowed its stack"))
-            })
-    }
-
-    fn all(&self) -> String {
-        format!("{}{}", self.stdout, self.stderr)
-    }
-
-    fn describe(&self) -> String {
-        format!(
-            "exit {:?}{}\n--- stdout\n{}\n--- stderr\n{}",
-            self.code,
-            if self.timed_out { " (timed out)" } else { "" },
-            truncate(&self.stdout),
-            truncate(&self.stderr)
-        )
-    }
-
     fn exit(&self, code: i32) -> Result<&Self, String> {
         if self.timed_out || self.code != Some(code) {
             return Err(format!("expected exit {code}, got {}", self.describe()));
@@ -111,17 +85,6 @@ impl Out {
     }
 }
 
-fn truncate(s: &str) -> String {
-    if s.len() <= 2000 {
-        return s.to_string();
-    }
-    let mut end = 2000;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}… ({} bytes)", &s[..end], s.len())
-}
-
 fn check(cond: bool, msg: impl FnOnce() -> String) -> Result<(), String> {
     if cond {
         Ok(())
@@ -152,43 +115,7 @@ impl Cx {
 
     /// Runs the binary in the case directory, killing it after `self.limit`.
     fn vinex(&self, args: &[&str]) -> Out {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
-            .args(args)
-            .current_dir(&self.dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn vinex");
-        let drain = |mut r: Box<dyn Read + Send>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                String::from_utf8_lossy(&buf).into_owned()
-            })
-        };
-        let out = drain(Box::new(child.stdout.take().unwrap()));
-        let err = drain(Box::new(child.stderr.take().unwrap()));
-        let start = Instant::now();
-        let mut timed_out = false;
-        let status = loop {
-            if let Some(s) = child.try_wait().expect("wait for vinex") {
-                break Some(s);
-            }
-            if start.elapsed() > self.limit {
-                let _ = child.kill();
-                let _ = child.wait();
-                timed_out = true;
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        let out = Out {
-            code: status.and_then(|s| s.code()),
-            stdout: out.join().unwrap(),
-            stderr: err.join().unwrap(),
-            timed_out,
-        };
+        let out = common::vinex(args).dir(&self.dir).limit(self.limit).run();
         if out.timed_out {
             self.timed_out.set(true);
         } else if out.crashed() {
@@ -228,14 +155,14 @@ impl Cx {
         Ok(())
     }
 
-    /// `vinex check file --json`: exit code and the report of the file.
+    /// `vinex check file --json`: exit code and the report.
     fn check_json(&self, file: &str) -> Result<(i32, Json), String> {
         let out = self.vinex(&["check", file, "--json"]);
         let code = out
             .code
             .filter(|c| (0..=1).contains(c) && !out.timed_out)
             .ok_or_else(|| format!("check {file}: {}", out.describe()))?;
-        Ok((code, out.json()?["files"][0].clone()))
+        Ok((code, out.json()?))
     }
 
     /// `check` passes with no errors and no warnings.
@@ -272,7 +199,7 @@ fn diag_at(report: &Json, kind: &str, code: &str, line: u64, col: u64) -> Result
 }
 
 fn is_cycle(v: &Json) -> bool {
-    v["type"] == "error" && v["code"] == "cycle"
+    v["type"] == "error" && v["error"]["code"] == "cycle"
 }
 
 fn table(header: &str, rows: impl IntoIterator<Item = String>) -> String {
@@ -288,67 +215,9 @@ fn table(header: &str, rows: impl IntoIterator<Item = String>) -> String {
 /// Runs vinex on `file` while sampling its peak resident memory, in MB.
 /// `None` where it can't be measured.
 fn peak_rss_mb(cx: &Cx, args: &[&str]) -> Option<(Out, u64)> {
-    if cfg!(target_os = "macos") {
-        // BSD `time -l` reports the maximum resident set size in bytes.
-        let mut full = vec![env!("CARGO_BIN_EXE_vinex")];
-        full.extend(args);
-        let out = Command::new("/usr/bin/time")
-            .arg("-l")
-            .args(&full)
-            .current_dir(&cx.dir)
-            .output()
-            .ok()?;
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let bytes: u64 = stderr
-            .lines()
-            .find(|l| l.contains("maximum resident set size"))?
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()?;
-        let o = Out {
-            code: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr,
-            timed_out: false,
-        };
-        return Some((o, bytes / 1_000_000));
-    }
-    if cfg!(target_os = "linux") {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vinex"))
-            .args(args)
-            .current_dir(&cx.dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let status = format!("/proc/{}/status", child.id());
-        let mut peak_kb = 0u64;
-        let code = loop {
-            if let Ok(s) = std::fs::read_to_string(&status) {
-                if let Some(kb) = s
-                    .lines()
-                    .find(|l| l.starts_with("VmHWM:"))
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .and_then(|n| n.parse().ok())
-                {
-                    peak_kb = peak_kb.max(kb);
-                }
-            }
-            if let Some(s) = child.try_wait().ok()? {
-                break s.code();
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        let o = Out {
-            code,
-            stdout: String::new(),
-            stderr: String::new(),
-            timed_out: false,
-        };
-        return Some((o, peak_kb / 1000));
-    }
-    None
+    let out = common::vinex(args).dir(&cx.dir).peak_memory().run();
+    let mb = out.peak_mb?;
+    Some((out, mb))
 }
 
 /// The `n`-term chain `1+1+…+1`.
@@ -504,7 +373,7 @@ fn cases() -> Vec<Case> {
                 );
                 let v = cx.get("rec.vx", &["x"])?;
                 check(is_cycle(&v["x"]), || format!("x should be !cycle: {v}"))?;
-                let msg = v["x"]["message"].as_str().unwrap_or_default();
+                let msg = v["x"]["error"]["message"].as_str().unwrap_or_default();
                 check(msg.contains("f → f"), || {
                     format!("the path should be f → f: {msg}")
                 })?;
@@ -749,7 +618,8 @@ fn cases() -> Vec<Case> {
                 })?;
                 cx.vinex(&["check", "cc.vx"])
                     .exit(1)?
-                    .all_has("affects 20 cells")?;
+                    .all_has("affects: t[1].c, t[2].c, ")?
+                    .all_has(", t[20].c\n")?;
                 Ok(Done::Passed)
             },
         },
@@ -1103,5 +973,45 @@ fn running_out_of_a_resource_stops_the_work_at_once() {
         steps_time * 2 < all_time,
         "{steps_time:?} with --max-steps 1000, {all_time:?} without"
     );
+    let _ = std::fs::remove_dir_all(&cx.dir);
+}
+
+/// The memory limit holds while output is built (§14.6): `get t --json` on a
+/// chain of 20,000 errors (each diagnostic with 20 `cause` frames, 37 MB of
+/// JSON) either prints it all within the limit or fails with `resource`
+/// alone (phase 3 review B1).
+#[test]
+fn the_memory_limit_holds_while_json_output_is_built() {
+    let cx = Cx {
+        dir: case_dir("output-memory"),
+        limit: NO_HANG,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    };
+    let rows =
+        std::iter::once("| 0 |  |".to_string()).chain((1..20_000).map(|_| "| 1 |  |".to_string()));
+    let t = table("| a | run = (prev(run) ?? 0) + 1 / a |", rows);
+    cx.write("c.vx", &format!("{PRAGMA}table t\n{t}"));
+    for limit_mb in [50, 80] {
+        let limit = format!("{limit_mb}M");
+        let Some((out, mb)) =
+            peak_rss_mb(&cx, &["get", "c.vx", "t", "--json", "--max-memory", &limit])
+        else {
+            return; // memory can't be measured here
+        };
+        match out.code {
+            Some(2) => assert!(
+                out.stdout.contains("\"code\":\"resource\"") && out.stdout.len() < 1_000,
+                "{limit}: {}",
+                &out.stdout[..out.stdout.len().min(300)]
+            ),
+            Some(1) => assert!(
+                mb <= limit_mb * 115 / 100 + 16,
+                "{limit}: printed {} bytes with a peak of {mb} MB",
+                out.stdout.len()
+            ),
+            c => panic!("{limit}: exit {c:?}: {}", out.stderr),
+        }
+    }
     let _ = std::fs::remove_dir_all(&cx.dir);
 }

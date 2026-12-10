@@ -78,18 +78,80 @@ pub fn is_cell_ref(s: &str) -> bool {
         && !rest.starts_with('0')
 }
 
+/// `A`, `XFD`: a whole column, one end of `A:C`.
+pub fn is_col_ref(s: &str) -> bool {
+    (1..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// `1`, `12`: a whole row, one end of `1:3`.
+pub fn is_row_ref(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0')
+}
+
+/// Whether `a:b` is a grid range: two cells, two columns or two rows.
+pub fn is_range(a: &str, b: &str) -> bool {
+    (is_cell_ref(a) && is_cell_ref(b))
+        || (is_col_ref(a) && is_col_ref(b))
+        || (is_row_ref(a) && is_row_ref(b))
+}
+
 /// `B2` → (column 2, row 2), both 1-based.
 pub fn parse_cell_ref(s: &str) -> Option<(usize, usize)> {
     if !is_cell_ref(s) {
         return None;
     }
-    let letters: String = s.chars().take_while(|c| c.is_ascii_uppercase()).collect();
-    let mut col = 0usize;
-    for c in letters.chars() {
-        col = col * 26 + (c as usize - 'A' as usize + 1);
+    let letters = s.bytes().take_while(u8::is_ascii_uppercase).count();
+    let row: usize = s[letters..].parse().ok()?;
+    Some((col_number(&s[..letters]), row))
+}
+
+/// Excel's sheet size: columns up to XFD, rows up to 1,048,576 (§10.1).
+pub const MAX_GRID_COL: usize = 16_384;
+pub const MAX_GRID_ROW: usize = 1_048_576;
+
+/// Why the cell, column or row reference `s` is outside Excel's sheet:
+/// "past column XFD" or "past row 1,048,576"; `None` when it is inside (or
+/// is no reference).
+pub fn past_sheet(s: &str) -> Option<&'static str> {
+    let letters = s.bytes().take_while(u8::is_ascii_uppercase).count();
+    let (col, row) = s.split_at(letters);
+    let past_col = (1..=3).contains(&letters) && col_number(col) > MAX_GRID_COL;
+    let past_row = is_row_ref(row) && (row.len() > 7 || row.parse::<usize>().ok()? > MAX_GRID_ROW);
+    if !(is_cell_ref(s) || is_col_ref(s) || is_row_ref(s)) {
+        None
+    } else if past_col {
+        Some("past column XFD")
+    } else if past_row {
+        Some("past row 1,048,576")
+    } else {
+        None
     }
-    let row: usize = s[letters.len()..].parse().ok()?;
-    Some((col, row))
+}
+
+/// `A` → 1, `XFD` → 16,384.
+fn col_number(letters: &str) -> usize {
+    letters
+        .bytes()
+        .fold(0, |col, b| col * 26 + usize::from(b - b'A') + 1)
+}
+
+/// The cells of the grid range `a:b`: first and last column, first and last
+/// row, 1-based. A whole column (`A:A`) runs from row 1 to `last.0`, the
+/// grid's last declared row; a whole row (`1:1`) from column A to `last.1`,
+/// its last declared column (§10.1).
+/// An empty grid's whole columns and rows hold no cell: the last row or
+/// column is then before the first.
+pub fn range_bounds(a: &str, b: &str, last: (usize, usize)) -> Option<[usize; 4]> {
+    let span = |x: usize, y: usize| (x.min(y), x.max(y));
+    let ((c1, c2), (r1, r2)) = if is_col_ref(a) && is_col_ref(b) {
+        (span(col_number(a), col_number(b)), (1, last.0))
+    } else if is_row_ref(a) && is_row_ref(b) {
+        ((1, last.1), span(a.parse().ok()?, b.parse().ok()?))
+    } else {
+        let ((c1, r1), (c2, r2)) = (parse_cell_ref(a)?, parse_cell_ref(b)?);
+        (span(c1, c2), span(r1, r2))
+    };
+    Some([c1, c2, r1, r2])
 }
 
 pub fn cell_name(col: usize, row: usize) -> String {

@@ -5,7 +5,7 @@ use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::Unit;
-use crate::value::{text_limit_error, to_text_around, too_long, Num, Value, MAX_TEXT};
+use crate::value::{text_limit_error, to_text_around, too_long, Hint, Num, Value, MAX_TEXT};
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -17,10 +17,71 @@ pub const SHAPE_ONLY: &[&str] = &[
     "ROWS", "FIRST", "LAST", "ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT",
 ];
 
-/// The error for calling `name` (upper-cased), a function that is no
-/// built-in and not declared in `doc`: refused (§13.1) or unknown, with the
+/// Built-ins that take an error argument as a value (the lazy `IFERROR` and
+/// `IFNA` are handled where they are evaluated); every other one given an
+/// error returns the first (§12.2).
+pub const SEE_ERRORS: &[&str] = &["ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT"];
+
+/// Built-ins that, in Excel mode, take an error argument as Excel does:
+/// `COUNT` skips it, `COUNTA` counts it, `COUNTBLANK` doesn't (§10.2).
+pub const EXCEL_COUNTS: &[&str] = &["COUNT", "COUNTA", "COUNTBLANK"];
+
+/// Built-ins that take a blank argument outside Excel mode: the ones that
+/// look at it and the aggregates, which skip blanks (§9.7). Every other one
+/// given a blank is a `blank` error.
+pub const SEE_BLANKS: &[&str] = &[
+    "ISERROR",
+    "ISBLANK",
+    "ISNUMBER",
+    "ISTEXT",
+    "SUM",
+    "PRODUCT",
+    "MIN",
+    "MAX",
+    "COUNT",
+    "COUNTA",
+    "COUNTBLANK",
+    "AVERAGE",
+    "MEDIAN",
+];
+
+/// How many arguments built-in `name` takes, for the ones that evaluate
+/// all their arguments: checked before any is evaluated, so a wrong count
+/// is the error whatever the arguments hold (§12.2).
+pub fn arity_of(name: &str) -> Option<(usize, usize)> {
+    const ANY: usize = usize::MAX;
+    Some(match name {
+        "ROW" | "PI" => (0, 0),
+        "ISERROR" | "ISBLANK" | "ISNUMBER" | "ISTEXT" | "NOT" | "ABS" | "SIGN" | "INT" | "SQRT"
+        | "EXP" | "LN" | "LOG10" | "LEN" | "UPPER" | "LOWER" | "TRIM" | "PROPER" | "VALUE"
+        | "YEAR" | "MONTH" | "DAY" | "WEEKDAY" | "ROWS" | "FIRST" | "LAST" | "UNITOF" => (1, 1),
+        "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" | "LOG" | "LEFT" | "RIGHT" => (1, 2),
+        "MOD" | "POWER" | "FIND" | "TEXT" | "EDATE" | "EOMONTH" | "DAYS" | "NUMBER" => (2, 2),
+        "MID" | "SUBSTITUTE" | "DATE" => (3, 3),
+        "PMT" | "PV" | "FV" => (3, 5),
+        "AND" | "OR" | "XOR" | "SUM" | "PRODUCT" | "AVERAGE" | "MEDIAN" | "MIN" | "MAX"
+        | "COUNT" | "COUNTA" | "COUNTBLANK" => (1, ANY),
+        "NPV" => (2, ANY),
+        "TEXTJOIN" => (3, ANY),
+        _ => return None,
+    })
+}
+
+/// The error of built-in `name` given a blank argument (§9.7).
+pub fn blank_argument(name: &str) -> Value {
+    Value::err_hint(
+        "blank",
+        format!("{name} was given a blank value"),
+        ops::BLANK_HINT,
+    )
+}
+
+/// The error for calling `written`, a function that is no built-in and not
+/// declared in `doc`: refused (§13.1) or unknown, named as written, with the
 /// closest function's name if `suggest`.
-pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
+pub fn not_provided(written: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
+    let upper = written.to_uppercase();
+    let name = upper.as_str();
     if matches!(name, "TODAY" | "NOW" | "RAND" | "RANDBETWEEN") {
         return Value::err_hint(
             "unknown-name",
@@ -32,7 +93,7 @@ pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
             },
         );
     }
-    let msg = format!("unknown function `{}`", crate::text::brief(name));
+    let msg = format!("unknown function `{}`", crate::text::brief(written));
     if !suggest {
         return Value::err("unknown-name", msg);
     }
@@ -166,11 +227,20 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
     text_arg_around(v, ev, &[])
 }
 
+/// How to make text of a table's values (§9.6).
+pub const TABLE_TEXT_HINT: &str = "join a column's values with `TEXTJOIN(\", \", true, t.column)`";
+
 /// [`text_arg`] of a value inside rows or tables of the tables `around`.
 fn text_arg_around(v: &Value, ev: &Evaluator, around: &[usize]) -> Result<String, Value> {
     match v {
         Value::Error(_) => Err(v.clone()),
-        other => to_text_around(other, &ev.reg, around),
+        // As for `&` (§9.6): a table's text would read none of its cells.
+        Value::Table(_) => Err(Value::err_hint(
+            "type",
+            "cannot make text of a table",
+            TABLE_TEXT_HINT,
+        )),
+        other => to_text_around(other, &ev.reg, around, &ev.held),
     }
 }
 
@@ -255,7 +325,7 @@ fn float_result(f: f64) -> Value {
         Some(v) => Value::from(Num {
             v,
             unit: Unit::none(),
-            pct: false,
+            hint: crate::value::Hint::None,
             exact: false,
         }),
         None => Value::err("domain", "result is not a finite number"),
@@ -326,19 +396,17 @@ impl<'d> Evaluator<'d> {
 
     fn builtin_inner(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Value, Value> {
         let reg = &self.reg;
-        let ar = |min: usize, max: usize| -> Result<(), Value> {
-            match self.arity(name, args.len(), min, max) {
-                Some(e) => Err(e),
-                None => Ok(()),
-            }
-        };
+        // Checked before the arguments were evaluated, and again here: the
+        // arms below index `args` within these counts.
+        if let Some(e) = arity_of(name).and_then(|(lo, hi)| self.arity(name, args.len(), lo, hi)) {
+            return Err(e);
+        }
         let ev = |i: usize| args[i].clone();
         Ok(match name {
             // ---- logic -------------------------------------------------
             // IF, IFS, SWITCH, IFERROR and IFNA short-circuit: they are
             // evaluated on the work stack (`Evaluator::eval_at`).
             "ISERROR" | "ISBLANK" | "ISNUMBER" | "ISTEXT" => {
-                ar(1, 1)?;
                 let v = ev(0);
                 Value::Bool(match name {
                     "ISERROR" => v.is_error(),
@@ -347,12 +415,8 @@ impl<'d> Evaluator<'d> {
                     _ => matches!(v, Value::Text(_)),
                 })
             }
-            "NOT" => {
-                ar(1, 1)?;
-                Value::Bool(!as_bool(&ev(0), ctx.excel, "the NOT argument")?)
-            }
+            "NOT" => Value::Bool(!as_bool(&ev(0), ctx.excel, "the NOT argument")?),
             "AND" | "OR" | "XOR" => {
-                ar(1, usize::MAX)?;
                 let mut bools = Vec::new();
                 for (v, _) in flatten(args.to_vec()) {
                     if matches!(v, Value::Blank) && ctx.excel {
@@ -367,22 +431,13 @@ impl<'d> Evaluator<'d> {
                 })
             }
             // ---- rows ----------------------------------------------------
-            "ROW" => {
-                ar(0, 0)?;
-                match ctx.row {
-                    Some((_, r)) => Value::num(int(r as i64 + 1)),
-                    None => {
-                        return Err(arg_err("row() only works inside a table's computed column"))
-                    }
-                }
-            }
+            "ROW" => match ctx.row {
+                Some((_, r)) => Value::num(int(r as i64 + 1)),
+                None => return Err(arg_err("row() only works inside a table's computed column")),
+            },
             // ---- aggregates ---------------------------------------------
-            "SUM" => {
-                ar(1, usize::MAX)?;
-                Value::from(self.sum(&self.numbers(args, ctx, name)?)?)
-            }
+            "SUM" => Value::from(self.sum(&self.numbers(args, ctx, name)?)?),
             "PRODUCT" => {
-                ar(1, usize::MAX)?;
                 let mut acc = Num::plain(R::one());
                 for n in self.numbers(args, ctx, name)? {
                     acc = ops::mul(&acc, &n, reg, false)?;
@@ -390,21 +445,18 @@ impl<'d> Evaluator<'d> {
                 Value::from(acc)
             }
             "AVERAGE" => {
-                ar(1, usize::MAX)?;
                 let nums = self.numbers(args, ctx, name)?;
                 if nums.is_empty() {
                     return Err(Value::err("div-zero", "AVERAGE of no values"));
                 }
                 let s = self.sum(&nums)?;
-                Value::from(ops::mul(
-                    &s,
-                    &Num::plain(int(nums.len() as i64)),
-                    reg,
-                    true,
-                )?)
+                let mut mean = ops::mul(&s, &Num::plain(int(nums.len() as i64)), reg, true)?;
+                // The mean of percents is a percent (§8.2): the sum kept
+                // the hint only if every value had it.
+                mean.hint = s.hint;
+                Value::from(mean)
             }
             "MEDIAN" => {
-                ar(1, usize::MAX)?;
                 let nums = self.numbers(args, ctx, name)?;
                 if nums.is_empty() {
                     return Err(Value::err("arg", "MEDIAN of no values"));
@@ -416,23 +468,29 @@ impl<'d> Evaluator<'d> {
                 let mut order: Vec<usize> = (0..nums.len()).collect();
                 order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
                 let nums: Vec<Rc<Num>> = order.into_iter().map(|i| nums[i].clone()).collect();
+                // A percent only when every value is one (§8.2).
+                let hint = nums.iter().map(|n| n.hint).reduce(Hint::join);
                 let m = nums.len() / 2;
-                if nums.len() % 2 == 1 {
-                    Value::Num(nums[m].clone())
+                let mut mid = if nums.len() % 2 == 1 {
+                    (*nums[m]).clone()
                 } else {
                     let s = ops::add(&nums[m - 1], &nums[m], reg, false)?;
-                    Value::from(ops::mul(&s, &Num::plain(int(2)), reg, true)?)
-                }
+                    ops::mul(&s, &Num::plain(int(2)), reg, true)?
+                };
+                mid.hint = hint.unwrap_or(Hint::None);
+                Value::from(mid)
             }
             "MIN" | "MAX" => {
-                ar(1, usize::MAX)?;
                 let mut best: Option<Value> = None;
+                // A percent only when every number is one (§8.2).
+                let mut hint: Option<Hint> = None;
                 for (v, coll) in flatten(args.to_vec()) {
                     match &v {
                         Value::Error(_) => return Err(v),
                         Value::Blank => continue,
                         Value::Text(_) | Value::Bool(_) if ctx.excel && coll => continue,
-                        Value::Num(_) | Value::Date(_) => {}
+                        Value::Num(n) => hint = Some(hint.map_or(n.hint, |h| h.join(n.hint))),
+                        Value::Date(_) => {}
                         other => {
                             return Err(Value::err(
                                 "type",
@@ -455,10 +513,17 @@ impl<'d> Evaluator<'d> {
                         }
                     });
                 }
-                best.unwrap_or_else(|| Value::num(int(0)))
+                match best {
+                    Some(Value::Num(n)) if hint.is_some_and(|h| h != n.hint) => {
+                        let mut n = (*n).clone();
+                        n.hint = hint.unwrap_or(Hint::None);
+                        Value::from(n)
+                    }
+                    Some(b) => b,
+                    None => Value::num(int(0)),
+                }
             }
             "COUNT" | "COUNTA" | "COUNTBLANK" => {
-                ar(1, usize::MAX)?;
                 let vals = flatten(args.to_vec());
                 let n = vals
                     .iter()
@@ -472,7 +537,6 @@ impl<'d> Evaluator<'d> {
             }
             // ---- maths -------------------------------------------------
             "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" => {
-                ar(1, 2)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 let dp = if args.len() == 2 {
                     whole(&ev(1), "the number of digits")?
@@ -486,13 +550,11 @@ impl<'d> Evaluator<'d> {
                 Value::from(n)
             }
             "ABS" => {
-                ar(1, 1)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 n.v = n.v.abs();
                 Value::from(n)
             }
             "SIGN" => {
-                ar(1, 1)?;
                 let n = num_arg(&ev(0), "the value")?;
                 Value::num(int(if n.v.is_positive() {
                     1
@@ -503,35 +565,29 @@ impl<'d> Evaluator<'d> {
                 }))
             }
             "INT" => {
-                ar(1, 1)?;
                 let mut n = num_arg(&ev(0), "the value")?;
                 n.v = n.v.floor();
                 Value::from(n)
             }
             "MOD" => {
-                ar(2, 2)?;
                 let a = num_arg(&ev(0), "the dividend")?;
                 let b = num_arg(&ev(1), "the divisor")?;
                 let q = ops::mul(&a, &b, reg, true)?;
                 let fl = Num {
                     v: ops::value_in(&q, &Unit::none(), reg)?.0.floor(),
                     unit: Unit::none(),
-                    pct: false,
+                    hint: crate::value::Hint::None,
                     exact: q.exact,
                 };
                 let prod = ops::mul(&b, &fl, reg, false)?;
                 Value::from(ops::add(&a, &prod, reg, true)?)
             }
-            "POWER" => {
-                ar(2, 2)?;
-                Value::from(ops::pow(
-                    &num_arg(&ev(0), "the base")?,
-                    &num_arg(&ev(1), "the exponent")?,
-                    reg,
-                )?)
-            }
+            "POWER" => Value::from(ops::pow(
+                &num_arg(&ev(0), "the base")?,
+                &num_arg(&ev(1), "the exponent")?,
+                reg,
+            )?),
             "SQRT" => {
-                ar(1, 1)?;
                 let n = num_arg(&ev(0), "the value")?;
                 if n.v.is_negative() {
                     return Err(Value::err("domain", "square root of a negative number"));
@@ -547,7 +603,7 @@ impl<'d> Evaluator<'d> {
                     Some(v) => Value::from(Num {
                         v,
                         unit,
-                        pct: false,
+                        hint: crate::value::Hint::None,
                         exact: n.exact,
                     }),
                     None => {
@@ -562,14 +618,13 @@ impl<'d> Evaluator<'d> {
                         Value::from(Num {
                             v,
                             unit,
-                            pct: false,
+                            hint: crate::value::Hint::None,
                             exact: false,
                         })
                     }
                 }
             }
             "EXP" | "LN" | "LOG10" | "LOG" => {
-                ar(1, if name == "LOG" { 2 } else { 1 })?;
                 let x = plain_arg(&ev(0), "the value", self)?;
                 if name != "EXP" && !x.is_positive() {
                     return Err(Value::err(
@@ -604,14 +659,11 @@ impl<'d> Evaluator<'d> {
                 Value::from(Num {
                     v,
                     unit: Unit::none(),
-                    pct: false,
+                    hint: crate::value::Hint::None,
                     exact: false,
                 })
             }
-            "PI" => {
-                ar(0, 0)?;
-                float_result(std::f64::consts::PI)
-            }
+            "PI" => float_result(std::f64::consts::PI),
             // ---- text --------------------------------------------------
             "CONCAT" => {
                 let mut s = String::new();
@@ -625,7 +677,6 @@ impl<'d> Evaluator<'d> {
                 Value::Text(s)
             }
             "TEXTJOIN" => {
-                ar(3, usize::MAX)?;
                 let sep = text_arg(&ev(0), self)?;
                 let skip = as_bool(&ev(1), ctx.excel, "ignore_empty")?;
                 let mut parts = Vec::new();
@@ -645,12 +696,8 @@ impl<'d> Evaluator<'d> {
                 }
                 Value::Text(parts.join(&sep))
             }
-            "LEN" => {
-                ar(1, 1)?;
-                Value::num(int(text_arg(&ev(0), self)?.chars().count() as i64))
-            }
+            "LEN" => Value::num(int(text_arg(&ev(0), self)?.chars().count() as i64)),
             "UPPER" | "LOWER" | "TRIM" | "PROPER" => {
-                ar(1, 1)?;
                 let t = text_arg(&ev(0), self)?;
                 // At most three characters for one: checked once built.
                 let t = match name {
@@ -678,7 +725,6 @@ impl<'d> Evaluator<'d> {
                 Value::Text(t)
             }
             "LEFT" | "RIGHT" => {
-                ar(1, 2)?;
                 let t: Vec<char> = text_arg(&ev(0), self)?.chars().collect();
                 let n = if args.len() == 2 {
                     as_int(&ev(1), "the length")?.max(0) as usize
@@ -693,14 +739,12 @@ impl<'d> Evaluator<'d> {
                 })
             }
             "MID" => {
-                ar(3, 3)?;
                 let t: Vec<char> = text_arg(&ev(0), self)?.chars().collect();
                 let start = (as_int(&ev(1), "the start")?.max(1) - 1) as usize;
                 let n = as_int(&ev(2), "the length")?.max(0) as usize;
                 Value::Text(t.iter().skip(start).take(n).collect())
             }
             "SUBSTITUTE" => {
-                ar(3, 3)?;
                 let t = text_arg(&ev(0), self)?;
                 let (from, to) = (text_arg(&ev(1), self)?, text_arg(&ev(2), self)?);
                 // Its length is known before the text is built.
@@ -714,7 +758,6 @@ impl<'d> Evaluator<'d> {
                 Value::Text(t.replace(&from, &to))
             }
             "FIND" => {
-                ar(2, 2)?;
                 let needle = text_arg(&ev(0), self)?;
                 let hay = text_arg(&ev(1), self)?;
                 match hay.find(&needle) {
@@ -726,10 +769,14 @@ impl<'d> Evaluator<'d> {
                 }
             }
             "VALUE" => {
-                ar(1, 1)?;
                 let t = text_arg(&ev(0), self)?;
-                match crate::doc::parse_data_literal(&t, reg) {
-                    Some(v @ (Value::Num(_) | Value::Date(_) | Value::Error(_))) => v,
+                match crate::doc::data_literal(&t, reg) {
+                    (Some(v @ (Value::Num(_) | Value::Date(_) | Value::Error(_))), pair) => {
+                        if let Some(pair) = pair {
+                            reg.note(pair);
+                        }
+                        v
+                    }
                     _ => Value::err(
                         "type",
                         format!("{} is not a number", crate::value::quote(&t)),
@@ -737,7 +784,6 @@ impl<'d> Evaluator<'d> {
                 }
             }
             "TEXT" => {
-                ar(2, 2)?;
                 let v = ev(0);
                 let fmt = text_arg(&ev(1), self)?;
                 Value::Text(
@@ -747,14 +793,12 @@ impl<'d> Evaluator<'d> {
             }
             // ---- dates -------------------------------------------------
             "DATE" => {
-                ar(3, 3)?;
                 let y = whole(&ev(0), "the year")?;
                 let m = whole(&ev(1), "the month")?;
                 let d = whole(&ev(2), "the day")?;
                 Value::Date(dates::date(y, m, d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" | "WEEKDAY" => {
-                ar(1, 1)?;
                 let d = date_arg(&ev(0), "the argument")?;
                 let (y, m, dd) = dates::civil_from_days(d);
                 Value::num(int(match name {
@@ -765,7 +809,6 @@ impl<'d> Evaluator<'d> {
                 }))
             }
             "EDATE" | "EOMONTH" => {
-                ar(2, 2)?;
                 let d = date_arg(&ev(0), "the start date")?;
                 let n = whole(&ev(1), "the number of months")?;
                 let moved = if name == "EDATE" {
@@ -776,7 +819,6 @@ impl<'d> Evaluator<'d> {
                 Value::Date(moved.ok_or_else(date_range_error)?)
             }
             "DAYS" => {
-                ar(2, 2)?;
                 let days =
                     int(date_arg(&ev(0), "the end date")? - date_arg(&ev(1), "the start date")?);
                 if ctx.excel {
@@ -786,12 +828,8 @@ impl<'d> Evaluator<'d> {
                 }
             }
             // ---- finance -----------------------------------------------
-            "PMT" | "PV" | "FV" => {
-                ar(3, 5)?;
-                self.finance(name, args)?
-            }
+            "PMT" | "PV" | "FV" => self.finance(name, args)?,
             "NPV" => {
-                ar(2, usize::MAX)?;
                 let (r, _) = self.rate_arg(&ev(0))?;
                 let base = R::one() + &r;
                 if base.is_zero() {
@@ -814,58 +852,54 @@ impl<'d> Evaluator<'d> {
                 Value::from(self.sum(&terms)?)
             }
             // ---- tables, lists, units ------------------------------------
-            "ROWS" => {
-                ar(1, 1)?;
-                match ev(0) {
-                    Value::Table(t) => Value::num(int(t.rows.len() as i64)),
-                    Value::List(l) => Value::num(int(l.len() as i64)),
-                    Value::Error(e) => Value::Error(e),
-                    other => {
-                        return Err(arg_err(format!(
-                            "ROWS needs a table or list, found {}",
-                            other.type_name()
-                        )))
-                    }
+            "ROWS" => match ev(0) {
+                Value::Table(t) => Value::num(int(t.rows.len() as i64)),
+                Value::List(l) => Value::num(int(l.len() as i64)),
+                Value::Error(e) => Value::Error(e),
+                other => {
+                    return Err(arg_err(format!(
+                        "ROWS needs a table or list, found {}",
+                        other.type_name()
+                    )))
                 }
-            }
-            "FIRST" | "LAST" => {
-                ar(1, 1)?;
-                match ev(0) {
-                    Value::Table(t) if t.rows.is_empty() => {
-                        Value::err("not-found", "the table is empty")
-                    }
-                    Value::Table(t) => {
-                        let i = if name == "FIRST" { 0 } else { t.rows.len() - 1 };
-                        Value::Row(Rc::new(t.row(i)))
-                    }
-                    Value::List(l) => {
-                        let x = if name == "FIRST" { l.first() } else { l.last() };
-                        x.cloned()
-                            .unwrap_or_else(|| Value::err("not-found", "the list is empty"))
-                    }
-                    Value::Error(e) => Value::Error(e),
-                    other => {
-                        return Err(arg_err(format!(
-                            "{name} needs a table or list, found {}",
-                            other.type_name()
-                        )))
-                    }
+            },
+            "FIRST" | "LAST" => match ev(0) {
+                Value::Table(t) if t.rows.is_empty() => {
+                    Value::err("not-found", "the table is empty")
                 }
-            }
+                Value::Table(t) => {
+                    let i = if name == "FIRST" { 0 } else { t.rows.len() - 1 };
+                    Value::Row(Rc::new(t.row(i)))
+                }
+                Value::List(l) => {
+                    let x = if name == "FIRST" { l.first() } else { l.last() };
+                    x.cloned()
+                        .unwrap_or_else(|| Value::err("not-found", "the list is empty"))
+                }
+                Value::Error(e) => Value::Error(e),
+                other => {
+                    return Err(arg_err(format!(
+                        "{name} needs a table or list, found {}",
+                        other.type_name()
+                    )))
+                }
+            },
             "NUMBER" => {
-                ar(2, 2)?;
                 let n = num_arg(&ev(0), "the value")?;
                 let u = text_arg(&ev(1), self)?;
-                let (unit, pct) = crate::parser::parse_unit_text(&u, reg)
+                let (unit, hint) = crate::parser::parse_unit_text(&u, reg)
                     .map_err(|e| Value::err(e.code, e.msg))?;
-                let c = ops::convert(&n, &unit, false, reg)?;
-                Value::num(if pct { c.v * int(100) } else { c.v })
+                let c = ops::convert(&n, &unit, crate::value::Hint::None, reg)?;
+                Value::num(if hint.is_some() {
+                    c.v * int(hint.scale())
+                } else {
+                    c.v
+                })
             }
             "UNITOF" => {
-                ar(1, 1)?;
                 let n = num_arg(&ev(0), "the value")?;
-                Value::Text(if n.pct && n.unit.is_none() {
-                    "%".into()
+                Value::Text(if n.hint.is_some() && n.unit.is_none() {
+                    n.hint.symbol().into()
                 } else {
                     reg.display(&n.unit)
                 })
@@ -887,11 +921,13 @@ impl<'d> Evaluator<'d> {
                 "XLOOKUP needs two lists, e.g. XLOOKUP(\"pro\", t.plan, t.seats)",
             ));
         };
-        Ok(keys
-            .iter()
-            .zip(vals.iter())
-            .find(|(k, _)| ops::equal(key, k, &self.reg, excel).unwrap_or(false))
-            .map(|(_, v)| v.clone()))
+        ops::lookup_key(key, excel)?;
+        for (k, v) in keys.iter().zip(vals.iter()) {
+            if ops::matches(key, k, &self.reg, excel)? {
+                return Ok(Some(v.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// A rate: plain per-period number, or percent per time (§13.2).
@@ -977,13 +1013,14 @@ impl<'d> Evaluator<'d> {
             Ok(Value::from(ops::fit(Num {
                 v,
                 unit,
-                pct: false,
+                hint: crate::value::Hint::None,
                 exact,
             })?))
         };
         // Bring an amount to a reference unit.
-        let to_unit =
-            |m: &Num, u: &Unit| -> Result<R, Value> { Ok(ops::convert(m, u, false, reg)?.v) };
+        let to_unit = |m: &Num, u: &Unit| -> Result<R, Value> {
+            Ok(ops::convert(m, u, crate::value::Hint::None, reg)?.v)
+        };
         let one = R::one();
         let timing = add(&one, &mul(&r, &typ)?)?;
         match name {

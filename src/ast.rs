@@ -5,6 +5,9 @@ use std::rc::Rc;
 /// Byte span within a declaration's source text.
 pub type Span = (usize, usize);
 
+/// The columns of the table a node is, when known (§7.4's nested brackets).
+pub type ColsOf<'a> = dyn Fn(NodeId) -> Option<Rc<Vec<String>>> + 'a;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BinOp {
     Add,
@@ -108,8 +111,10 @@ pub enum Node {
     Coalesce(NodeId, NodeId, Sp),
     To {
         e: NodeId,
-        unit: Box<Unit>,
-        pct: bool,
+        /// The unit, and where `to` is written: the conversion itself
+        /// starts there.
+        unit: Box<(Unit, u32)>,
+        hint: crate::value::Hint,
         span: Sp,
     },
     Call(Box<Call>, Sp),
@@ -117,8 +122,10 @@ pub enum Node {
     Range(Box<Range>, Sp),
     Index(NodeId, NodeId, Sp),
     Where(NodeId, NodeId, Sp),
-    Sort(NodeId, Box<Vec<(String, bool)>>, Sp),
-    Select(NodeId, Box<Vec<String>>, Sp),
+    /// `t sort by a desc, b`: each key column, descending, and its span.
+    Sort(NodeId, Box<Vec<(String, bool, Sp)>>, Sp),
+    /// `t select a, b`: each column and its span.
+    Select(NodeId, Box<Vec<(String, Sp)>>, Sp),
     Limit(NodeId, NodeId, Sp),
 }
 
@@ -191,7 +198,13 @@ pub struct Expr {
     /// Number literals, each stored once per expression however often it
     /// appears, and shared with the values evaluating it makes.
     nums: Vec<Rc<Num>>,
+    /// The number literals whose unit converts between calendar and fixed
+    /// time (`20 days/month`), with the units: reading one warns (§8.3).
+    conventions: Vec<(u32, (String, String))>,
     root: NodeId,
+    /// `select` and `sort by` nodes whose list a `,` ended because they are
+    /// in arguments, before a name (§9.6).
+    cut: Vec<NodeId>,
 }
 
 impl std::ops::Index<NodeId> for Expr {
@@ -206,8 +219,10 @@ impl std::ops::Index<NodeId> for Expr {
 pub struct Builder {
     nodes: Vec<Node>,
     nums: Vec<Rc<Num>>,
+    conventions: Vec<(u32, (String, String))>,
     /// Literal by the text it was written as (number, then units).
     num_idx: std::collections::HashMap<String, u32>,
+    cut: Vec<NodeId>,
 }
 
 impl Builder {
@@ -222,13 +237,17 @@ impl Builder {
         &mut self,
         key: &str,
         span: Span,
-        make: impl FnOnce() -> Result<Rc<Num>, E>,
+        make: impl FnOnce() -> Result<(Rc<Num>, Option<(String, String)>), E>,
     ) -> Result<NodeId, E> {
         let k = match self.num_idx.get(key) {
             Some(&k) => k,
             None => {
                 let k = u32::try_from(self.nums.len()).expect("fewer than 2^32 literals");
-                self.nums.push(make()?);
+                let (n, pair) = make()?;
+                self.nums.push(n);
+                if let Some(pair) = pair {
+                    self.conventions.push((k, pair));
+                }
                 self.num_idx.insert(key.to_string(), k);
                 k
             }
@@ -245,15 +264,46 @@ impl Builder {
         Expr {
             nodes: self.nodes,
             nums: self.nums,
+            conventions: self.conventions,
             root,
+            cut: self.cut,
         }
+    }
+
+    /// Notes that a `,` ended `select` or `sort by` node `id`'s list.
+    pub fn cut(&mut self, id: NodeId) {
+        self.cut.push(id);
     }
 }
 
 impl Expr {
+    /// A `,` in arguments ended `select` or `sort by` node `id`'s list
+    /// before a name.
+    pub fn is_cut(&self, id: NodeId) -> bool {
+        self.cut.contains(&id)
+    }
+
     /// The number literal of a `Num` node.
     pub fn num(&self, k: u32) -> &Rc<Num> {
         &self.nums[k as usize]
+    }
+
+    /// The calendar and fixed units a literal expression's number converts
+    /// between (`20 days/month`, `-20 days/month`), if it does (§8.3).
+    pub fn literal_convention(&self) -> Option<&(String, String)> {
+        self.conventions.first().map(|(_, p)| p)
+    }
+
+    /// The calendar and fixed units literal `k`'s unit converts between,
+    /// if it does (§8.3).
+    pub fn num_convention(&self, k: u32) -> Option<&(String, String)> {
+        if self.conventions.is_empty() {
+            return None;
+        }
+        self.conventions
+            .iter()
+            .find(|(i, _)| *i == k)
+            .map(|(_, p)| p)
     }
 
     /// How many distinct number literals the expression holds.
@@ -305,6 +355,21 @@ impl Expr {
         }
     }
 
+    /// A literal input (§11.1): a literal, possibly negated, or a list of
+    /// them. `calc` doesn't annotate it.
+    pub fn is_literal_input(&self) -> bool {
+        self.reachable(self.root).all(|n| match n {
+            Node::Num(..)
+            | Node::Str(..)
+            | Node::Bool(..)
+            | Node::Date(..)
+            | Node::Blank(_)
+            | Node::List(..) => true,
+            Node::Neg(e, _) => matches!(self[*e], Node::Num(..)),
+            _ => false,
+        })
+    }
+
     /// Literals and operators only: an input (§6.1).
     pub fn is_constant(&self) -> bool {
         self.reachable(self.root).all(|n| {
@@ -342,22 +407,124 @@ impl Expr {
         (out, fns)
     }
 
-    /// The row conditions (of `where` and `t[pred]`) inside node `id`.
-    pub fn inner_predicates(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        self.reachable(id).filter_map(|n| match n {
-            Node::Where(_, p, _) => Some(*p),
-            Node::Index(_, p, _) if self.is_predicate(*p) => Some(*p),
+    /// The operands of the comparison inside node `id` written at `at`.
+    pub fn comparison_at(&self, id: NodeId, at: Span) -> Option<(NodeId, NodeId)> {
+        self.reachable(id).find_map(|n| match n {
+            Node::Bin(op, a, b, s) if op.is_compare() && s.get() == at => Some((*a, *b)),
             _ => None,
         })
     }
 
-    /// Predicate-shaped index expressions select rows (`t[plan == "pro"]`).
-    pub fn is_predicate(&self, id: NodeId) -> bool {
-        match &self[id] {
-            Node::Bin(op, ..) => op.is_compare(),
-            Node::And(..) | Node::Or(..) | Node::Not(..) | Node::Bool(..) => true,
-            _ => false,
+    /// Where the bare name `name` is written inside node `id`, except as the
+    /// left side of `??` (already given a default).
+    pub fn name_spans(&self, id: NodeId, name: &str) -> Vec<Span> {
+        let defaulted: Vec<Span> = self
+            .reachable(id)
+            .filter_map(|n| match n {
+                Node::Coalesce(a, _, _) => Some(self[*a].span()),
+                _ => None,
+            })
+            .collect();
+        let mut spans: Vec<Span> = self
+            .reachable(id)
+            .filter_map(|n| match n {
+                Node::Name(n, sp) if n.as_str() == name && !defaulted.contains(&sp.get()) => {
+                    Some(sp.get())
+                }
+                _ => None,
+            })
+            .collect();
+        spans.sort_unstable();
+        spans
+    }
+
+    /// The row conditions (of `where` and `t[pred]`) inside node `id`.
+    pub fn inner_predicates(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.reachable(id).filter_map(|n| match n {
+            Node::Where(_, p, _) => Some(*p),
+            Node::Index(_, p, _) if self.may_be_condition(*p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    /// The bare names in the bracket `id` of `t[…]`, outside the row
+    /// conditions nested in it: the bracket is a row condition when one of
+    /// them is a column of `t` (§7.4), otherwise a row index. A nested
+    /// `u[…]` is a row index, and its bracket's names count, when
+    /// `cols_of(u)` gives `u`'s columns and the bracket names none of them;
+    /// when `u` isn't known (`None`), it is taken as a condition.
+    pub fn bracket_names_with(&self, id: NodeId, cols_of: &ColsOf) -> Vec<&str> {
+        enum Step {
+            Enter(NodeId),
+            /// A nested bracket starts: its names begin here in `out`.
+            Mark,
+            /// A nested bracket ended: a condition of a table with these
+            /// columns keeps its names.
+            Decide(Rc<Vec<String>>),
         }
+        // Each node's names end up together at the end of `out`, so a
+        // nested bracket's are `out[start..]` when it ends: one walk, each
+        // name tested once per bracket it is in (at most 256, §7).
+        let mut out = Vec::new();
+        let mut starts = Vec::new();
+        let mut stack = vec![Step::Enter(id)];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Enter(n) => match &self[n] {
+                    Node::Name(name, _) => out.push(name.as_str()),
+                    // A nested condition's names are its own rows' first.
+                    Node::Where(a, ..) => stack.push(Step::Enter(*a)),
+                    Node::Index(a, i, _) => {
+                        stack.push(Step::Enter(*a));
+                        if let Some(cols) = cols_of(*a) {
+                            stack.extend([Step::Decide(cols), Step::Enter(*i), Step::Mark]);
+                        }
+                    }
+                    node => stack.extend(node.children().into_iter().map(Step::Enter)),
+                },
+                Step::Mark => starts.push(out.len()),
+                Step::Decide(cols) => {
+                    let start = starts.pop().expect("marked");
+                    if out[start..].iter().any(|n| cols.iter().any(|c| c == n)) {
+                        out.truncate(start);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The bare names of bracket `id`, nested brackets taken as conditions.
+    pub fn bracket_names(&self, id: NodeId) -> Vec<&str> {
+        self.bracket_names_with(id, &|_| None)
+    }
+
+    /// Whether `t[id]` is a row condition, `t` having columns `cols`.
+    pub fn is_condition<S: AsRef<str>>(&self, id: NodeId, cols: &[S]) -> bool {
+        self.is_condition_with(id, cols, &|_| None)
+    }
+
+    /// [`Expr::is_condition`], knowing nested tables' columns (see
+    /// [`Expr::bracket_names_with`]).
+    pub fn is_condition_with<S: AsRef<str>>(
+        &self,
+        id: NodeId,
+        cols: &[S],
+        cols_of: &ColsOf,
+    ) -> bool {
+        self.bracket_names_with(id, cols_of)
+            .into_iter()
+            .any(|n| cols.iter().any(|c| c.as_ref() == n))
+    }
+
+    /// Whether `t[id]` may be a row condition: it names something that a
+    /// table could have as a column, nested row indexes included. Decided
+    /// when `t` is known.
+    pub fn may_be_condition(&self, id: NodeId) -> bool {
+        let none = Rc::new(Vec::new());
+        !self
+            .bracket_names_with(id, &|_| Some(none.clone()))
+            .is_empty()
     }
 }
 

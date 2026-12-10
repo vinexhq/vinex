@@ -1,0 +1,447 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vinex JSON output, schema 1",
+  "description": "What every vinex command prints with --json (SPEC §14.3). The schema is open: clients must ignore properties they don't know, treat a value of unknown `type` as display-only (show `display`), and an unknown `code` by its diagnostic's `severity`. Validate a command's output against its definition in $defs (`eval`, `get`, `set`, `check`, `calc`, `inputs`), or `request-error` when a request-level error stopped the command.",
+  "$defs": {
+    "eval": {
+      "description": "vinex eval <expr> --json",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "value": { "$ref": "#/$defs/Value" }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "value"]
+    },
+    "get": {
+      "description": "vinex get <file> <name|expr>… --json: `values` maps each request, exactly as given, to its value",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "values": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/Value" }
+        }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "values"]
+    },
+    "set": {
+      "description": "vinex set <file> target=value… --json: `values` maps each requested value to its new value and the value it had before",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "value": { "$ref": "#/$defs/Value" },
+              "was": { "$ref": "#/$defs/Value" }
+            },
+            "required": ["value", "was"]
+          }
+        },
+        "written": {
+          "description": "whether a file was written",
+          "type": "boolean"
+        },
+        "content": {
+          "description": "set - --write: the updated document (not escaped)",
+          "type": "string"
+        },
+        "stdout": {
+          "description": "set - --write: the document is in `content`",
+          "const": true
+        }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "values", "written"]
+    },
+    "check": {
+      "description": "vinex check <file>… --json: one entry in `files` per file argument; diagnostics are in the envelope, each with its `file`",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/FileReport" } },
+        "overrides": {
+          "description": "check --overrides: every per-row override, in file order",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Override" }
+        }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "files"]
+    },
+    "calc": {
+      "description": "vinex calc <file>… --json: as `check`; `changes` are what calc wrote (or, with --check, would write)",
+      "$ref": "#/$defs/check"
+    },
+    "inputs": {
+      "description": "vinex inputs <file> --json",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/Input" } }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "inputs"]
+    },
+    "request-error": {
+      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "const": false },
+        "errors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "allOf": [{ "$ref": "#/$defs/Diagnostic" }],
+            "properties": {
+              "code": {
+                "description": "An open set",
+                "anyOf": [
+                  { "enum": ["path", "resource", "internal", "usage", "limit", "parse"] },
+                  { "type": "string" }
+                ]
+              },
+              "names": {
+                "description": "Empty, except for a `limit` in a value given to `set`: its target (`price`, `t[2].b`, `--rate EUR`)",
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" }
+      },
+      "required": ["schema", "ok", "errors", "warnings"]
+    },
+    "SchemaVersion": {
+      "description": "The version of this schema. Fields and values may be added under the same version; removing or renaming a field, or changing its type or meaning, needs a new one",
+      "const": 1
+    },
+    "Ok": {
+      "description": "true exactly when `errors` is empty (exit code 0 or 3)",
+      "type": "boolean"
+    },
+    "Diagnostics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Diagnostic" }
+    },
+    "Diagnostic": {
+      "description": "An error or a warning, located where it started (the place to fix it)",
+      "type": "object",
+      "properties": {
+        "severity": { "enum": ["error", "warning"] },
+        "code": { "$ref": "#/$defs/Code" },
+        "message": { "type": "string" },
+        "hint": { "type": ["string", "null"] },
+        "file": {
+          "description": "the path as given; null only for usage and internal errors and command-line expressions",
+          "type": ["string", "null"]
+        },
+        "line": { "$ref": "#/$defs/Position" },
+        "col": { "$ref": "#/$defs/Position" },
+        "names": {
+          "description": "what the diagnostic is reported for: declarations, cells (`t[2].b`), list items (`x[2]`), or a command-line expression as written",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "cause": {
+          "description": "how the error reached names[0], nearest first: every frame of up to 20, else the 10 nearest names[0] and the 10 nearest the origin",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Frame" },
+          "maxItems": 20
+        },
+        "cause_omitted": {
+          "description": "frames left out of `cause` between the 10 nearest names[0] and the 10 nearest the origin",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "severity", "code", "message", "hint", "file", "line", "col", "names", "cause",
+        "cause_omitted"
+      ]
+    },
+    "Code": {
+      "description": "A diagnostic code (SPEC §12.1). An open set: a later vinex may add codes",
+      "anyOf": [
+        {
+          "enum": [
+            "parse", "unknown-name", "duplicate-name", "cycle", "unknown-unit",
+            "rate-conflict", "import", "fence-attribute", "type", "unit-mismatch",
+            "div-zero", "blank", "not-found", "ambiguous", "ref", "arg", "domain", "limit",
+            "path", "internal", "resource", "usage",
+            "pragma", "short-row", "confusable-name", "case-name", "invisible-text",
+            "shadowed-name", "ambiguous-select", "fence-indent", "unclosed-fence", "fence-container",
+            "stale-annotation", "annotations-unchecked", "convention"
+          ]
+        },
+        { "type": "string" }
+      ]
+    },
+    "Position": {
+      "description": "1-based; columns count Unicode scalar values",
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "Frame": {
+      "description": "A value (where its formula starts), cell (at the cell) or user-function call (at the call) an error passed through",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "An open set",
+          "anyOf": [{ "enum": ["value", "cell", "call"] }, { "type": "string" }]
+        },
+        "name": {
+          "description": "the value, the cell (`t[2].b`, `g.A1`) or the function called",
+          "type": "string"
+        },
+        "file": {
+          "description": "`null` when it is in a command-line expression",
+          "type": ["string", "null"]
+        },
+        "line": { "type": "integer", "minimum": 1 },
+        "col": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["kind", "name", "file", "line", "col"]
+    },
+    "ErrorRef": {
+      "description": "The error an error value is, where it started",
+      "type": "object",
+      "properties": {
+        "code": { "$ref": "#/$defs/Code" },
+        "message": { "type": "string" },
+        "hint": { "type": ["string", "null"] },
+        "file": { "type": ["string", "null"] },
+        "line": { "$ref": "#/$defs/Position" },
+        "col": { "$ref": "#/$defs/Position" }
+      },
+      "required": ["code", "message", "hint", "file", "line", "col"]
+    },
+    "Value": {
+      "description": "A value: `type` and `display` always, the rest by type. A value of a type not listed here is display-only",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "number" },
+            "value": {
+              "description": "decimal, at most 34 significant digits, may be rounded; scientific outside 1e-6 … 1e34",
+              "type": "string",
+              "anyOf": [
+                {
+                  "pattern": "^(0|-?(0\\.0{0,5}[1-9]([0-9]*[1-9])?|[1-9][0-9]{0,33}(\\.[0-9]*[1-9])?))$"
+                },
+                {
+                  "pattern": "^-?[1-9](\\.[0-9]*[1-9])?e(-([7-9]|[1-9][0-9]+)|3[4-9]|[4-9][0-9]|[1-9][0-9]{2,})$"
+                }
+              ]
+            },
+            "fraction": {
+              "description": "the exact value `n/d` in lowest terms; null when not exact or beyond 1,000 digits",
+              "anyOf": [
+                { "type": "string", "pattern": "^(0/1|-?[1-9][0-9]*/[1-9][0-9]*)$" },
+                { "type": "null" }
+              ]
+            },
+            "unit": { "type": ["string", "null"] },
+            "display_hint": {
+              "description": "An open set",
+              "anyOf": [
+                { "enum": ["percent", "permille"] },
+                { "type": "string" },
+                { "type": "null" }
+              ]
+            },
+            "exact": { "type": "boolean" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "value", "fraction", "unit", "display_hint", "exact", "display"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "text" },
+            "value": { "type": "string" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "value", "display"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "bool" },
+            "value": { "type": "boolean" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "value", "display"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "date" },
+            "value": { "type": "string", "pattern": "^-?[0-9]{4,}-[0-9]{2}-[0-9]{2}$" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "value", "display"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "blank" },
+            "value": { "type": "null" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "value", "display"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "error" },
+            "error": { "$ref": "#/$defs/ErrorRef" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "error", "display"]
+        },
+        {
+          "description": "A list; one shown short (`truncated`) has no `items`",
+          "type": "object",
+          "properties": {
+            "type": { "const": "list" },
+            "items": { "type": "array", "items": { "$ref": "#/$defs/Value" } },
+            "truncated": { "type": "boolean" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "truncated", "display"],
+          "if": { "properties": { "truncated": { "const": false } } },
+          "then": { "required": ["items"] },
+          "else": { "not": { "required": ["items"] } }
+        },
+        {
+          "description": "A row of a table; one shown short (`truncated`) has no `values`",
+          "type": "object",
+          "properties": {
+            "type": { "const": "row" },
+            "columns": { "type": "array", "items": { "type": "string" } },
+            "values": { "type": "array", "items": { "$ref": "#/$defs/Value" } },
+            "truncated": { "type": "boolean" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "columns", "truncated", "display"],
+          "if": { "properties": { "truncated": { "const": false } } },
+          "then": { "required": ["values"] },
+          "else": { "not": { "required": ["values"] } }
+        },
+        {
+          "description": "A table; one shown short (`truncated`) has no `rows`",
+          "type": "object",
+          "properties": {
+            "type": { "const": "table" },
+            "columns": { "type": "array", "items": { "type": "string" } },
+            "rows": {
+              "type": "array",
+              "items": { "type": "array", "items": { "$ref": "#/$defs/Value" } }
+            },
+            "truncated": { "type": "boolean" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "columns", "truncated", "display"],
+          "if": { "properties": { "truncated": { "const": false } } },
+          "then": { "required": ["rows"] },
+          "else": { "not": { "required": ["rows"] } }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "grid" },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "display"]
+        },
+        {
+          "description": "A type a later vinex may add: show its `display`",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "number", "text", "bool", "date", "blank", "error", "list", "row", "table",
+                  "grid"
+                ]
+              }
+            },
+            "display": { "type": "string" }
+          },
+          "required": ["type", "display"]
+        }
+      ]
+    },
+    "FileReport": {
+      "type": "object",
+      "properties": {
+        "file": { "description": "the path as given", "type": "string" },
+        "ok": { "description": "no error in this file", "type": "boolean" },
+        "written": { "type": "boolean" },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/Change" } },
+        "content": {
+          "description": "calc -: the updated document (not escaped)",
+          "type": "string"
+        },
+        "stdout": { "description": "calc -: the document is in `content`", "const": true }
+      },
+      "required": ["file", "ok", "written", "changes"]
+    },
+    "Change": {
+      "description": "An annotation or computed cell calc writes (or would write)",
+      "type": "object",
+      "properties": {
+        "line": { "type": "integer", "minimum": 1 },
+        "old": { "type": ["string", "null"] },
+        "new": { "description": "\"\" when calc removes the annotation, or a computed cell becomes empty", "type": "string" },
+        "removed": { "description": "Present when calc removes the annotation (a literal input's, or one not on a declaration's last line)", "const": true }
+      },
+      "required": ["line", "old", "new"]
+    },
+    "Override": {
+      "description": "A per-row override of a computed column (check --overrides)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "col": { "type": "integer", "minimum": 1 },
+        "formula": { "type": "string" },
+        "value": { "$ref": "#/$defs/Value" },
+        "column_value": { "$ref": "#/$defs/Value" }
+      },
+      "required": ["name", "file", "line", "col", "formula", "value", "column_value"]
+    },
+    "Input": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "col": { "type": "integer", "minimum": 1 },
+        "section": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] },
+        "value": { "$ref": "#/$defs/Value" }
+      },
+      "required": ["name", "file", "line", "col", "section", "description", "value"]
+    }
+  }
+}

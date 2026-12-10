@@ -219,3 +219,10 @@ to the release perf job (`scripts/perf.py`, `names.vx`, per-target baselines fro
 `tests/text.rs` case 22 keeps the functional checks (exit 0, no warning, no hang) and prints
 the ratio. Internal test-method change; no behaviour change.
 
+
+## Decisions at PR review (2026-12-09)
+
+Phase 3's seven decisions (fn named like a built-in is an error; `case-name` for names of 3+
+characters; keyword look-alikes are errors; hints at the differing character and JSON
+names; ZWJ only inside recognised emoji sequences; look-alike fence words are errors; grid
+cell look-alikes deferred) were accepted with the merge of PR #5.

@@ -99,14 +99,24 @@ Implemented from the spec:
   escaped in all output; names normalised to NFKC; `confusable-name`
   (including look-alikes of built-ins, units and keywords) and `case-name`
   warnings
+- language core and JSON contract (milestone M3a): every `--json` output has
+  one envelope, value shape and diagnostic shape (`"schema": 1`), described by
+  [schema/v1.json](schema/v1.json) and validated by the tests; errors and
+  warnings in one compiler layout everywhere, located where they started with
+  the values and cells they passed through (`cause`); the `convention`
+  warning for month and year conversions; small amounts show 3 significant
+  digits (`0.015 USD`, `0.0137%`) and huge or tiny ones scientific form
+  (`1.60694e60`, `2e-8 USD`); errors and blanks in built-in arguments,
+  lookups and conditions follow one rule; `check --overrides`; `A:A` and
+  `1:1` ranges; ISO 4217 currencies
 
 Not built yet:
 
 - `import` between files, `vinex fmt`, `explain`, `add`, `delete`, `query`
   (use `get` with a table expression), `fx update`, the MCP server
 - Excel and CSV import/export
-- `OFFSET`, `INDIRECT`, `INDEX`, `MATCH`, `VLOOKUP`, `HLOOKUP`, whole-column
-  ranges (`A:A`), the conditional aggregates (`SUMIFS`, …), most statistics,
+- `OFFSET`, `INDIRECT`, `INDEX`, `MATCH`, `VLOOKUP`, `HLOOKUP`, the
+  conditional aggregates (`SUMIFS`, …), most statistics,
   `IRR`/`XIRR`/`RATE`/`NPER`, and a few text and date functions
 - irrational results (`SQRT(2)`, `LN`, fractional powers) are accurate to
   about 16 digits instead of 34; they are flagged as inexact (M8)

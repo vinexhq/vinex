@@ -2,10 +2,10 @@
 
 use crate::ast::{BinOp, Builder, Call, Expr, Node, NodeId, Range, Span};
 use crate::lexer::{LexError, Lexer, Tok, Token};
-use crate::num::{int, parse_decimal_parts, NumError};
+use crate::num::{parse_decimal_parts, NumError};
 use crate::units::{Registry, Unit, KEYWORDS, MAX_UNIT_EXP, UNIT_EXP_ERROR};
-use crate::util::is_cell_ref;
-use crate::value::Num;
+use crate::util::{is_range, is_row_ref};
+use crate::value::{Hint, Num};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
@@ -31,9 +31,17 @@ pub struct Parser<'a> {
     /// End of the last token taken.
     prev_end: usize,
     reg: &'a Registry,
+    src: &'a str,
+    /// Names of values in scope, for hints.
+    known: &'a dyn Fn(&str) -> Option<&'static str>,
+    /// Where the number literal whose unit is being read starts.
+    lit_start: Option<usize>,
     end: usize,
     /// Brackets, calls and unary operators currently open (§4.5).
     depth: usize,
+    /// Inside call arguments or a `[ … ]` list (not within a `( … )` or an
+    /// index there): `,` ends a `sort by` or `select` list (§9.6).
+    in_args: bool,
     /// Most items in a list or arguments in a call ([`MAX_ITEMS`]).
     max_items: usize,
     b: Builder,
@@ -56,7 +64,11 @@ fn perr(msg: impl Into<String>, span: Span) -> ParseError {
 
 fn number_error(e: NumError, text: &str, span: Span) -> ParseError {
     if e == NumError::Invalid {
-        return perr(format!("invalid number `{text}`"), span);
+        let mut e = perr(format!("invalid number `{text}`"), span);
+        if text.contains('_') {
+            e.hint = Some("`_` goes only between two digits: `1_000`".into());
+        }
+        return e;
     }
     ParseError {
         code: "limit",
@@ -85,17 +97,36 @@ pub fn parse_expression(src: &str, reg: &Registry) -> PResult<Expr> {
 /// Parses `src` from byte `from` (just after a declaration's `=`) to its end.
 /// A lex error anywhere in that text wins over a parse error.
 pub fn parse_from(src: &str, from: usize, reg: &Registry) -> PResult<Expr> {
-    parse_in(src, from, reg, false)
+    parse_in(src, from, reg, false, &|_| None)
 }
 
 /// Parses the formula of a computed column or a table cell, where `@name`
 /// may be a column of the current row.
 pub fn parse_in_row(src: &str, reg: &Registry) -> PResult<Expr> {
-    parse_in(src, 0, reg, true)
+    parse_in(src, 0, reg, true, &|_| None)
 }
 
-fn parse_in(src: &str, from: usize, reg: &Registry, in_row: bool) -> PResult<Expr> {
-    let mut p = Parser::new(src, from, reg);
+/// [`parse_from`] (or, `in_row`, [`parse_in_row`]) where `known` tells what
+/// a name in scope is (`value`, `parameter`, `cell`): a unit literal naming
+/// one hints how to divide or multiply by it (§8.3).
+pub fn parse_known(
+    src: &str,
+    from: usize,
+    reg: &Registry,
+    in_row: bool,
+    known: &dyn Fn(&str) -> Option<&'static str>,
+) -> PResult<Expr> {
+    parse_in(src, from, reg, in_row, known)
+}
+
+fn parse_in(
+    src: &str,
+    from: usize,
+    reg: &Registry,
+    in_row: bool,
+    known: &dyn Fn(&str) -> Option<&'static str>,
+) -> PResult<Expr> {
+    let mut p = Parser::new(src, from, reg, known);
     let r = p.whole_expression();
     match p.lex_err.take().or_else(|| p.lx.first_error()) {
         Some(e) => Err(e.into()),
@@ -117,7 +148,7 @@ fn misplaced_at(e: &Expr, in_row: bool) -> Option<ParseError> {
     while let Some((id, depth)) = stack.pop() {
         let inner = |c: NodeId| match &e[id] {
             Node::Where(_, p, _) if *p == c => depth + 1,
-            Node::Index(_, p, _) if *p == c && e.is_predicate(c) => depth + 1,
+            Node::Index(_, p, _) if *p == c && e.may_be_condition(c) => depth + 1,
             _ => depth,
         };
         if let Node::At(name, span) = &e[id] {
@@ -149,8 +180,8 @@ pub fn at_without_row(name: &str) -> (String, String) {
 }
 
 /// Parses a unit or percent unit on its own: `USD/month`, `%`, `%/month`.
-pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, bool)> {
-    let mut p = Parser::new(src, 0, reg);
+pub fn parse_unit_text(src: &str, reg: &Registry) -> PResult<(Unit, Hint)> {
+    let mut p = Parser::new(src, 0, reg, &|_| None);
     let r = p.parse_unit_target().and_then(|r| match p.peek() {
         Some(t) => Err(perr(
             format!("unexpected {}", describe(&t.tok)),
@@ -177,15 +208,24 @@ fn describe(t: &Tok) -> String {
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, from: usize, reg: &'a Registry) -> Parser<'a> {
+    fn new(
+        src: &'a str,
+        from: usize,
+        reg: &'a Registry,
+        known: &'a dyn Fn(&str) -> Option<&'static str>,
+    ) -> Parser<'a> {
         let mut p = Parser {
             lx: Lexer::at(src, from),
             ahead: VecDeque::with_capacity(2),
             lex_err: None,
             prev_end: from,
             reg,
+            src,
+            known,
+            lit_start: None,
             end: src.len(),
             depth: 0,
+            in_args: false,
             max_items: MAX_ITEMS,
             b: Builder::default(),
         };
@@ -288,6 +328,64 @@ impl<'a> Parser<'a> {
         r
     }
 
+    /// Runs `f` with `in_args` set to `on`, then restores it.
+    fn with_args<T>(&mut self, on: bool, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let was = std::mem::replace(&mut self.in_args, on);
+        let r = f(self);
+        self.in_args = was;
+        r
+    }
+
+    /// A `,` followed by a name continues a `sort by` or `select` list.
+    fn list_continues(&self) -> bool {
+        !self.in_args && self.comma_name()
+    }
+
+    /// Notes `select`/`sort by` node `e` if a `,` and a name follow it in
+    /// arguments: outside them, the name would have joined its list.
+    fn note_cut(&mut self, e: NodeId) {
+        if self.in_args && self.comma_name() {
+            self.b.cut(e);
+        }
+    }
+
+    fn comma_name(&self) -> bool {
+        self.is_sym(",")
+            && matches!(
+                self.peek_at(1),
+                Some(Token {
+                    tok: Tok::Ident(_),
+                    ..
+                })
+            )
+    }
+
+    /// [`Self::nested`] inside a `(` or `[` at `at`: running out of input
+    /// before it closes is "unclosed `(`" at the bracket (§4.5).
+    fn bracket<T>(
+        &mut self,
+        at: Span,
+        open: char,
+        f: impl FnOnce(&mut Self) -> PResult<T>,
+    ) -> PResult<T> {
+        let end = self.end;
+        self.nested(at, f).map_err(|e| {
+            if e.code == "parse" && e.span.0 >= end && self.peek().is_none() {
+                ParseError {
+                    code: "parse",
+                    msg: format!("unclosed `{open}`"),
+                    hint: Some(format!(
+                        "close it with `{}`",
+                        if open == '[' { ']' } else { ')' }
+                    )),
+                    span: at,
+                }
+            } else {
+                e
+            }
+        })
+    }
+
     pub fn parse_expr(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_or()?;
         let start = self.b.span(e).0;
@@ -306,6 +404,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let mut keys = Vec::new();
                 loop {
+                    let at = self.here();
                     let col = self.expect_ident("a column name")?;
                     let mut desc = false;
                     if self.is_kw("desc") {
@@ -314,16 +413,8 @@ impl<'a> Parser<'a> {
                     } else if self.is_kw("asc") {
                         self.bump();
                     }
-                    keys.push((col, desc));
-                    if self.is_sym(",")
-                        && matches!(
-                            self.peek_at(1),
-                            Some(Token {
-                                tok: Tok::Ident(_),
-                                ..
-                            })
-                        )
-                    {
+                    keys.push((col, desc, at.into()));
+                    if self.list_continues() {
                         self.bump();
                     } else {
                         break;
@@ -334,26 +425,33 @@ impl<'a> Parser<'a> {
                     Box::new(keys),
                     (start, self.prev_end()).into(),
                 ));
+                self.note_cut(e);
             } else if self.is_kw("select") {
                 self.bump();
-                let mut cols = vec![self.expect_ident("a column name")?];
-                while self.is_sym(",")
-                    && matches!(
-                        self.peek_at(1),
-                        Some(Token {
-                            tok: Tok::Ident(_),
-                            ..
-                        })
-                    )
-                {
+                let at = self.here();
+                let mut cols: Vec<(String, crate::ast::Sp)> =
+                    vec![(self.expect_ident("a column name")?, at.into())];
+                while self.list_continues() {
                     self.bump();
-                    cols.push(self.expect_ident("a column name")?);
+                    let at = self.here();
+                    let col = self.expect_ident("a column name")?;
+                    // A column selected twice (§9.6).
+                    if cols.iter().any(|(c, _)| *c == col) {
+                        return Err(ParseError {
+                            code: "duplicate-name",
+                            msg: format!("column `{col}` is selected twice"),
+                            hint: None,
+                            span: at,
+                        });
+                    }
+                    cols.push((col, at.into()));
                 }
                 e = self.b.add(Node::Select(
                     e,
                     Box::new(cols),
                     (start, self.prev_end()).into(),
                 ));
+                self.note_cut(e);
             } else if self.is_kw("limit") {
                 self.bump();
                 let n = self.parse_or()?;
@@ -452,8 +550,9 @@ impl<'a> Parser<'a> {
     fn parse_convert(&mut self) -> PResult<NodeId> {
         let e = self.parse_additive()?;
         if self.is_kw("to") {
+            let at = u32::try_from(self.here().0).unwrap_or(u32::MAX);
             self.bump();
-            let (unit, pct) = self.parse_unit_target()?;
+            let (unit, hint) = self.parse_unit_target()?;
             let span = (self.b.span(e).0, self.prev_end());
             if ["+", "-", "*", "/", "^"].iter().any(|s| self.is_sym(s)) {
                 let mut err = perr("arithmetic cannot follow a `to` conversion", self.here());
@@ -462,28 +561,33 @@ impl<'a> Parser<'a> {
             }
             return Ok(self.b.add(Node::To {
                 e,
-                unit: Box::new(unit),
-                pct,
+                unit: Box::new((unit, at)),
+                hint,
                 span: span.into(),
             }));
         }
         Ok(e)
     }
 
-    /// After `to`: a unit expression, `%`, or `%/month`.
-    fn parse_unit_target(&mut self) -> PResult<(Unit, bool)> {
+    /// After `to`: a unit expression, `%`, `‰`, or `%/month`.
+    fn parse_unit_target(&mut self) -> PResult<(Unit, Hint)> {
         if self.is_sym("%") || self.is_sym("‰") {
+            let hint = if self.is_sym("‰") {
+                Hint::PerMille
+            } else {
+                Hint::Percent
+            };
             self.bump();
             let mut unit = Vec::new();
             if self.is_sym_tight("/") {
                 self.bump();
                 self.parse_unit_factors(&mut unit, -1, true)?;
             }
-            return Ok((Unit(unit), true));
+            return Ok((Unit(unit), hint));
         }
         let mut unit = Vec::new();
         self.parse_unit_factors(&mut unit, 1, true)?;
-        Ok((Unit(unit), false))
+        Ok((Unit(unit), Hint::None))
     }
 
     /// Reads `name[^n] { (*|/) name[^n] }` with no spaces between parts.
@@ -495,6 +599,8 @@ impl<'a> Parser<'a> {
     ) -> PResult<()> {
         let mut first = true;
         let start = self.here().0;
+        // The operator before the current name, and where it is.
+        let mut op: Option<(char, usize)> = None;
         loop {
             let t = match self.peek() {
                 Some(t) => t,
@@ -509,7 +615,31 @@ impl<'a> Parser<'a> {
             };
             let canon = match self.reg.resolve(&name) {
                 Some(c) => c.to_string(),
-                None => return Err(unknown_unit(self.reg, &name, (t.start, t.end))),
+                None => {
+                    let mut e = unknown_unit(self.reg, &name, (t.start, t.end));
+                    // `100 USD/users` where `users` is a value (§8.3).
+                    if let (Some((c, at)), Some(lit)) = (op, self.lit_start) {
+                        if let Some(kind) = (self.known)(&name) {
+                            let verb = if c == '/' { "divide" } else { "multiply" };
+                            let left = &self.src[lit..at];
+                            // The name with its exponent, as written.
+                            let rest = self.src.get(t.end..).unwrap_or("");
+                            let exp = rest.strip_prefix('^').map_or(0, |x| {
+                                let sign = usize::from(x.starts_with('-'));
+                                let digits = x[sign..].bytes().take_while(u8::is_ascii_digit);
+                                match digits.count() {
+                                    0 => 0,
+                                    n => 1 + sign + n,
+                                }
+                            });
+                            let right = self.src.get(t.start..t.end + exp).unwrap_or(&name);
+                            e.hint = Some(format!(
+                                "to {verb} by the {kind} `{name}`, write `{left} {c} {right}`"
+                            ));
+                        }
+                    }
+                    return Err(e);
+                }
             };
             self.bump();
             let mut exp = 1;
@@ -548,15 +678,22 @@ impl<'a> Parser<'a> {
             }
             out.push((canon, exp * sign));
             first = false;
-            let next_is_unit = matches!(
+            // Across `*` and `/` without spaces, every name is a unit.
+            let next_is_name = matches!(
                 self.peek_at(1),
-                Some(Token { tok: Tok::Ident(n), sp: false, .. }) if self.reg.resolve(n).is_some()
+                Some(Token {
+                    tok: Tok::Ident(_),
+                    sp: false,
+                    ..
+                })
             );
-            if self.is_sym_tight("*") && next_is_unit {
+            if self.is_sym_tight("*") && next_is_name {
                 sign = 1;
+                op = Some(('*', self.here().0));
                 self.bump();
-            } else if self.is_sym_tight("/") && next_is_unit {
+            } else if self.is_sym_tight("/") && next_is_name {
                 sign = -1;
+                op = Some(('/', self.here().0));
                 self.bump();
             } else {
                 // `m^60*m^60` is m^120: the merged exponents count.
@@ -675,22 +812,35 @@ impl<'a> Parser<'a> {
         loop {
             if self.is_sym(".") {
                 self.bump();
+                let at = self.here();
+                // `g.1:1`: a whole row, which only its grid's cells write.
+                let row = |t: Option<&Token>| matches!(t, Some(Token { tok: Tok::Num(n), .. }) if is_row_ref(n));
+                let colon = matches!(
+                    self.peek_at(1),
+                    Some(Token {
+                        tok: Tok::Sym(":"),
+                        ..
+                    })
+                );
+                if row(self.peek()) && colon {
+                    let end = self.peek_at(1).map_or(at.1, |t| t.end);
+                    return Err(ParseError {
+                        code: "parse",
+                        msg: "expected a name after `.`".into(),
+                        hint: Some(
+                            "a whole row is written only inside its grid; from outside, \
+                             name its cells, e.g. `grid.A1:D1`"
+                                .into(),
+                        ),
+                        span: (at.0, end),
+                    });
+                }
                 let name = self.expect_ident("a name after `.`")?;
                 let is_range = self.is_sym(":")
-                    && is_cell_ref(&name)
-                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_cell_ref(n));
+                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_range(&name, n));
                 if is_range {
-                    self.bump();
-                    let to = self.expect_ident("a cell")?;
-                    let span = (self.b.span(e).0, self.prev_end());
-                    e = self.b.add(Node::Range(
-                        Box::new(Range {
-                            grid: Some(e),
-                            from: name,
-                            to,
-                        }),
-                        span.into(),
-                    ));
+                    let start = self.b.span(e).0;
+                    e = self.range(Some(e), (name, at), start)?;
                 } else {
                     let span = (self.b.span(e).0, self.prev_end());
                     e = self.b.add(Node::Member(e, Box::new(name), span.into()));
@@ -698,8 +848,8 @@ impl<'a> Parser<'a> {
             } else if self.is_sym("[") {
                 let at = self.here();
                 self.bump();
-                let idx = self.nested(at, |p| {
-                    let idx = p.parse_expr()?;
+                let idx = self.bracket(at, '[', |p| {
+                    let idx = p.with_args(false, Self::parse_expr)?;
                     p.expect_sym("]")?;
                     Ok(idx)
                 })?;
@@ -709,6 +859,35 @@ impl<'a> Parser<'a> {
                 return Ok(e);
             }
         }
+    }
+
+    /// The grid range `from:to`, at its `:`; both ends within Excel's sheet
+    /// (§10.1).
+    fn range(
+        &mut self,
+        grid: Option<NodeId>,
+        from: (String, Span),
+        start: usize,
+    ) -> PResult<NodeId> {
+        self.bump();
+        let t = self.bump();
+        let to = match t.tok {
+            Tok::Ident(n) | Tok::Num(n) => (n, (t.start, t.end)),
+            _ => unreachable!("checked by the caller"),
+        };
+        for (r, sp) in [&from, &to] {
+            if let Some(past) = crate::util::past_sheet(r) {
+                return Err(perr(format!("`{r}` is {past}"), *sp));
+            }
+        }
+        Ok(self.b.add(Node::Range(
+            Box::new(Range {
+                grid,
+                from: from.0,
+                to: to.0,
+            }),
+            (start, self.prev_end()).into(),
+        )))
     }
 
     fn parse_args(&mut self, close: &str) -> PResult<Vec<NodeId>> {
@@ -750,6 +929,14 @@ impl<'a> Parser<'a> {
         let t = self.bump();
         let span = (t.start, t.end);
         match t.tok {
+            // `1:3`: whole rows of a grid (§10.1).
+            Tok::Num(text)
+                if is_row_ref(&text)
+                    && self.is_sym_tight(":")
+                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Num(n), sp: false, .. }) if is_row_ref(n)) =>
+            {
+                self.range(None, (text, span), span.0)
+            }
             Tok::Num(text) => self.parse_number(&text, span),
             Tok::Str(s) if crate::value::too_long(&[&s]) => Err(ParseError {
                 code: "limit",
@@ -774,36 +961,28 @@ impl<'a> Parser<'a> {
                 if self.is_sym("(") {
                     let at = self.here();
                     self.bump();
-                    let args = self.nested(at, |p| p.parse_args(")"))?;
+                    let args =
+                        self.bracket(at, '(', |p| p.with_args(true, |p| p.parse_args(")")))?;
                     return Ok(self.b.add(Node::Call(
                         Box::new(Call { name, args }),
                         (span.0, self.prev_end()).into(),
                     )));
                 }
                 let is_range = self.is_sym(":")
-                    && is_cell_ref(&name)
-                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_cell_ref(n));
+                    && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(n), .. }) if is_range(&name, n));
                 if is_range {
-                    self.bump();
-                    let to = self.expect_ident("a cell")?;
-                    return Ok(self.b.add(Node::Range(
-                        Box::new(Range {
-                            grid: None,
-                            from: name,
-                            to,
-                        }),
-                        (span.0, self.prev_end()).into(),
-                    )));
+                    return self.range(None, (name, span), span.0);
                 }
                 Ok(self.b.add(Node::Name(Box::new(name), span.into())))
             }
-            Tok::Sym("(") => self.nested(span, |p| {
-                let e = p.parse_expr()?;
+            Tok::Sym("(") => self.bracket(span, '(', |p| {
+                let e = p.with_args(false, Self::parse_expr)?;
                 p.expect_sym(")")?;
                 Ok(e)
             }),
             Tok::Sym("[") => {
-                let items = self.nested(span, |p| p.parse_args("]"))?;
+                let items =
+                    self.bracket(span, '[', |p| p.with_args(true, |p| p.parse_args("]")))?;
                 Ok(self.b.add(Node::List(
                     Box::new(items),
                     (span.0, self.prev_end()).into(),
@@ -819,13 +998,16 @@ impl<'a> Parser<'a> {
     fn parse_number(&mut self, text: &str, span: (usize, usize)) -> PResult<NodeId> {
         let digits = parse_decimal_parts(text).map_err(|e| number_error(e, text, span))?;
         let mut unit = Vec::new();
-        let mut pct = false;
+        let mut hint = Hint::None;
         let mut shift = 0;
         if self.is_sym_tight("%") || self.is_sym_tight("‰") {
             let per_mille = self.is_sym("‰");
             self.bump();
-            shift = if per_mille { -3 } else { -2 };
-            pct = true;
+            (shift, hint) = if per_mille {
+                (-3, Hint::PerMille)
+            } else {
+                (-2, Hint::Percent)
+            };
             let next_ident = matches!(
                 self.peek_at(1),
                 Some(Token {
@@ -847,7 +1029,10 @@ impl<'a> Parser<'a> {
         {
             if !KEYWORDS.contains(&name.as_str()) {
                 if self.reg.resolve(name).is_some() {
-                    self.parse_unit_factors(&mut unit, 1, true)?;
+                    self.lit_start = Some(span.0);
+                    let r = self.parse_unit_factors(&mut unit, 1, true);
+                    self.lit_start = None;
+                    r?;
                 } else {
                     return Err(unknown_unit(self.reg, name, (*start, *end)));
                 }
@@ -866,10 +1051,21 @@ impl<'a> Parser<'a> {
             .unwrap_or_else(|| format!("{text} {shift} {unit:?}"));
         self.b.num(&key_here, span, || {
             if let Some(n) = key.as_deref().and_then(shared_literal) {
-                return Ok(n);
+                return Ok((n, None));
+            }
+            let (scale, _, unit, pair) = reg
+                .combine(Unit(unit))
+                .map_err(|e| number_error(e, text, span))?;
+            if !unit.in_bounds() {
+                return Err(ParseError {
+                    code: "limit",
+                    msg: UNIT_EXP_ERROR.into(),
+                    hint: None,
+                    span,
+                });
             }
             let (factor, unit, _) = reg
-                .normalize(int(1), Unit(unit))
+                .normalize(scale, unit)
                 .map_err(|e| number_error(e, text, span))?;
             let v = digits
                 .build(shift, &factor)
@@ -877,13 +1073,14 @@ impl<'a> Parser<'a> {
             let n = crate::value::Num {
                 v,
                 unit,
-                pct,
+                hint,
                 exact: true,
             };
-            Ok(match &key {
+            let n = match &key {
                 Some(key) => share_literal(key, n),
                 None => Rc::new(n),
-            })
+            };
+            Ok((n, pair))
         })
     }
 }
@@ -935,11 +1132,15 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
     ParseError {
         code: "unknown-unit",
         msg: format!("unknown unit `{}`", crate::text::brief(name)),
-        hint: if power {
+        hint: if let Some(h) = reg.withdrawn(name) {
+            Some(h)
+        } else if power {
             Some(format!(
                 "for a power, write `{base}^{}`",
                 &name[base.len()..]
             ))
+        } else if name == "percent" {
+            Some("write `%`".into())
         } else if sugg.is_empty() {
             Some(format!(
                 "declare it with `unit {name}`, or check the spelling"
@@ -960,10 +1161,66 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::num::int;
 
     fn p(s: &str) -> Node {
         let e = parse_expression(s, &Registry::new()).unwrap_or_else(|e| panic!("{s}: {}", e.msg));
         e.root_node().clone()
+    }
+
+    #[test]
+    fn a_misplaced_underscore_is_an_invalid_number_with_a_hint() {
+        let e = parse_expression("1__2", &Registry::new()).unwrap_err();
+        assert_eq!((e.code, e.msg.as_str()), ("parse", "invalid number `1__2`"));
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("`_` goes only between two digits: `1_000`")
+        );
+    }
+
+    #[test]
+    fn a_bracket_open_at_the_end_is_unclosed_at_the_bracket() {
+        for (src, msg, at) in [
+            ("SUM(1, 2", "unclosed `(`", 3),
+            ("SUM(1, ", "unclosed `(`", 3),
+            ("(1 + [2, (3)", "unclosed `[`", 5),
+            ("f(g(1)", "unclosed `(`", 1),
+            ("t[1", "unclosed `[`", 1),
+        ] {
+            let e = perr_of(src);
+            assert_eq!((e.msg.as_str(), e.span.0), (msg, at), "{src}");
+        }
+        assert_eq!(perr_of("(1 + -").msg, "unclosed `(`");
+        assert_eq!(perr_of("SUM(1 2)").msg, "expected `)`, found number `2`");
+    }
+
+    #[test]
+    fn a_comma_in_arguments_ends_a_sort_or_select_list() {
+        let args = |s: &str| match p(s) {
+            Node::Call(c, _) => c.args.len(),
+            Node::List(items, _) => items.len(),
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(args("ROWS(t sort by a desc, n)"), 2);
+        assert_eq!(args("IF(c, t select a, b)"), 3);
+        assert_eq!(args("[t select a, b]"), 2);
+        assert_eq!(args("ROWS((t select a, b))"), 1);
+        assert_eq!(args("ROWS(x[t select a, b])"), 1);
+        assert!(matches!(p("t select a, b"), Node::Select(..)));
+        assert!(matches!(p("t sort by a, b desc"), Node::Sort(..)));
+    }
+
+    #[test]
+    fn selecting_a_column_twice_is_a_duplicate_name() {
+        let e = perr_of("t select plan, plan");
+        assert_eq!(
+            (e.code, e.msg.as_str(), e.span),
+            (
+                "duplicate-name",
+                "column `plan` is selected twice",
+                (15, 19)
+            )
+        );
     }
 
     #[test]
@@ -999,7 +1256,7 @@ mod tests {
             Unit(vec![("USD".into(), 1), ("month".into(), -1)])
         );
         let n = lit("4%/month");
-        assert!(n.pct);
+        assert_eq!(n.hint, Hint::Percent);
         assert_eq!(n.unit, Unit(vec![("month".into(), -1)]));
         assert_eq!(lit("12 months").unit, Unit::single("month"));
         assert!(matches!(p("20 days/2"), Node::Bin(BinOp::Div, ..)));
@@ -1011,8 +1268,81 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_name_in_a_literal_unit_must_be_a_unit() {
+        let reg = Registry::new();
+        let src = "100 USD/users";
+        let e = parse_expression(src, &reg).unwrap_err();
+        assert_eq!((e.code, e.span), ("unknown-unit", (8, 13)));
+        assert_eq!(e.msg, "unknown unit `users`");
+        let known = |n: &str| (n == "users").then_some("value");
+        let e = parse_known(src, 0, &reg, false, &known).unwrap_err();
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("to divide by the value `users`, write `100 USD / users`")
+        );
+        let e = parse_known("2 h*rate", 0, &reg, false, &|n| {
+            (n == "rate").then_some("value")
+        })
+        .unwrap_err();
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("to multiply by the value `rate`, write `2 h * rate`")
+        );
+        let e = parse_known("100 USD/users^2", 0, &reg, false, &known).unwrap_err();
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("to divide by the value `users`, write `100 USD / users^2`")
+        );
+        // With a space, or a number after the operator, it is arithmetic.
+        assert!(matches!(p("100 USD / users"), Node::Bin(BinOp::Div, ..)));
+        assert!(matches!(p("20 days/2"), Node::Bin(BinOp::Div, ..)));
+    }
+
+    #[test]
+    fn repeated_dimensions_in_a_literal_combine_into_the_first_unit() {
+        let reg = Registry::new();
+        let lit = |s: &str| {
+            let e = parse_expression(s, &reg).unwrap();
+            match e.root_node() {
+                Node::Num(k, _) => e.num(*k).clone(),
+                n => panic!("{n:?}"),
+            }
+        };
+        let lit = |s: &str| {
+            let n = lit(s);
+            (n.v.clone(), n.unit.clone())
+        };
+        let n = lit("1 km*m");
+        assert_eq!(
+            n,
+            (
+                crate::num::parse_decimal("0.001").unwrap(),
+                Unit(vec![("km".into(), 2)])
+            )
+        );
+        let n = lit("3 h/min");
+        assert_eq!(n, (int(180), Unit::none()));
+        let n = lit("2 USD/month*year");
+        assert_eq!(n, (int(24), Unit::single("USD")));
+    }
+
     fn perr_of(s: &str) -> ParseError {
         parse_expression(s, &Registry::new()).expect_err(s)
+    }
+
+    #[test]
+    fn a_whole_row_after_a_grid_name_says_where_it_is_written() {
+        let e = perr_of("SUM(g.1:1)");
+        assert_eq!(e.msg, "expected a name after `.`");
+        assert_eq!(
+            e.hint.as_deref(),
+            Some(
+                "a whole row is written only inside its grid; from outside, name its \
+                 cells, e.g. `grid.A1:D1`"
+            )
+        );
+        assert_eq!(e.span, (6, 8));
     }
 
     #[test]
@@ -1069,7 +1399,7 @@ mod tests {
     /// Parses `src` allowing at most `n` items in a list or a call.
     fn parse_with_max_items(src: &str, n: usize) -> PResult<Expr> {
         let reg = Registry::new();
-        let mut p = Parser::new(src, 0, &reg);
+        let mut p = Parser::new(src, 0, &reg, &|_| None);
         p.max_items = n;
         p.whole_expression()
     }

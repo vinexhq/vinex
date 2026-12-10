@@ -4,7 +4,7 @@
 use crate::doc::{Annot, CellContent, Diag, Doc, Sev, TableDecl};
 use crate::eval::Evaluator;
 use crate::files::Edit;
-use crate::value::{display, display_cell, escape_controls, Value};
+use crate::value::{display, display_cell, escape_controls, ListErrors, Value};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -12,8 +12,87 @@ use std::collections::{HashMap, HashSet};
 pub struct Analysis {
     pub diags: Vec<Diag>,
     pub edits: Vec<Edit>,
-    /// (line, old, new) for annotations or computed cells that would change.
-    pub changes: Vec<(usize, Option<String>, String)>,
+    /// Annotations or computed cells that would change.
+    pub changes: Vec<Change>,
+}
+
+/// An annotation or computed cell `calc` writes: the value or cell `name`,
+/// at 0-based `line`, byte `col` (its `# =>`, or the cell's text) for `len`
+/// bytes, `old` text (`None` when missing).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub name: String,
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+    pub old: Option<String>,
+    /// Empty when `calc` removes the annotation, which `removed` says why.
+    pub new: String,
+    pub removed: Option<&'static str>,
+}
+
+/// What a `stale-annotation` warning suggests, for `file` as given: one
+/// command to paste (the path quoted for a shell when it needs it, and
+/// `--markdown -` for Markdown read from stdin).
+pub fn stale_hint(file: &str, markdown: bool) -> String {
+    let arg = if file == "-" {
+        if markdown { "--markdown -" } else { "-" }.to_string()
+    } else if !file.is_empty()
+        && !file.starts_with('~')
+        && file.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || "_-./:@%+=,~".contains(c)
+                // `\` separates a Windows path; no Windows shell reads it.
+                || (cfg!(windows) && c == '\\')
+        })
+    {
+        file.to_string()
+    } else {
+        format!("'{}'", file.replace('\'', "'\\''"))
+    };
+    format!("run `vinex calc {arg}`")
+}
+
+impl Change {
+    /// A stale annotation's message: `` `3` → `2` ``.
+    pub fn stale_message(&self) -> String {
+        if let Some(why) = self.removed {
+            let old = self.old.as_deref().unwrap_or_default();
+            return format!("`{old}` is removed: {why}");
+        }
+        format!(
+            "`{}` → `{}`",
+            self.old.as_deref().unwrap_or_default(),
+            self.new
+        )
+    }
+}
+
+/// A stale annotation (§11.1) as a `stale-annotation` warning, in text,
+/// naming its value or cell.
+pub fn render_stale(c: &Change, file: &str, doc: &Doc, hint: &str) -> String {
+    let msg = c.stale_message();
+    layout(
+        Sev::Warning,
+        "stale-annotation",
+        &msg,
+        Some(hint),
+        Some(c.place(file, doc)),
+        Some(affects_line(&[&c.name])),
+    )
+}
+
+impl Change {
+    /// Where the annotation (or cell text) is, for text.
+    pub fn place<'a>(&self, file: &'a str, doc: &'a Doc) -> Place<'a> {
+        Place {
+            file,
+            line: self.line + 1,
+            col: doc.file_col(self.line, self.col),
+            text: doc.line_text.get(&self.line).map_or("", String::as_str),
+            span: (self.col, self.col + self.len),
+        }
+    }
 }
 
 impl Analysis {
@@ -21,7 +100,7 @@ impl Analysis {
         self.diags.iter().filter(|d| d.sev == Sev::Error).count()
     }
     pub fn stale(&self) -> usize {
-        self.changes.iter().filter(|c| c.1.is_some()).count()
+        self.changes.iter().filter(|c| c.old.is_some()).count()
     }
 }
 
@@ -75,11 +154,19 @@ impl<'a> ErrorSink<'a> {
         });
     }
 
-    /// An error found without evaluating (`unknown-name`, §12.1), unless
+    /// An error found without evaluating (`unknown-name`, a static `ref`,
+    /// §12.1), unless
     /// evaluation reported it already: it is in the formula `d.name` names
     /// (none for a function body).
     fn found(&mut self, d: Diag) {
-        let key = (d.line, d.col, "unknown-name");
+        // `unknown-name`, a static `ref`, or a reference past the sheet's
+        // `parse` (§12.1).
+        let code = match d.code.as_str() {
+            "ref" => "ref",
+            "parse" => "parse",
+            _ => "unknown-name",
+        };
+        let key = (d.line, d.col, code);
         let i = match self.seen.get(&key) {
             Some(&i) => i,
             None => {
@@ -106,12 +193,21 @@ impl<'a> ErrorSink<'a> {
     }
 }
 
-fn annotate(a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
+fn annotate(name: &str, a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
     if a.existing.as_deref() == Some(new) {
         return;
     }
-    out.changes
-        .push((a.line, a.existing.clone(), new.to_string()));
+    out.changes.push(Change {
+        name: name.to_string(),
+        line: a.line,
+        col: a.at.unwrap_or(a.code_end),
+        len: a
+            .at
+            .map_or(1, |k| line_text.get(k..).map_or(1, |t| t.trim_end().len())),
+        old: a.existing.clone(),
+        new: new.to_string(),
+        removed: None,
+    });
     match a.at {
         Some(k) => out.edits.push(Edit {
             line: a.line,
@@ -128,6 +224,77 @@ fn annotate(a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
             insert: false,
         }),
     }
+}
+
+/// A per-row override of a computed column (§9.4): cell `name`, its `=` at
+/// 0-based `line`, byte `col`, the formula as written, the cell's value and
+/// what the column's formula gives in that row.
+pub struct Override {
+    pub name: String,
+    pub line: usize,
+    pub col: usize,
+    pub formula: String,
+    pub value: Value,
+    pub column_value: Value,
+}
+
+/// Every per-row override in `doc`, in file order (`check --overrides`).
+pub fn overrides(doc: &Doc, ev: &Evaluator) -> Vec<Override> {
+    let mut out = Vec::new();
+    for (t, table) in doc.tables.iter().enumerate() {
+        for (c, col) in table.cols.iter().enumerate() {
+            if col.formula.is_none() {
+                continue;
+            }
+            for (r, row) in table.rows.iter().enumerate() {
+                let cell = &row[c];
+                let CellContent::Formula(_, src) = &cell.content else {
+                    continue;
+                };
+                if crate::limits::exceeded().is_some() {
+                    return out;
+                }
+                let Some(column_value) = ev.column_formula_value(t, r, c) else {
+                    continue;
+                };
+                let raw = doc.line_text.get(&cell.line).map_or("", String::as_str);
+                let raw = raw.get(cell.start..cell.end).unwrap_or("");
+                out.push(Override {
+                    name: format!("{}[{}].{}", table.name, r + 1, col.name),
+                    line: cell.line,
+                    col: cell.start + raw.len() - raw.trim_start().len(),
+                    formula: doc.sources[*src].text.trim().to_string(),
+                    value: ev.cell(t, r, c),
+                    column_value,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|o| (o.line, o.col));
+    out
+}
+
+/// Removes the annotation `a` (`calc`), with the spaces before it: it is
+/// in a place no annotation goes (§11.1), as `why` says.
+fn unannotate(name: &str, a: &Annot, why: &'static str, line_text: &str, out: &mut Analysis) {
+    let Some(at) = a.at else { return };
+    let k = crate::doc::annot_cut(line_text).map_or(at, |c| c.min(at));
+    out.changes.push(Change {
+        name: name.to_string(),
+        line: a.line,
+        col: k,
+        len: line_text.get(k..).map_or(1, |t| t.trim_end().len()),
+        old: a.existing.clone(),
+        new: String::new(),
+        removed: Some(why),
+    });
+    out.edits.push(Edit {
+        line: a.line,
+        start: line_text[..k].trim_end().len(),
+        end: line_text.len(),
+        text: String::new(),
+        insert: false,
+    });
 }
 
 /// Text for a computed cell, padded to the existing width when it fits.
@@ -191,7 +358,41 @@ pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String)
     })
 }
 
+/// The static errors `check` reports (§12.1), without evaluating: the
+/// document's, and those found by resolving names (`unknown-name`, …), in
+/// file order, once per code and place.
+pub fn static_errors(doc: &Doc, ev: &Evaluator) -> Vec<Diag> {
+    let mut errors: Vec<Diag> = doc
+        .diags
+        .iter()
+        .filter(|d| d.sev == Sev::Error)
+        .cloned()
+        .collect();
+    let mut seen: HashSet<(usize, usize, String)> = errors
+        .iter()
+        .map(|d| (d.line, d.col, d.code.clone()))
+        .collect();
+    for d in crate::resolve::check_with(doc, ev.shadowed()) {
+        if d.sev == Sev::Error && seen.insert((d.line, d.col, d.code.clone())) {
+            errors.push(d);
+        }
+    }
+    errors.sort_by_key(|d| (d.line, d.col));
+    errors
+}
+
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
+    analyze_with(doc, ev, markdown, true)
+}
+
+/// [`analyze`] for the stale-annotation check of `get`, `eval`, `set` and
+/// `inputs`: annotations `calc` would add aren't made, so a value nothing
+/// annotates is never shown (a huge one would run out of memory).
+pub fn analyze_stale(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
+    analyze_with(doc, ev, markdown, false)
+}
+
+fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool) -> Analysis {
     let mut out = Analysis::default();
     let static_lines: HashSet<(usize, usize)> = doc
         .diags
@@ -217,13 +418,43 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         }
         let v = ev.value(i);
         sink.report(&v, || decl.name.clone(), decl.line);
-        if !decl.is_literal() && decl.expr.is_ok() {
+        if decl.expr.is_ok() {
+            let why = "an annotation goes on the last line of a declaration";
+            for a in &decl.stray {
+                unannotate(&decl.name, a, why, text(a.line), &mut out);
+            }
+        }
+        if decl.is_literal() {
+            let why = "a literal input isn't annotated";
+            unannotate(
+                &decl.name,
+                &decl.annot,
+                why,
+                text(decl.annot.line),
+                &mut out,
+            );
+        } else if decl.expr.is_ok() && (new_annotations || decl.annot.existing.is_some()) {
             annotate(
+                &decl.name,
                 &decl.annot,
                 &display(&v, &ev.reg),
                 text(decl.annot.line),
                 &mut out,
             );
+        }
+    }
+    // A list holding an error at any depth, in a value or a cell, counts
+    // like a table holding an error cell (§14.4). Each list is looked
+    // through once; another value or cell holding it is named by the path
+    // to it.
+    let mut lists = ListErrors::default();
+    for (i, decl) in doc.values.iter().enumerate() {
+        if out_of() {
+            return out;
+        }
+        let v = ev.value(i);
+        for (name, e) in lists.find(&v, &decl.name) {
+            sink.report(&e, || name, decl.line);
         }
     }
     for (t, table) in doc.tables.iter().enumerate() {
@@ -238,25 +469,38 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                 let v = ev.cell(t, r, c);
                 let name = || format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
                 sink.report(&v, name, cell.line);
+                if matches!(v, Value::List(_)) {
+                    for (n, e) in lists.find(&v, &name()) {
+                        sink.report(&e, || n, cell.line);
+                    }
+                }
                 if let CellContent::Output(old) = &cell.content {
+                    // Only a written value can be stale.
+                    if !new_annotations && (c >= present || old.is_empty()) {
+                        continue;
+                    }
                     let new = display_cell(&v, &ev.reg, t);
+                    let raw = text(cell.line).get(cell.start..cell.end).unwrap_or("");
+                    let col = cell.start + raw.len() - raw.trim_start().len();
+                    let change = |old: Option<String>| Change {
+                        name: name(),
+                        line: cell.line,
+                        col,
+                        len: raw.trim().len(),
+                        old,
+                        new: new.clone(),
+                        removed: None,
+                    };
                     if c >= present {
                         if !new.is_empty() {
-                            out.changes.push((cell.line, None, new.clone()));
+                            out.changes.push(change(None));
                             missing[c] = new;
                             written = true;
                         }
                     } else if old != &new {
                         written = true;
-                        out.changes.push((
-                            cell.line,
-                            if old.is_empty() {
-                                None
-                            } else {
-                                Some(old.clone())
-                            },
-                            new.clone(),
-                        ));
+                        out.changes
+                            .push(change((!old.is_empty()).then(|| old.clone())));
                         out.edits
                             .push(cell_edit(table, r, c, text(cell.line), &new));
                     }
@@ -275,8 +519,24 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             }
             let v = ev.grid_cell(g, *row, *col);
             sink.report(&v, || format!("{}.{r}", grid.name), grid.line);
-            if let (Some(a), CellContent::Formula(Ok(_), _)) = (&cell.annot, &cell.content) {
-                annotate(a, &display(&v, &ev.reg), text(a.line), &mut out);
+            let name = || format!("{}.{r}", grid.name);
+            if matches!(v, Value::List(_)) {
+                for (n, e) in lists.find(&v, &name()) {
+                    sink.report(&e, || n, grid.line);
+                }
+            }
+            match (&cell.annot, &cell.content) {
+                (Some(a), CellContent::Formula(Ok(_), _))
+                    if new_annotations || a.existing.is_some() =>
+                {
+                    annotate(&name(), a, &display(&v, &ev.reg), text(a.line), &mut out);
+                }
+                // A cell's written value is visible: like a literal input.
+                (Some(a), CellContent::Lit(_) | CellContent::Blank) => {
+                    let why = "a literal input isn't annotated";
+                    unannotate(&name(), a, why, text(a.line), &mut out);
+                }
+                _ => {}
             }
         }
     }
@@ -291,11 +551,36 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             Sev::Warning => warnings.push(d),
         }
     }
+    // Warnings evaluation raised (`convention`, §12.1), where each started;
+    // the text is made once per unit pair.
+    let mut texts: HashMap<(String, String), (String, String)> = HashMap::new();
+    for w in ev.warnings() {
+        let (src, span) = w.origin;
+        let (line, col) = ev.source(src).loc(span.0);
+        let (msg, hint) = match texts.get(&(w.cal.clone(), w.fixed.clone())) {
+            Some(t) => t.clone(),
+            None => {
+                let t = ev.warning_text(&w);
+                texts.insert((w.cal.clone(), w.fixed.clone()), t.clone());
+                t
+            }
+        };
+        warnings.push(Diag {
+            sev: Sev::Warning,
+            code: w.code.into(),
+            msg,
+            hint: Some(hint),
+            line,
+            col,
+            len: span.1.saturating_sub(span.0).max(1),
+            name: None,
+        });
+    }
     out.diags = doc.diags.clone();
     out.diags.extend(sink.finish());
     out.diags.extend(warnings);
     out.diags.extend(crate::lookalike::check(doc));
-    if !doc.pragma && !markdown {
+    if !doc.pragma && !markdown && doc.refused.is_none() {
         out.diags.push(Diag {
             sev: Sev::Warning,
             code: "pragma".into(),
@@ -323,9 +608,9 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             .or_insert_with(|| crate::text::refused_anywhere(text(l)).is_some())
     };
     out.edits.retain(|e| e.insert || !blocked(e.line));
-    out.changes.retain(|c| !blocked(c.0));
+    out.changes.retain(|c| !blocked(c.line));
     out.diags.sort_by_key(|d| (d.line, d.col));
-    out.changes.sort_by_key(|c| c.0);
+    out.changes.sort_by_key(|c| c.line);
     out
 }
 
@@ -368,7 +653,10 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
             return 1;
         }
         let mut b = [0; 4];
-        escape_controls(c.encode_utf8(&mut b)).chars().count()
+        match escape_controls(c.encode_utf8(&mut b)) {
+            std::borrow::Cow::Borrowed(_) => crate::text::display_width(c),
+            std::borrow::Cow::Owned(e) => e.len(),
+        }
     };
     // Only the start of a long line is measured, and only a window around
     // the caret is looked at, so a huge line costs nothing extra.
@@ -440,15 +728,20 @@ fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
     let mut caret: String = text
         .get(..start)
         .map(|p| {
-            escape_each(p)
-                .chars()
-                .map(|c| if c == '\t' { '\t' } else { ' ' })
-                .collect()
+            let mut pad = String::new();
+            for c in escape_each(p).chars() {
+                if c == '\t' {
+                    pad.push('\t');
+                } else {
+                    pad.extend(std::iter::repeat_n(' ', crate::text::display_width(c)));
+                }
+            }
+            pad
         })
         .unwrap_or_default();
     let width = text
         .get(start..end)
-        .map(|t| escape_each(t).chars().count())
+        .map(|t| escape_each(t).chars().map(crate::text::display_width).sum())
         .unwrap_or(1)
         .max(1);
     caret.push_str(&"^".repeat(width));
@@ -491,66 +784,120 @@ pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
 /// Like [`render`], for a diagnostic on the source line `line_text`, at the
 /// 1-based file column `col`.
 pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
-    let kind = if d.sev == Sev::Error {
+    // A look-alike warning's names are in its message already.
+    let lists_names = matches!(d.code.as_str(), "confusable-name" | "case-name");
+    let affects = d
+        .name
+        .as_ref()
+        .filter(|n| !lists_names && n.contains(", "))
+        .map(|n| affects(n));
+    let at = Place {
+        file,
+        line: d.line + 1,
+        col,
+        text: line_text,
+        span: (d.col, d.col + d.len),
+    };
+    layout(d.sev, &d.code, &d.msg, d.hint.as_deref(), Some(at), affects)
+}
+
+/// Where a diagnostic is, for its text (§12.3).
+pub struct Place<'a> {
+    /// The file as given, or a command-line expression's label (`<expr>`).
+    pub file: &'a str,
+    /// 1-based line and column (in characters).
+    pub line: usize,
+    pub col: usize,
+    /// The source line, and the bytes of it underlined.
+    pub text: &'a str,
+    pub span: (usize, usize),
+}
+
+/// One diagnostic in the layout every command prints (§12.3):
+///
+/// ```text
+/// <file>:<line>:<col>: <severity>[<code>]: <message>
+///  <line> | <source line>
+///  <pad>  | <caret under the span>
+///   hint: <hint>
+///   affects: <names>
+/// ```
+///
+/// Without a place, the first line is `<severity>[<code>]: <message>`; the
+/// source line is left out when blank, `hint` and `affects` when `None`.
+pub fn layout(
+    sev: Sev,
+    code: &str,
+    msg: &str,
+    hint: Option<&str>,
+    at: Option<Place>,
+    affects: Option<String>,
+) -> String {
+    let kind = if sev == Sev::Error {
         "error"
     } else {
         "warning"
     };
-    let mut s = format!(
-        "{}:{}:{}: {kind}[{}]: {}\n",
-        escape_controls(file),
-        d.line + 1,
-        col,
-        d.code,
-        escape_controls(&d.msg)
-    );
-    if !line_text.trim().is_empty() {
-        let n = format!("{}", d.line + 1);
+    let mut s = match &at {
+        Some(p) => format!(
+            "{}:{}:{}: {kind}[{code}]: {}\n",
+            escape_controls(p.file),
+            p.line,
+            p.col,
+            escape_controls(msg)
+        ),
+        None => format!("{kind}[{code}]: {}\n", escape_controls(msg)),
+    };
+    if let Some(p) = at.filter(|p| !p.text.trim().is_empty()) {
+        let n = p.line.to_string();
         let pad = " ".repeat(n.len());
-        let (shown, caret) = underline(line_text, d.col, d.col + d.len);
+        let (shown, caret) = underline(p.text, p.span.0, p.span.1);
         s.push_str(&format!(" {n} | {shown}\n"));
         s.push_str(&format!(" {pad} | {caret}\n"));
     }
-    if let Some(h) = &d.hint {
+    if let Some(h) = hint {
         s.push_str(&format!("  hint: {}\n", escape_controls(h)));
     }
-    // A look-alike warning's names are in its message already.
-    let lists_names = matches!(d.code.as_str(), "confusable-name" | "case-name");
-    if let Some(n) = d.name.as_ref().filter(|_| !lists_names) {
-        if n.contains(", ") {
-            s.push_str(&format!("  {}\n", affects(n)));
-        }
+    if let Some(a) = affects {
+        s.push_str(&format!("  {a}\n"));
     }
     s
 }
 
-/// What a diagnostic affects, from its names: the first 20 values by name,
-/// then how many more; cells (whose names have a `.`: `t[2].c`, `g.B3`)
-/// counted, since a computed column can have millions.
+/// What a diagnostic affects, from its comma-separated names.
 fn affects(names: &str) -> String {
-    const SHOWN: usize = 20;
-    let (cells, values): (Vec<&str>, Vec<&str>) = names.split(", ").partition(|n| n.contains('.'));
-    let plural = |n: usize, one: &str| match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {one}s"),
-    };
-    let mut parts =
-        vec![escape_controls(&values[..values.len().min(SHOWN)].join(", ")).into_owned()];
-    if values.len() > SHOWN {
-        parts.push(plural(values.len() - SHOWN, "more value"));
+    let names: Vec<&str> = names.split(", ").collect();
+    affects_line(&names)
+}
+
+/// What a diagnostic affects (§12.3): the values and cells it names, the
+/// first 20, then how many more (a computed column can have millions).
+pub fn affects_line<S: AsRef<str>>(names: &[S]) -> String {
+    let shown: Vec<&str> = names
+        .iter()
+        .take(AFFECTS_SHOWN)
+        .map(AsRef::as_ref)
+        .collect();
+    affects_line_of(&shown, names.len())
+}
+
+/// The most names an `affects:` line shows.
+pub const AFFECTS_SHOWN: usize = 20;
+
+/// [`affects_line`] from the names shown (the first 20 at most) and how
+/// many there are in all.
+pub fn affects_line_of<S: AsRef<str>>(shown: &[S], total: usize) -> String {
+    let shown: Vec<&str> = shown
+        .iter()
+        .take(AFFECTS_SHOWN)
+        .map(AsRef::as_ref)
+        .collect();
+    let mut s = format!("affects: {}", escape_controls(&shown.join(", ")));
+    if total > shown.len() {
+        let more = crate::num::group_thousands(&(total - shown.len()).to_string());
+        s.push_str(&format!(" and {more} more"));
     }
-    if !cells.is_empty() {
-        parts.push(plural(cells.len(), "cell"));
-    }
-    match (values.is_empty(), parts.len()) {
-        (true, _) => format!("affects {}", plural(cells.len(), "cell")),
-        (false, 1) => format!("affects: {}", parts[0]),
-        (false, n) => format!(
-            "affects: {} and {}",
-            parts[..n - 1].join(", "),
-            parts[n - 1]
-        ),
-    }
+    s
 }
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
@@ -561,21 +908,51 @@ pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
 /// control and invisible characters escaped, as text output does; the file
 /// name is exact (§14.3).
 pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
+    let names: Vec<&str> = d
+        .name
+        .as_deref()
+        .map_or(Vec::new(), |n| n.split(", ").collect());
     json!({
+        "severity": if d.sev == Sev::Error { "error" } else { "warning" },
         "code": d.code,
         "message": escape_controls(&d.msg),
         "hint": d.hint.as_deref().map(escape_controls),
         "file": file,
         "line": d.line + 1,
         "col": col,
-        "name": d.name,
+        "names": names,
+        "cause": [],
+        "cause_omitted": 0,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::doc::{parse_doc, SrcLine};
+
+    #[test]
+    fn the_calc_hint_quotes_a_path_only_where_a_shell_would_change_it() {
+        // `~` expands only at the start of a word; Windows paths have
+        // `\` and short names like `RUNNER~1`.
+        assert_eq!(
+            stale_hint("d/RUNNER~1/a.vx", false),
+            "run `vinex calc d/RUNNER~1/a.vx`"
+        );
+        assert_eq!(stale_hint("~a.vx", false), "run `vinex calc '~a.vx'`");
+        assert_eq!(
+            stale_hint("it's.vx", false),
+            "run `vinex calc 'it'\\''s.vx'`"
+        );
+        let windows = r"C:\Users\a.vx";
+        let expected = if cfg!(windows) {
+            format!("run `vinex calc {windows}`")
+        } else {
+            format!("run `vinex calc '{windows}'`")
+        };
+        assert_eq!(stale_hint(windows, false), expected);
+    }
 
     #[test]
     fn a_look_alike_warning_lists_its_names_in_its_message_only() {
@@ -595,6 +972,130 @@ mod tests {
         assert_eq!(d.name.as_deref(), Some("pr\u{456}ce, price"));
         let text = render(d, "f.vx", &doc);
         assert!(!text.contains("affects"), "{text}");
+    }
+
+    /// What `calc` would change in `src`: (0-based line, old, new).
+    fn changes_of(src: &str) -> Vec<(usize, Option<String>, String)> {
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let a = analyze(&doc, &ev, true);
+        a.changes
+            .into_iter()
+            .map(|c| (c.line, c.old, c.new))
+            .collect()
+    }
+
+    #[test]
+    fn a_list_of_literals_is_a_literal_input() {
+        assert_eq!(changes_of("lst = [1, -2, \"a\", [3 USD, 2026-01-01]]"), []);
+        assert_eq!(changes_of("lst = [1, 1 + 1]"), [(0, None, "[1, 2]".into())]);
+    }
+
+    /// `src` after `calc`'s edits (no line inserted).
+    fn calc_of(src: &str) -> String {
+        let mut lines: Vec<String> = src.lines().map(String::from).collect();
+        let srcl: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&srcl);
+        let ev = Evaluator::new(&doc);
+        let mut edits = analyze(&doc, &ev, true).edits;
+        edits.sort_by_key(|e| std::cmp::Reverse((e.line, e.start)));
+        for e in edits {
+            lines[e.line].replace_range(e.start..e.end, &e.text);
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn an_annotation_on_a_literal_input_is_stale_and_removed_with_its_spaces() {
+        let src = "lit = 5  # => 4\nneg = -2 USD # note  # => 1\nok = 3";
+        assert_eq!(
+            changes_of(src),
+            [
+                (0, Some("4".into()), String::new()),
+                (1, Some("1".into()), String::new())
+            ]
+        );
+        assert_eq!(calc_of(src), "lit = 5\nneg = -2 USD # note\nok = 3");
+    }
+
+    #[test]
+    fn an_annotation_on_a_line_other_than_the_last_is_stale_and_removed() {
+        let src = "x = 1 +  # => 99\n    2\nlit = 5  # => 4";
+        assert_eq!(
+            changes_of(src),
+            [
+                (0, Some("99".into()), String::new()),
+                (1, None, "3".into()),
+                (2, Some("4".into()), String::new())
+            ]
+        );
+        assert_eq!(calc_of(src), "x = 1 +\n    2  # => 3\nlit = 5");
+        assert_eq!(changes_of(&calc_of(src)), []);
+    }
+
+    #[test]
+    fn an_annotation_on_a_grid_literal_cell_is_stale_and_removed() {
+        let src = "grid g\n  A1: 5  # => 4\n  A2: Revenue  # note  # => 9\n  A3:  # => 1\n  B1: = A1  # => 4";
+        assert_eq!(
+            changes_of(src),
+            [
+                (1, Some("4".into()), String::new()),
+                (2, Some("9".into()), String::new()),
+                (3, Some("1".into()), String::new()),
+                (4, Some("4".into()), "5".into())
+            ]
+        );
+        assert_eq!(
+            calc_of(src),
+            "grid g\n  A1: 5\n  A2: Revenue  # note\n  A3:\n  B1: = A1  # => 5"
+        );
+    }
+
+    #[test]
+    fn an_override_is_listed_when_its_column_formula_does_not_parse() {
+        let src = "table t\n| a | b = a + |\n| - | - |\n| 1 | = 5 |";
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let ev = Evaluator::new(&doc);
+        let found = overrides(&doc, &ev);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].name.as_str(), found[0].formula.as_str()),
+            ("t[1].b", "5")
+        );
+        let Value::Error(e) = &found[0].column_value else {
+            panic!("{:?}", found[0].column_value)
+        };
+        assert_eq!(e.code, "parse");
+    }
+
+    #[test]
+    fn a_line_holding_only_a_comment_has_no_annotation() {
+        // Inside a declaration, or after it: an ordinary comment.
+        let src = "x = SUM([1,\n  # => 5\n  2])  # => 3\ny = 1 +\n    2  # => 3\n    # => 9";
+        assert_eq!(changes_of(src), []);
+    }
+
+    #[test]
+    fn removing_an_annotation_leaves_no_annotation_behind_it() {
+        // Cut only at the last marker, the earlier `# =>` would become the
+        // annotation, and a second calc would remove it too.
+        let src = "lit = 5  # n  # => 1  (old)  # => 4\nx = 1 +  # a  # => 2  # => 9\n  2";
+        assert_eq!(calc_of(src), "lit = 5  # n\nx = 1 +  # a\n  2  # => 3");
+        assert_eq!(changes_of(&calc_of(src)), []);
     }
 
     #[test]
@@ -650,7 +1151,7 @@ mod tests {
         ]);
         assert_eq!(cells.len(), 1, "{cells:?}");
         assert!(
-            cells[0].ends_with("  affects: x and 2 cells\n"),
+            cells[0].ends_with("  affects: x, t[1].c, t[2].c\n"),
             "{}",
             cells[0]
         );
@@ -732,20 +1233,20 @@ mod tests {
         // The third row's `b` is its own formula.
         assert!(warnings[0].starts_with("f.vx:3:15: "), "{}", warnings[0]);
         assert!(
-            warnings[0].ends_with("  affects 2 cells\n"),
+            warnings[0].ends_with("  affects: t[1].b, t[2].b\n"),
             "{}",
             warnings[0]
         );
         assert!(warnings[1].starts_with("f.vx:5:10: "), "{}", warnings[1]);
         assert!(
-            warnings[1].ends_with("  affects 3 cells\n"),
+            warnings[1].ends_with("  affects: t[1].c, t[2].c, t[3].c\n"),
             "{}",
             warnings[1]
         );
     }
 
     #[test]
-    fn affects_lists_at_most_20_values() {
+    fn affects_names_values_and_cells_at_most_20_then_how_many_more() {
         let names = |n: usize| (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
         let first20 = names(20).join(", ");
         assert_eq!(
@@ -754,12 +1255,11 @@ mod tests {
         );
         assert_eq!(
             affects(&names(100).join(", ")),
-            format!("affects: {first20} and 80 more values")
+            format!("affects: {first20} and 80 more")
         );
-        assert_eq!(
-            affects(&format!("{}, t[1].c, t[2].c", names(21).join(", "))),
-            format!("affects: {first20}, 1 more value and 2 cells")
-        );
+        assert_eq!(affects("x, t[1].c, t[2].c"), "affects: x, t[1].c, t[2].c");
+        let cells: Vec<String> = (1..=100_000).map(|r| format!("t[{r}].b")).collect();
+        assert!(affects(&cells.join(", ")).ends_with(", t[20].b and 99,980 more"));
     }
 
     #[test]
@@ -782,9 +1282,49 @@ mod tests {
         let at = line.find("nope").unwrap();
         let (shown, caret) = underline(line, line.find('\u{200d}').unwrap() + 3, at + 4);
         assert_eq!(shown, "x = \"\u{1f468}\\u{200d}\u{1f469}\" & nope");
-        assert_eq!(caret.find('^'), Some(6 + 8), "{caret:?}");
+        // `x = "` + a wide emoji (2 columns) + the 8-character escape.
+        assert_eq!(caret.find('^'), Some(5 + 2 + 8), "{caret:?}");
         let (_, caret) = underline(line, at, at + 4);
-        assert_eq!(caret, format!("{}^^^^", " ".repeat(19)));
+        assert_eq!(caret, format!("{}^^^^", " ".repeat(21)));
+    }
+
+    #[test]
+    fn the_caret_lines_up_under_wide_and_combining_characters() {
+        // `é` written `e` + U+0301 takes one column; a CJK character two.
+        let line = "x = \"cafe\u{301}\" & (1/0)";
+        let at = line.find("1/0").unwrap();
+        assert_eq!(
+            underline(line, at, at + 3).1,
+            format!("{}^^^", " ".repeat(14))
+        );
+        let line = "名前 = \"日本\" & (1/0)";
+        let at = line.find("1/0").unwrap();
+        assert_eq!(
+            underline(line, at, at + 3).1,
+            format!("{}^^^", " ".repeat(17))
+        );
+        // The span's own width: two wide characters are four carets.
+        let at = line.find("日本").unwrap();
+        assert_eq!(
+            underline(line, at, at + 6).1,
+            format!("{}^^^^", " ".repeat(8))
+        );
+        // A long line is cut by display width too.
+        let long = format!("{}{line}", "日".repeat(300));
+        let at = long.find("1/0").unwrap();
+        let (shown, caret) = underline(&long, at, at + 3);
+        let col = caret.find('^').unwrap();
+        let width: usize = shown
+            .chars()
+            .scan(0, |w, c| {
+                let r = *w;
+                *w += crate::text::display_width(c);
+                Some((r, c))
+            })
+            .find(|&(_, c)| c == '1')
+            .map(|(w, _)| w)
+            .unwrap();
+        assert_eq!(col, width, "{shown}\n{caret}");
     }
 
     #[test]
@@ -861,7 +1401,7 @@ mod tests {
         let lines: Vec<usize> = analyze(&doc, &ev, false)
             .changes
             .iter()
-            .map(|c| c.0)
+            .map(|c| c.line)
             .collect();
         assert_eq!(lines, [2, 6], "only what is written is a change");
     }
@@ -884,6 +1424,33 @@ mod tests {
         let a = analyze(&doc, &ev, false);
         let codes: Vec<(&str, usize)> = a.diags.iter().map(|d| (d.code.as_str(), d.line)).collect();
         assert!(codes.contains(&("type", 3)), "{codes:?}");
+    }
+
+    #[test]
+    fn json_diagnostics_have_one_shape() {
+        let d = Diag {
+            sev: Sev::Warning,
+            code: "confusable-name".into(),
+            msg: "m".into(),
+            hint: None,
+            line: 2,
+            col: 0,
+            len: 1,
+            name: Some("pr\u{456}ce, price".into()),
+        };
+        assert_eq!(
+            diag_json_on(&d, "f.vx", 1),
+            json!({"severity": "warning", "code": "confusable-name", "message": "m",
+                   "hint": null, "file": "f.vx", "line": 3, "col": 1,
+                   "names": ["pr\u{456}ce", "price"], "cause": [], "cause_omitted": 0})
+        );
+        let d = Diag {
+            name: None,
+            sev: Sev::Error,
+            ..d
+        };
+        let j = diag_json_on(&d, "f.vx", 1);
+        assert_eq!((&j["severity"], &j["names"]), (&json!("error"), &json!([])));
     }
 
     #[test]

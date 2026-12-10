@@ -4,18 +4,64 @@ use crate::dates;
 use crate::num::{self, R};
 use crate::text::escaped_at;
 use crate::units::{Registry, Unit};
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Zero};
 use serde_json::{json, Value as Json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// How a dimensionless number is shown (§8.2): `7%`, `5‰`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hint {
+    #[default]
+    None,
+    Percent,
+    PerMille,
+}
+
+impl Hint {
+    pub fn is_some(self) -> bool {
+        self != Hint::None
+    }
+    /// What the number is multiplied by when shown: 100 or 1000.
+    pub fn scale(self) -> i64 {
+        match self {
+            Hint::PerMille => 1000,
+            _ => 100,
+        }
+    }
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Hint::None => "",
+            Hint::Percent => "%",
+            Hint::PerMille => "‰",
+        }
+    }
+    /// JSON `display_hint`.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Hint::None => None,
+            Hint::Percent => Some("percent"),
+            Hint::PerMille => Some("permille"),
+        }
+    }
+    /// The hint `+` and `-` keep: both sides' when they agree, a percent
+    /// when both have one, otherwise none.
+    pub fn join(self, other: Hint) -> Hint {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Hint::None, _) | (_, Hint::None) => Hint::None,
+            _ => Hint::Percent,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Num {
     pub v: R,
     pub unit: Unit,
-    /// Percent display hint (§8.2).
-    pub pct: bool,
+    /// Percent or per mille display hint (§8.2).
+    pub hint: Hint,
     pub exact: bool,
 }
 
@@ -24,7 +70,7 @@ impl Num {
         Num {
             v,
             unit: Unit::none(),
-            pct: false,
+            hint: Hint::None,
             exact: true,
         }
     }
@@ -32,7 +78,7 @@ impl Num {
         Num {
             v,
             unit,
-            pct: false,
+            hint: Hint::None,
             exact: true,
         }
     }
@@ -49,12 +95,186 @@ impl Num {
 /// Where an error started: (source index, byte span).
 pub type Origin = Option<(usize, (usize, usize))>;
 
+/// What an error is: its code, message, hint and where it started.
 #[derive(Clone, Debug, PartialEq)]
-pub struct VxError {
+pub struct ErrInfo {
     pub code: &'static str,
     pub msg: String,
     pub hint: Option<String>,
     pub origin: Origin,
+    /// It wins at the point of reading, like `cycle` and `unknown-name`: a
+    /// static `ref` error (§12.2).
+    pub wins: bool,
+}
+
+/// A place an error passed through on its way to a value (§12.2 `cause`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Frame {
+    /// A top-level value, by index.
+    Value(u32),
+    /// A table cell: table, row, column.
+    Cell(u32, u32, u32),
+    /// A grid cell: grid, row, column.
+    GridCell(u32, u32, u32),
+    /// A call to a user function the error came back from.
+    Call(Rc<CallSite>),
+}
+
+/// Where a user function was called: its name, and the call's source and
+/// byte offset.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CallSite {
+    pub name: String,
+    pub src: usize,
+    pub at: usize,
+}
+
+/// An error value: what it is, and the places it passed through, nearest
+/// first. Each place is one shared link prepended to the chain below it
+/// (O(1) per value, cell or call), so error values stay shared however many
+/// read them; each link keeps the place nearest the origin that output
+/// shows, so the frames shown are found in O(20) however long the chain.
+#[derive(Clone)]
+pub struct VxError {
+    info: Rc<ErrInfo>,
+    link: Option<Link>,
+}
+
+#[derive(Clone)]
+struct Link {
+    frame: Frame,
+    /// The error as it was before passing through `frame`.
+    next: Rc<VxError>,
+    /// Frames in the chain, this one included.
+    len: usize,
+    /// In a chain of more than [`CAUSE_END`] frames, the link that many
+    /// frames from the origin: the frames from there down are shown.
+    end: Option<Rc<VxError>>,
+}
+
+/// The most frames of a chain shown nearest the reported value, and nearest
+/// the origin (§12.2).
+pub const CAUSE_END: usize = 10;
+
+impl VxError {
+    pub fn new(code: &'static str, msg: String, hint: Option<String>, origin: Origin) -> VxError {
+        VxError {
+            info: Rc::new(ErrInfo {
+                code,
+                msg,
+                hint,
+                origin,
+                wins: false,
+            }),
+            link: None,
+        }
+    }
+
+    /// `e` having passed through `frame`.
+    pub fn through(e: &Rc<VxError>, frame: Frame) -> Rc<VxError> {
+        let below = e.cause_len();
+        let end = match &e.link {
+            _ if below == CAUSE_END => Some(e.clone()),
+            Some(l) if below > CAUSE_END => l.end.clone(),
+            _ => None,
+        };
+        Rc::new(VxError {
+            info: e.info.clone(),
+            link: Some(Link {
+                frame,
+                next: e.clone(),
+                len: below + 1,
+                end,
+            }),
+        })
+    }
+
+    /// How many places the error passed through.
+    pub fn cause_len(&self) -> usize {
+        self.link.as_ref().map_or(0, |l| l.len)
+    }
+
+    /// The nearest place it passed through.
+    pub fn head(&self) -> Option<&Frame> {
+        self.link.as_ref().map(|l| &l.frame)
+    }
+
+    /// The error as it was before its nearest place.
+    pub fn below_head(e: &Rc<VxError>) -> Rc<VxError> {
+        match &e.link {
+            Some(l) if Rc::ptr_eq(&l.next.info, &e.info) => l.next.clone(),
+            Some(l) => Rc::new(VxError {
+                info: e.info.clone(),
+                link: l.next.link.clone(),
+            }),
+            None => e.clone(),
+        }
+    }
+
+    /// The frames shown (§12.2): every one of a chain of up to 20, else the
+    /// 10 nearest the value and the 10 nearest the origin; and how many are
+    /// left out between them.
+    pub fn cause(&self) -> (Vec<&Frame>, usize) {
+        let len = self.cause_len();
+        fn walk(from: &VxError, n: usize) -> Vec<&Frame> {
+            let mut out = Vec::with_capacity(n);
+            let mut at = from;
+            while let (Some(l), true) = (&at.link, out.len() < n) {
+                out.push(&l.frame);
+                at = &l.next;
+            }
+            out
+        }
+        if len <= 2 * CAUSE_END {
+            return (walk(self, len), 0);
+        }
+        let mut frames = walk(self, CAUSE_END);
+        let end = self.link.as_ref().and_then(|l| l.end.as_deref());
+        frames.extend(end.map(|e| walk(e, CAUSE_END)).unwrap_or_default());
+        (frames, len - 2 * CAUSE_END)
+    }
+}
+
+impl std::ops::Deref for VxError {
+    type Target = ErrInfo;
+    fn deref(&self) -> &ErrInfo {
+        &self.info
+    }
+}
+
+impl std::ops::DerefMut for VxError {
+    fn deref_mut(&mut self) -> &mut ErrInfo {
+        Rc::make_mut(&mut self.info)
+    }
+}
+
+/// Errors are equal when they are the same error, wherever they passed.
+impl PartialEq for VxError {
+    fn eq(&self, other: &VxError) -> bool {
+        Rc::ptr_eq(&self.info, &other.info) || self.info == other.info
+    }
+}
+
+impl std::fmt::Debug for VxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VxError")
+            .field("info", &self.info)
+            .field("cause_len", &self.cause_len())
+            .finish()
+    }
+}
+
+/// A chain of millions of links is dropped one link at a time.
+impl Drop for VxError {
+    fn drop(&mut self) {
+        let mut next = self.link.take().map(|l| l.next);
+        while let Some(e) = next {
+            next = match Rc::try_unwrap(e) {
+                Ok(mut e) => e.link.take().map(|l| l.next),
+                Err(_) => None,
+            };
+        }
+    }
 }
 
 /// How deep values nested in lists, rows and tables are shown and read for
@@ -206,20 +426,15 @@ impl Value {
         Value::from(Num::plain(v))
     }
     pub fn err(code: &'static str, msg: impl Into<String>) -> Value {
-        Value::Error(Rc::new(VxError {
-            code,
-            msg: msg.into(),
-            hint: None,
-            origin: None,
-        }))
+        Value::Error(Rc::new(VxError::new(code, msg.into(), None, None)))
     }
     pub fn err_hint(code: &'static str, msg: impl Into<String>, hint: impl Into<String>) -> Value {
-        Value::Error(Rc::new(VxError {
+        Value::Error(Rc::new(VxError::new(
             code,
-            msg: msg.into(),
-            hint: Some(hint.into()),
-            origin: None,
-        }))
+            msg.into(),
+            Some(hint.into()),
+            None,
+        )))
     }
     pub fn is_error(&self) -> bool {
         matches!(self, Value::Error(_))
@@ -271,56 +486,119 @@ pub fn drop_flat(mut values: Vec<Value>) {
 /// Formats a number with the display rules in §11.2.
 pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     // A plain whole number, the commonest kind: its digits, grouped.
-    if !n.pct && n.unit.is_none() && n.v.denom().is_one() {
+    if !n.hint.is_some() && n.unit.is_none() && n.v.denom().is_one() {
         if let Some(i) = num_traits::ToPrimitive::to_i64(n.v.numer()) {
             let digits = num::group_thousands(&i.unsigned_abs().to_string());
             return if i < 0 { format!("-{digits}") } else { digits };
         }
     }
-    if n.pct {
-        let v = &n.v * num::int(100);
-        let s = fmt_decimal(&v, 2, true);
-        let per = if n.unit.is_none() {
-            String::new()
-        } else if n.unit.0.iter().all(|(_, e)| *e < 0) {
-            reg.display(&n.unit)
-        } else {
-            format!(" {}", reg.display(&n.unit))
+    if n.hint.is_some() {
+        // Unreduced: display divides once and never needs a gcd.
+        let v = R::new_raw(n.v.numer() * n.hint.scale(), n.v.denom().clone());
+        let s = shown(&v, Style::Percent);
+        let per = match reg.display_per(&n.unit) {
+            Some(per) => per,
+            None if n.unit.is_none() => String::new(),
+            None => format!(" {}", reg.display(&n.unit)),
         };
-        return format!("{s}%{per}");
+        return format!("{s}{}{per}", n.hint.symbol());
     }
     let currency = n
         .unit
         .0
         .iter()
         .find(|(u, e)| *e > 0 && reg.is_currency(u))
-        .map(|(u, _)| reg.def(u).minor);
-    let s = match currency {
-        Some(minor) => {
-            let whole = num::round_dp(&n.v, minor as i64);
-            if num::is_integer(&whole) {
-                fmt_decimal(&n.v, 0, true)
-            } else {
-                fmt_decimal(&n.v, minor, false)
-            }
-        }
-        None => {
-            let dp = if n.v.is_zero() || n.v.abs() >= num::int(1) {
-                4
-            } else {
-                (5 - num::floor_log10(&n.v)).max(4) as u32
-            };
-            fmt_decimal(&n.v, dp, true)
-        }
-    };
+        .and_then(|(u, _)| reg.def(u).minor);
+    let s = shown(&n.v, currency.map_or(Style::Plain, Style::Currency));
     if n.unit.is_none() {
         return s;
     }
-    if n.unit.0.iter().all(|(_, e)| *e < 0) {
-        return format!("{s}{}", reg.display(&n.unit));
-    }
     let is_one = s == "1" || s == "-1";
     format!("{s} {}", reg.display_plural(&n.unit, is_one))
+}
+
+/// How the digits of a shown number are chosen (§11.2).
+#[derive(Clone, Copy)]
+enum Style {
+    /// 4 decimals, or 6 significant digits when that shows more.
+    Plain,
+    /// The minor unit's decimals, none for a whole amount.
+    Currency(u32),
+    /// Up to 2 decimals, trailing zeros trimmed (percent and per mille).
+    Percent,
+}
+
+/// Magnitudes from 10^21, and non-zero ones below 10^-6, are shown in
+/// scientific form (§11.2).
+const SCI_FROM: i64 = 21;
+const SCI_BELOW: i64 = -6;
+
+/// The digits of a shown number `v` (already scaled for `%`/`‰`). Works
+/// from `v`'s decimal exponent, so a value near 10^±10000 never formats
+/// all its digits.
+fn shown(v: &R, style: Style) -> String {
+    if v.is_zero() {
+        return "0".into();
+    }
+    let e = num::floor_log10(v);
+    let small = match style {
+        Style::Plain => false,
+        Style::Currency(d) => small(v, d, e),
+        Style::Percent => small(v, 2, e),
+    };
+    // The decimals the plain form shows.
+    let dp = match style {
+        _ if small => sig3_dp(e),
+        Style::Plain if e >= 0 => 4,
+        Style::Plain => (5 - e).max(4) as u32,
+        Style::Currency(d) => d,
+        Style::Percent => 2,
+    };
+    // The shown number's magnitude decides the form: rounding can carry a
+    // value just below 10^21 or 10^-6 up to it (one more digit at most).
+    let shown_e = if e == SCI_FROM - 1 || e == SCI_BELOW - 1 {
+        let q = num::round_scaled(v, dp);
+        if q.is_zero() {
+            e
+        } else {
+            q.to_string().len() as i64 - 1 - dp as i64
+        }
+    } else {
+        e
+    };
+    if !(SCI_BELOW..SCI_FROM).contains(&shown_e) {
+        return num::scientific(v, if small { 3 } else { 6 });
+    }
+    if small {
+        return fmt_decimal(v, dp, true);
+    }
+    match style {
+        Style::Plain => fmt_decimal(v, dp, true),
+        Style::Currency(d) if (num::round_scaled(v, d) % num::pow10(d)).is_zero() => {
+            fmt_decimal(v, 0, true)
+        }
+        Style::Currency(d) => fmt_decimal(v, d, false),
+        Style::Percent => fmt_decimal(v, 2, true),
+    }
+}
+
+/// Whether a non-zero amount `v` (decimal exponent `e`) shown with `d`
+/// decimals (a currency's minor unit, or a percent's 2) is small enough
+/// that `d` decimals would show it as 0 or with one significant digit, and
+/// rounding to them changes it (§11.2). A value that rounds up to
+/// `10^(1-d)` at three digits isn't small.
+fn small(v: &R, d: u32, e: i64) -> bool {
+    let below = 1 - d as i64;
+    let dp = sig3_dp(e);
+    e < below
+        && (e < below - 1 || num::round_scaled(v, dp) < num::pow10((below + dp as i64) as u32))
+        && !(v.numer() * num::pow10(d) % v.denom()).is_zero()
+}
+
+/// Decimals that show three significant digits of a number whose decimal
+/// exponent is `e`.
+fn sig3_dp(e: i64) -> u32 {
+    (2 - e).max(0) as u32
 }
 
 /// `dp` decimals with `,` grouping; trailing zeros trimmed when `trim`.
@@ -593,18 +871,193 @@ pub fn text_cell(s: &str, reg: &Registry) -> String {
     }
 }
 
-/// Text for `&` concatenation: numbers use display rules, text is raw; a
-/// `limit` error when it would be longer than [`MAX_TEXT`] characters.
-pub fn to_text(v: &Value, reg: &Registry) -> Result<String, Value> {
-    to_text_around(v, reg, &[])
+/// What text made from a list or row has found (§12.2): the first error
+/// each shared list holds, by its address, depth and the tables around it,
+/// so text made from the same list again (`s = x & L` in each of 10,000
+/// rows) doesn't look through its items again. Each entry holds a weak
+/// reference: the list's address isn't reused while the entry lives.
+#[derive(Default)]
+pub struct HeldErrors {
+    found: std::cell::RefCell<HeldMap>,
+}
+
+type HeldMap = HashMap<(usize, usize, Vec<usize>), (std::rc::Weak<Vec<Value>>, Option<Value>)>;
+
+/// The first error a list or row holds, at any depth its display reaches
+/// ([`SHOWN_DEPTH`]), every item included (not only the 10 shown). Rows of
+/// a table already around aren't looked into, as they show as `row (…)`;
+/// tables show as `table (N rows)` and aren't either. Each shared list is
+/// looked through once per place it can show differently (`held`), and
+/// every item looked at is an evaluation step (§14.6).
+pub fn held_error(v: &Value, around: &[usize], held: &HeldErrors) -> Option<Value> {
+    fn walk(
+        v: &Value,
+        depth: usize,
+        around: &mut Vec<usize>,
+        held: &mut HeldMap,
+        steps: &mut u64,
+    ) -> Option<Value> {
+        if depth >= SHOWN_DEPTH && is_nested(v) {
+            return None;
+        }
+        match v {
+            Value::Error(_) => Some(v.clone()),
+            Value::List(items) => {
+                let key = (Rc::strong_count(items) > 1)
+                    .then(|| (Rc::as_ptr(items) as usize, depth, around.clone()));
+                if let Some((_, found)) = key.as_ref().and_then(|k| held.get(k)) {
+                    return found.clone();
+                }
+                *steps += items.len() as u64;
+                let found = items
+                    .iter()
+                    .find_map(|x| walk(x, depth + 1, around, held, steps));
+                if let Some(k) = key {
+                    held.insert(k, (Rc::downgrade(items), found.clone()));
+                }
+                found
+            }
+            Value::Row(r) if !around.contains(&r.table) => {
+                around.push(r.table);
+                *steps += r.cols.len() as u64;
+                let found = r
+                    .loaded()
+                    .iter()
+                    .find_map(|x| walk(x, depth + 1, around, held, steps));
+                around.pop();
+                found
+            }
+            _ => None,
+        }
+    }
+    match v {
+        Value::List(_) | Value::Row(_) => {
+            let mut steps = 0;
+            let found = walk(
+                v,
+                0,
+                &mut around.to_vec(),
+                &mut held.found.borrow_mut(),
+                &mut steps,
+            );
+            // Past the budget, evaluation stops at its next step.
+            crate::limits::step(steps);
+            found
+        }
+        _ => None,
+    }
+}
+
+/// The errors lists hold (§14.4), found once per list however many values
+/// hold it.
+#[derive(Default)]
+pub struct ListErrors {
+    /// Lists held by more than one value, by address: the list (kept alive,
+    /// so the address stays its), the depth it was looked through from, and
+    /// the shallowest error found in it, with how many lists down it sits.
+    walked: HashMap<usize, Walked>,
+}
+
+/// A shared list looked through: see [`ListErrors::walked`].
+type Walked = (Rc<Vec<Value>>, usize, Option<(Value, usize)>);
+
+/// An error found in a list: the path to it (or to the list holding it
+/// that was already looked through), the error, and the depth of the list
+/// it is an item of.
+type Found = (Vec<usize>, Value, usize);
+
+impl ListErrors {
+    /// The errors list `v` holds at any depth its display reaches
+    /// ([`SHOWN_DEPTH`]), each named by its path from `name`: `x[2]`,
+    /// `l[2][2]`. A list already looked through from as shallow a depth is
+    /// named once, as a whole, by the path to it (`y[1]`, `w`), with the
+    /// shallowest error it holds: each holder costs one name, not a walk,
+    /// so the work is linear in the lists' sizes, which building them
+    /// already counted (§14.6).
+    pub fn find(&mut self, v: &Value, name: &str) -> Vec<(String, Value)> {
+        let Value::List(items) = v else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        self.walk(items, 0, &mut Vec::new(), &mut found);
+        found
+            .into_iter()
+            .map(|(path, e, _)| {
+                let mut n = name.to_string();
+                for i in path {
+                    n.push_str(&format!("[{i}]"));
+                }
+                (n, e)
+            })
+            .collect()
+    }
+
+    fn walk(
+        &mut self,
+        items: &Rc<Vec<Value>>,
+        depth: usize,
+        path: &mut Vec<usize>,
+        found: &mut Vec<Found>,
+    ) {
+        let ptr = Rc::as_ptr(items) as usize;
+        let shared = Rc::strong_count(items) > 1;
+        if shared {
+            if let Some((_, d, first)) = self.walked.get(&ptr) {
+                if *d <= depth {
+                    if let Some((e, down)) = first {
+                        if depth + down < SHOWN_DEPTH {
+                            found.push((path.clone(), e.clone(), depth + down));
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        let start = found.len();
+        for (i, x) in items.iter().enumerate() {
+            path.push(i + 1);
+            match x {
+                Value::Error(_) => found.push((path.clone(), x.clone(), depth)),
+                Value::List(inner) if depth + 1 < SHOWN_DEPTH => {
+                    self.walk(inner, depth + 1, path, found)
+                }
+                _ => {}
+            }
+            path.pop();
+        }
+        if shared {
+            let mut first: Option<(Value, usize)> = None;
+            for (_, e, at) in &found[start..] {
+                if first.as_ref().is_none_or(|(_, down)| at - depth < *down) {
+                    first = Some((e.clone(), at - depth));
+                }
+            }
+            self.walked.insert(ptr, (items.clone(), depth, first));
+        }
+    }
+}
+
+/// Text for `&` concatenation: numbers use display rules, text is raw; the
+/// first error a list or row holds; a `limit` error when it would be
+/// longer than [`MAX_TEXT`] characters.
+pub fn to_text(v: &Value, reg: &Registry, held: &HeldErrors) -> Result<String, Value> {
+    to_text_around(v, reg, &[], held)
 }
 
 /// [`to_text`] of a value inside rows or tables of the tables `around`.
-pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> Result<String, Value> {
+pub fn to_text_around(
+    v: &Value,
+    reg: &Registry,
+    around: &[usize],
+    held: &HeldErrors,
+) -> Result<String, Value> {
     match v {
         Value::Text(s) => Ok(s.clone()),
         Value::Blank => Ok(String::new()),
-        _ => display_text(v, reg, around),
+        _ => match held_error(v, around, held) {
+            Some(e) => Err(e),
+            None => display_text(v, reg, around),
+        },
     }
 }
 
@@ -613,10 +1066,24 @@ pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> Result<Str
 /// [`SHOWN_DEPTH`] levels deep, are short: `{"type", "columns", "display",
 /// "truncated": true}` (as displayed).
 pub fn to_json(v: &Value, reg: &Registry) -> Json {
-    json_at(v, reg, 0, &mut Vec::new())
+    to_json_at(v, reg, &nowhere)
 }
 
-fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> Json {
+/// Where an error value started, for its JSON `error`: `(file, line,
+/// col)`, 1-based, each `null` when unknown (§14.3).
+pub type Locate<'a> = &'a dyn Fn(&Origin) -> (Json, Json, Json);
+
+/// Locates nothing: error values with `file`, `line` and `col` null.
+fn nowhere(_: &Origin) -> (Json, Json, Json) {
+    (Json::Null, Json::Null, Json::Null)
+}
+
+/// [`to_json`], with error values located by `at`.
+pub fn to_json_at(v: &Value, reg: &Registry, at: Locate) -> Json {
+    json_at(v, reg, at, 0, &mut Vec::new())
+}
+
+fn json_at(v: &Value, reg: &Registry, at: Locate, depth: usize, around: &mut Vec<usize>) -> Json {
     // Out of memory (§14.6): the command fails, whatever is built here.
     if !crate::limits::check() {
         return Json::Null;
@@ -633,7 +1100,7 @@ fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> 
     around.extend(held);
     // Nested values recurse here, with a small frame; the rest is built
     // apart (`json!` needs a lot of stack in a debug build).
-    let mut inner = |x: &Value| json_at(x, reg, depth + 1, around);
+    let mut inner = |x: &Value| json_at(x, reg, at, depth + 1, around);
     let (kind, key, items): (_, _, Json) = match v {
         Value::List(items) => ("list", "items", items.iter().map(&mut inner).collect()),
         Value::Row(r) => ("row", "values", r.loaded().iter().map(&mut inner).collect()),
@@ -645,7 +1112,7 @@ fn json_at(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> 
                 .map(|row| row.iter().map(&mut inner).collect::<Json>())
                 .collect(),
         ),
-        _ => return scalar_json(v, reg),
+        _ => return scalar_json(v, reg, at),
     };
     if held.is_some() {
         around.pop();
@@ -726,18 +1193,33 @@ fn nested_json(
     };
     o.insert(key.into(), items);
     o.insert("display".into(), display.into());
+    o.insert("truncated".into(), false.into());
     Json::Object(o)
 }
 
+/// The most digits a JSON `fraction`'s numerator or denominator has
+/// (§8.1's exactness bound); beyond it, `fraction` is `null`.
+const FRACTION_DIGITS: u64 = 1_000;
+
+/// A number's JSON `fraction`: `"n/d"` when it is exact and fits.
+fn fraction(n: &Num) -> Json {
+    let fits = |b: &num_bigint::BigInt| num::digits_at_most(b, FRACTION_DIGITS);
+    if n.exact && fits(n.v.numer()) && fits(n.v.denom()) {
+        Json::String(format!("{}/{}", n.v.numer(), n.v.denom()))
+    } else {
+        Json::Null
+    }
+}
+
 #[inline(never)]
-fn scalar_json(v: &Value, reg: &Registry) -> Json {
+fn scalar_json(v: &Value, reg: &Registry, at: Locate) -> Json {
     match v {
         Value::Num(n) => json!({
             "type": "number",
             "value": num::to_decimal_string(&n.v),
-            "fraction": if n.exact { Json::String(format!("{}/{}", n.v.numer(), n.v.denom())) } else { Json::Null },
+            "fraction": fraction(n),
             "unit": if n.unit.is_none() { Json::Null } else { Json::String(reg.display(&n.unit)) },
-            "display_hint": if n.pct { Json::String("percent".into()) } else { Json::Null },
+            "display_hint": n.hint.name().map_or(Json::Null, |h| Json::String(h.into())),
             "display": fmt_num(n, reg),
             "exact": n.exact,
         }),
@@ -747,9 +1229,21 @@ fn scalar_json(v: &Value, reg: &Registry) -> Json {
             json!({"type": "date", "value": dates::fmt_iso(*d), "display": dates::fmt_iso(*d)})
         }
         Value::Blank => json!({"type": "blank", "value": null, "display": "blank"}),
-        Value::Error(e) => json!({
-            "type": "error", "code": e.code, "message": e.msg, "hint": e.hint, "display": format!("!{}", e.code)
-        }),
+        Value::Error(e) => {
+            let (file, line, col) = at(&e.origin);
+            json!({
+                "type": "error",
+                "display": format!("!{}", e.code),
+                "error": {
+                    "code": e.code,
+                    "message": escape_controls(&e.msg),
+                    "hint": e.hint.as_deref().map(escape_controls),
+                    "file": file,
+                    "line": line,
+                    "col": col,
+                },
+            })
+        }
         Value::Grid(_) => json!({"type": "grid", "display": "grid"}),
         Value::List(_) | Value::Row(_) | Value::Table(_) => unreachable!("nested values recurse"),
     }
@@ -760,10 +1254,15 @@ fn scalar_json(v: &Value, reg: &Registry) -> Json {
 /// take gigabytes as a `serde_json::Value`). Keys are in serde_json's
 /// order (sorted). Stops early once a resource limit is exceeded (§14.6).
 pub fn json_text(v: &Value, reg: &Registry) -> String {
+    json_text_at(v, reg, &nowhere)
+}
+
+/// [`json_text`], with error values located by `at`.
+pub fn json_text_at(v: &Value, reg: &Registry, at: Locate) -> String {
     let mut around = Vec::new();
     let shown = displays(v, reg, 0, &mut around);
     let mut out = String::new();
-    write_json(&mut out, v, reg, 0, &mut around, &shown);
+    write_json(&mut out, v, reg, at, 0, &mut around, &shown);
     out
 }
 
@@ -870,6 +1369,7 @@ fn write_json(
     out: &mut String,
     v: &Value,
     reg: &Registry,
+    at: Locate,
     depth: usize,
     around: &mut Vec<usize>,
     shown: &Displays,
@@ -893,7 +1393,7 @@ fn write_json(
         _ => None,
     };
     if !is_nested(v) {
-        out.push_str(&scalar_json(v, reg).to_string());
+        out.push_str(&scalar_json(v, reg, at).to_string());
         return;
     }
     out.push('{');
@@ -917,7 +1417,7 @@ fn write_json(
             kids: Vec::new(),
         };
         let kid = if is_nested(x) { kids.next() } else { None };
-        write_json(out, x, reg, depth + 1, around, kid.unwrap_or(&none));
+        write_json(out, x, reg, at, depth + 1, around, kid.unwrap_or(&none));
     };
     match v {
         Value::List(items) => {
@@ -928,10 +1428,10 @@ fn write_json(
                 }
                 item(out, x, around);
             }
-            out.push_str("],\"type\":\"list\"}");
+            out.push_str("],\"truncated\":false,\"type\":\"list\"}");
         }
         Value::Row(r) => {
-            out.push_str(",\"type\":\"row\",\"values\":[");
+            out.push_str(",\"truncated\":false,\"type\":\"row\",\"values\":[");
             for (i, x) in r.loaded().iter().enumerate() {
                 if i > 0 {
                     out.push(',');
@@ -955,7 +1455,7 @@ fn write_json(
                 }
                 out.push(']');
             }
-            out.push_str("],\"type\":\"table\"}");
+            out.push_str("],\"truncated\":false,\"type\":\"table\"}");
         }
         _ => {}
     }
@@ -1100,6 +1600,103 @@ mod tests {
     }
 
     #[test]
+    fn json_fraction_is_null_beyond_1000_digits() {
+        let reg = Registry::new();
+        let big = |e: u32| Value::num(R::from_integer(num::pow10(e)));
+        let j = to_json(&big(999), &reg);
+        assert_eq!(j["fraction"], format!("1{}/1", "0".repeat(999)));
+        let j = to_json(&big(1000), &reg);
+        assert_eq!(j["fraction"], Json::Null);
+        assert_eq!(j["exact"], true);
+        assert_eq!(j["value"], "1e1000");
+        let tiny = Value::num(R::new(1.into(), num::pow10(1000)));
+        assert_eq!(to_json(&tiny, &reg)["fraction"], Json::Null);
+    }
+
+    #[test]
+    fn json_lists_rows_and_tables_always_say_whether_they_are_truncated() {
+        let reg = Registry::new();
+        let list = Value::List(Rc::new(vec![Value::num(num::int(1))]));
+        assert_eq!(to_json(&list, &reg)["truncated"], false);
+        assert_eq!(json_text(&list, &reg), to_json(&list, &reg).to_string());
+    }
+
+    fn chain(n: u32) -> Rc<VxError> {
+        let mut e = Rc::new(VxError::new(
+            "div-zero",
+            "division by zero".into(),
+            None,
+            None,
+        ));
+        for i in 0..n {
+            e = VxError::through(&e, Frame::Value(i));
+        }
+        e
+    }
+
+    #[test]
+    fn a_cause_shows_up_to_20_frames_nearest_first_and_counts_the_rest() {
+        let values = |e: &VxError| -> (Vec<u32>, usize) {
+            let (frames, omitted) = e.cause();
+            let v = frames.iter().map(|f| match f {
+                Frame::Value(i) => *i,
+                _ => unreachable!(),
+            });
+            (v.collect(), omitted)
+        };
+        assert_eq!(values(&chain(0)), (vec![], 0));
+        assert_eq!(values(&chain(3)), (vec![2, 1, 0], 0));
+        assert_eq!(values(&chain(20)), ((0..20).rev().collect(), 0));
+        let mut shown: Vec<u32> = (15..25).rev().collect();
+        shown.extend((0..10).rev());
+        assert_eq!(values(&chain(25)), (shown, 5));
+        let e = chain(25);
+        assert_eq!(e.head(), Some(&Frame::Value(24)));
+        let below = VxError::below_head(&e);
+        assert_eq!(
+            (below.cause_len(), below.head()),
+            (24, Some(&Frame::Value(23)))
+        );
+    }
+
+    #[test]
+    fn a_chain_of_a_million_frames_is_dropped_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| drop(chain(1_000_000)))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn json_error_values_say_where_they_started() {
+        let reg = Registry::new();
+        let mut e = VxError::new(
+            "div-zero",
+            "division by zero\u{202e}".into(),
+            None,
+            Some((0, (6, 13))),
+        );
+        let at = |o: &Origin| match o {
+            Some((0, (6, _))) => (json!("f.vx"), json!(4), json!(7)),
+            _ => (Json::Null, Json::Null, Json::Null),
+        };
+        let v = Value::List(Rc::new(vec![Value::Error(Rc::new(e.clone()))]));
+        let j = to_json_at(&v, &reg, &at);
+        assert_eq!(
+            j["items"][0],
+            json!({"type": "error", "display": "!div-zero", "error": {"code": "div-zero",
+                   "message": "division by zero\\u{202e}", "hint": null, "file": "f.vx",
+                   "line": 4, "col": 7}})
+        );
+        assert_eq!(json_text_at(&v, &reg, &at), j.to_string());
+        e.origin = None;
+        let j = to_json_at(&Value::Error(Rc::new(e)), &reg, &at);
+        assert_eq!(j["error"]["line"], Json::Null);
+    }
+
+    #[test]
     fn json_of_a_deep_value_shows_each_level_once() {
         let reg = Registry::new();
         let mut v = Value::num(num::int(1));
@@ -1179,13 +1776,13 @@ mod tests {
             Value::from(Num {
                 v: R::new(1.into(), 3.into()),
                 unit: usd.clone(),
-                pct: false,
+                hint: Hint::None,
                 exact: false,
             }),
             Value::from(Num {
                 v: R::new(7.into(), 100.into()),
                 unit: Unit::none(),
-                pct: true,
+                hint: Hint::Percent,
                 exact: true,
             }),
             Value::Text("tab\tquote\" \u{1b}".into()),
@@ -1225,6 +1822,22 @@ mod tests {
     }
 
     #[test]
+    fn per_mille_is_a_display_hint_like_percent() {
+        let reg = Registry::new();
+        let e = crate::parser::parse_expression("0.005 to ‰", &reg).unwrap();
+        let crate::ast::Node::To { hint, .. } = e.root_node() else {
+            panic!()
+        };
+        let mut p = n("0.005");
+        p.hint = *hint;
+        let j = to_json(&Value::from(p), &reg);
+        assert_eq!(
+            (j["display"].clone(), j["display_hint"].clone()),
+            (json!("5‰"), json!("permille"))
+        );
+    }
+
+    #[test]
     fn currency_and_percent() {
         let reg = Registry::new();
         let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
@@ -1232,12 +1845,143 @@ mod tests {
         assert_eq!(fmt_num(&usd("295.8"), &reg), "295.80 USD");
         assert_eq!(fmt_num(&usd("12.5"), &reg), "12.50 USD");
         let mut p = n("0.04");
-        p.pct = true;
+        p.hint = Hint::Percent;
         assert_eq!(fmt_num(&p, &reg), "4%");
         p.unit = Unit(vec![("month".into(), -1)]);
         assert_eq!(fmt_num(&p, &reg), "4%/month");
         let months = Num::with_unit(parse_decimal("6.2068").unwrap(), Unit::single("month"));
         assert_eq!(fmt_num(&months, &reg), "6.2068 months");
+    }
+
+    #[test]
+    fn small_currency_amounts_show_three_significant_digits() {
+        let reg = Registry::new();
+        let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
+        assert_eq!(fmt_num(&usd("0.015"), &reg), "0.015 USD");
+        // Rounding up to the minor unit's range shows the minor unit.
+        assert_eq!(fmt_num(&usd("0.09996"), &reg), "0.10 USD");
+    }
+
+    #[test]
+    fn huge_numbers_show_in_scientific_form() {
+        let reg = Registry::new();
+        assert_eq!(fmt_num(&n("1e30"), &reg), "1e30");
+        let two_200 = Num::plain(num::pow10r(0) * num::int(2).pow(200));
+        assert_eq!(fmt_num(&two_200, &reg), "1.60694e60");
+        assert_eq!(fmt_num(&Num::plain(-n("1e21").v), &reg), "-1e21");
+        assert_eq!(
+            fmt_num(&n("999999999999999999999"), &reg),
+            "999,999,999,999,999,999,999"
+        );
+        assert_eq!(fmt_num(&n("9999995e15"), &reg), "1e22");
+        let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
+        assert_eq!(fmt_num(&usd("1e21"), &reg), "1e21 USD");
+        assert_eq!(fmt_num(&usd("1.5e25"), &reg), "1.5e25 USD");
+        let idr = Num::with_unit(parse_decimal("3.3e15").unwrap(), Unit::single("IDR"));
+        assert_eq!(fmt_num(&idr, &reg), "3,300,000,000,000,000 IDR");
+        let mut p = n("1e19");
+        p.hint = Hint::Percent;
+        assert_eq!(fmt_num(&p, &reg), "1e21%");
+    }
+
+    #[test]
+    fn tiny_numbers_show_in_scientific_form() {
+        let reg = Registry::new();
+        assert_eq!(fmt_num(&n("1e-30"), &reg), "1e-30");
+        assert_eq!(fmt_num(&n("1e-7"), &reg), "1e-7");
+        assert_eq!(fmt_num(&n("1e-6"), &reg), "0.000001");
+        assert_eq!(
+            fmt_num(&Num::plain(-n("1.234567e-7").v), &reg),
+            "-1.23457e-7"
+        );
+        // The small-value rule applies first: 3 significant digits.
+        let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
+        assert_eq!(fmt_num(&usd("2e-8"), &reg), "2e-8 USD");
+        assert_eq!(fmt_num(&usd("1.23456e-7"), &reg), "1.23e-7 USD");
+        let mut p = n("1e-12");
+        p.hint = Hint::Percent;
+        assert_eq!(fmt_num(&p, &reg), "1e-10%");
+        let near_limit = Num::plain(num::pow10r(-10_000) * num::int(3));
+        assert_eq!(fmt_num(&near_limit, &reg), "3e-10000");
+    }
+
+    #[test]
+    fn scientific_displays_read_back_as_data_cells() {
+        let reg = Registry::new();
+        for written in [
+            "1e30",
+            "1.60694e60",
+            "-1e21",
+            "1e-30",
+            "-1.23457e-7",
+            "1e21 USD",
+            "2e-8 USD",
+            "1.23e-7 USD/kWh",
+            "1e-10%",
+            "1e21%",
+            "3e-10000",
+        ] {
+            let lines: Vec<crate::doc::SrcLine> = ["table t", "| a |", "| - |"]
+                .into_iter()
+                .map(String::from)
+                .chain([format!("| {written} |")])
+                .enumerate()
+                .map(|(no, text)| crate::doc::SrcLine::new(no, text))
+                .collect();
+            let doc = crate::doc::parse_doc(&lines);
+            let ev = crate::eval::Evaluator::new(&doc);
+            match ev.cell(0, 0, 0) {
+                Value::Num(n) => assert_eq!(fmt_num(&n, &reg), written),
+                v => panic!("{written:?} read back as {v:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn small_percents_show_three_significant_digits() {
+        let reg = Registry::new();
+        let pct = |s: &str| {
+            let mut p = n(s);
+            p.hint = Hint::Percent;
+            fmt_num(&p, &reg)
+        };
+        assert_eq!(pct("0.00001"), "0.001%");
+        assert_eq!(pct("0.000137"), "0.0137%");
+    }
+
+    #[test]
+    fn units_with_only_negative_exponents_read_back() {
+        let reg = Registry::new();
+        let per = |pairs: &[(&str, i32)], v: &str| {
+            let unit = Unit(pairs.iter().map(|(u, e)| (u.to_string(), *e)).collect());
+            let n = Num::with_unit(parse_decimal(v).unwrap(), unit);
+            (
+                fmt_num(&n, &reg),
+                to_json(&Value::from(n), &reg)["unit"].clone(),
+            )
+        };
+        assert_eq!(per(&[("s", -1)], "5"), ("5 s^-1".into(), json!("s^-1")));
+        assert_eq!(per(&[("s", -1)], "1"), ("1 s^-1".into(), json!("s^-1")));
+        assert_eq!(
+            per(&[("month", -1)], "2"),
+            ("2 month^-1".into(), json!("month^-1"))
+        );
+        assert_eq!(
+            per(&[("s", -1), ("m", -2)], "5"),
+            ("5 s^-1*m^-2".into(), json!("s^-1*m^-2"))
+        );
+        assert_eq!(
+            per(&[("km", 1), ("h", -1)], "5"),
+            ("5 km/h".into(), json!("km/h"))
+        );
+        let mut p = n("0.04");
+        p.hint = Hint::Percent;
+        p.unit = Unit(vec![("month".into(), -1)]);
+        let j = to_json(&Value::from(p), &reg);
+        assert_eq!(
+            (&j["display"], &j["unit"]),
+            (&json!("4%/month"), &json!("month^-1"))
+        );
     }
 
     #[test]

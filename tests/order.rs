@@ -144,11 +144,15 @@ enum Target {
     Grid(usize),
 }
 
+/// A value's display; an error's code, message, origin and the places it
+/// passed through (its `cause`, after ` via `).
 fn shown(v: &Value, ev: &Evaluator) -> String {
     match v {
         Value::Error(e) => {
             let at = e.origin.map(|(s, span)| ev.source(s).loc(span.0));
-            format!("!{}: {} at {at:?}", e.code, e.msg)
+            let (frames, omitted) = e.cause();
+            let names: Vec<String> = frames.iter().map(|f| ev.frame_name(f)).collect();
+            format!("!{}: {} at {at:?} via {names:?} +{omitted}", e.code, e.msg)
         }
         v => display(v, &ev.reg),
     }
@@ -223,9 +227,11 @@ fn every_order_of_evaluation_gives_the_same_results() {
         // A cycle wins at the point of reading: `rK` reads `vK`.
         for k in 0..VALUES {
             if first[k].starts_with("!cycle") {
+                // The same error; `rK`'s passed through `vK`.
+                let error = |s: &str| s.split(" via ").next().unwrap_or_default().to_string();
                 assert_eq!(
-                    first[VALUES + k],
-                    first[k],
+                    error(&first[VALUES + k]),
+                    error(&first[k]),
                     "seed {seed}: r{k} reads v{k}, a cycle, and isn't that cycle\n{text}"
                 );
             }

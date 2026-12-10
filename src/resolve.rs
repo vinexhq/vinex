@@ -62,7 +62,9 @@ pub fn no_enclosing<'a>(
 /// columns of some declared table.
 #[derive(Clone)]
 enum Shape {
-    Known(Rc<Vec<String>>),
+    /// The columns, and the declared table or value they are of (none for
+    /// a `select`).
+    Known(Rc<Vec<String>>, Option<Rc<str>>),
     Unknown,
 }
 
@@ -187,6 +189,25 @@ struct Resolver<'d> {
     shadows: Vec<Noted>,
     /// Unknown names given a suggestion so far (at most [`HINTS`]).
     hints: usize,
+    /// The static `ref` errors found (§12.1), by node.
+    refs: Vec<StaticRef>,
+    /// The text of a source the document doesn't hold (a command-line
+    /// expression): its index and text.
+    extra: Option<(usize, &'d str)>,
+    /// Formulas that replace values' (`set`'s what-if overrides).
+    overrides: Overrides<'d>,
+}
+
+/// Values' formulas replaced for an evaluation, by value index.
+pub type Overrides<'d> = HashMap<usize, &'d Expr>;
+
+/// A column a known shape lacks (§12.1): where, and the error.
+pub struct StaticRef {
+    pub src: usize,
+    pub node: NodeId,
+    pub msg: String,
+    pub hint: Option<String>,
+    pub span: Span,
 }
 
 /// How many unknown names in a file get a suggestion: each costs a pass
@@ -202,91 +223,9 @@ pub fn check(doc: &Doc) -> Vec<Diag> {
 /// Like [`check`], with the shadowing evaluation found (`seen`: in
 /// conditions in function bodies, over tables only known when called).
 pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
-    let mut r = Resolver {
-        doc,
-        columns: doc
-            .tables
-            .iter()
-            .flat_map(|t| t.cols.iter().map(|c| c.name.as_str()))
-            .collect(),
-        values: HashMap::new(),
-        diags: Vec::new(),
-        shadows: Vec::new(),
-        dollars: HashMap::new(),
-        hints: 0,
-    };
-    for v in &doc.values {
-        if !crate::limits::check() {
-            return Vec::new();
-        }
-        if let Ok(e) = &v.expr {
-            let place = Place {
-                src: v.src,
-                row: None,
-                grid: false,
-                params: None,
-                label: Some(v.name.clone()),
-                column: None,
-            };
-            r.formula(e, &place);
-        }
-    }
-    for (t, table) in doc.tables.iter().enumerate() {
-        let cell = |r: usize, c: usize| format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
-        let row = |src, label, c| Place {
-            src,
-            row: Some(t),
-            grid: false,
-            params: None,
-            label,
-            column: Some((t, c)),
-        };
-        for (c, col) in table.cols.iter().enumerate() {
-            if let Some((Ok(e), src)) = &col.formula {
-                let label = (!table.rows.is_empty()).then(|| cell(0, c));
-                r.formula(e, &row(*src, label, c));
-            }
-        }
-        for (i, cells) in table.rows.iter().enumerate() {
-            if i.is_multiple_of(1024) && !crate::limits::check() {
-                return Vec::new();
-            }
-            for (c, x) in cells.iter().enumerate() {
-                if let CellContent::Formula(Ok(e), src) = &x.content {
-                    r.formula(e, &row(*src, Some(cell(i, c)), c));
-                }
-            }
-        }
-    }
-    for grid in &doc.grids {
-        for (name, cell) in grid.cells.values() {
-            if let CellContent::Formula(Ok(e), src) = &cell.content {
-                let place = Place {
-                    src: *src,
-                    row: None,
-                    grid: true,
-                    params: None,
-                    label: Some(format!("{}.{name}", grid.name)),
-                    column: None,
-                };
-                r.formula(e, &place);
-            }
-        }
-    }
-    let mut fns: Vec<_> = doc.fns.values().collect();
-    fns.sort_by_key(|f| f.line);
-    for f in fns {
-        if let Ok(e) = &f.body {
-            let place = Place {
-                src: f.src,
-                row: None,
-                grid: false,
-                params: Some(&f.params),
-                label: None,
-                column: None,
-            };
-            r.formula(e, &place);
-        }
+    let mut r = Resolver::new(doc, None);
+    if !r.walk() {
+        return Vec::new();
     }
     let mut shadows = std::mem::take(&mut r.shadows);
     shadows.extend(seen.into_iter().map(|sh| (sh, Vec::new(), None)));
@@ -300,6 +239,142 @@ pub fn check_with(doc: &Doc, seen: Vec<Shadow>) -> Vec<Diag> {
     r.diags.extend(warnings(doc, shadows));
     r.diags.sort_by_key(|d| (d.line, d.col));
     r.diags
+}
+
+/// Every static `ref` error of the document's formulas (§12.1), with
+/// `overrides` in place of the values' formulas they replace.
+pub fn static_refs<'d>(doc: &'d Doc, overrides: Overrides<'d>) -> Vec<StaticRef> {
+    let mut r = Resolver::new(doc, None);
+    r.overrides = overrides;
+    r.walk();
+    r.refs
+}
+
+/// The static `ref` errors of `e`, a top-level expression the document
+/// doesn't hold (a command-line expression or an override), with source
+/// index `src` and text `text`.
+pub fn static_refs_in<'d>(
+    doc: &'d Doc,
+    overrides: Overrides<'d>,
+    e: &Expr,
+    src: usize,
+    text: &'d str,
+) -> Vec<StaticRef> {
+    let mut r = Resolver::new(doc, Some((src, text)));
+    r.overrides = overrides;
+    let place = Place {
+        src,
+        row: None,
+        grid: false,
+        params: None,
+        label: None,
+        column: None,
+    };
+    r.formula(e, &place);
+    r.refs
+}
+
+impl<'d> Resolver<'d> {
+    fn new(doc: &'d Doc, extra: Option<(usize, &'d str)>) -> Resolver<'d> {
+        Resolver {
+            doc,
+            columns: doc
+                .tables
+                .iter()
+                .flat_map(|t| t.cols.iter().map(|c| c.name.as_str()))
+                .collect(),
+            values: HashMap::new(),
+            diags: Vec::new(),
+            shadows: Vec::new(),
+            dollars: HashMap::new(),
+            hints: 0,
+            refs: Vec::new(),
+            extra,
+            overrides: HashMap::new(),
+        }
+    }
+
+    /// Resolves every formula of the document; `false` if a resource limit
+    /// ran out.
+    fn walk(&mut self) -> bool {
+        let doc = self.doc;
+        let r = self;
+        for v in &doc.values {
+            if !crate::limits::check() {
+                return false;
+            }
+            if let Ok(e) = &v.expr {
+                let place = Place {
+                    src: v.src,
+                    row: None,
+                    grid: false,
+                    params: None,
+                    label: Some(v.name.clone()),
+                    column: None,
+                };
+                r.formula(e, &place);
+            }
+        }
+        for (t, table) in doc.tables.iter().enumerate() {
+            let cell =
+                |r: usize, c: usize| format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
+            let row = |src, label, c| Place {
+                src,
+                row: Some(t),
+                grid: false,
+                params: None,
+                label,
+                column: Some((t, c)),
+            };
+            for (c, col) in table.cols.iter().enumerate() {
+                if let Some((Ok(e), src)) = &col.formula {
+                    let label = (!table.rows.is_empty()).then(|| cell(0, c));
+                    r.formula(e, &row(*src, label, c));
+                }
+            }
+            for (i, cells) in table.rows.iter().enumerate() {
+                if i.is_multiple_of(1024) && !crate::limits::check() {
+                    return false;
+                }
+                for (c, x) in cells.iter().enumerate() {
+                    if let CellContent::Formula(Ok(e), src) = &x.content {
+                        r.formula(e, &row(*src, Some(cell(i, c)), c));
+                    }
+                }
+            }
+        }
+        for grid in &doc.grids {
+            for (name, cell) in grid.cells.values() {
+                if let CellContent::Formula(Ok(e), src) = &cell.content {
+                    let place = Place {
+                        src: *src,
+                        row: None,
+                        grid: true,
+                        params: None,
+                        label: Some(format!("{}.{name}", grid.name)),
+                        column: None,
+                    };
+                    r.formula(e, &place);
+                }
+            }
+        }
+        let mut fns: Vec<_> = doc.fns.values().collect();
+        fns.sort_by_key(|f| f.line);
+        for f in fns {
+            if let Ok(e) = &f.body {
+                let place = Place {
+                    src: f.src,
+                    row: None,
+                    grid: false,
+                    params: Some(&f.params),
+                    label: None,
+                    column: None,
+                };
+                r.formula(e, &place);
+            }
+        }
+        true
+    }
 }
 
 /// A name hiding another one, the formulas or cells it is in, and the
@@ -384,6 +459,7 @@ impl<'d> Resolver<'d> {
                         self.error(place, sp.get(), msg, hint);
                     }
                     Res::Column(found) => self.hides(n, sp.get(), found, place),
+                    Res::Cell => self.past_sheet(n, sp.get(), place),
                     _ => {}
                 },
                 Node::Top(n, sp) => {
@@ -404,6 +480,35 @@ impl<'d> Resolver<'d> {
                     self.self_comparison(e, (*op, *a, *b), sp.get(), scope, &tested, place);
                     stack.extend([(*a, scope), (*b, scope)]);
                 }
+                Node::Member(a, col, sp) => {
+                    let grid = match &e[*a] {
+                        Node::Name(g, _) => {
+                            matches!(self.resolve(g, scope, &tested, place), Res::Top)
+                                && self.doc.grid_idx.contains_key(&**g)
+                        }
+                        Node::Top(g, _) => self.doc.grid_idx.contains_key(&**g),
+                        _ => false,
+                    };
+                    if grid {
+                        self.past_sheet(col, sp.get(), place);
+                    }
+                    let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
+                    let span = self.column_span(place, sp.get());
+                    self.missing_columns(&shape, std::iter::once((&**col, span)), place, id);
+                    stack.push((*a, scope));
+                }
+                Node::Sort(a, keys, _) => {
+                    let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
+                    let cols = keys.iter().map(|(c, _, sp)| (c, sp.get()));
+                    self.missing_columns(&shape, cols, place, id);
+                    stack.push((*a, scope));
+                }
+                Node::Select(a, cols, _) => {
+                    let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
+                    let cols = cols.iter().map(|(c, sp)| (c, sp.get()));
+                    self.missing_columns(&shape, cols, place, id);
+                    stack.push((*a, scope));
+                }
                 Node::Where(a, p, _) => {
                     let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
                     tested.push(Tested {
@@ -413,7 +518,24 @@ impl<'d> Resolver<'d> {
                     stack.push((*a, scope));
                     stack.push((*p, Some(tested.len() - 1)));
                 }
-                Node::Index(a, i, _) if e.is_predicate(*i) => {
+                // A row condition when it names a column of the table (§7.4):
+                // of the known shape, or, unknown, of any declared table.
+                Node::Index(a, i, _)
+                    if e.may_be_condition(*i) && {
+                        let doc = self.doc;
+                        let cols_of = |id| {
+                            let t = &doc.tables[doc.table_named(e, id)?];
+                            Some(Rc::new(t.cols.iter().map(|c| c.name.clone()).collect()))
+                        };
+                        match self.shape(e, *a, scope, &tested, place, &mut shapes) {
+                            Shape::Known(cols, _) => e.is_condition_with(*i, &cols, &cols_of),
+                            Shape::Unknown => e
+                                .bracket_names_with(*i, &cols_of)
+                                .into_iter()
+                                .any(|n| self.columns.contains(n)),
+                        }
+                    } =>
+                {
                     let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
                     tested.push(Tested {
                         shape,
@@ -433,17 +555,24 @@ impl<'d> Resolver<'d> {
                 }
                 Node::Call(c, sp) => {
                     let upper = c.name.to_uppercase();
+                    // A rejected function's declaration has the error.
                     if !self.doc.fns.contains_key(&c.name)
                         && !crate::functions::BUILTINS.contains(&upper.as_str())
+                        && !self.doc.rejected_fns.contains_key(&c.name)
                     {
                         let suggest = self.hints < HINTS;
                         self.hints += usize::from(suggest);
-                        let v = crate::functions::not_provided(&upper, self.doc, suggest);
+                        let v = crate::functions::not_provided(&c.name, self.doc, suggest);
                         if let Value::Error(err) = v {
                             self.error(place, sp.get(), err.msg.clone(), err.hint.clone());
                         }
                     }
+                    self.ambiguous(e, &c.args, (scope, &tested), place, &mut shapes);
                     stack.extend(c.args.iter().map(|&a| (a, scope)));
+                }
+                Node::List(items, _) => {
+                    self.ambiguous(e, items, (scope, &tested), place, &mut shapes);
+                    stack.extend(items.iter().map(|&a| (a, scope)));
                 }
                 node => stack.extend(node.children().into_iter().map(|c| (c, scope))),
             }
@@ -455,7 +584,7 @@ impl<'d> Resolver<'d> {
         let mut s = scope;
         while let Some(i) = s {
             match &tested[i].shape {
-                Shape::Known(cols) if cols.iter().any(|c| c == name) => {
+                Shape::Known(cols, _) if cols.iter().any(|c| c == name) => {
                     return Res::Column(if s == scope {
                         Found::Tested
                     } else {
@@ -521,7 +650,7 @@ impl<'d> Resolver<'d> {
         let mut s = outer;
         while let Some(i) = s {
             match &tested[i].shape {
-                Shape::Known(cols) if cols.iter().any(|c| c == name) => return None,
+                Shape::Known(cols, _) if cols.iter().any(|c| c == name) => return None,
                 Shape::Unknown if self.columns.contains(name) => return None,
                 _ => {}
             }
@@ -535,7 +664,7 @@ impl<'d> Resolver<'d> {
         let mut cols = Vec::new();
         let mut s = outer;
         while let Some(i) = s {
-            if let Shape::Known(c) = &tested[i].shape {
+            if let Shape::Known(c, _) = &tested[i].shape {
                 cols.extend(c.iter());
             }
             s = tested[i].outer;
@@ -600,7 +729,7 @@ impl<'d> Resolver<'d> {
             .row
             .is_some_and(|t| self.doc.tables[t].col(a).is_some());
         while let Some(i) = outer {
-            if let Shape::Known(cols) = &tested[i].shape {
+            if let Shape::Known(cols, _) = &tested[i].shape {
                 around |= cols.iter().any(|c| c == &**a);
             }
             outer = tested[i].outer;
@@ -649,6 +778,28 @@ impl<'d> Resolver<'d> {
         }
     }
 
+    /// The column name of member access `t.col` spanning `span`: the name
+    /// characters it ends with.
+    fn column_span(&self, place: &Place, span: Span) -> Span {
+        let text = self.text(place.src);
+        let end = span.1.min(text.len());
+        let start = text[..end]
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| crate::text::is_name_char(c))
+            .last()
+            .map_or(end, |(i, _)| i);
+        (start, end)
+    }
+
+    /// The text of source `src`.
+    fn text(&self, src: usize) -> &'d str {
+        match self.extra {
+            Some((i, text)) if i == src => text,
+            _ => &self.doc.sources[src].text,
+        }
+    }
+
     /// The source of table `t`'s column `c` formula, if it has one.
     fn column_src(&self, t: usize, c: usize) -> usize {
         match &self.doc.tables[t].cols[c].formula {
@@ -677,7 +828,7 @@ impl<'d> Resolver<'d> {
         let mut out = Vec::new();
         let mut s = scope;
         while let Some(i) = s {
-            if let Shape::Known(cols) = &tested[i].shape {
+            if let Shape::Known(cols, _) = &tested[i].shape {
                 out.extend(cols.iter().cloned());
             }
             s = tested[i].outer;
@@ -690,7 +841,10 @@ impl<'d> Resolver<'d> {
     }
 
     /// The columns of the rows of table expression `id`, which is in
-    /// `scope`. Memoised per node, so a long chain of `where` is walked once.
+    /// `scope`: known for the known shapes of §12.1 — a declared table, a
+    /// value whose formula is a known shape, `where`, `sort by`, `limit`
+    /// and `select` of a known shape and its rows `t[i]`, `t[pred]` — and
+    /// for nothing else. Memoised per node, so a long chain is walked once.
     fn shape(
         &mut self,
         e: &Expr,
@@ -702,48 +856,61 @@ impl<'d> Resolver<'d> {
     ) -> Shape {
         let mut chain = Vec::new();
         let mut at = id;
-        let found = loop {
+        let mut cur = loop {
             if let Some(s) = memo.get(&at.index()) {
                 break s.clone();
             }
             match &e[at] {
-                Node::Where(a, ..) | Node::Sort(a, ..) | Node::Limit(a, ..) => {
+                Node::Where(a, ..)
+                | Node::Sort(a, ..)
+                | Node::Limit(a, ..)
+                | Node::Select(a, ..)
+                | Node::Index(a, ..) => {
                     chain.push(at);
                     at = *a;
                 }
-                Node::Select(_, cols, _) => break Shape::Known(Rc::new((**cols).clone())),
                 Node::Name(n, _) if self.resolve(n, scope, tested, place) == Res::Top => {
                     break self.top_shape(n)
                 }
                 Node::Top(n, _) => break self.top_shape(n),
                 _ => break Shape::Unknown,
-            }
+            };
         };
-        memo.insert(at.index(), found.clone());
-        for n in chain {
-            memo.insert(n.index(), found.clone());
+        memo.insert(at.index(), cur.clone());
+        for n in chain.into_iter().rev() {
+            if let (Node::Select(_, cols, _), Shape::Known(..)) = (&e[n], &cur) {
+                cur = Shape::Known(Rc::new(cols.iter().map(|(c, _)| c.clone()).collect()), None);
+            }
+            memo.insert(n.index(), cur.clone());
         }
-        found
+        cur
     }
 
-    /// The columns of top-level name `name`, if it is a table.
+    /// The columns of top-level name `name`, if it is a table (or a row of
+    /// one) of a known shape, named `name`.
     fn top_shape(&mut self, name: &str) -> Shape {
-        if let Some(&i) = self.doc.value_idx.get(name) {
-            return self.value_shape(i);
-        }
-        match self.doc.table_idx.get(name) {
-            Some(&t) => self.table_shape(t),
-            None => Shape::Unknown,
+        let shape = if let Some(&i) = self.doc.value_idx.get(name) {
+            self.value_shape(i)
+        } else {
+            match self.doc.table_idx.get(name) {
+                Some(&t) => self.table_shape(t),
+                None => Shape::Unknown,
+            }
+        };
+        match shape {
+            Shape::Known(cols, _) => Shape::Known(cols, Some(name.into())),
+            Shape::Unknown => Shape::Unknown,
         }
     }
 
     fn table_shape(&self, t: usize) -> Shape {
-        let cols = self.doc.tables[t].cols.iter().map(|c| c.name.clone());
-        Shape::Known(Rc::new(cols.collect()))
+        let table = &self.doc.tables[t];
+        let cols = table.cols.iter().map(|c| c.name.clone());
+        Shape::Known(Rc::new(cols.collect()), Some(table.name.as_str().into()))
     }
 
-    /// The columns of value `i`, if it is a table. Values naming values are
-    /// followed without recursion, each once.
+    /// The columns of value `i`, if it is a known shape. Values naming
+    /// values are followed without recursion, each once.
     fn value_shape(&mut self, i: usize) -> Shape {
         let mut pending = vec![i];
         let mut open = HashSet::from([i]);
@@ -752,13 +919,19 @@ impl<'d> Resolver<'d> {
                 pending.pop();
                 continue;
             }
-            match self.value_end(v) {
+            let (end, select) = self.value_end(v);
+            let selected = |s: Shape| match (s, &select) {
+                (Shape::Known(..), Some(cols)) => Shape::Known(cols.clone(), None),
+                (s, _) => s,
+            };
+            match end {
                 End::Shape(s) => {
-                    self.values.insert(v, s);
+                    self.values.insert(v, selected(s));
                 }
                 End::Value(w) => match self.values.get(&w) {
                     Some(s) => {
-                        self.values.insert(v, s.clone());
+                        let s = selected(s.clone());
+                        self.values.insert(v, s);
                     }
                     // A cycle: evaluation reports it.
                     None if open.contains(&w) => {
@@ -774,37 +947,169 @@ impl<'d> Resolver<'d> {
         self.values[&i].clone()
     }
 
-    /// Where value `i`'s expression leads, through its table operators.
-    fn value_end(&self, i: usize) -> End {
-        let Ok(e) = &self.doc.values[i].expr else {
-            return End::Shape(Shape::Unknown);
+    /// Where value `i`'s expression leads, through its table operators and
+    /// rows, and the columns of the outermost `select` on the way.
+    fn value_end(&self, i: usize) -> (End, Option<Rc<Vec<String>>>) {
+        let e = match self.overrides.get(&i) {
+            Some(&e) => e,
+            None => match &self.doc.values[i].expr {
+                Ok(e) => e,
+                Err(_) => return (End::Shape(Shape::Unknown), None),
+            },
         };
+        let mut select = None;
         let mut at = e.root();
         loop {
             match &e[at] {
-                Node::Where(a, ..) | Node::Sort(a, ..) | Node::Limit(a, ..) => at = *a,
-                Node::Select(_, cols, _) => {
-                    return End::Shape(Shape::Known(Rc::new((**cols).clone())))
+                Node::Where(a, ..)
+                | Node::Sort(a, ..)
+                | Node::Limit(a, ..)
+                | Node::Index(a, ..) => at = *a,
+                Node::Select(a, cols, _) => {
+                    if select.is_none() {
+                        select = Some(Rc::new(cols.iter().map(|(c, _)| c.clone()).collect()));
+                    }
+                    at = *a;
                 }
                 Node::Name(n, _) | Node::Top(n, _) => {
                     if let Some(&w) = self.doc.value_idx.get(&**n) {
-                        return End::Value(w);
+                        return (End::Value(w), select);
                     }
-                    return End::Shape(match self.doc.table_idx.get(&**n) {
+                    let shape = match self.doc.table_idx.get(&**n) {
                         Some(&t) => self.table_shape(t),
                         None => Shape::Unknown,
-                    });
+                    };
+                    return (End::Shape(shape), select);
                 }
-                _ => return End::Shape(Shape::Unknown),
+                _ => return (End::Shape(Shape::Unknown), None),
             }
         }
     }
 
+    /// Warns `ambiguous-select` where a `,` in arguments ended a `select`
+    /// or `sort by` list and the next argument is a bare name that is a
+    /// column of the table selected or sorted (§9.6): written outside
+    /// arguments, it would have joined the list.
+    fn ambiguous(
+        &mut self,
+        e: &Expr,
+        args: &[NodeId],
+        (scope, tested): (Option<usize>, &[Tested]),
+        place: &Place,
+        shapes: &mut HashMap<usize, Shape>,
+    ) {
+        for w in args.windows(2) {
+            let (Node::Name(n, sp), true) = (&e[w[1]], e.is_cut(w[0])) else {
+                continue;
+            };
+            let (base, what, op) = match &e[w[0]] {
+                Node::Select(a, ..) => (*a, "a column of the `select`", "select"),
+                Node::Sort(a, ..) => (*a, "a key of the `sort by`", "sort by"),
+                _ => continue,
+            };
+            let Shape::Known(cols, _) = self.shape(e, base, scope, tested, place, shapes) else {
+                continue;
+            };
+            if !cols.iter().any(|c| c == &**n) {
+                continue;
+            }
+            let text = self.text(place.src);
+            let (a, b) = e[w[0]].span();
+            let written = text.get(a..b).unwrap_or("");
+            let (line, col) = match self.doc.sources.get(place.src) {
+                Some(s) => s.loc(sp.get().0),
+                None => (0, sp.get().0),
+            };
+            self.diags.push(Diag {
+                sev: Sev::Warning,
+                code: "ambiguous-select".into(),
+                msg: format!("`{n}` is read as the next argument, not {what}"),
+                hint: Some({
+                    let w = crate::text::brief(written);
+                    format!(
+                        "to {op} it too, parenthesise: `({w}, {n})`; \
+                         to keep it as the next argument: `({w}), {n}`"
+                    )
+                }),
+                line,
+                col,
+                len: sp.get().1.saturating_sub(sp.get().0).max(1),
+                name: place.label.clone(),
+            });
+        }
+    }
+
+    /// A static `ref` error for each of `cols` (with their spans) that the
+    /// known shape `shape` lacks (§12.1).
+    fn missing_columns<'c>(
+        &mut self,
+        shape: &Shape,
+        cols: impl Iterator<Item = (&'c String, Span)>,
+        place: &Place,
+        node: NodeId,
+    ) {
+        let Shape::Known(have, label) = shape else {
+            return;
+        };
+        for (col, span) in cols {
+            if have.iter().any(|c| c == col) {
+                continue;
+            }
+            let name = crate::text::brief(col);
+            let msg = match label {
+                Some(l) => format!("no column `{name}` in `{}`", crate::text::brief(l)),
+                None => format!("no column `{name}`"),
+            };
+            let hint = match closest(col, have.iter()).first() {
+                Some(c) => format!("did you mean `{c}`?"),
+                None => {
+                    let shown: Vec<&str> = have.iter().take(20).map(String::as_str).collect();
+                    let more = have.len().saturating_sub(20);
+                    let more = if more > 0 {
+                        format!(" and {more} more")
+                    } else {
+                        String::new()
+                    };
+                    format!("the columns are {}{more}", shown.join(", "))
+                }
+            };
+            self.error_code(place, span, "ref", msg.clone(), Some(hint.clone()));
+            self.refs.push(StaticRef {
+                src: place.src,
+                node,
+                msg,
+                hint: Some(hint),
+                span,
+            });
+        }
+    }
+
+    /// A cell reference past Excel's sheet is a `parse` error (§10.1).
+    fn past_sheet(&mut self, r: &str, span: Span, place: &Place) {
+        if let Some(past) = crate::util::past_sheet(r) {
+            self.error_code(place, span, "parse", format!("`{r}` is {past}"), None);
+        }
+    }
+
     fn error(&mut self, place: &Place, span: Span, msg: String, hint: Option<String>) {
-        let (line, col) = self.doc.sources[place.src].loc(span.0);
+        self.error_code(place, span, "unknown-name", msg, hint);
+    }
+
+    fn error_code(
+        &mut self,
+        place: &Place,
+        span: Span,
+        code: &str,
+        msg: String,
+        hint: Option<String>,
+    ) {
+        let (line, col) = match self.doc.sources.get(place.src) {
+            Some(s) => s.loc(span.0),
+            None => (0, span.0),
+        };
         self.diags.push(Diag {
             sev: Sev::Error,
-            code: "unknown-name".into(),
+            code: code.into(),
             msg,
             hint,
             line,
@@ -833,6 +1138,110 @@ mod tests {
             .filter(|d| d.code == "unknown-name")
             .map(|d| format!("{}:{} {}: {}", d.line + 1, d.col + 1, d.code, d.msg))
             .collect()
+    }
+
+    /// `line:col message (hint)` for each static `ref` error.
+    fn refs(src: &str) -> Vec<String> {
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let doc = parse_doc(&lines);
+        check(&doc)
+            .iter()
+            .filter(|d| d.code == "ref")
+            .map(|d| {
+                let hint = d.hint.as_deref().unwrap_or("-");
+                format!("{}:{} {} ({hint})", d.line + 1, d.col + 1, d.msg)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_column_of_a_known_shape_is_a_static_ref() {
+        let items = "table items\n| name | qty |\n| - | - |\n| x | 1 |\n";
+        let at = |body: &str| refs(&format!("{items}{body}"));
+        let qty = "no column `qtty` in `items` (did you mean `qty`?)";
+        assert_eq!(
+            at("a = IF(false, SUM(items.qtty), 1)"),
+            [format!("5:25 {qty}")]
+        );
+        assert_eq!(at("a = ROWS(items sort by qtty)"), [format!("5:24 {qty}")]);
+        assert_eq!(
+            at("a = ROWS((items select name, qtty))"),
+            [format!("5:30 {qty}")]
+        );
+        // Known shapes: a value naming one, where/sort/limit/select of one,
+        // and its rows.
+        let in_v = "no column `qtty` in `v` (did you mean `qty`?)";
+        assert_eq!(
+            at("v = items where qty > 0\na = v.qtty"),
+            [format!("6:7 {in_v}")]
+        );
+        assert_eq!(at("a = (items limit 1)[1].qtty"), [format!("5:24 {qty}")]);
+        assert_eq!(at("a = items[name == \"x\"].qtty"), [format!("5:24 {qty}")]);
+        assert_eq!(
+            at("a = (items select name).qty"),
+            ["5:25 no column `qty` (the columns are name)"]
+        );
+        // Nothing else is a known shape.
+        assert!(at("fn f(t) = t.qtty\na = IF(true, items, items).qtty").is_empty());
+        assert!(at("a = items.qty + ROWS(items sort by qty desc)").is_empty());
+    }
+
+    #[test]
+    fn a_column_read_as_the_next_argument_after_select_warns() {
+        let warned = |body: &str| -> Vec<String> {
+            let src = format!("table t\n| a | b |\n| - | - |\n| 1 | 2 |\nb = 10\n{body}");
+            let lines: Vec<SrcLine> = src
+                .lines()
+                .enumerate()
+                .map(|(no, l)| SrcLine::new(no, l))
+                .collect();
+            check(&parse_doc(&lines))
+                .iter()
+                .filter(|d| d.code == "ambiguous-select")
+                .map(|d| format!("{}:{} {}", d.line + 1, d.col + 1, d.msg))
+                .collect()
+        };
+        assert_eq!(
+            warned("x = SUM(t select a, b)"),
+            ["6:21 `b` is read as the next argument, not a column of the `select`"]
+        );
+        assert_eq!(
+            warned("y = COUNT(t sort by a, b)"),
+            ["6:24 `b` is read as the next argument, not a key of the `sort by`"]
+        );
+        assert_eq!(warned("z = [t select a, b]").len(), 1);
+        // Parenthesised, a name that is no column, or no `select`: quiet.
+        assert!(warned("x = SUM((t select a, b))").is_empty());
+        assert!(warned("x = SUM((t select a), b)").is_empty());
+        assert!(warned("n = 2\nx = ROWS(t select a, n)").is_empty());
+        assert!(warned("x = SUM(t.a, b)").is_empty());
+    }
+
+    #[test]
+    fn the_ambiguous_select_hint_offers_both_readings() {
+        let src = "table t\n| a | b |\n| - | - |\n| 1 | 2 |\nb = 10\nx = SUM(t select a, b)";
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let hints: Vec<Option<String>> = check(&parse_doc(&lines))
+            .into_iter()
+            .filter(|d| d.code == "ambiguous-select")
+            .map(|d| d.hint)
+            .collect();
+        assert_eq!(
+            hints,
+            [Some(
+                "to select it too, parenthesise: `(t select a, b)`; \
+                 to keep it as the next argument: `(t select a), b`"
+                    .to_string()
+            )]
+        );
     }
 
     #[test]
@@ -1015,6 +1424,34 @@ mod tests {
                 "2:25 unknown-name: TODAY() is not available: vinex files are deterministic",
                 "2:51 unknown-name: RAND() is not available: vinex files are deterministic",
             ]
+        );
+    }
+
+    #[test]
+    fn a_bracket_naming_a_column_resolves_as_a_condition() {
+        let t = "table t\n| plan | since |\n| - | - |\n| a | 1 |\nn = 1\n";
+        assert!(found(&format!("{t}x = t[ISBLANK(since)].plan")).is_empty());
+        assert!(found(&format!("{t}fn f(u) = u[ISBLANK(since)]\ny = f(t)")).is_empty());
+        assert_eq!(
+            found(&format!("{t}x = t[n + nosuch]")),
+            ["6:11 unknown-name: unknown name `nosuch`"]
+        );
+    }
+
+    #[test]
+    fn a_nested_row_index_is_part_of_the_outer_bracket() {
+        // `u[k]` is an index of `u` (no column `k`), so `k` is `t`'s column
+        // and `t[…]` a condition.
+        let tu = "table t\n| k | name |\n| - | - |\n| 1 | a |\n\
+                  table u\n| x |\n| - |\n| 10 |\n";
+        assert!(found(&format!("{tu}r = t[u[k].x == 10].name")).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_function_is_named_as_written() {
+        assert_eq!(
+            found("x = IF(false, summ(1), 1)"),
+            ["1:15 unknown-name: unknown function `summ`"]
         );
     }
 

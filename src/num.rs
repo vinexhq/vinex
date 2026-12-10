@@ -99,6 +99,15 @@ pub struct Decimal {
 /// Reads `1_000.5`, `1.5e6`, `.5`, `1,204` (commas are stripped by callers that
 /// allow them) without building the value: only the digit limit is checked.
 pub fn parse_decimal_parts(s: &str) -> Result<Decimal, NumError> {
+    // `_` only between two digits (§4.4): `1_`, `1__2`, `1_.5` are invalid.
+    let b = s.as_bytes();
+    let digit = |i: Option<usize>| i.and_then(|i| b.get(i)).is_some_and(u8::is_ascii_digit);
+    if b.iter()
+        .enumerate()
+        .any(|(i, &c)| c == b'_' && !(digit(i.checked_sub(1)) && digit(Some(i + 1))))
+    {
+        return Err(NumError::Invalid);
+    }
     let s: String = s.chars().filter(|c| *c != '_' && *c != ',').collect();
     let (mant, exp) = match s.find(['e', 'E']) {
         Some(i) => (&s[..i], parse_exponent(&s[i + 1..])?),
@@ -609,6 +618,20 @@ fn decimal_digits(n: &BigInt) -> u64 {
     }
 }
 
+/// Whether `|n|` has at most `max` decimal digits, without counting the
+/// digits of a much larger number.
+pub fn digits_at_most(n: &BigInt, max: u64) -> bool {
+    // 2^bits > |n| ≥ 2^(bits-1): fewer than ~0.302·bits + 1 digits.
+    let bits = n.bits();
+    if (bits as f64) * std::f64::consts::LOG10_2 < max as f64 {
+        return true;
+    }
+    if ((bits - 1) as f64) * std::f64::consts::LOG10_2 > max as f64 + 1.0 {
+        return false;
+    }
+    decimal_digits(n) <= max
+}
+
 /// Whether a quotient `q` with remainder `twice / 2` of `d` rounds up,
 /// half to even (IEEE 754 decimal128's default, §8.1).
 fn half_even_up(q: &BigInt, twice: &BigInt, d: &BigInt) -> bool {
@@ -776,13 +799,19 @@ pub fn to_f64(r: &R) -> f64 {
     r.to_f64().unwrap_or(f64::NAN)
 }
 
-/// Fixed-point digits: (negative, integer part, fractional part).
-pub fn fixed_parts(r: &R, dp: u32) -> (bool, String, String) {
-    // round(|r| × 10^dp) by integer division: no gcd over large values.
+/// round(|r| × 10^dp), half away from zero, by one integer division (no
+/// gcd, so `r` may be unreduced).
+pub fn round_scaled(r: &R, dp: u32) -> BigInt {
     let (mut q, rem) = (r.numer().abs() * pow10(dp)).div_rem(r.denom());
     if rem * 2 >= *r.denom() {
         q += 1;
     }
+    q
+}
+
+/// Fixed-point digits: (negative, integer part, fractional part).
+pub fn fixed_parts(r: &R, dp: u32) -> (bool, String, String) {
+    let q = round_scaled(r, dp);
     let neg = r.is_negative() && !q.is_zero();
     let mut s = q.to_string();
     if s.len() <= dp as usize {
@@ -804,26 +833,85 @@ pub fn group_thousands(ip: &str) -> String {
     out
 }
 
-/// Plain decimal string with at most 34 significant digits, no grouping.
-/// Used for JSON `value`.
+/// The canonical decimal string of JSON `value` (§14.3): at most 34
+/// significant digits, no trailing fractional zeros, no `-0`, no grouping;
+/// plain for decimal exponents −6 to 33, otherwise scientific with a
+/// mantissa in [1, 10) (`1e-7`, `1.5e60`).
 pub fn to_decimal_string(r: &R) -> String {
     if r.is_zero() {
         return "0".into();
     }
-    let e = floor_log10(r);
-    let dp = (SIG_DIGITS - 1 - e).max(0);
-    let rr = round_sig(r, SIG_DIGITS);
-    let (neg, ip, fp) = fixed_parts(&rr, dp as u32);
-    let fp = fp.trim_end_matches('0');
+    // r ≈ q × 10^k, q with SIG_DIGITS digits.
+    let (q, k) = sig_digits(r, SIG_DIGITS as u32);
+    let all = q.magnitude().to_string();
+    let e = k + all.len() as i64 - 1;
+    let digits = all.trim_end_matches('0');
     let mut s = String::new();
-    if neg {
+    if q.is_negative() {
         s.push('-');
     }
-    s.push_str(&ip);
-    if !fp.is_empty() {
-        s.push('.');
-        s.push_str(fp);
+    match e {
+        0..=33 => {
+            let int_len = e as usize + 1;
+            if digits.len() <= int_len {
+                s.push_str(digits);
+                s.push_str(&"0".repeat(int_len - digits.len()));
+            } else {
+                s.push_str(&digits[..int_len]);
+                s.push('.');
+                s.push_str(&digits[int_len..]);
+            }
+        }
+        -6..=-1 => {
+            s.push_str("0.");
+            s.push_str(&"0".repeat((-e - 1) as usize));
+            s.push_str(digits);
+        }
+        _ => {
+            s.push_str(&digits[..1]);
+            if digits.len() > 1 {
+                s.push('.');
+                s.push_str(&digits[1..]);
+            }
+            s.push_str(&format!("e{e}"));
+        }
     }
+    s
+}
+
+/// `r` ≠ 0 in scientific form with up to `p` significant digits, rounded
+/// half away from zero, trailing zeros trimmed, no grouping: `1e30`,
+/// `1.60694e60`, `-2.5e-8` (§11.2). Integer arithmetic on `r`'s own size:
+/// never all the digits of a value near 10^±10000.
+pub fn scientific(r: &R, p: u32) -> String {
+    let mut e = floor_log10(r);
+    let shift = p as i64 - 1 - e;
+    let (n, d) = (r.numer().abs(), r.denom().clone());
+    let (n, d) = if shift >= 0 {
+        (n * pow10(shift as u32), d)
+    } else {
+        (n, d * pow10((-shift) as u32))
+    };
+    let (mut q, rem) = n.div_rem(&d);
+    if rem * 2u32 >= d {
+        q += 1u32;
+    }
+    if q == pow10(p) {
+        q = pow10(p - 1);
+        e += 1;
+    }
+    let all = q.to_string();
+    let digits = all.trim_end_matches('0');
+    let mut s = String::new();
+    if r.is_negative() {
+        s.push('-');
+    }
+    s.push_str(&digits[..1]);
+    if digits.len() > 1 {
+        s.push('.');
+        s.push_str(&digits[1..]);
+    }
+    s.push_str(&format!("e{e}"));
     s
 }
 
@@ -1149,16 +1237,65 @@ mod tests {
     }
 
     #[test]
+    fn an_underscore_only_separates_digits() {
+        for s in ["1_000", "1_000.000_5", "1_0e10"] {
+            assert!(parse_decimal(s).is_ok(), "{s}");
+        }
+        for s in ["1_", "1__2", "1_.5", "1._5", "_1", "1_e5", "1e_5"] {
+            assert_eq!(parse_decimal(s), Err(NumError::Invalid), "{s}");
+        }
+    }
+
+    #[test]
+    fn decimal_strings_are_canonical() {
+        let d = |s: &str| {
+            let v = parse_decimal(s.trim_start_matches('-')).unwrap();
+            to_decimal_string(&if s.starts_with('-') { -v } else { v })
+        };
+        assert_eq!(d("12.50"), "12.5");
+        assert_eq!(d("-0"), "0");
+        assert_eq!(d("725"), "725");
+        assert_eq!(d("0.04"), "0.04");
+        assert_eq!(d("0.000001"), "0.000001");
+        assert_eq!(d("0.0000001"), "1e-7");
+        assert_eq!(d("1e-30"), "1e-30");
+        assert_eq!(d("-2.5e-30"), "-2.5e-30");
+        assert_eq!(d("1e33"), "1000000000000000000000000000000000");
+        assert_eq!(d("1e34"), "1e34");
+        assert_eq!(d("1e5000"), "1e5000");
+        assert_eq!(
+            d("123456789012345678901234567890123456789"),
+            "1.234567890123456789012345678901235e38"
+        );
+        let two_200 = pow_int(&int(2), &big("200")).unwrap().0;
+        assert_eq!(
+            to_decimal_string(&two_200),
+            "1.606938044258990275541962092341163e60"
+        );
+        assert_eq!(
+            to_decimal_string(&(R::one() / int(3))),
+            "0.3333333333333333333333333333333333"
+        );
+        assert_eq!(
+            to_decimal_string(&(int(2) / int(3))),
+            "0.6666666666666666666666666666666667"
+        );
+        // Rounding up to the next power of ten.
+        assert_eq!(d("9.99999999999999999999999999999999999"), "10");
+        assert_eq!(d("99999999999999999999999999999999999e-1000"), "1e-965");
+    }
+
+    #[test]
     fn large_powers_are_rounded_while_they_are_computed() {
         let (v, exact) = pow_int(&int(2), &big("5000")).unwrap();
         assert!(!exact);
-        assert!(to_decimal_string(&v).starts_with("1412467032139426036835209667016147"));
+        assert!(to_decimal_string(&v).starts_with("1.412467032139426036835209667016147e1505"));
         assert_eq!(floor_log10(&v), 1505);
         let (v, exact) = pow_int(&int(2), &big("3000")).unwrap();
         assert!(exact);
         assert_eq!(v, R::from_integer(num_traits::pow(BigInt::from(2), 3000)));
         let (v, _) = pow_int(&int(-2), &big("-5001")).unwrap();
-        assert!(to_decimal_string(&v).starts_with("-0.0000"));
+        assert!(to_decimal_string(&v).ends_with("e-1506"));
         assert_eq!(floor_log10(&v), -1506);
         assert_eq!(pow_int(&R::zero(), &big("-3")), Err(PowError::DivZero));
         assert_eq!(
