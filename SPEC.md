@@ -1976,8 +1976,8 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 - When the rate has a period, a **period-count argument** (`nper`) may be a time
   quantity, converted to the rate's period (`30 years` with a `%/month` rate is `360`).
   A plain number is a count of periods. A time quantity with a dimensionless rate
-  (`PMT(0.5%, 30 years, loan)`) is an `arg` error with the hint "give the rate a
-  period: `0.5%/month`".
+  (`PMT(0.5%, 360 months, loan)`) is an `arg` error with the hint "give the rate a
+  period: `0.5%/month`" (the rate as displayed, per the count's unit).
 - **Amounts and values per time.** Let *time exponent* be the exponent of time in a
   unit's dimensions, however the unit is written. An **amount** has time exponent 0 (a
   currency, a plain number, `kg`, `USD/seat`); a value **per time** has −1 (`USD/month`,

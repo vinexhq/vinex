@@ -1018,7 +1018,7 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn finance_periods(&self, v: &Value, period: &Option<Unit>) -> Result<R, Value> {
+    fn finance_periods(&self, v: &Value, r: &R, period: &Option<Unit>) -> Result<R, Value> {
         let n = num_arg(v, "the number of periods")?;
         if n.unit.is_none() {
             return Ok(n.v);
@@ -1032,12 +1032,31 @@ impl<'d> Evaluator<'d> {
         }
         match period {
             Some(p) => Ok(ops::value_in(&n, p, &self.reg)?.0),
-            None => Err(Value::err_hint(
-                "arg",
-                "a time period count needs a rate with a period",
-                "give the rate a period: `0.5%/month`",
-            )),
+            None => {
+                let msg = "a time period count needs a rate with a period";
+                match n.unit.0.as_slice() {
+                    [(u, 1)] => Err(Value::err_hint("arg", msg, self.finance_give_period(r, u))),
+                    _ => Err(arg_err(msg)),
+                }
+            }
         }
+    }
+
+    /// The hint giving the rate `r` the period `per`: `5%/month`.
+    fn finance_give_period(&self, r: &R, per: &str) -> String {
+        let rate = Num {
+            v: r.clone(),
+            unit: Unit(vec![(per.to_string(), -1)]),
+            hint: crate::value::Hint::Percent,
+            exact: true,
+        };
+        format!("give the rate a period: `{}`", self.finance_shown(rate))
+    }
+
+    /// `n` as a hint shows it: as displayed, ungrouped so it pastes into a
+    /// call (`300000 USD`, `33.33%/month`).
+    fn finance_shown(&self, n: Num) -> String {
+        crate::value::display(&Value::from(n), &self.reg).replace(',', "")
     }
 
     /// A payment and `k`, the rate's periods per payment (§13.2). A payment
@@ -1083,15 +1102,11 @@ impl<'d> Evaluator<'d> {
         };
         let q = &pmt.unit.0[i].0;
         let Some(p) = period else {
-            let r = num_arg(rate, "the rate")?.v * int(100);
+            let r = num_arg(rate, "the rate")?.v;
             return Err(Value::err_hint(
                 "arg",
                 format!("{a} per time needs a rate with a period"),
-                format!(
-                    "give the rate a period: `{}%/{}`",
-                    num::to_decimal_string(&r),
-                    self.reg.display(&Unit::single(q))
-                ),
+                self.finance_give_period(&r, q),
             ));
         };
         let p_name = &p.0[0].0;
@@ -1240,10 +1255,7 @@ impl<'d> Evaluator<'d> {
             // A value per a period: the number as written, without it.
             Timed::Per(_) => {
                 let unit = self.finance_untimed(&n);
-                let mut written = num::to_decimal_string(&n.v);
-                if !unit.is_none() {
-                    written = format!("{written} {}", self.reg.display(&unit));
-                }
+                let written = self.finance_shown(Num { unit, ..n });
                 Err(Value::err_hint(
                     "arg",
                     msg,
@@ -1292,19 +1304,19 @@ impl<'d> Evaluator<'d> {
             } else {
                 (first_given, first_role.clone(), &unit, role())
             };
-            // The plain number as written, with the money unit.
-            let written = reg.mul(quantity, &plain.unit, 1).map_err(ops::range_of)?.2;
+            // The plain number, with the money unit.
+            let unit = reg.mul(quantity, &plain.unit, 1).map_err(ops::range_of)?.2;
+            let written = self.finance_shown(Num {
+                unit,
+                ..plain.clone()
+            });
             return Err(Value::err_hint(
                 "unit-mismatch",
                 format!(
                     "{plain_role} is a plain number, {quantity_role} is in {}",
                     reg.display(quantity)
                 ),
-                format!(
-                    "write `{} {}`",
-                    num::to_decimal_string(&plain.v),
-                    reg.display(&written)
-                ),
+                format!("write `{written}`"),
             ));
         }
         let (a, b) = (reg.display(first), reg.display(&unit));
@@ -1392,7 +1404,7 @@ impl<'d> Evaluator<'d> {
     fn finance_annuity(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
         let reg = &self.reg;
         let (r, period) = self.finance_rate(&args[0])?;
-        let n = self.finance_periods(&args[1], &period)?;
+        let n = self.finance_periods(&args[1], &r, &period)?;
         let typ = if args.len() >= 5 {
             self.finance_timing(&args[4])?
         } else {
@@ -1984,5 +1996,23 @@ mod tests {
             Value::Num(n) => assert!(!n.exact, "{src} is exact"),
             v => panic!("{src}: {}", crate::value::display(&v, &ev.reg)),
         }
+    }
+
+    #[test]
+    fn a_finance_hint_shows_numbers_as_displayed() {
+        let hint = |src: &str| eval(src).split_once("(hint: ").unwrap().1.to_string();
+        assert_eq!(
+            hint("NPV(1/3, 100 USD/month)"),
+            "give the rate a period: `33.33%/month`)"
+        );
+        assert_eq!(
+            hint("PMT({}, 30 years, 1000)".replace("{}", "1/3").as_str()),
+            "give the rate a period: `33.33%/year`)"
+        );
+        assert_eq!(hint("NPV(5%, 1/3, 10 USD)"), "write `0.33 USD`)");
+        assert_eq!(
+            hint("PMT(0.5%/month, 360, 411522.3333 USD/month)"),
+            "an amount has no period: write `411522.33 USD`)"
+        );
     }
 }
