@@ -20,7 +20,10 @@ use std::time::{Duration, Instant};
 const PENDING: &[&str] = &[];
 
 /// "No hang": a delivered case's commands each finish within this (debug build).
-const NO_HANG: Duration = Duration::from_secs(30);
+/// It catches hangs, not slowness (the perf job times release builds): case 1
+/// takes 7 s on a laptop and passed 30 s on a loaded CI runner running the
+/// other cases alongside it.
+const NO_HANG: Duration = Duration::from_secs(60);
 /// Pending cases are only run to see them fail; don't wait long.
 const PENDING_LIMIT: Duration = Duration::from_secs(5);
 
