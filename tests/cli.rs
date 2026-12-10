@@ -1627,6 +1627,23 @@ fn checking_annotations_shows_only_the_values_that_have_one() {
         "{err}"
     );
     assert!(!err.contains("annotations-unchecked"), "{err}");
+    // Nor a grid formula cell or a table's computed cell that reads it.
+    for (name, tail) in [
+        ("grid", "grid g\n  A1: = $v40\nw = 2\n"),
+        (
+            "table",
+            "table t\n| a | b = v40 |\n| - | - |\n| 1 |  |\nw = 2\n",
+        ),
+    ] {
+        let mut text = "# vinex 0.1\nv0 = 1\n".to_string();
+        for i in 1..=40 {
+            text.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
+        }
+        text.push_str(tail);
+        let f = temp_copy(&format!("doubling_{name}.vx"), &text);
+        let (code, out, err) = vinex(&["get", f.to_str().unwrap(), "w", "--max-memory", "64M"]);
+        assert_eq!((code, out.trim(), err.as_str()), (0, "2", ""), "{name}");
+    }
 }
 
 #[test]

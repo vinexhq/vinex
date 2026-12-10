@@ -471,6 +471,10 @@ fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool
                     }
                 }
                 if let CellContent::Output(old) = &cell.content {
+                    // Only a written value can be stale.
+                    if !new_annotations && (c >= present || old.is_empty()) {
+                        continue;
+                    }
                     let new = display_cell(&v, &ev.reg, t);
                     let raw = text(cell.line).get(cell.start..cell.end).unwrap_or("");
                     let col = cell.start + raw.len() - raw.trim_start().len();
@@ -518,7 +522,9 @@ fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool
                 }
             }
             match (&cell.annot, &cell.content) {
-                (Some(a), CellContent::Formula(Ok(_), _)) => {
+                (Some(a), CellContent::Formula(Ok(_), _))
+                    if new_annotations || a.existing.is_some() =>
+                {
                     annotate(&name(), a, &display(&v, &ev.reg), text(a.line), &mut out);
                 }
                 // A cell's written value is visible: like a literal input.
