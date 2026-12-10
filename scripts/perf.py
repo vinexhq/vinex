@@ -79,6 +79,11 @@ CEILINGS = {
     # `resource` after 7.3 s, counting both lists per call; 3.6 s after on
     # a laptop). CI baselines pending, as above.
     "xlookupearly.vx": 15.0,
+    # M3b phase 4 review F3: COUNT counts a column in place, without
+    # copying it, so 1,000 cells each counting a 1,000,000-row column with
+    # their own `k` take 3.3 s on a laptop (24.5 s before). CI baselines
+    # pending, as above.
+    "countmany.vx": 10.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -415,6 +420,9 @@ CASES = [
     ("10,000 cells each XLOOKUP near the start of a 1,000,000-row column",
      "xlookupearly.vx", lambda: xlookup_readers(1_000_000, 10_000, "XLOOKUP(k, t.a, t.b)"),
      ["get", "{file}", "n"], "10,000", TIMEOUT_S),
+    ("1,000 cells each COUNT a 1,000,000-row column and their own number",
+     "countmany.vx", lambda: xlookup_readers(1_000_000, 1_000, "COUNT(t.a, k)"),
+     ["get", "{file}", "n"], "1,000", TIMEOUT_S),
     ("1,000 cells each XLOOKUP near the end of a 100,000-row column", "xlookupmany.vx",
      lambda: xlookup_readers(100_000, 1_000, "XLOOKUP(98999 + k, t.a, t.b)"),
      ["get", "{file}", "n"], "1,000", TIMEOUT_S),

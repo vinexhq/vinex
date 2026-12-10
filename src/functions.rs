@@ -330,6 +330,22 @@ fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
     out
 }
 
+/// Each value of `args`, lists and tables flattened as [`flatten`] does,
+/// read in place: nothing copied.
+fn each_flat(args: &[Value], mut f: impl FnMut(&Value)) {
+    for v in args {
+        match v {
+            Value::List(items) => items.iter().for_each(&mut f),
+            Value::Table(t) => {
+                for r in t.loaded() {
+                    r.iter().for_each(&mut f);
+                }
+            }
+            other => f(other),
+        }
+    }
+}
+
 /// Text arguments flattened like [`flatten`], each with the table it is a
 /// cell of: it shows as in that table (§11.2).
 fn flatten_text(vals: &[Value]) -> Vec<(Value, Vec<usize>)> {
@@ -785,16 +801,15 @@ impl<'d> Evaluator<'d> {
                 }
             }
             "COUNT" | "COUNTA" | "COUNTBLANK" => {
-                let vals = flatten(args.to_vec());
-                let n = vals
-                    .iter()
-                    .filter(|(v, _)| match name {
+                let mut n: i64 = 0;
+                each_flat(args, |v| {
+                    n += i64::from(match name {
                         "COUNT" => matches!(v, Value::Num(_) | Value::Date(_)),
                         "COUNTA" => !matches!(v, Value::Blank),
                         _ => matches!(v, Value::Blank),
                     })
-                    .count();
-                Value::num(int(n as i64))
+                });
+                Value::num(int(n))
             }
             // ---- maths -------------------------------------------------
             "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" => {
