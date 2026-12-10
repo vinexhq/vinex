@@ -2189,3 +2189,23 @@ fn vinex_alone_prints_its_help() {
     let msg = j["errors"][0]["message"].as_str().unwrap_or_default();
     assert!(msg.contains("requires a subcommand"), "{out}");
 }
+
+#[test]
+fn get_shows_the_first_20_places_cells_failed_then_how_many_more_cells() {
+    // 25 rows with their own failing override (25 places), then 5 rows
+    // failing in the column formula (a 26th place).
+    let mut src = String::from("# vinex 0.1\ntable t\n| x | y = 1 / x |\n| - | - |\n");
+    for k in 1..=25 {
+        src.push_str(&format!("| 1 | = {k} / 0 |\n"));
+    }
+    src.push_str(&"| 0 | |\n".repeat(5));
+    let p = temp_copy("more-places.vx", &src);
+    let (code, _, err) = vinex(&["get", p.to_str().unwrap(), "t"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(err.matches(": error[div-zero]").count(), 20, "{err}");
+    assert!(err.contains(":24:9: error[div-zero]"), "{err}");
+    assert!(
+        err.ends_with("  affects: t[20].y\n… and 10 more cells with errors\n"),
+        "{err}"
+    );
+}

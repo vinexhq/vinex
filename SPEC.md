@@ -1332,7 +1332,9 @@ names the file in its message.
   `get`, `eval` and `set` name the requested value (or its cells), except
   for an error that started in the request's own command-line expression,
   which its label already names; errors of a table's cells are printed once
-  per place they started, at most 20 places.
+  per place they started: the first 20 places in row order, then one line
+  `… and 10 more cells with errors` counting the cells whose places weren't
+  shown (JSON lists every cell).
 
 ```console
 $ vinex get c.vx total
