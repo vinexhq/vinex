@@ -380,8 +380,10 @@ each class and list it in Notes.
   limits (each value is one step; 10⁹ steps are within the 10¹⁰ default). Now Horner's
   rule from the last value: exact while every value is and `(1 + r)^n` and the sum stay
   within the 1,000-digit bound (the same exactness as before), otherwise
-  34 + ⌈log10 n⌉ + 10 working digits rounded to 34 (the power's own guarantee, at least
-  30 correct digits). SPEC §8.1 says so.
+  34 + ⌈log10 n⌉ + 10 working digits rounded to 34 (the power's own guarantee: an error
+  below 10⁻³⁰ of the largest partial sum, not of a result that cancellation makes
+  small). SPEC §8.1 says so. After review N1, an inexact value no longer forces the
+  decimal path: the exact path is taken whenever it fits, and rounded to 34 digits.
 - Consequences (user-visible): a long series at a positive rate whose discount passes
   10⁻¹⁰⁰⁰⁰ is now a value, its tail too small to count (`NPV(1000%, t.v)` over 10,000
   ones is `0.1`; it was `limit`, "beyond 10^10000"); a negative rate whose terms pass
@@ -440,7 +442,8 @@ each class and list it in Notes.
   the review.
 - `num::discounted_sum` and the `SDec` helpers are in `src/num.rs`, outside the
   `finance` filter; their tests are `num::tests::a_short_discounted_sum_is_exact` and
-  `a_long_discounted_sum_keeps_30_digits_and_never_builds_a_power`.
+  `a_long_discounted_sum_keeps_30_digits_of_its_largest_partial_sum` (renamed, review
+  N1), and `a_short_discounted_sum_with_an_inexact_value_is_computed_exactly`.
 
 ### Differential (`771b437` vs phase build, release)
 

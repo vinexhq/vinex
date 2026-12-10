@@ -755,9 +755,12 @@ Three rules bound every number:
    the bound, intermediate values carry 34 + ⌈log₁₀ n⌉ + 10 digits, so at
    least 30 digits of the result are correct. Finance compounding
    (`(1 + rate)^n` in `PMT`, `PV`, `FV`) uses the same power. `NPV` adds its
-   values from the last, dividing by `1 + rate` after each, exact while the
-   sum stays within the bound and otherwise with the same working digits: a
-   few operations per value, and a tail too small to count is never built.
+   values from the last, dividing by `1 + rate` after each: computed exactly
+   while `(1 + rate)^n` and the sum stay within the bound (then rounded to
+   34 digits if any value is inexact), otherwise with the same working
+   digits, so its error is below 10⁻³⁰ of the largest partial sum (not of
+   the result, which cancellation can make far smaller): a few operations
+   per value, and a tail too small to count is never built.
 3. **A fixed magnitude range.** Every non-zero number has magnitude between
    10⁻¹⁰⁰⁰⁰ and 10¹⁰⁰⁰⁰, bounds included. A result outside it is a `limit`
    error ("result is out of range (beyond 10^10000)", or "below

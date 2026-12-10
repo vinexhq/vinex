@@ -535,17 +535,20 @@ fn range_to_pow(e: NumError) -> PowError {
 /// Σ vᵢ / base^i, i = 1…n: Excel's `NPV` of `values` (each with whether it
 /// is exact) for `base` = 1 + rate ≠ 0 (§8.1). By Horner's rule from the
 /// last value: each step adds a value and divides by `base`, so a long series
-/// costs a few small operations per value, never a power per value. Exact
-/// while every value is and the sum stays within the 1,000-digit bound (as
-/// `pow_int(base, n)` would); otherwise carried with 34 + ⌈log10 n⌉ + 10
-/// digits and rounded to 34, so at least 30 digits are correct. Terms too
-/// small to count are never built: a long series at a positive rate is
-/// never out of range for its tiny tail.
+/// costs a few small operations per value, never a power per value (one
+/// `pow_int(base, n)` decides whether the exact path can fit). Computed
+/// exactly while `base^n` and the sum stay within the 1,000-digit bound,
+/// whatever the values' exactness (the result is exact when every value
+/// is, else rounded to 34 digits); otherwise carried with
+/// 34 + ⌈log10 n⌉ + 10 digits and rounded to 34, so the error is below
+/// 10^-30 of the largest partial sum (not of the result, which
+/// cancellation can make much smaller). Terms too small to count are never
+/// built: a long series at a positive rate is never out of range for its
+/// tiny tail.
 pub fn discounted_sum(values: &[(R, bool)], base: &R) -> Result<(R, bool), NumError> {
     let inv = recip(base);
     let n = BigInt::from(values.len());
-    let exact_power = matches!(pow_int(base, &n), Ok((_, true)));
-    if exact_power && values.iter().all(|(_, e)| *e) {
+    if matches!(pow_int(base, &n), Ok((_, true))) {
         let mut s = R::zero();
         let mut fits = true;
         for (v, _) in values.iter().rev() {
@@ -556,7 +559,11 @@ pub fn discounted_sum(values: &[(R, bool)], base: &R) -> Result<(R, bool), NumEr
             }
         }
         if fits {
-            return Ok((s, true));
+            return Ok(if values.iter().all(|(_, e)| *e) {
+                (s, true)
+            } else {
+                (round_sig(&s, SIG_DIGITS), false)
+            });
         }
     }
     let p = (SIG_DIGITS as u64 + (log2_int(&n) * std::f64::consts::LOG10_2).ceil() as u64 + 10)
@@ -1692,7 +1699,30 @@ mod tests {
     }
 
     #[test]
-    fn a_long_discounted_sum_keeps_30_digits_and_never_builds_a_power() {
+    fn a_short_discounted_sum_with_an_inexact_value_is_computed_exactly() {
+        // -1e60 and 1.21e60 cancel: the decimal path would drop the small
+        // value beside them and give 0.
+        // √2 to 34 digits.
+        let s = R::new(
+            "14142135623730950488016887242097"
+                .parse::<BigInt>()
+                .unwrap(),
+            BigInt::from(10).pow(31),
+        );
+        let big = R::from_integer(BigInt::from(10).pow(60));
+        let vals = [
+            (-big.clone(), true),
+            (s.clone(), false),
+            (&big * q(121, 100), true),
+        ];
+        assert_eq!(
+            discounted_sum(&vals, &q(11, 10)),
+            Ok((round_sig(&(s / q(121, 100)), SIG_DIGITS), false))
+        );
+    }
+
+    #[test]
+    fn a_long_discounted_sum_keeps_30_digits_of_its_largest_partial_sum() {
         let ones = |n: usize| vec![(R::one(), true); n];
         // 1.05^100000 is beyond 10^2000: the tail is far below the 34th digit.
         assert_eq!(
