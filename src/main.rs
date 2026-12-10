@@ -19,6 +19,8 @@ type Json = serde_json::Value;
 #[derive(Parser)]
 #[command(
     name = "vinex",
+    // Usage lines say `vinex`, not the file's name (`vinex.exe` on Windows).
+    bin_name = "vinex",
     version,
     about = "Plain-text reactive calculations for humans and LLMs"
 )]
