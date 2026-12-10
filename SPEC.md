@@ -819,7 +819,12 @@ error[unit-mismatch]: cannot add USD/month and a dimensionless percent
 
 A unit expression follows a numeric literal after one space, and contains
 **no spaces itself**: `km/h`, `m/s^2`, `USD/month`, `kg*m/s^2`. Only unit names
-may appear in it, plus integer exponents after `^`.
+may appear in it, plus integer exponents after `^`. It continues across every
+`*` and `/` written without spaces before a name, and each such name must be
+a unit: `100 USD/users` is an `unknown-unit` error at `users`, with the hint
+"to divide by the value `users`, write `100 USD / users`" when `users` is a
+value. With spaces (`100 USD / users`), or a number after the operator
+(`20 days/2`), it is arithmetic.
 
 A unit's exponent, in a literal (`m^2`, `m^60*m^60` counts as `m^120`) or in
 any result (`(1 m)^200`, `1 m^100 * 1 m`), is within ±100; beyond that is a

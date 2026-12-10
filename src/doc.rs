@@ -3,7 +3,7 @@
 use crate::ast::{Expr, Node, NodeId};
 use crate::lexer::{lex, lex_head, Tok};
 use crate::num::{check_range, mul_reduced, R};
-use crate::parser::{parse_expression, parse_from, parse_in_row, parse_unit_text, ParseError};
+use crate::parser::{parse_expression, parse_from, parse_known, parse_unit_text, ParseError};
 use crate::text::{class, ident, refused, Place};
 use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, split_comment};
@@ -377,6 +377,15 @@ fn top_level(code: &str) -> TopLevel {
         "unit" | "rate" if matches!(second, Some(Tok::Ident(_))) => TopLevel::UnitOrRate,
         "import" if matches!(second, Some(Tok::Str(_))) => TopLevel::Other,
         _ => TopLevel::Expression,
+    }
+}
+
+/// The name a value declaration's first line declares (`name = …`).
+fn value_name(code: &str) -> Option<String> {
+    let toks = lex_head(code).ok()?;
+    match (toks.first().map(|t| &t.tok), toks.get(1).map(|t| &t.tok)) {
+        (Some(Tok::Ident(n)), Some(Tok::Sym("="))) => Some(n.clone()),
+        _ => None,
     }
 }
 
@@ -893,6 +902,8 @@ struct Builder<'a> {
     /// The first line declaring each unit, and each rate's pair.
     /// and the value as written.
     decl_lines: HashMap<(String, String), (usize, String)>,
+    /// The names of the file's value declarations, for hints.
+    value_names: HashSet<String>,
     /// Each rate declaration's index in `doc.rates`, by line.
     rate_at: HashMap<usize, usize>,
     /// Most rows a table may have ([`MAX_ROWS`]).
@@ -938,6 +949,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         doc,
         decl_lines: HashMap::new(),
         rate_at: HashMap::new(),
+        value_names: HashSet::new(),
         max_rows,
     };
     if b.version() {
@@ -1164,7 +1176,12 @@ impl<'a> Builder<'a> {
                     pending.push((l.no, text.trim_end().to_string()));
                     idx.last().unwrap() + 1
                 }
-                TopLevel::Expression => self.continuation(i).last().unwrap() + 1,
+                TopLevel::Expression => {
+                    if let Some(name) = value_name(t) {
+                        self.value_names.insert(name);
+                    }
+                    self.continuation(i).last().unwrap() + 1
+                }
                 TopLevel::Table => self.block_end(i, |x| x.trim_start().starts_with('|')),
                 TopLevel::Grid => self.block_end(i, |x| {
                     x.trim().is_empty() || x.starts_with(char::is_whitespace)
@@ -1674,7 +1691,8 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let expr = parse_from(&src.text, toks[1].end, &self.doc.reg);
+        let known = |n: &str| self.value_names.contains(n);
+        let expr = parse_known(&src.text, toks[1].end, &self.doc.reg, false, &known);
         if let Err(e) = &expr {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
@@ -1828,7 +1846,8 @@ impl<'a> Builder<'a> {
         if !self.claim_name(&name, no) {
             return next;
         }
-        let body = parse_from(&src.text, toks[k].end, &self.doc.reg);
+        let known = |n: &str| params.iter().any(|p| p == n) || self.value_names.contains(n);
+        let body = parse_known(&src.text, toks[k].end, &self.doc.reg, false, &known);
         if let Err(e) = &body {
             self.doc.diags.push(diag_from(e, &src, Some(&name)));
         }
@@ -2159,7 +2178,8 @@ impl<'a> Builder<'a> {
         };
         let formula = formula.map(|(off, f)| {
             let src = Source::single(f, line, col + off);
-            let r = parse_in_row(f, &self.doc.reg);
+            let known = |n: &str| self.value_names.contains(n);
+            let r = parse_known(f, 0, &self.doc.reg, true, &known);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, Some(name)));
             }
@@ -2180,7 +2200,8 @@ impl<'a> Builder<'a> {
         let lead = raw.len() - raw.trim_start().len();
         if let Some(f) = t.strip_prefix('=') {
             let src = Source::single(f, line, start + lead + 1);
-            let r = parse_in_row(f, &self.doc.reg);
+            let known = |n: &str| self.value_names.contains(n);
+            let r = parse_known(f, 0, &self.doc.reg, true, &known);
             if let Err(e) = &r {
                 self.doc.diags.push(diag_from(e, &src, None));
             }

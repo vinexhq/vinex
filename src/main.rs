@@ -669,7 +669,8 @@ fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize, Option<String>) {
     if let Some(v) = &ev.doc.refused {
         return (v.clone(), src, None);
     }
-    match parse_expression(text, &ev.reg) {
+    let known = |n: &str| ev.doc.value_idx.contains_key(n);
+    match vinex::parser::parse_known(text, 0, &ev.reg, false, &known) {
         Ok(e) => {
             let (v, read) = ev.eval_read(&e, Ctx::top(src));
             (v, src, read.map(|k| ev.key_label(k)))
