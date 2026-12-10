@@ -335,8 +335,10 @@ unsupported `TEXT`, `CONCAT()`); `TEXT` values, and `arg` → `type` for kind mi
   number format such as `"0.00"`"), "TEXT cannot format a date with the number format
   "0"" (hint "use a date format such as `"yyyy-mm-dd"`"), "unsupported TEXT format
   "0.0 USD"" with the design's hint. The hints paste into the call
-  (`a_text_hint_pasted_gives_a_value`). A list, row, table or blank as `x` is `type`
-  without a hint (it was `arg`).
+  (`a_text_hint_pasted_gives_a_value`). A list, row or table as `x` is `type`
+  without a hint (it was `arg`). A blank `x` outside Excel mode is `blank` ("TEXT was
+  given a blank value"), as for every built-in; in Excel mode (an empty cell) it is
+  `type` "TEXT formats a number or a date, found blank" until phase 6.
 - **Excel mode** gives the same results until phase 6 (serials, numeric text): the
   SPEC's mismatch bullet doesn't say "outside Excel mode" yet.
 - Date runs: `yy`/`yyyy` only (`y`, `yyy` are `arg`), `m`…`mmmm`, `d`…`dddd`; Excel's
@@ -444,3 +446,51 @@ character functions call): **21 min**, 180 mutants, 159 caught, 6 unviable, 15 m
 Each new test was seen failing against the mutant it targets (applied by hand), then
 put back. A confirming run on the changed lines (lines 900–919, 1680–1689, 1790–1819 and 1920–1929,
 finance excluded): **5.5 min**, 39 mutants, 39 caught.
+
+### Deviations
+
+For the human: every user-visible change this phase makes beyond the signed-off design
+text, and where the phase stops short of it.
+
+User-visible:
+- **Steps** (SPEC §14.6): a built-in now takes a step per 100 bytes of text it is given
+  (alone or in a list) or makes. A file that ran under `--max-steps N` may now stop
+  with `resource`.
+- **Excel mode, until phase 6**: a grid cell `A1: 5 USD` with `= LEN(A1)` was `5` and is
+  now `type` ("LEN takes text, found a quantity in USD"); a bool or a date in a character
+  function is read as shown (`LEN(A2)` with `A2: true` is `4`); `TEXT` mismatches are
+  `type` as outside it (`TEXT(A2, "0")` with `A2: true`: hint `IF(x, 1, 0)`; an empty
+  `A9`: `type` "found blank"), not Excel's serials and coercions.
+- **`TEXT`**: a list, row or table as `x` is `type` (it was `arg`); a format that isn't
+  text is `type` "TEXT's format is text, found number" with the hint to quote it, in
+  every mode (review F4; `TEXT(1234.5, 0.00)` was `"1235"`); the date runs `y`, `yyy`
+  and `mmmmm` are `arg`.
+- **A list or a row in a character function** is `type` (review F3): `LEFT([1234567], 3)`
+  was `"[1,"`, `LEN(t[1])` the length of the row's display. `VALUE` of a list or a row is
+  `type` too (it was `"[5]" is not a number`).
+- **Messages** quoting a text (`FIND`'s `not-found`, `VALUE`'s "is not a number", Excel
+  mode's "cannot use text … as a number") cut it after about 1,000 bytes (review F2).
+- **`PROPER`** reads a combining mark as part of its letter (review F8):
+  `PROPER("e\u{301}cole")` was `"E\u{301}Cole"`.
+- **Limits**: `SUBSTITUTE` counts characters, not bytes (`SUBSTITUTE(t, "é", "ab")` past
+  10,000,000 characters is `limit`; it was built); `CONCAT` is linear on multibyte text
+  (review F1; 48 s → 1.7 s on 600,000 rows), with the same results.
+- Hints name the argument `x` (the design wrote `d` for a date).
+- A percent per time is named `month^-1` in messages until phase 4; `LEFT`/`RIGHT`/
+  `MID`/`FIND` with a fraction say "must be a whole number" without D3's `ROUND` hint
+  until phase 4.
+- Not verified against Microsoft's pages, so closed-form or `vinex-rule §13.3` only (to
+  move to §13.6 when phase 6 writes it): `FIND` (its page is retired), `SUBSTITUTE`'s
+  overlapping instances (`"aab"`), `UPPER("Straße")` (`"STRASSE"`), `TEXT(-0.4, "0")`
+  (`"0"`). `VALUE("$1,000")` is `type` (Excel: 1000), left for phase 6.
+
+Internal:
+- Task 1 touched 5 files and task 2 six (`eval.rs`'s limit test, `oracle.py`): over the
+  per-task file cap; recorded here.
+- Task 3's `TEXT` panicked on format widths over 65,535; fixed in task 4 with a test.
+- A plain number's canonical text needs no limit check (at most 42 characters).
+- The mutation run's regex is broader than `text`, to reach the helpers the text group
+  calls.
+- `vinex-rule` tags cite §13.3 until phase 6 writes §13.6, as phase 2 cited §13.2.
+- `&` chains still recount characters past 10 MB per operator, as before; each `&`
+  copies its text anyway, so the count adds no more than the copy (review F1's note).
