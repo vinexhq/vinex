@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use serde_json::json;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -501,30 +502,38 @@ impl<'a> Locator<'a> {
     }
 
     /// The places an error passed through, as text after the name it is
-    /// reported for (§12.3): ` (through ltv)`, ` (through f() at 2:5)`;
-    /// nothing when it started there.
+    /// reported for (§12.3): ` (through ltv)`, ` (through f() at 2:5)`, up to
+    /// 3 places, else the nearest and the first with how many are between
+    /// (` (through t[99999].run → … 99,997 more … → t[1].run)`); nothing
+    /// when it started there.
     fn through(&self, e: &VxError) -> String {
-        let (frames, omitted) = e.cause();
-        if frames.is_empty() {
-            return String::new();
-        }
+        let (frames, _) = e.cause();
         let shown = |p: &Frame| match p {
             Frame::Call(site) => {
-                let (line, col) = match self.place(&Some((site.src, (site.at, site.at)))) {
-                    Some(at) if site.src < self.ev.doc.sources.len() => (at.line, at.col),
-                    Some(at) => {
-                        return format!("{}() at {}:{}:{}", site.name, at.file, at.line, at.col)
+                // A call is always in a source: the file's, or a
+                // command-line expression's (with its label).
+                let at = self.place(&Some((site.src, (site.at, site.at))));
+                let at = at.map_or(String::new(), |p| {
+                    if site.src < self.ev.doc.sources.len() {
+                        format!(" at {}:{}", p.line, p.col)
+                    } else {
+                        format!(" at {}:{}:{}", p.file, p.line, p.col)
                     }
-                    None => (0, 0),
-                };
-                format!("{}() at {line}:{col}", site.name)
+                });
+                format!("{}(){at}", site.name)
             }
             p => self.ev.frame_name(p),
         };
-        let mut parts: Vec<String> = frames.iter().map(|p| shown(p)).collect();
-        if omitted > 0 {
-            let more = vinex::num::group_thousands(&omitted.to_string());
-            parts.insert(vinex::value::CAUSE_END, format!("… {more} more …"));
+        let total = e.cause_len();
+        let parts: Vec<String> = match (frames.first(), frames.last()) {
+            (Some(first), Some(last)) if total > 3 => {
+                let more = vinex::num::group_thousands(&(total - 2).to_string());
+                vec![shown(first), format!("… {more} more …"), shown(last)]
+            }
+            _ => frames.iter().map(|p| shown(p)).collect(),
+        };
+        if parts.is_empty() {
+            return String::new();
         }
         format!(" (through {})", parts.join(" → "))
     }
@@ -643,16 +652,21 @@ fn parse_error_value(e: &ParseError, src: usize) -> Value {
     vinex::eval::parse_error_value(e, src)
 }
 
-fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize) {
+/// A command-line expression's value, its source, and the name of the
+/// value or cell it is a read of, if it is one (`t[-1].run` is `t[30].run`):
+/// what `affects` names it as.
+fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize, Option<String>) {
     let src = ev.add_source(Source {
         text: text.to_string(),
         map: vec![(0, usize::MAX, 0)],
     });
-    let v = match parse_expression(text, &ev.reg) {
-        Ok(e) => ev.eval(&e, Ctx::top(src)),
-        Err(e) => parse_error_value(&e, src),
-    };
-    (v, src)
+    match parse_expression(text, &ev.reg) {
+        Ok(e) => {
+            let (v, read) = ev.eval_read(&e, Ctx::top(src));
+            (v, src, read.map(|k| ev.key_label(k)))
+        }
+        Err(e) => (parse_error_value(&e, src), src, None),
+    }
 }
 
 /// A value as `get` and `eval` print it, with a line break.
@@ -855,34 +869,43 @@ fn errors_json(
 /// (`own`) names nothing more: its label says where it is.
 fn errors_text(errors: &[(String, Value)], at: &Locator, own: &[usize]) -> String {
     const SHOWN: usize = 20;
-    // Each place's error, and the names it affects, in order.
-    let mut groups: Vec<(&VxError, Vec<String>)> = Vec::new();
+    // Each place's error, and the names it affects with their errors, in
+    // order, and as a set.
+    type Group<'e> = (&'e VxError, Vec<(&'e str, &'e VxError)>, HashSet<&'e str>);
+    let mut groups: Vec<Group> = Vec::new();
     let mut index = std::collections::HashMap::new();
     let mut more = 0;
     for (name, v) in errors {
         let Value::Error(e) = v else { continue };
         let key = (e.code, e.origin, e.msg.as_str());
-        let name = format!("{name}{}", at.through(e));
         match index.get(&key) {
             Some(&i) => {
-                let (_, names): &mut (_, Vec<String>) = &mut groups[i];
+                let (_, names, seen): &mut Group = &mut groups[i];
                 // Several requests may reach one cell or value.
-                if !names.contains(&name) {
-                    names.push(name);
+                if seen.insert(name) {
+                    names.push((name, e));
                 }
             }
             None if groups.len() < SHOWN => {
                 index.insert(key, groups.len());
-                groups.push((e, vec![name]));
+                groups.push((e, vec![(name, e)], HashSet::from([name.as_str()])));
             }
             None => more += 1,
         }
     }
     let mut s = String::new();
-    for (e, names) in &groups {
+    for (e, names, _) in &groups {
         let affects = match e.origin {
             Some((src, _)) if own.contains(&src) => None,
-            _ => Some(report::affects_line(names)),
+            // The cause of only the names shown.
+            _ => {
+                let shown: Vec<String> = names
+                    .iter()
+                    .take(report::AFFECTS_SHOWN)
+                    .map(|(n, e)| format!("{n}{}", at.through(e)))
+                    .collect();
+                Some(report::affects_line_of(&shown, names.len()))
+            }
         };
         let place = at.place(&e.origin);
         s.push_str(&report::layout(
@@ -949,7 +972,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
         None => parse_doc(&[]),
     };
     let mut ev = Evaluator::new(&doc);
-    let (v, src) = eval_text(&mut ev, expr);
+    let (v, src, read) = eval_text(&mut ev, expr);
     let errors = shown_errors(expr, &v, &ev);
     let (mut out, mut err) = (String::new(), String::new());
     // JSON is written as text: a large table's tree wouldn't fit.
@@ -963,7 +986,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
         }
         let file = loaded.as_ref().map(|f| f.display.as_str());
         let at = Locator::new(&ev, file).labelled(src, "<expr>".into());
-        let named = relabel(&errors, expr, "<expr>");
+        let named = relabel(&errors, expr, read.as_deref().unwrap_or("<expr>"));
         err = errors_text(&named, &at, &[src]);
         None
     };
@@ -1013,11 +1036,11 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         if json && values.contains_key(name) {
             continue;
         }
-        let (v, src) = match ev.value_by_name(name) {
-            Some(v) => (v, None),
+        let (v, src, read) = match ev.value_by_name(name) {
+            Some(v) => (v, None, None),
             None => {
-                let (v, s) = eval_text(&mut ev, name);
-                (v, Some(s))
+                let (v, s, read) = eval_text(&mut ev, name);
+                (v, Some(s), read)
             }
         };
         let shown = shown_errors(name, &v, &ev);
@@ -1046,7 +1069,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
                     } else {
                         "<expr>".into()
                     };
-                    text_errors.extend(relabel(&shown, name, &label));
+                    text_errors.extend(relabel(&shown, name, read.as_ref().unwrap_or(&label)));
                     labels.push((src, label));
                     own.push(src);
                 }
@@ -1558,14 +1581,15 @@ fn cmd_set(
             None => match (base.value_by_name(name), ev.value_by_name(name)) {
                 (Some(o), Some(n)) => (o, n, None, None),
                 _ => {
-                    let (o, _) = eval_text(&mut base, name);
-                    let (n, src) = eval_text(&mut ev, name);
+                    let (o, _, _) = eval_text(&mut base, name);
+                    let (n, src, read) = eval_text(&mut ev, name);
                     let label = if shown.len() > 1 {
                         format!("<expr {}>", k + 1)
                     } else {
                         "<expr>".to_string()
                     };
-                    (o, n, Some(src), Some((src, label)))
+                    let named = read.unwrap_or_else(|| label.clone());
+                    (o, n, Some(src), Some((src, label, named)))
                 }
             },
         };
@@ -1594,9 +1618,9 @@ fn cmd_set(
                 at = at.labelled(*src, format!("<value of {target}>"));
             }
             let named = match label {
-                Some((src, label)) => {
+                Some((src, label, named)) => {
                     at = at.labelled(src, label.clone());
-                    relabel(&shown_errs, &shown[k], &label)
+                    relabel(&shown_errs, &shown[k], &named)
                 }
                 None => shown_errs,
             };

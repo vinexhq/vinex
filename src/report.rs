@@ -693,11 +693,28 @@ fn affects(names: &str) -> String {
 /// What a diagnostic affects (§12.3): the values and cells it names, the
 /// first 20, then how many more (a computed column can have millions).
 pub fn affects_line<S: AsRef<str>>(names: &[S]) -> String {
-    const SHOWN: usize = 20;
-    let shown: Vec<&str> = names.iter().take(SHOWN).map(AsRef::as_ref).collect();
+    let shown: Vec<&str> = names
+        .iter()
+        .take(AFFECTS_SHOWN)
+        .map(AsRef::as_ref)
+        .collect();
+    affects_line_of(&shown, names.len())
+}
+
+/// The most names an `affects:` line shows.
+pub const AFFECTS_SHOWN: usize = 20;
+
+/// [`affects_line`] from the names shown (the first 20 at most) and how
+/// many there are in all.
+pub fn affects_line_of<S: AsRef<str>>(shown: &[S], total: usize) -> String {
+    let shown: Vec<&str> = shown
+        .iter()
+        .take(AFFECTS_SHOWN)
+        .map(AsRef::as_ref)
+        .collect();
     let mut s = format!("affects: {}", escape_controls(&shown.join(", ")));
-    if names.len() > SHOWN {
-        let more = crate::num::group_thousands(&(names.len() - SHOWN).to_string());
+    if total > shown.len() {
+        let more = crate::num::group_thousands(&(total - shown.len()).to_string());
         s.push_str(&format!(" and {more} more"));
     }
     s

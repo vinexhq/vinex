@@ -2347,3 +2347,56 @@ fn cause_names_cells_at_the_cell_and_grid_cells_at_their_formula() {
         "{out}"
     );
 }
+
+#[test]
+fn affects_shows_the_cause_with_one_place_each_side_of_the_rest() {
+    let mut s = String::from("# vinex 0.1\ntable t\n| a | run = (prev(run) ?? 0) + 1 / a |\n");
+    s.push_str("| - | - |\n| 0 | |\n");
+    s.push_str(&"| 1 | |\n".repeat(1_199));
+    s.push_str("fn f(x) = 1 / x\nfn g(x) = f(x) + 1\ny = g(0)\nz = t[3].run\n");
+    let p = temp_copy("through-text.vx", &s);
+    let path = p.to_str().unwrap();
+    let affects = |args: &[&str]| {
+        let (_, _, err) = vinex(args);
+        err.lines()
+            .filter(|l| l.starts_with("  affects: "))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    // A request that is one cell is named as that cell.
+    assert_eq!(
+        affects(&["get", path, "t[-1].run"]),
+        ["  affects: t[1200].run (through t[1199].run → … 1,197 more … → t[1].run)"]
+    );
+    assert_eq!(
+        affects(&["get", path, "z"]),
+        ["  affects: z (through t[3].run → t[2].run → t[1].run)"]
+    );
+    assert_eq!(
+        affects(&["get", path, "y", "f(0) + 1"]),
+        ["  affects: y (through g() at 1207:5 → f() at 1206:11), <expr 2> (through f() at <expr 2>:1:1)"]
+    );
+    let set = ["set", path, "y=f(0)", "--force", "--get", "y"];
+    assert_eq!(
+        affects(&set),
+        ["  affects: y (through f() at <value of y>:1:1)"]
+    );
+}
+
+#[test]
+fn a_value_given_to_set_is_a_cause_frame_located_in_its_text() {
+    let p = temp_copy(
+        "set-frame.vx",
+        "# vinex 0.1\nchurn = 4%\nltv = 100 / churn\n",
+    );
+    let path = p.to_str().unwrap();
+    let (code, out, _) = vinex(&["set", path, "churn=1/0", "--get", "ltv", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j["errors"][0]["cause"],
+        serde_json::json!([{"kind": "value", "name": "churn", "file": null, "line": 1,
+                            "col": 1}]),
+        "{out}"
+    );
+}

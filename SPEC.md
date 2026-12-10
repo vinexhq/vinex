@@ -1358,11 +1358,13 @@ names the file in its message.
   or a value given to `set`), which its label already names. An error several
   requests reach is printed once, naming each (in JSON, once per place and
   name). `set --get` takes expressions as `get` does. Each name is followed
-  by the error's cause ([§14.3](#143-json-output)), as `affects: total
-  (through ltv)`, `affects: y (through f() at 3:5)` (a call at its line and
-  column), or with frames left out `(through t[99999].run → … → t[99990].run
-  → … 99,979 more … → t[10].run → … → t[1].run)` (the same frames as
-  JSON). Errors are printed once
+  by the error's cause ([§14.3](#143-json-output)): up to 3 places, as
+  `affects: total (through ltv)` or `affects: y (through g() at 3:5 → f()
+  at 2:11)` (a call at its line and column; in a command-line expression,
+  `f() at <expr 2>:1:1`), else the nearest and the first with how many are
+  between: `affects: t[100000].run (through t[99999].run → … 99,997 more …
+  → t[1].run)`. A request that is a read of one value or cell
+  (`t[-1].run`) is named as that value or cell. Errors are printed once
   per place they started: the first 20 places in row order, then one line
   `… and 10 more cells with errors` counting the cells whose places weren't
   shown (JSON lists every cell).

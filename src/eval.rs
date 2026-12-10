@@ -723,16 +723,22 @@ impl<'d> Evaluator<'d> {
 
     /// Runs the machine until its work stack is empty: the root's value,
     /// with the cells of the tables and rows in it read (for output).
-    fn run<'e>(&'e self, mut m: Machine<'e>) -> Value {
+    fn run<'e>(&'e self, m: Machine<'e>) -> Value {
+        self.run_read(m).0
+    }
+
+    /// [`Evaluator::run`], and the key the root's value is a read of.
+    fn run_read<'e>(&'e self, mut m: Machine<'e>) -> (Value, Option<Key>) {
         self.drain(&mut m);
         let v = m.pop();
         let taint = m.active.last_mut().expect("the root").taint.take();
         let mut v = settle(v, taint);
-        if let Some(key) = m.direct {
+        let direct = m.direct;
+        if let Some(key) = direct {
             v = as_own(v, key);
         }
         m.vals.push(v);
-        self.output(m)
+        (self.output(m), direct)
     }
 
     /// Reads the cells of the tables and rows in the value on `m`'s value
@@ -1243,6 +1249,28 @@ impl<'d> Evaluator<'d> {
     /// Evaluates a whole expression.
     pub fn eval(&self, e: &Expr, ctx: Ctx) -> Value {
         self.eval_at(e, e.root(), ctx)
+    }
+
+    /// [`Evaluator::eval`], and the value or cell `e` is a read of, if its
+    /// value is one read directly (`ltv`, `t[-1].run`): what it is
+    /// reported as.
+    pub fn eval_read(&self, e: &Expr, ctx: Ctx) -> (Value, Option<Key>) {
+        if crate::limits::exceeded().is_some() {
+            return (resource_error(), None);
+        }
+        let mut m = Machine::new();
+        m.frames.push(Frame {
+            ast: e,
+            scope: Scope::of(ctx),
+        });
+        m.tasks.push(Task::Eval(0, e.root()));
+        m.root = Some((0, e.root()));
+        self.run_read(m)
+    }
+
+    /// The name of what a key is: `ltv`, `t[2].b`, `g.A1`, `t.b`.
+    pub fn key_label(&self, key: Key) -> String {
+        self.key_name(&key)
     }
 
     /// Evaluates the sub-expression `id` of `ast` with an explicit work stack:

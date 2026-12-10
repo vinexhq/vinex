@@ -177,6 +177,8 @@ CASES = [
     ("1,000,000-row prev() chain of an error, `get --json 't[-1].run'`", "errchain.vx",
      lambda: error_chain(1_000_000), ["get", "--json", "{file}", "t[-1].run"],
      '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    ("100,000-row prev() chain of an error, `get t` (text)", "errchain_text.vx",
+     lambda: error_chain(100_000), ["get", "{file}", "t"], None, TIMEOUT_S, 1),
     ("50,000 values reading one error, `get --json` of all", "readers.vx",
      lambda: values_reading_one_error(50_000),
      ["get", "--json", "{file}"] + [f"v{i}" for i in range(50_000)],
