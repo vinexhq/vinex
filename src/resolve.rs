@@ -533,7 +533,7 @@ impl<'d> Resolver<'d> {
                     {
                         let suggest = self.hints < HINTS;
                         self.hints += usize::from(suggest);
-                        let v = crate::functions::not_provided(&upper, self.doc, suggest);
+                        let v = crate::functions::not_provided(&c.name, self.doc, suggest);
                         if let Value::Error(err) = v {
                             self.error(place, sp.get(), err.msg.clone(), err.hint.clone());
                         }
@@ -995,10 +995,13 @@ impl<'d> Resolver<'d> {
                 sev: Sev::Warning,
                 code: "ambiguous-select".into(),
                 msg: format!("`{n}` is read as the next argument, not {what}"),
-                hint: Some(format!(
-                    "to {op} it too, parenthesise: `({}, {n})`",
-                    crate::text::brief(written)
-                )),
+                hint: Some({
+                    let w = crate::text::brief(written);
+                    format!(
+                        "to {op} it too, parenthesise: `({w}, {n})`; \
+                         to keep it as the next argument: `({w}), {n}`"
+                    )
+                }),
                 line,
                 col,
                 len: sp.get().1.saturating_sub(sp.get().0).max(1),
@@ -1183,6 +1186,29 @@ mod tests {
     }
 
     #[test]
+    fn the_ambiguous_select_hint_offers_both_readings() {
+        let src = "table t\n| a | b |\n| - | - |\n| 1 | 2 |\nb = 10\nx = SUM(t select a, b)";
+        let lines: Vec<SrcLine> = src
+            .lines()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, l))
+            .collect();
+        let hints: Vec<Option<String>> = check(&parse_doc(&lines))
+            .into_iter()
+            .filter(|d| d.code == "ambiguous-select")
+            .map(|d| d.hint)
+            .collect();
+        assert_eq!(
+            hints,
+            [Some(
+                "to select it too, parenthesise: `(t select a, b)`; \
+                 to keep it as the next argument: `(t select a), b`"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
     fn a_name_in_a_branch_never_taken_is_unknown() {
         assert_eq!(
             found("x = IF(false, nosuch, 1)\ny = 2"),
@@ -1362,6 +1388,14 @@ mod tests {
                 "2:25 unknown-name: TODAY() is not available: vinex files are deterministic",
                 "2:51 unknown-name: RAND() is not available: vinex files are deterministic",
             ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_function_is_named_as_written() {
+        assert_eq!(
+            found("x = IF(false, summ(1), 1)"),
+            ["1:15 unknown-name: unknown function `summ`"]
         );
     }
 

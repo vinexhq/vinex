@@ -1496,7 +1496,7 @@ impl<'d> Evaluator<'d> {
                         // A function rejected at its declaration is its error.
                         None => match doc.rejected_fns.get(name) {
                             Some(e) => e.clone(),
-                            None => self.builtin(&upper, Vec::new(), ctx),
+                            None => crate::functions::not_provided(name, doc, true),
                         },
                     }
                 }
@@ -3295,6 +3295,15 @@ mod tests {
         ]) {
             assert!(shown.starts_with(start), "{shown}");
         }
+    }
+
+    #[test]
+    fn an_unknown_function_is_named_as_written_when_evaluated() {
+        let got = in_any_order("z = IFERROR(foo(1), 0)\n", &["z"]);
+        assert!(
+            got[0].starts_with("!unknown-name: unknown function `foo`"),
+            "{got:?}"
+        );
     }
 
     #[test]

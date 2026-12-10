@@ -17,10 +17,12 @@ pub const SHAPE_ONLY: &[&str] = &[
     "ROWS", "FIRST", "LAST", "ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT",
 ];
 
-/// The error for calling `name` (upper-cased), a function that is no
-/// built-in and not declared in `doc`: refused (§13.1) or unknown, with the
+/// The error for calling `written`, a function that is no built-in and not
+/// declared in `doc`: refused (§13.1) or unknown, named as written, with the
 /// closest function's name if `suggest`.
-pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
+pub fn not_provided(written: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
+    let upper = written.to_uppercase();
+    let name = upper.as_str();
     if matches!(name, "TODAY" | "NOW" | "RAND" | "RANDBETWEEN") {
         return Value::err_hint(
             "unknown-name",
@@ -32,7 +34,7 @@ pub fn not_provided(name: &str, doc: &crate::doc::Doc, suggest: bool) -> Value {
             },
         );
     }
-    let msg = format!("unknown function `{}`", crate::text::brief(name));
+    let msg = format!("unknown function `{}`", crate::text::brief(written));
     if !suggest {
         return Value::err("unknown-name", msg);
     }

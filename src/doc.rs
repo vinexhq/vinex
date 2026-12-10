@@ -1421,6 +1421,15 @@ impl<'a> Builder<'a> {
         };
         let name = match (toks.first().map(|t| &t.tok), toks.get(1).map(|t| &t.tok)) {
             (Some(Tok::Ident(n)), Some(Tok::Sym("="))) => n.clone(),
+            (Some(Tok::Ident(kw)), Some(_))
+                if (kw == "unit" || kw == "rate")
+                    && toks[1].end <= src.text.find('\n').unwrap_or(src.text.len()) =>
+            {
+                let msg = format!("expected a name after `{kw}`");
+                let at = &toks[1];
+                self.error(no, at.start, at.end - at.start, "parse", msg, None);
+                return next;
+            }
             _ => {
                 let hint = if toks
                     .first()
@@ -2820,6 +2829,30 @@ mod tests {
             .iter()
             .map(|d| (d.line, d.col, d.code.clone(), d.msg.clone()))
             .collect()
+    }
+
+    #[test]
+    fn unit_or_rate_followed_by_something_other_than_a_name_says_so() {
+        for (src, col, kw) in [
+            ("unit 5x = 1", 5, "unit"),
+            ("rate 1.08", 5, "rate"),
+            ("rate% EUR = 1.08 USD", 4, "rate"),
+            ("unit \"x\"", 5, "unit"),
+        ] {
+            let d = diags_of(src);
+            assert_eq!(
+                d,
+                [(
+                    0,
+                    col,
+                    "parse".into(),
+                    format!("expected a name after `{kw}`")
+                )],
+                "{src}"
+            );
+        }
+        assert!(diags_of("rate = 5%").is_empty());
+        assert!(diags_of("unit = 3").is_empty());
     }
 
     #[test]
