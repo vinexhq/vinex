@@ -3468,6 +3468,52 @@ fn excel_mode_counts_error_cells_as_excel_does() {
 }
 
 #[test]
+fn the_is_functions_look_at_an_error_argument() {
+    for (expr, shown) in [
+        ("ISERROR(1/0)", "true"),
+        ("ISBLANK(1/0)", "false"),
+        ("ISNUMBER(1/0)", "false"),
+        ("ISTEXT(1/0)", "false"),
+    ] {
+        assert_eq!(eval(expr), shown, "{expr}");
+    }
+}
+
+#[test]
+fn the_is_functions_and_aggregates_take_a_blank_argument() {
+    for (expr, shown) in [
+        ("ISERROR(blank)", "false"),
+        ("ISBLANK(blank)", "true"),
+        ("ISNUMBER(blank)", "false"),
+        ("ISTEXT(blank)", "false"),
+        ("SUM(blank, 1)", "1"),
+        ("PRODUCT(blank, 2)", "2"),
+        ("MIN(blank, 3)", "3"),
+        ("MAX(blank, -3)", "-3"),
+        ("COUNT(blank, 1)", "1"),
+        ("COUNTA(blank, 1)", "1"),
+        ("COUNTBLANK(blank, 1)", "1"),
+        ("AVERAGE(blank, 2)", "2"),
+        ("MEDIAN(blank, 3)", "3"),
+    ] {
+        assert_eq!(eval(expr), shown, "{expr}");
+    }
+}
+
+#[test]
+fn excel_mode_takes_a_blank_argument_as_excel_does() {
+    let p = temp_copy(
+        "excel-blank-arg.vx",
+        "# vinex 0.1\ngrid g\n  A1: 5\n  B1: = LEN(A3)\n  B2: = A3 & \"x\"\n",
+    );
+    let f = p.to_str().unwrap();
+    for (cell, shown) in [("g.B1", "0"), ("g.B2", "\"x\"")] {
+        let (code, out, err) = vinex(&["get", f, cell]);
+        assert_eq!((code, out.trim()), (0, shown), "{cell}: {err}");
+    }
+}
+
+#[test]
 fn shown_numbers_read_back_as_the_same_display_at_the_scientific_boundaries() {
     for (expr, shown) in [
         ("10^21 - 1/100000", "1e21"),
