@@ -3321,3 +3321,46 @@ fn a_condition_meeting_a_blank_cell_names_the_row_and_column_and_both_ways_out()
         "{err}"
     );
 }
+
+#[test]
+fn a_list_holding_an_error_at_any_depth_fails_check_naming_where_it_is() {
+    let p = temp_copy(
+        "list-errors.vx",
+        "# vinex 0.1\nx = [1, 1/0]\nl = [1, [2, 1/0]]\nok = IFERROR(x, 0)\n",
+    );
+    let (code, out, _) = vinex(&["check", p.to_str().unwrap(), "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let names: Vec<&serde_json::Value> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["names"])
+        .collect();
+    // `ok` is `x`'s list: reported once, under the first name.
+    assert_eq!(
+        names,
+        [
+            &serde_json::json!(["x[2]"]),
+            &serde_json::json!(["l[2][2]"])
+        ],
+        "{out}"
+    );
+}
+
+#[test]
+fn getting_a_list_holding_an_error_exits_1_naming_where_it_is() {
+    let p = temp_copy("get-list-errors.vx", "# vinex 0.1\nx = [1, [1/0]]\n");
+    let (code, out, err) = vinex(&["get", p.to_str().unwrap(), "IFERROR(x, 0)"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(out.trim(), "[1, [!div-zero]]");
+    let (code, out, _) = vinex(&["get", p.to_str().unwrap(), "x", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["values"]["x"]["type"], "list", "{out}");
+    assert_eq!(
+        j["errors"][0]["names"],
+        serde_json::json!(["x[2][1]"]),
+        "{out}"
+    );
+}

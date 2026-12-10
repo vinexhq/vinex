@@ -843,8 +843,9 @@ fn stale_json(stale: &[report::Change], doc: &Doc, file: &File) -> Vec<Json> {
         .collect()
 }
 
-/// The errors a requested value shows (§14.4): the value itself, or the
-/// cells of a table or row that are errors, each with its name.
+/// The errors a requested value shows (§14.4): the value itself, the cells
+/// of a table or row that are errors, or the errors a list holds at any
+/// depth, each with its name.
 fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
     ev.load_cells(v);
     let cell =
@@ -874,6 +875,9 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
             .filter(|(c, _)| c.is_error())
             .map(|(c, (col, &k))| (cell(r.table, r.row, col), own(c, r.table, r.row, k)))
             .collect(),
+        Value::List(_) => {
+            vinex::value::list_errors(v, name, &mut Default::default(), &Default::default())
+        }
         _ => Vec::new(),
     }
 }
