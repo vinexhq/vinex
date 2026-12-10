@@ -436,3 +436,90 @@ where I know them. Scratch files are in `/private/tmp/m3brev/`.
 
 ## Resolution
 
+
+Draft 2 (`plans/m3b-builtins.md`, same branch) answers every finding. Values new in draft 2
+were recomputed with Python `fractions`; "today" values were re-run on `4db0429`.
+
+- **B1 — fixed, with a model rather than an error.** §1.1 states one rule: interest is
+  added at the end of each rate period, and a payment earns from the first period end at
+  or after it is paid. A payment period shorter than the rate's sums the payments per
+  period (unit conversion; the roadmap's `15,816.95 USD`); `type` 1 there is `arg` with the
+  hint `6%/year to %/month`. A longer one uses Excel's formula at the rate per payment
+  period `R = (1 + r)^k − 1`; `k` and the number of payments must be whole, else `arg`.
+  `FV(0.5%/month, 30 years, -12000 USD/year)` = 977,189.3769… exactly, equal to the
+  brute-force sum of the 30 payments; `type` 1 1,037,460.28; `PV` 162,254.41; `k = 1`
+  reproduces Excel's `FV`. E2E cases 3–5 cover both directions, `type` 1, the weekly
+  `convention` warning and the three `arg` errors; §3 gives the new isolated §13.2 block.
+- **B2 — fixed without a human gate.** Draft 1's Excel check is dropped. References are
+  Microsoft's documented examples (`excel-doc`, cited by URL) and closed forms that
+  `scripts/oracle.py --check` recomputes in CI; behaviour no reference covers is a
+  `vinex-rule` citing SPEC §13.6, and undocumented Excel-mode corners stay unverified
+  until 0.2's importer, as roadmap §2 already plans for Excel mode. That widens the §3
+  criterion's wording, so it is D1 in §9 with the exact amendment quoted; §9 (human gates)
+  is unchanged. No `# ref unverified` tag exists, so it needs no exit rule.
+- **S1 — fixed.** Excel mode keeps lowercase comparison for `<` and `==`; `sort by` is
+  stable. `"A" < "a"` → `false` is `g.B12` in §1.5 (case 41). Code point applies outside
+  Excel mode only, which §5's case-sensitive `==` settles, so draft 1's D2 is folded.
+- **S2 — fixed.** §1.8 defines the reference rule: aggregates skip text and booleans from
+  a cell reference, range, or (in `table … excel`) a column read in its row, and convert
+  only literals and computed values. §1.5 has `MAX(A4, 3)` → 3, `SUM(A3)` → 0,
+  `SUM(TRUE, 1)` → 2; case 42 has `MAX(A3, 0)` → 0, case 45 the table column. B-S16's
+  audit expectation is marked corrected in §2.
+- **S3 — fixed.** Only plain numbers (also `%`, `‰`) get canonical text; quantities, dates
+  and booleans are `type` in character functions, in both modes for quantities. §3 adds
+  the §5 row. Excel mode: booleans `TRUE`/`FALSE`, dates their serial in General. Draft 1's
+  D5 is folded into this rule.
+- **S4 — fixed.** One grammar, matching the prose (§1.8): commas only between integer
+  placeholders, a scaling comma is `arg`; the point is always printed (`"0.##"` → `"5."`);
+  date tokens case-insensitive; kind mismatches `type` outside Excel mode, the serial in
+  it. Case 19–21 add `0,000`, `0.##`, `YYYY-MM-DD`, `#,##0,`, both mismatches.
+- **S5 — fixed.** "Amount" is time exponent 0, "per time" −1, others `arg`; any dimension
+  is allowed (`USD/seat`, `kg`); `NPV` values follow the payment rule
+  (`NPV(5%/month, 100 USD/month)` → `95.24 USD`; longer periods and plain rates `arg`);
+  §8.3 rule 6 gains payments and `NPV` values. Cases 3, 9, 11.
+- **S6 — fixed.** Irrational references are tagged `closed-form ~1e-12:` and compared with
+  relative tolerance 10⁻¹² until M8; the harness is a cargo test, so it runs on all three
+  CI OSes; character functions of inexact values are excluded (N9).
+- **S7 — fixed.** `closed-form: <call> = <value>` names an `oracle.py` function;
+  `scripts/oracle.py --check tests/builtins/` recomputes them in a Linux CI step (Python
+  standard library only). Case 2 includes a copied-value file that `--check` must reject.
+- **S8 — fixed.** The guard (case 40) requires an `excel-doc` or `closed-form` reference
+  per Excel-named built-in; the vinex-only ones (`NUMBER`, `UNITOF`, `ROWS`, `FIRST`,
+  `LAST`, `prev`, `row`) need a SPEC citation instead; `ROUNDBANK` gets a closed form.
+  Phase 1 checks every Excel-named built-in's documentation page has a usable example.
+- **S9 — fixed.** "Seen failing" for characterisation-only cases means the mutants of the
+  phase's group are caught; phase 2 splits the dispatch into one function per group so
+  `--re` targets it; `test_tool = "nextest"`. Survivors are review findings.
+- **S10 — fixed.** `KNOWN.md` keyed by file, function, mutation text and source-line text
+  (no line/column); equivalents in `exclude_re` with reasons; `scripts/mutants.py`
+  compares, and the weekly job fails on an unrecorded survivor (case 46 tests a shifted
+  line and a new survivor).
+- **S11 — fixed.** All four are in §3's breaking changes and the phase 3/4 differential
+  classes; case 28 is `fn floor` → `duplicate-name`. Also added: `LEN(true)`/dates → `type`,
+  `NPV`'s unit, `CONCAT()`.
+- **S12 — raised as D2** in §9: (a) Excel's `arg` everywhere; (b) vacuous truth
+  (`true`/`false`/`false`) outside Excel mode, `arg` in Excel mode. Recommended (b), listed
+  in §13.6. Case 33 depends on it.
+- **N1 — fixed.** §1.8 lists serial 0 and `TRUE` as dates (`YEAR` 1899 vs 1900, `DAY` 30
+  vs 0) for §13.6; case 42 has `YEAR(A9)` → 1,899.
+- **N2 — fixed.** `0^0`'s justification is the maths convention outside Excel mode and
+  §10.2's promise of Excel's `#NUM!` in it; the finance claim is gone. No longer a decision.
+- **N3 — fixed.** Case 36: min − 1 and, when finite, max + 1, generated from `arity_of`.
+- **N4 — fixed.** 71 built-ins (69 + `prev`, `row`), 73 after; `B6` today `"x0.333333"`.
+- **N5 — fixed.** Every phase has "Depends on". Phase 1 is now the roadmap `FV` case, the
+  harness, `oracle.py` with its CI step and the PENDING test; the rest of finance is
+  phase 2. Seven phases. Commands updated to `051d07f`'s rules (focused
+  `cargo nextest run <filter>` per cycle, the full nextest gate before every commit).
+- **N6 — fixed.** The hint names `ROUNDDOWN(x)` (toward zero, as Excel truncates) and
+  `ROUND(x)`.
+- **N7 — fixed.** Removed with draft 1's D2.
+- **N8 — fixed.** The harness asserts `files[].changes` is empty in `--json`.
+- **N9 — fixed.** §1.6 and §1.8 say inexact values' text changes in M8; such cases are
+  kept out until then.
+- **N10 — fixed.** §3 adds the §14.6 row; `MOD` is "exact within §8.1's range".
+- **N11 — fixed.** B13's `CONCAT` bullet is marked rejected in §2 with the reason (§11.2);
+  §1.2 and case 15 have `LEN("" & 1234567)` = 9 beside `LEN(1234567)` = 7.
+- **N12 — fixed.** §3 gives the exact isolated §13.2 block.
+- **N13 — fixed.** `COUNTBLANK` of `""` uses `excel-doc`; there is no human sheet.
+- **N14 — fixed.** The range applies to the result: `DATE(0, 13, 1)` → `0001-01-01`,
+  `DATE(0, 1, 1)` `domain` (case 37); Excel mode adds 1900 to years 0–1899.
