@@ -3077,3 +3077,18 @@ fn grid_and_set_formulas_hint_how_to_use_a_value_or_cell_written_in_a_unit() {
         );
     }
 }
+
+#[test]
+fn a_fraction_of_a_day_added_to_a_date_isnt_restated_in_days() {
+    let (code, _, err) = vinex(&["eval", "2026-01-01 + 0.5 days"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("error[type]: dates move by whole days\n"),
+        "{err}"
+    );
+    let (_, _, err) = vinex(&["eval", "2026-01-01 + 36 h"]);
+    assert!(
+        err.contains("dates move by whole days; 36 h is 1.5 days"),
+        "{err}"
+    );
+}

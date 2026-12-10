@@ -330,7 +330,7 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         }
     };
     if !num::is_integer(&days) {
-        let msg = if n.unit.is_none() {
+        let msg = if n.unit.is_none() || n.unit == Unit::single("day") {
             "dates move by whole days".to_string()
         } else {
             let shown = fmt_num(&Num::with_unit(days, Unit::single("day")), reg);
