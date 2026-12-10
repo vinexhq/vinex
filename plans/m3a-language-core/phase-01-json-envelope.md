@@ -181,7 +181,7 @@ refs, `truncated`, `value` notation, `fraction` null beyond 1,000 digits). Text 
 ## Phase acceptance
 - [x] cases 1–5 delivered (16 as a guard); others in `PENDING`
 - [x] gates green (incl. Windows clippy, `calc --check SPEC.md`); SPEC §14.3/§14.4 updated
-- [ ] timings and differential run reported; user-visible deviations listed
+- [x] timings and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
 
@@ -268,3 +268,40 @@ compiled once.
   beyond serde_json's default limit of 128.
 - The 50 MB `limit` error's JSON `col` is `null` (design §1.1); its text keeps `:1:1`
   (phase 2 owns text).
+
+### Differential check (pre-phase `55798df` — same `src/` as `8451d68` — vs phase end, release)
+61,047 inputs: SPEC.md, README.md, `examples/`, and the six fuzz corpora (each copied to a
+`.vx`, `markdown` to a `.md`). For each: `check --json` and `check` (text), `calc -`
+(stdout, stderr, exit), and `get` of every top-level name (first 40; `name =`, `table`,
+`grid` at column 0) with and without `--json`. The script (`/tmp`, not checked in)
+converts the old JSON to the v1 shape and compares: diagnostics moved to the top level,
+`name` split into `names`, `severity`/`cause`/`cause_omitted` added, the 50 MB limit's
+`col` null, `files[].ok`, `stale-annotation` warnings counted against the old stale
+changes; values compared with error refs unwrapped (`file`/`line`/`col` not compared;
+`message` compared after unescaping `\u{…}`), number `value` compared as decimals to 33
+digits, `fraction` allowed `null` only beyond 1,000 digits, `truncated` required.
+**Result: 0 inputs with any other difference**; exit codes, text output and `calc`
+documents byte-identical everywhere. Pre-existing, unchanged: `get --json` on a Markdown
+file with no shared `vinex` block prints a text error and empty stdout in both builds
+(SPEC.md, README.md, most `markdown` corpus files): a request-level error that isn't JSON
+yet — left for phase 2 with the other request errors (`usage`).
+
+### Timings (release, Apple M-series, 10 cores, 17 GB; pre-phase → phase end, 2 runs each)
+
+| Shape | before | after |
+|---|---|---|
+| `get t --json`, 100,000 rows, an error in every cell: time / peak RSS / stdout | 0.53–0.56 s / 340 MB / 28.7 MB | 0.63–0.73 s / 403–421 MB / 41.2 MB |
+| same, `--max-memory 64M` | exit 2, 189 B (`resource` only) | exit 2, 261 B (`resource` only) |
+| `eval -f l.vx l --json`, 10,000,000-item list (default 2G limit) | exit 2 `resource`, 32 s | exit 2 `resource`, 18 s |
+| same, `--max-memory 8G`: time / peak RSS / stdout | 33.3–33.5 s / 3.4 GB / 1.06 GB | 19.1–19.8 s / 3.4 GB / 1.06 GB |
+| `get l.vx l --json` (same list) | 34.3 s / 3.1–3.4 GB | 20.2–20.8 s / 3.9–4.5 GB¹ |
+
+The table's output grows 44% (100,000 diagnostics with every field, and nested error refs
+with their location). Under a memory limit the command never prints part of it: at 64M,
+128M, 200M, 220M and 225M it fails with the one `resource` error; from 230M it prints the
+whole valid output (230M–235M with an `annotations-unchecked` warning: the stale check ran
+out, the values didn't). The number `value` (via `sig_digits`, no zero-padded string) made
+the 10,000,000-number outputs ~40% faster. ¹ Measured before the envelope fix: the first
+version copied a value's JSON text twice when wrapping it in the envelope (eval peaked at
+4.2–4.3 GB); `envelope` now copies it once into a string of the right size (eval back to
+3.4 GB); `get` was not re-measured.

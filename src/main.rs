@@ -275,8 +275,20 @@ fn envelope(errors: &[Json], warnings: &[Json], fields: &[(&str, String)]) -> St
         Json::from(errors.to_vec()),
         Json::from(warnings.to_vec())
     );
+    // A value's text may be gigabytes: copied once, into a string of the
+    // right size.
+    out.reserve(
+        fields
+            .iter()
+            .map(|(k, v)| k.len() + v.len() + 4)
+            .sum::<usize>()
+            + 1,
+    );
     for (k, v) in fields {
-        out.push_str(&format!(",{}:{v}", Json::from(*k)));
+        out.push(',');
+        out.push_str(&Json::from(*k).to_string());
+        out.push(':');
+        out.push_str(v);
     }
     out.push('}');
     out
