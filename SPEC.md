@@ -1787,9 +1787,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   output is built: a value can be shown in more ways than fit (`v2 = [v1,
   v1]`, …, 40 levels deep holds 2^40 numbers), and its display or JSON then
   runs out of memory. A plain number is stored once however many times it is
-  written. When `get`'s check for stale annotations (which evaluates the whole
-  file) runs out, the values asked for are still printed, with `warning:
-  annotations not checked: …`.
+  written. When the check for stale annotations of `get`, `eval -f`, `set` or
+  `inputs` (which evaluates the whole file) runs out, the values asked for are
+  still printed, with `warning[annotations-unchecked]: annotations not
+  checked: …`.
 - **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or
   `.markdown` (in any case; `.md` and `.markdown` are Markdown), and stdin
   (`-`). This applies to every file argument, including `eval -f`. Symlinks are

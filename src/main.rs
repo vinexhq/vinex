@@ -616,7 +616,8 @@ fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String)
         listed.push(format!("{last} and {more} more"));
     }
     let msg = format!(
-        "{count} stale annotation{} ({} {})",
+        "{} stale annotation{} ({} {})",
+        vinex::num::group_thousands(&count.to_string()),
         if count == 1 { "" } else { "s" },
         if lines.len() == 1 { "line" } else { "lines" },
         listed.join(", ")
@@ -1606,7 +1607,9 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                     }
                 }
                 if calc.is_none() && old.is_some() {
-                    text_out.push_str(&report::render_stale(c, &file.display, &doc));
+                    if !json {
+                        text_out.push_str(&report::render_stale(c, &file.display, &doc));
+                    }
                     n_warnings += 1;
                 } else if calc == Some(true) {
                     let what = match old {

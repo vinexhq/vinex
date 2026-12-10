@@ -2087,4 +2087,14 @@ fn the_stale_summary_lists_at_most_20_lines() {
         )),
         "{err}"
     );
+    let body: String = (1..=1000)
+        .map(|k| format!("x{k} = {k} + 0  # => 0\n"))
+        .collect();
+    let p = temp_copy("stale-1000.vx", &format!("# vinex 0.1\n{body}"));
+    let (_, _, err) = vinex(&["get", p.to_str().unwrap(), "x1"]);
+    assert!(
+        err.contains(": 1,000 stale annotations (lines 2, 3, "),
+        "{err}"
+    );
+    assert!(err.contains(", 21 and 980 more)\n"), "{err}");
 }
