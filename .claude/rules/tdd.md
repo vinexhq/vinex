@@ -4,15 +4,20 @@ All vinex development follows strict test-driven development.
 
 ## The loop
 
-1. **Red** — write exactly ONE failing test that describes a single behaviour. Run it and
-   confirm it fails **for the right reason** (not a compile error in unrelated code).
-2. **Green** — write the MINIMAL code to make that one test pass. **Green means ALL of:**
-   - `cargo test` passes
+1. **Red** — write exactly ONE failing test that describes a single behaviour. Run it
+   (`cargo nextest run <its name>`) and confirm it fails **for the right reason** (not a
+   compile error in unrelated code).
+2. **Green** — write the MINIMAL code to make that one test pass. Run that test and the
+   tests of the code you touched (e.g. `cargo nextest run <module or file>`), not the whole
+   suite: a cycle stays fast.
+3. **Refactor** — clean up while those tests stay green.
+4. **Commit gate** — before every commit, the full quality gates. **Green means ALL of:**
+   - `cargo nextest run` passes (the whole suite; `cargo test` without nextest)
    - `cargo clippy --all-targets -- -D warnings` is clean
    - `cargo fmt --all -- --check` is clean
-   If any of these fail, you are NOT green. Fix before moving on.
-3. **Refactor** — clean up while everything stays green.
-4. **Repeat** with the next behaviour.
+   If any of these fail, you are NOT green: fix before committing. Several cycles may go
+   into one commit, as long as every commit is green on its own.
+5. **Repeat** with the next behaviour.
 
 ## Rules
 

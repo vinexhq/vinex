@@ -53,7 +53,7 @@ When assigned a feature with an approved design and phase plans:
 ## Quality gates (before every commit and push)
 
 ```bash
-cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
+cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
 ```
 
 Never push code that fails any of them.

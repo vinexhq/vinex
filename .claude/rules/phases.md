@@ -52,7 +52,7 @@ For each phase:
 
 1. **Implement** with strict TDD ([tdd.md](./tdd.md)).
 2. **Quality gates** — all must pass:
-   `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check`
+   `cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check`
    Every commit must be green on its own, not only the last one. Check a range with
    `git rebase --exec '<gates>' <base>` before handing the phase to review.
 3. **Commit** the phase.

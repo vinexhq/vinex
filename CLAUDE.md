@@ -12,7 +12,7 @@ and fix the spec first if the spec is what changes.
 
 - Rust (2021 edition), single crate: library (`src/lib.rs`) + binary (`src/main.rs`)
 - Exact arithmetic: `num-rational` / `num-bigint`; CLI: `clap`; JSON: `serde_json`
-- Linter: clippy · Formatter: rustfmt · Tests: `cargo test`
+- Linter: clippy · Formatter: rustfmt · Tests: `cargo nextest run` locally (`cargo install cargo-nextest --locked`), `cargo test` in CI
 
 ## Layout
 
@@ -34,7 +34,9 @@ and fix the spec first if the spec is what changes.
 
 ```bash
 cargo build
-cargo test                                   # unit + CLI tests (includes SPEC.md conformance)
+cargo nextest run                            # unit + CLI tests (includes SPEC.md conformance), in parallel
+cargo nextest run <filter>                   # just the tests whose name matches, for a TDD cycle
+cargo test                                   # the same suite one binary at a time (CI; also runs doctests)
 cargo clippy --all-targets -- -D warnings    # lint
 cargo fmt --all -- --check                   # format check (cargo fmt --all to fix)
 cargo run -q -- calc --check SPEC.md         # every spec example recomputes to what's written
@@ -46,8 +48,11 @@ one exception is the performance job, which measures the shipped release artifac
 ## Quality gates (must all pass before every commit)
 
 ```bash
-cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
+cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
 ```
+
+Without cargo-nextest, `cargo test` is the same gate, slower. The crate has no doctests;
+if one is added, run `cargo test --doc` too (nextest doesn't run them; CI's `cargo test` does).
 
 ## Git
 
