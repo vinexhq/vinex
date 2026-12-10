@@ -1332,7 +1332,7 @@ impl<'d> Evaluator<'d> {
         // a currency alone and a rate is declared between the two.
         let (fc, uc) = (reg.currencies(first), reg.currencies(&unit));
         let converts = match (fc.as_slice(), uc.as_slice()) {
-            ([(to, e)], [(from, f)]) if e == f && to != from => {
+            ([(to, _)], [(from, _)]) => {
                 let mut swapped = unit.clone();
                 for entry in swapped.0.iter_mut() {
                     if entry.0 == *from {
@@ -1998,9 +1998,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_npv_with_an_inexact_value_is_inexact() {
-        let src = "NPV(5%/month, 100 USD/week, 2^0.5 * 1 USD/week)";
+    /// `src`'s number and whether it is exact.
+    fn eval_exact(src: &str) -> (String, bool) {
         let doc = parse_doc(&[]);
         let mut ev = Evaluator::new(&doc);
         let id = ev.add_source(Source {
@@ -2009,9 +2008,24 @@ mod tests {
         });
         let e = parse_expression(src, &ev.reg).unwrap();
         match ev.eval(&e, Ctx::top(id)) {
-            Value::Num(n) => assert!(!n.exact, "{src} is exact"),
+            Value::Num(n) => {
+                let exact = n.exact;
+                (crate::value::display(&Value::Num(n), &ev.reg), exact)
+            }
             v => panic!("{src}: {}", crate::value::display(&v, &ev.reg)),
         }
+    }
+
+    #[test]
+    fn a_fractional_period_count_compounds_inexactly() {
+        // 100 · (1.05^2.5 − 1) / 0.05 = 259.4526…
+        assert_eq!(eval_exact("FV(5%, 2.5, -100)"), ("259.4526".into(), false));
+    }
+
+    #[test]
+    fn an_npv_with_an_inexact_value_is_inexact() {
+        let src = "NPV(5%/month, 100 USD/week, 2^0.5 * 1 USD/week)";
+        assert!(!eval_exact(src).1, "{src} is exact");
     }
 
     #[test]

@@ -1,4 +1,13 @@
 # Mutation testing (M3b). Equivalent mutants are excluded below, each with its reason.
 examine_globs = ["src/functions.rs", "src/ops.rs", "src/units.rs", "src/num.rs"]
 test_tool = "nextest"
-exclude_re = []
+exclude_re = [
+    # Periods of one size return before this test, so `ratio > 1` and
+    # `ratio >= 1` agree on every ratio that reaches it.
+    "replace > with >= in Evaluator<'d>::finance_payment",
+    # NPV's per-unit cache: a miss reclassifies the value and gives the same
+    # result, so disabling the cache (or caching plain values, whose factor
+    # is 1) only costs time.
+    "replace match guard \\*u == v\\.unit with false in Evaluator<'d>::finance_npv",
+    "delete ! in Evaluator<'d>::finance_npv",
+]

@@ -440,6 +440,14 @@ each class and list it in Notes.
   non-integer power's `1 + r` (`+` → `-`, `*`); `finance_annuity`'s `q_exact && r_exact`
   → `||` (no test checks an inexact `R`'s `exact`); `PMT`'s zero-rate `delete -`. For
   the review.
+- After the review fixes (S4), at the fix commits: 98 mutants, 83 caught, 7 unviable,
+  8 missed. Tests now pin the zero-rate `PMT`, the rate's time guard, `NPV` values
+  converted to the first value's unit, an inexact `NPV`'s `exact`, and a fractional
+  period count (`FV(5%, 2.5, -100)`, which also kills `q_exact && r_exact` → `||`:
+  `R` is exact there and `q` is not). The match guard of the `to` hint was redundant with
+  its dimension check and is gone. The three left are equivalent and listed in
+  `.cargo/mutants.toml`'s `exclude_re` with reasons: `ratio > 1` → `>=` (periods of one
+  size return first) and the `NPV` cache's two guards (performance only).
 - `num::discounted_sum` and the `SDec` helpers are in `src/num.rs`, outside the
   `finance` filter; their tests are `num::tests::a_short_discounted_sum_is_exact` and
   `a_long_discounted_sum_keeps_30_digits_of_its_largest_partial_sum` (renamed, review
