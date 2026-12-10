@@ -18,6 +18,10 @@ pub struct UnitDef {
     pub currency: bool,
     /// Decimal places of the currency's minor unit.
     pub minor: u32,
+    /// Built into vinex, not declared by a file.
+    pub builtin: bool,
+    /// How a full-word unit is written for any amount but 1 (`boxes`).
+    pub plural: String,
 }
 
 /// Largest unit exponent in any literal or result (§8.1).
@@ -114,233 +118,136 @@ impl Registry {
             conflict_at: HashMap::new(),
         };
         let year = dec("31556952"); // 365.2425 days
-        let b = |r: &mut Registry, name: &str, d: Dims, f: R, word: bool, aliases: &[&str]| {
+        let len = dims(&[("length", 1)]);
+        let mass = dims(&[("mass", 1)]);
+        let time = dims(&[("time", 1)]);
+        let data = dims(&[("data", 1)]);
+        let vol = dims(&[("length", 3)]);
+        let none = Dims::new();
+        let energy = dims(&[("mass", 1), ("length", 2), ("time", -2)]);
+        let power = dims(&[("mass", 1), ("length", 2), ("time", -3)]);
+        let byte = |k: i64| int(8) * crate::num::pow10r(3 * k);
+        let kibi = |k: i32| int(8) * int(1024).pow(k);
+        // Name, dimensions, size in base units, aliases (§8.3). Base mass is
+        // the gram, so 1 J = 1000 g·m²/s².
+        let table: Vec<(&str, &Dims, R, &[&str])> = vec![
+            ("m", &len, int(1), &["meter", "meters", "metre", "metres"]),
+            (
+                "km",
+                &len,
+                int(1000),
+                &["kilometer", "kilometers", "kilometre", "kilometres"],
+            ),
+            (
+                "cm",
+                &len,
+                dec("0.01"),
+                &["centimeter", "centimeters", "centimetre", "centimetres"],
+            ),
+            (
+                "mm",
+                &len,
+                dec("0.001"),
+                &["millimeter", "millimeters", "millimetre", "millimetres"],
+            ),
+            (
+                "um",
+                &len,
+                dec("1e-6"),
+                &["micrometer", "micrometers", "micrometre", "micrometres"],
+            ),
+            (
+                "nm",
+                &len,
+                dec("1e-9"),
+                &["nanometer", "nanometers", "nanometre", "nanometres"],
+            ),
+            ("mi", &len, dec("1609.344"), &["mile", "miles"]),
+            ("yd", &len, dec("0.9144"), &["yard", "yards"]),
+            ("ft", &len, dec("0.3048"), &["foot", "feet"]),
+            ("in", &len, dec("0.0254"), &["inch", "inches"]),
+            ("g", &mass, int(1), &["gram", "grams", "gramme", "grammes"]),
+            (
+                "kg",
+                &mass,
+                int(1000),
+                &["kilogram", "kilograms", "kilogramme", "kilogrammes"],
+            ),
+            (
+                "mg",
+                &mass,
+                dec("0.001"),
+                &["milligram", "milligrams", "milligramme", "milligrammes"],
+            ),
+            ("t", &mass, dec("1e6"), &["tonne", "tonnes"]),
+            ("lb", &mass, dec("453.59237"), &["lbs", "pound", "pounds"]),
+            ("oz", &mass, dec("28.349523125"), &["ounce", "ounces"]),
+            ("s", &time, int(1), &["sec", "secs", "second", "seconds"]),
+            ("ms", &time, dec("0.001"), &["millisecond", "milliseconds"]),
+            ("min", &time, int(60), &["mins", "minute", "minutes"]),
+            ("h", &time, int(3600), &["hr", "hrs", "hour", "hours"]),
+            ("day", &time, int(86400), &["days"]),
+            ("week", &time, int(604800), &["weeks"]),
+            ("month", &time, &year / int(12), &["months"]),
+            ("year", &time, year.clone(), &["years", "yr", "yrs"]),
+            ("bit", &data, int(1), &["bits"]),
+            ("B", &data, int(8), &["byte", "bytes"]),
+            ("KB", &data, byte(1), &["kilobyte", "kilobytes"]),
+            ("MB", &data, byte(2), &["megabyte", "megabytes"]),
+            ("GB", &data, byte(3), &["gigabyte", "gigabytes"]),
+            ("TB", &data, byte(4), &["terabyte", "terabytes"]),
+            ("PB", &data, byte(5), &["petabyte", "petabytes"]),
+            ("KiB", &data, kibi(1), &[]),
+            ("MiB", &data, kibi(2), &[]),
+            ("GiB", &data, kibi(3), &[]),
+            ("TiB", &data, kibi(4), &[]),
+            (
+                "L",
+                &vol,
+                dec("0.001"),
+                &["l", "liter", "liters", "litre", "litres"],
+            ),
+            (
+                "mL",
+                &vol,
+                dec("1e-6"),
+                &[
+                    "ml",
+                    "milliliter",
+                    "milliliters",
+                    "millilitre",
+                    "millilitres",
+                ],
+            ),
+            ("gal", &vol, dec("0.003785411784"), &["gallon", "gallons"]),
+            ("J", &energy, int(1000), &["joule", "joules"]),
+            ("kJ", &energy, dec("1e6"), &["kilojoule", "kilojoules"]),
+            ("kWh", &energy, dec("3.6e9"), &[]),
+            ("W", &power, int(1000), &["watt", "watts"]),
+            ("kW", &power, dec("1e6"), &["kilowatt", "kilowatts"]),
+            ("MW", &power, dec("1e9"), &["megawatt", "megawatts"]),
+            ("bp", &none, dec("0.0001"), &[]),
+        ];
+        for (name, d, factor, aliases) in table {
+            // Full-word units are pluralised when displayed (`6.2 months`).
+            let word = ["day", "week", "month", "year"].contains(&name);
             r.defs.insert(
                 name.into(),
                 UnitDef {
-                    dims: d,
-                    factor: f,
+                    dims: d.clone(),
+                    factor,
                     word,
                     currency: false,
                     minor: 0,
+                    builtin: true,
+                    plural: format!("{name}s"),
                 },
             );
             r.aliases.insert(name.into(), name.into());
             for a in aliases {
                 r.aliases.insert((*a).into(), name.into());
             }
-        };
-        let len = || dims(&[("length", 1)]);
-        b(
-            &mut r,
-            "m",
-            len(),
-            int(1),
-            false,
-            &["meter", "meters", "metre", "metres"],
-        );
-        b(
-            &mut r,
-            "km",
-            len(),
-            int(1000),
-            false,
-            &["kilometer", "kilometers", "kilometre", "kilometres"],
-        );
-        b(
-            &mut r,
-            "cm",
-            len(),
-            dec("0.01"),
-            false,
-            &["centimeter", "centimeters"],
-        );
-        b(
-            &mut r,
-            "mm",
-            len(),
-            dec("0.001"),
-            false,
-            &["millimeter", "millimeters"],
-        );
-        b(
-            &mut r,
-            "um",
-            len(),
-            dec("1e-6"),
-            false,
-            &["micrometer", "micrometers"],
-        );
-        b(
-            &mut r,
-            "nm",
-            len(),
-            dec("1e-9"),
-            false,
-            &["nanometer", "nanometers"],
-        );
-        b(
-            &mut r,
-            "mi",
-            len(),
-            dec("1609.344"),
-            false,
-            &["mile", "miles"],
-        );
-        b(
-            &mut r,
-            "yd",
-            len(),
-            dec("0.9144"),
-            false,
-            &["yard", "yards"],
-        );
-        b(&mut r, "ft", len(), dec("0.3048"), false, &["foot", "feet"]);
-        b(
-            &mut r,
-            "in",
-            len(),
-            dec("0.0254"),
-            false,
-            &["inch", "inches"],
-        );
-        let mass = || dims(&[("mass", 1)]);
-        b(&mut r, "g", mass(), int(1), false, &["gram", "grams"]);
-        b(
-            &mut r,
-            "kg",
-            mass(),
-            int(1000),
-            false,
-            &["kilogram", "kilograms"],
-        );
-        b(
-            &mut r,
-            "mg",
-            mass(),
-            dec("0.001"),
-            false,
-            &["milligram", "milligrams"],
-        );
-        b(&mut r, "t", mass(), dec("1e6"), false, &["tonne", "tonnes"]);
-        b(
-            &mut r,
-            "lb",
-            mass(),
-            dec("453.59237"),
-            false,
-            &["lbs", "pound", "pounds"],
-        );
-        b(
-            &mut r,
-            "oz",
-            mass(),
-            dec("28.349523125"),
-            false,
-            &["ounce", "ounces"],
-        );
-        let time = || dims(&[("time", 1)]);
-        b(
-            &mut r,
-            "s",
-            time(),
-            int(1),
-            false,
-            &["sec", "second", "seconds"],
-        );
-        b(
-            &mut r,
-            "ms",
-            time(),
-            dec("0.001"),
-            false,
-            &["millisecond", "milliseconds"],
-        );
-        b(
-            &mut r,
-            "min",
-            time(),
-            int(60),
-            false,
-            &["minute", "minutes"],
-        );
-        b(
-            &mut r,
-            "h",
-            time(),
-            int(3600),
-            false,
-            &["hr", "hour", "hours"],
-        );
-        b(&mut r, "day", time(), int(86400), true, &["days"]);
-        b(&mut r, "week", time(), int(604800), true, &["weeks"]);
-        b(&mut r, "month", time(), &year / int(12), true, &["months"]);
-        b(&mut r, "year", time(), year.clone(), true, &["years", "yr"]);
-        let data = || dims(&[("data", 1)]);
-        b(&mut r, "bit", data(), int(1), false, &["bits"]);
-        b(&mut r, "B", data(), int(8), false, &["byte", "bytes"]);
-        for (i, n) in ["KB", "MB", "GB", "TB", "PB"].iter().enumerate() {
-            b(
-                &mut r,
-                n,
-                data(),
-                int(8) * crate::num::pow10r(3 * (i as i64 + 1)),
-                false,
-                &[],
-            );
         }
-        for (i, n) in ["KiB", "MiB", "GiB", "TiB"].iter().enumerate() {
-            b(
-                &mut r,
-                n,
-                data(),
-                int(8) * int(1024).pow(i as i32 + 1),
-                false,
-                &[],
-            );
-        }
-        let vol = || dims(&[("length", 3)]);
-        b(
-            &mut r,
-            "L",
-            vol(),
-            dec("0.001"),
-            false,
-            &["l", "liter", "liters", "litre", "litres"],
-        );
-        b(
-            &mut r,
-            "mL",
-            vol(),
-            dec("1e-6"),
-            false,
-            &["ml", "milliliter", "milliliters"],
-        );
-        b(
-            &mut r,
-            "gal",
-            vol(),
-            dec("0.003785411784"),
-            false,
-            &["gallon", "gallons"],
-        );
-        let energy = || dims(&[("mass", 1), ("length", 2), ("time", -2)]);
-        let power = || dims(&[("mass", 1), ("length", 2), ("time", -3)]);
-        // Base mass is the gram, so 1 J = 1000 g·m²/s².
-        b(
-            &mut r,
-            "J",
-            energy(),
-            int(1000),
-            false,
-            &["joule", "joules"],
-        );
-        b(&mut r, "kJ", energy(), dec("1e6"), false, &[]);
-        b(&mut r, "kWh", energy(), dec("3.6e9"), false, &[]);
-        b(&mut r, "W", power(), int(1000), false, &["watt", "watts"]);
-        b(&mut r, "kW", power(), dec("1e6"), false, &[]);
-        b(&mut r, "MW", power(), dec("1e9"), false, &[]);
-        b(&mut r, "bp", Dims::new(), dec("0.0001"), false, &[]);
         for code in ISO_4217.split(' ') {
             let minor = if ZERO_DECIMAL.contains(code) {
                 0
@@ -357,6 +264,8 @@ impl Registry {
                     word: false,
                     currency: true,
                     minor,
+                    builtin: true,
+                    plural: code.into(),
                 },
             );
             r.aliases.insert(code.into(), code.into());
@@ -381,13 +290,37 @@ impl Registry {
         self.defs.get(canon).map(|d| d.currency).unwrap_or(false)
     }
 
-    /// `unit seat`, `unit dozen = 12`, `unit sprint = 2 weeks`.
+    /// Why `name` can't name a new unit: it is a built-in unit or alias,
+    /// or another unit's plural (§6.3). `None` when it is free or names
+    /// a declared unit (compared by its definition).
+    fn taken(&self, name: &str) -> Option<String> {
+        let canon = self.aliases.get(name)?;
+        let def = &self.defs[canon];
+        Some(if def.currency {
+            format!("`{name}` is an ISO 4217 currency code")
+        } else if def.builtin && canon == name {
+            format!("`{name}` is a built-in unit")
+        } else if def.builtin {
+            format!("`{name}` is a built-in unit (`{canon}`)")
+        } else if canon != name {
+            format!("`{name}` is the plural of unit `{canon}`")
+        } else {
+            return None;
+        })
+    }
+
+    /// `unit seat`, `unit dozen = 12`, `unit sprint = 2 weeks`; `plural`
+    /// as declared (`unit person (people)`), or the regular one (§6.3).
     /// Errors are `(code, message)`.
     pub fn define(
         &mut self,
         name: &str,
         value: Option<(R, Unit)>,
+        plural: Option<&str>,
     ) -> Result<(), (&'static str, String)> {
+        if let Some(why) = self.taken(name) {
+            return Err(("duplicate-name", why));
+        }
         if value.as_ref().is_some_and(|(v, _)| !v.is_positive()) {
             return Err(("domain", "a unit's size must be positive".into()));
         }
@@ -396,14 +329,9 @@ impl Registry {
                 return Err(("limit", UNIT_EXP_ERROR.into()));
             }
         }
-        let def = match value {
-            None => UnitDef {
-                dims: dims(&[(&format!("unit:{name}"), 1)]),
-                factor: int(1),
-                word: true,
-                currency: false,
-                minor: 0,
-            },
+        let plural = plural.map_or_else(|| regular_plural(name), str::to_string);
+        let (dims, factor) = match value {
+            None => (dims(&[(&format!("unit:{name}"), 1)]), int(1)),
             Some((v, u)) => {
                 // A unit's size is a number: within 10^±10000 (§6.3).
                 let size_error = |e: NumError| {
@@ -415,17 +343,23 @@ impl Registry {
                 };
                 let (size, _) = self.ratio(&u, &Unit::none()).map_err(size_error)?;
                 let factor = crate::num::mul(&v, &size, true).map_err(size_error)?;
-                UnitDef {
-                    dims: self.dims(&u),
-                    factor,
-                    word: true,
-                    currency: false,
-                    minor: 0,
-                }
+                (self.dims(&u), factor)
             }
         };
+        let def = UnitDef {
+            dims,
+            factor,
+            word: true,
+            currency: false,
+            minor: 0,
+            builtin: false,
+            plural,
+        };
         if let Some(existing) = self.defs.get(name) {
-            if existing.dims == def.dims && existing.factor == def.factor {
+            if existing.dims == def.dims
+                && existing.factor == def.factor
+                && existing.plural == def.plural
+            {
                 return Ok(());
             }
             return Err((
@@ -433,11 +367,18 @@ impl Registry {
                 format!("unit `{name}` is already declared differently"),
             ));
         }
+        if def.plural != name {
+            if let Some(why) = self.taken(&def.plural).or_else(|| {
+                self.defs
+                    .contains_key(&def.plural)
+                    .then(|| format!("`{}` is already a unit", def.plural))
+            }) {
+                return Err(("duplicate-name", format!("the plural of `{name}`: {why}")));
+            }
+            self.aliases.insert(def.plural.clone(), name.into());
+        }
         self.defs.insert(name.into(), def);
         self.aliases.insert(name.into(), name.into());
-        self.aliases
-            .entry(format!("{name}s"))
-            .or_insert_with(|| name.into());
         Ok(())
     }
 
@@ -756,7 +697,7 @@ impl Registry {
     /// `6.2 months`: plural only for a single full-word unit to the first power.
     pub fn display_plural(&self, u: &Unit, is_one: bool) -> String {
         if !is_one && u.0.len() == 1 && u.0[0].1 == 1 && self.def(&u.0[0].0).word {
-            return format!("{}s", u.0[0].0);
+            return self.def(&u.0[0].0).plural.clone();
         }
         self.display(u)
     }
@@ -777,6 +718,24 @@ impl Registry {
         c.sort();
         c.into_iter().take(3).map(|(_, k)| k.clone()).collect()
     }
+}
+
+/// The regular English plural of a unit name (§6.3): `+es` after `s`,
+/// `x`, `z`, `ch`, `sh`; a consonant and `y` become `ies`; otherwise `+s`.
+pub fn regular_plural(name: &str) -> String {
+    if ["s", "x", "z", "ch", "sh"]
+        .iter()
+        .any(|e| name.ends_with(e))
+    {
+        return format!("{name}es");
+    }
+    let mut rev = name.chars().rev();
+    if let (Some('y'), Some(c)) = (rev.next(), rev.next()) {
+        if c.is_alphabetic() && !"aeiouAEIOU".contains(c) {
+            return format!("{}ies", &name[..name.len() - 1]);
+        }
+    }
+    format!("{name}s")
 }
 
 /// Two currencies in code order: the key of the rate between them.
@@ -1061,6 +1020,67 @@ mod tests {
         assert_eq!(
             reg.find_rate("USD", "EUR").unwrap().unwrap().0,
             dec("1.08").recip()
+        );
+    }
+
+    #[test]
+    fn a_unit_named_like_a_built_in_unit_or_alias_is_a_duplicate() {
+        let mut reg = Registry::new();
+        for (name, msg) in [
+            ("hour", "`hour` is a built-in unit (`h`)"),
+            ("h", "`h` is a built-in unit"),
+            ("USD", "`USD` is an ISO 4217 currency code"),
+        ] {
+            assert_eq!(
+                reg.define(name, None, None),
+                Err(("duplicate-name", msg.to_string())),
+                "{name}"
+            );
+        }
+        assert_eq!(reg.define("Hour", None, None), Ok(()));
+    }
+
+    #[test]
+    fn custom_units_take_the_regular_english_plural_or_their_own() {
+        for (name, plural) in [
+            ("box", "boxes"),
+            ("bus", "buses"),
+            ("church", "churches"),
+            ("dish", "dishes"),
+            ("city", "cities"),
+            ("key", "keys"),
+            ("seat", "seats"),
+            ("y", "ys"),
+        ] {
+            assert_eq!(regular_plural(name), plural);
+        }
+        let mut reg = Registry::new();
+        reg.define("box", None, None).unwrap();
+        reg.define("person", None, Some("people")).unwrap();
+        reg.define("dozen", Some((int(12), Unit::none())), Some("dozen"))
+            .unwrap();
+        assert_eq!(reg.resolve("boxes"), Some("box"));
+        assert_eq!(reg.resolve("people"), Some("person"));
+        assert_eq!(reg.display_plural(&Unit::single("box"), false), "boxes");
+        assert_eq!(reg.display_plural(&Unit::single("person"), false), "people");
+        assert_eq!(reg.display_plural(&Unit::single("dozen"), false), "dozen");
+        for (name, msg) in [
+            ("boxes", "`boxes` is the plural of unit `box`"),
+            ("people", "`people` is the plural of unit `person`"),
+        ] {
+            assert_eq!(
+                reg.define(name, None, None),
+                Err(("duplicate-name", msg.to_string()))
+            );
+        }
+        let mut reg = Registry::new();
+        reg.define("seats", None, None).unwrap();
+        assert_eq!(
+            reg.define("seat", None, None),
+            Err((
+                "duplicate-name",
+                "the plural of `seat`: `seats` is already a unit".to_string()
+            ))
         );
     }
 }

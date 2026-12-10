@@ -786,8 +786,8 @@ mod tests {
         let m = Unit::single("m");
         for i in 0..40 {
             let size = |s: &str| Some((num::parse_decimal(s).unwrap(), m.clone()));
-            reg.define(&format!("u{i}"), size("3e99")).unwrap();
-            reg.define(&format!("v{i}"), size("7e-100")).unwrap();
+            reg.define(&format!("u{i}"), size("3e99"), None).unwrap();
+            reg.define(&format!("v{i}"), size("7e-100"), None).unwrap();
         }
         let power = |p: &str| {
             Num::with_unit(

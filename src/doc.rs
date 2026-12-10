@@ -1308,14 +1308,33 @@ impl<'a> Builder<'a> {
                 ))
             }
         };
-        let value = if toks.len() > 2 {
-            if toks[2].tok != Tok::Sym("=") {
+        // `unit person (people)`: the plural, then the `=` if any.
+        let mut eq = 2;
+        let mut plural = None;
+        if kw == "unit" && toks.get(2).map(|t| &t.tok) == Some(&Tok::Sym("(")) {
+            match (toks.get(3).map(|t| &t.tok), toks.get(4).map(|t| &t.tok)) {
+                (Some(Tok::Ident(p)), Some(Tok::Sym(")"))) => plural = Some(p.clone()),
+                _ => {
+                    let at = toks
+                        .get(3)
+                        .map_or((toks[2].start, toks[2].end), |t| (t.start, t.end));
+                    return Err(DeclError::parse(
+                        format!("expected the plural of `{name}` in parentheses, e.g. `unit {name} ({name}s)`"),
+                        None,
+                    )
+                    .at(at));
+                }
+            }
+            eq = 5;
+        }
+        let value = if toks.len() > eq {
+            if toks[eq].tok != Tok::Sym("=") {
                 return Err(DeclError::parse(
                     format!("expected `=` after `{kw} {name}`"),
                     None,
                 ));
             }
-            let e = parse_from(text, toks[2].end, &self.doc.reg).map_err(|e| DeclError {
+            let e = parse_from(text, toks[eq].end, &self.doc.reg).map_err(|e| DeclError {
                 code: e.code,
                 msg: e.msg,
                 hint: e.hint,
@@ -1362,17 +1381,22 @@ impl<'a> Builder<'a> {
             e
         };
         if kw == "unit" {
-            // Unit names may not be keywords (§4.3).
-            if crate::units::KEYWORDS.contains(&name.as_str())
-                || DECL_KEYWORDS.contains(&name.as_str())
-            {
-                return Err(DeclError::parse(
-                    format!("`{name}` is a keyword and cannot be a unit name"),
-                    None,
-                )
-                .at((toks[1].start, toks[1].end)));
+            // Unit names and plurals may not be keywords (§4.3).
+            let keyword =
+                |n: &str| crate::units::KEYWORDS.contains(&n) || DECL_KEYWORDS.contains(&n);
+            for (n, k) in std::iter::once((&name, 1)).chain(plural.iter().map(|p| (p, 3))) {
+                if keyword(n) {
+                    return Err(DeclError::parse(
+                        format!("`{n}` is a keyword and cannot be a unit name"),
+                        None,
+                    )
+                    .at((toks[k].start, toks[k].end)));
+                }
             }
-            self.doc.reg.define(&name, value).map_err(duplicate)?;
+            self.doc
+                .reg
+                .define(&name, value, plural.as_deref())
+                .map_err(duplicate)?;
             self.decl_lines.entry((kw, key)).or_insert((no, written));
             self.site(&name, NameKind::Unit, no, toks[1].start, toks[1].end);
             Ok(())
@@ -2945,6 +2969,28 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_unit_may_declare_its_plural_in_parentheses() {
+        let doc = doc_of("unit person (people)\nunit dozen (dozen) = 12\nunit box\nunit boxes");
+        let errs: Vec<(usize, usize, &str)> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.col, d.code.as_str()))
+            .collect();
+        assert_eq!(errs, [(3, 5, "duplicate-name")]);
+        assert_eq!(doc.reg.resolve("people"), Some("person"));
+        assert_eq!(doc.reg.def("dozen").plural, "dozen");
+        for bad in [
+            "unit person (people",
+            "unit person ()",
+            "unit person (2)",
+            "unit person (to)",
+        ] {
+            let doc = doc_of(bad);
+            assert_eq!(doc.diags[0].code, "parse", "{bad}");
+        }
     }
 
     /// Lines in Markdown blocks: each `(block, text)` on its own file line.

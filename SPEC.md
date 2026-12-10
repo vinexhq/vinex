@@ -510,6 +510,28 @@ conversion factor (between units, a rate to a power, or a chain of rates) is
 estimated before it is built: a factor or a result beyond 10^±10000 is a
 `limit` error, so `unit a = 1e9000 m` is valid but `1 a^100 to m^100` is not.
 
+A unit's name must not be a built-in unit name or alias ([§8.3](#83-units);
+compared case-sensitively, as unit names are): `unit hour` is a
+`duplicate-name` error, "`hour` is a built-in unit (`h`)", while `unit Hour`
+is a new unit. A declared unit is written in the plural for any amount but 1,
+and accepted in the plural on input: English's regular plural, `+es` after
+`s`, `x`, `z`, `ch` or `sh` (`box` → `boxes`), a consonant and `y` becoming
+`ies` (`city` → `cities`, but `key` → `keys`), otherwise `+s`. Another plural
+is declared in parentheses after the name: `unit person (people)`, and
+`unit dozen (dozen) = 12` for one that doesn't change. A unit named like
+another unit's name or plural (`unit box`, then `unit boxes`) is a
+`duplicate-name` error.
+
+```vinex isolated
+# vinex 0.1
+unit box
+unit person (people)
+unit dozen (dozen) = 12
+crates = 3 box * 1              # => 3 boxes
+team   = 2 people + 1 person    # => 3 people
+eggs   = 2 dozen to dozen       # => 2 dozen
+```
+
 A unit or rate declared twice must be declared the same way: identical
 duplicates are allowed (as across imports, [§6.5](#65-imports)), differing
 ones are a `duplicate-name` error at the later name in file order (whatever
@@ -856,9 +878,22 @@ names. To give a computed number a unit, multiply: `n * 1 day`,
 | energy, power | `J kJ kWh W kW MW` |
 | currency    | every ISO 4217 code (`USD EUR BRL JPY …`). Each currency is its own dimension. |
 
-Full words and plurals are accepted (`days`, `hours`, `months`, `meters`).
-Display uses the plural of a full word when the value isn't 1
-(`6.2069 months`).
+Each unit is also accepted under these names (case-sensitive, like every
+unit name):
+
+| Unit | Also written |
+|------|--------------|
+| `m` `km` `cm` `mm` `um` `nm` | `meter(s)` `metre(s)`, `kilometer(s)` `kilometre(s)`, `centimeter(s)` `centimetre(s)`, `millimeter(s)` `millimetre(s)`, `micrometer(s)` `micrometre(s)`, `nanometer(s)` `nanometre(s)` |
+| `mi` `yd` `ft` `in` | `mile(s)`, `yard(s)`, `foot` `feet`, `inch` `inches` |
+| `g` `kg` `mg` `t` `lb` `oz` | `gram(s)` `gramme(s)`, `kilogram(s)` `kilogramme(s)`, `milligram(s)` `milligramme(s)`, `tonne(s)`, `lbs` `pound(s)`, `ounce(s)` |
+| `s` `ms` `min` `h` | `sec(s)` `second(s)`, `millisecond(s)`, `mins` `minute(s)`, `hr(s)` `hour(s)` |
+| `day` `week` `month` `year` | `days`, `weeks`, `months`, `years` `yr(s)` |
+| `bit` `B` `KB` `MB` `GB` `TB` `PB` | `bits`, `byte(s)`, `kilobyte(s)`, `megabyte(s)`, `gigabyte(s)`, `terabyte(s)`, `petabyte(s)` |
+| `L` `mL` `gal` | `l` `liter(s)` `litre(s)`, `ml` `milliliter(s)` `millilitre(s)`, `gallon(s)` |
+| `J` `kJ` `W` `kW` `MW` | `joule(s)`, `kilojoule(s)`, `watt(s)`, `kilowatt(s)`, `megawatt(s)` |
+
+Display uses the plural of a full word (`day`, `week`, `month`, `year` and
+declared units) when the value isn't 1 (`6.2069 months`, `3 boxes`).
 
 #### Unit algebra
 
@@ -2474,7 +2509,8 @@ decl        = value_decl | fn_decl | unit_decl | rate_decl
 
 value_decl  = IDENT "=" expr ;
 fn_decl     = "fn" IDENT "(" [ IDENT { "," IDENT } ] ")" "=" expr ;
-unit_decl   = "unit" UNIT_NAME [ "=" quantity ] ;
+unit_decl   = "unit" UNIT_NAME [ "(" UNIT_NAME ")" ] [ "=" quantity ] ;
+(* the parenthesised name is the unit's plural *)
 rate_decl   = "rate" CURRENCY "=" quantity ;
 import_decl = "import" STRING "as" IDENT ;
 

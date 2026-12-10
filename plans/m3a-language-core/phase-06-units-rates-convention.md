@@ -96,14 +96,14 @@ error per component, reverse pairs, self-rates), `src/report.rs`, `tests/cli.rs`
 literal combination), `src/doc.rs` (`unit name (plural)`), `tests/cli.rs`, `SPEC.md`
 (§6.3, §8.3, Appendix A `unit_decl`)
 **Acceptance criteria:**
-- [ ] `users = 50` / `per_user = 100 USD/users` → `unknown-unit` at 3:20, hint
+- [x] `users = 50` / `per_user = 100 USD/users` → `unknown-unit` at 3:20, hint
       "write `100 USD / users`" — case 48
-- [ ] `unit hour` → `duplicate-name`; `unit Hour` → ok; `unit box` / `unit boxes` →
+- [x] `unit hour` → `duplicate-name`; `unit Hour` → ok; `unit box` / `unit boxes` →
       `duplicate-name` — case 49
-- [ ] `1 km*m` → `0.001 km^2`; `SQRT(4 km*m)` → `0.0632456 km` — case 50
-- [ ] `unit box`: `3 box * 1` → `3 boxes`; `unit key`: `3 keys`; `unit person (people)`:
+- [x] `1 km*m` → `0.001 km^2`; `SQRT(4 km*m)` → `0.0632456 km` — case 50
+- [x] `unit box`: `3 box * 1` → `3 boxes`; `unit key`: `3 keys`; `unit person (people)`:
       `2 people` — case 52
-- [ ] `2 centimetres to m` → `0.02 m`; `2 hrs to min` → `120 min`; `1 kilobyte to B` →
+- [x] `2 centimetres to m` → `0.02 m`; `2 hrs to min` → `120 min`; `1 kilobyte to B` →
       `1,000 B` — case 53
 
 ### Task 3: ISO 4217 table, hints, messages, dates
