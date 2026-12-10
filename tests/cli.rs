@@ -1845,3 +1845,27 @@ fn grid_literal_and_column_unit_errors_are_located_where_they_start() {
     assert_eq!(at("t[1].b"), json(3, 15), "{j}");
     assert_eq!(at("g.A2"), json(7, 7), "{j}");
 }
+
+#[test]
+fn stale_annotation_warnings_name_their_value_or_cell() {
+    let p = temp_copy(
+        "stale-names.vx",
+        "# vinex 0.1\nx = 1 + 1  # => 3\ntable t\n| a | b = a * 2 |\n| - | --------- |\n| 1 | 5 |\n",
+    );
+    let f = p.to_str().unwrap();
+    for cmd in [vec!["check", f, "--json"], vec!["get", f, "x", "--json"]] {
+        let (_, out, _) = vinex(&cmd);
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let names: Vec<&serde_json::Value> = j["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| &w["names"])
+            .collect();
+        assert_eq!(
+            names,
+            [&serde_json::json!(["x"]), &serde_json::json!(["t[1].b"])],
+            "{j}"
+        );
+    }
+}

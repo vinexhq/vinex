@@ -518,7 +518,7 @@ fn stale_json(stale: &[report::Change], doc: &Doc, file: &str) -> Vec<Json> {
             json!({"severity": "warning", "code": "stale-annotation",
                    "message": format!("`{}` → `{}`", esc(old), esc(&c.new)),
                    "hint": "run `vinex calc`", "file": file, "line": c.line + 1,
-                   "col": doc.file_col(c.line, c.col), "names": [], "cause": [],
+                   "col": doc.file_col(c.line, c.col), "names": [c.name], "cause": [],
                    "cause_omitted": 0})
         })
         .collect()

@@ -16,10 +16,12 @@ pub struct Analysis {
     pub changes: Vec<Change>,
 }
 
-/// An annotation or computed cell `calc` writes: at 0-based `line`, byte
-/// `col` (its `# =>`, or the cell's text), `old` text (`None` when missing).
+/// An annotation or computed cell `calc` writes: the value or cell `name`,
+/// at 0-based `line`, byte `col` (its `# =>`, or the cell's text), `old`
+/// text (`None` when missing).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
+    pub name: String,
     pub line: usize,
     pub col: usize,
     pub old: Option<String>,
@@ -116,11 +118,12 @@ impl<'a> ErrorSink<'a> {
     }
 }
 
-fn annotate(a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
+fn annotate(name: &str, a: &Annot, new: &str, line_text: &str, out: &mut Analysis) {
     if a.existing.as_deref() == Some(new) {
         return;
     }
     out.changes.push(Change {
+        name: name.to_string(),
         line: a.line,
         col: a.at.unwrap_or(a.code_end),
         old: a.existing.clone(),
@@ -233,6 +236,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         sink.report(&v, || decl.name.clone(), decl.line);
         if !decl.is_literal() && decl.expr.is_ok() {
             annotate(
+                &decl.name,
                 &decl.annot,
                 &display(&v, &ev.reg),
                 text(decl.annot.line),
@@ -257,6 +261,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                     let raw = text(cell.line).get(cell.start..cell.end).unwrap_or("");
                     let col = cell.start + raw.len() - raw.trim_start().len();
                     let change = |old: Option<String>| Change {
+                        name: name(),
                         line: cell.line,
                         col,
                         old,
@@ -291,7 +296,8 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             let v = ev.grid_cell(g, *row, *col);
             sink.report(&v, || format!("{}.{r}", grid.name), grid.line);
             if let (Some(a), CellContent::Formula(Ok(_), _)) = (&cell.annot, &cell.content) {
-                annotate(a, &display(&v, &ev.reg), text(a.line), &mut out);
+                let name = format!("{}.{r}", grid.name);
+                annotate(&name, a, &display(&v, &ev.reg), text(a.line), &mut out);
             }
         }
     }
