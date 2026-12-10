@@ -38,9 +38,13 @@ pub fn stale_hint(file: &str, markdown: bool) -> String {
     let arg = if file == "-" {
         if markdown { "--markdown -" } else { "-" }.to_string()
     } else if !file.is_empty()
-        && file
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c))
+        && !file.starts_with('~')
+        && file.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || "_-./:@%+=,~".contains(c)
+                // `\` separates a Windows path; no Windows shell reads it.
+                || (cfg!(windows) && c == '\\')
+        })
     {
         file.to_string()
     } else {
@@ -925,7 +929,30 @@ pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::doc::{parse_doc, SrcLine};
+
+    #[test]
+    fn the_calc_hint_quotes_a_path_only_where_a_shell_would_change_it() {
+        // `~` expands only at the start of a word; Windows paths have
+        // `\` and short names like `RUNNER~1`.
+        assert_eq!(
+            stale_hint("d/RUNNER~1/a.vx", false),
+            "run `vinex calc d/RUNNER~1/a.vx`"
+        );
+        assert_eq!(stale_hint("~a.vx", false), "run `vinex calc '~a.vx'`");
+        assert_eq!(
+            stale_hint("it's.vx", false),
+            "run `vinex calc 'it'\\''s.vx'`"
+        );
+        let windows = r"C:\Users\a.vx";
+        let expected = if cfg!(windows) {
+            format!("run `vinex calc {windows}`")
+        } else {
+            format!("run `vinex calc '{windows}'`")
+        };
+        assert_eq!(stale_hint(windows, false), expected);
+    }
 
     #[test]
     fn a_look_alike_warning_lists_its_names_in_its_message_only() {
