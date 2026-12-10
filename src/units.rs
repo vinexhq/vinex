@@ -23,6 +23,10 @@ pub struct UnitDef {
     pub builtin: bool,
     /// How a full-word unit is written for any amount but 1 (`boxes`).
     pub plural: String,
+    /// The calendar time it holds, as an exponent: 1 for `month`, `year`
+    /// and units declared from them, -1 for `USD/month`, 0 for fixed-length
+    /// time and the rest (§8.3, the `convention` warning).
+    pub cal: i32,
 }
 
 /// Largest unit exponent in any literal or result (§8.1).
@@ -85,6 +89,11 @@ pub struct Registry {
     pairs: HashMap<(String, String), usize>,
     /// The rates as a graph, once a conversion needs it.
     graph: OnceCell<RateGraph>,
+    /// Conversions between calendar and fixed-length time made since the
+    /// evaluator last looked (the `convention` warning, §8.3): the calendar
+    /// unit and the fixed one.
+    notes: std::cell::RefCell<Vec<(String, String)>>,
+    noted: std::cell::Cell<bool>,
     /// Where each conflicting component's `rate-conflict` is reported, by
     /// currency.
     conflict_at: HashMap<String, (usize, (usize, usize))>,
@@ -112,6 +121,8 @@ impl Registry {
             rates: Vec::new(),
             pairs: HashMap::new(),
             graph: OnceCell::new(),
+            notes: Default::default(),
+            noted: Default::default(),
             conflict_at: HashMap::new(),
         };
         let year = dec("31556952"); // 365.2425 days
@@ -238,6 +249,7 @@ impl Registry {
                     minor: None,
                     builtin: true,
                     plural: format!("{name}s"),
+                    cal: i32::from(name == "month" || name == "year"),
                 },
             );
             r.aliases.insert(name.into(), name.into());
@@ -256,11 +268,87 @@ impl Registry {
                     minor,
                     builtin: true,
                     plural: code.into(),
+                    cal: 0,
                 },
             );
             r.aliases.insert(code.into(), code.into());
         }
         r
+    }
+
+    /// The calendar time `u` holds (see [`UnitDef::cal`]).
+    pub fn calendar(&self, u: &Unit) -> i32 {
+        u.0.iter()
+            .map(|(n, e)| self.def(n).cal.saturating_mul(*e))
+            .fold(0, i32::saturating_add)
+    }
+
+    /// Whether converting `from` to `to` turns calendar time into fixed
+    /// time or back (§8.3): the calendar unit and the fixed one it uses.
+    pub fn convention(&self, from: &Unit, to: &Unit) -> Option<(String, String)> {
+        if self.calendar(from) == self.calendar(to) {
+            return None;
+        }
+        let time = dims(&[("time", 1)]);
+        let calendar = |u: &Unit| {
+            u.0.iter()
+                .find(|(n, _)| self.def(n).cal != 0)
+                .map(|(n, _)| match self.def(n).dims == time {
+                    true => n.clone(),
+                    false => "month".to_string(),
+                })
+        };
+        let fixed = |u: &Unit| {
+            u.0.iter()
+                .find(|(n, _)| self.def(n).cal == 0 && self.def(n).dims == time)
+                .map(|(n, _)| n.clone())
+        };
+        let (c, f) = match calendar(from) {
+            Some(c) => (c, fixed(to).or_else(|| fixed(from))),
+            None => (calendar(to)?, fixed(from).or_else(|| fixed(to))),
+        };
+        Some((c, f.unwrap_or_else(|| "day".into())))
+    }
+
+    /// Notes that a conversion turned calendar time into fixed time.
+    pub fn note(&self, pair: (String, String)) {
+        self.notes.borrow_mut().push(pair);
+        self.noted.set(true);
+    }
+
+    /// Whether a conversion was noted since [`Registry::take_notes`].
+    pub fn noted(&self) -> bool {
+        self.noted.get()
+    }
+
+    /// The conversions noted, forgotten here.
+    pub fn take_notes(&self) -> Vec<(String, String)> {
+        self.noted.set(false);
+        std::mem::take(&mut *self.notes.borrow_mut())
+    }
+
+    /// The `convention` warning's message and hint for converting between
+    /// calendar unit `cal` and fixed unit `fixed` (§8.3).
+    pub fn convention_text(&self, cal: &str, fixed: &str) -> (String, String) {
+        let (size, _) = self
+            .ratio(&Unit::single(cal), &Unit::single(fixed))
+            .unwrap_or((R::one(), false));
+        let size = crate::value::fmt_decimal(&size, 6, true);
+        let why = match cal {
+            "month" => "1/12 of a 365.2425-day year",
+            "year" => "a 365.2425-day year",
+            _ => "a month is 1/12 of a 365.2425-day year",
+        };
+        let many = |n: &str| self.display_plural(&Unit::single(n), false);
+        (
+            format!(
+                "{} to {} uses 1 {cal} = {size} {} ({why})",
+                many(cal),
+                many(fixed),
+                many(fixed)
+            ),
+            "for calendar months, use EDATE(date, n)".into(),
+        )
     }
 
     /// Every unit name and alias known (`m`, `meter`, `USD`, …).
@@ -332,8 +420,8 @@ impl Registry {
             }
         }
         let plural = plural.map_or_else(|| regular_plural(name), str::to_string);
-        let (dims, factor) = match value {
-            None => (dims(&[(&format!("unit:{name}"), 1)]), int(1)),
+        let (dims, factor, cal) = match value {
+            None => (dims(&[(&format!("unit:{name}"), 1)]), int(1), 0),
             Some((v, u)) => {
                 // A unit's size is a number: within 10^±10000 (§6.3).
                 let size_error = |e: NumError| {
@@ -345,7 +433,7 @@ impl Registry {
                 };
                 let (size, _) = self.ratio(&u, &Unit::none()).map_err(size_error)?;
                 let factor = crate::num::mul(&v, &size, true).map_err(size_error)?;
-                (self.dims(&u), factor)
+                (self.dims(&u), factor, self.calendar(&u))
             }
         };
         let def = UnitDef {
@@ -356,6 +444,7 @@ impl Registry {
             minor: None,
             builtin: false,
             plural,
+            cal,
         };
         if let Some(existing) = self.defs.get(name) {
             if existing.dims == def.dims
@@ -531,6 +620,9 @@ impl Registry {
     /// the first unit of each dimension winning (§8.3): `km*m` is `km^2`
     /// scaled by 0.001. Returns the scale, whether it is exact, and the unit.
     pub fn combine(&self, u: Unit) -> Result<(R, bool, Unit), NumError> {
+        if u.0.len() < 2 {
+            return Ok((R::one(), true, u));
+        }
         let (mut scale, mut exact, mut acc) = (R::one(), true, Unit::none());
         for f in u.0 {
             let (s, e, out) = self.mul(&acc, &Unit(vec![f]), 1)?;

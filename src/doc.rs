@@ -1,7 +1,7 @@
 //! File structure: declarations, tables, grids, comments and annotations.
 
 use crate::ast::{Expr, Node, NodeId};
-use crate::lexer::{lex, lex_head, Tok};
+use crate::lexer::{lex, lex_head, Tok, Token};
 use crate::num::{check_range, mul_reduced, R};
 use crate::parser::{parse_expression, parse_from, parse_known, parse_unit_text, ParseError};
 use crate::text::{class, ident, refused, Place};
@@ -361,10 +361,23 @@ enum TopLevel {
 }
 
 fn top_level(code: &str) -> TopLevel {
+    top_level_named(code).0
+}
+
+/// [`top_level`], and for a value declaration the name it declares.
+fn top_level_named(code: &str) -> (TopLevel, Option<String>) {
     if code.starts_with('#') {
-        return TopLevel::Other;
+        return (TopLevel::Other, None);
     }
     let toks = lex_head(code).unwrap_or_default();
+    let named = match (toks.first().map(|t| &t.tok), toks.get(1).map(|t| &t.tok)) {
+        (Some(Tok::Ident(n)), Some(Tok::Sym("="))) => Some(n.clone()),
+        _ => None,
+    };
+    (top_level_of(&toks), named)
+}
+
+fn top_level_of(toks: &[Token]) -> TopLevel {
     let kw = match toks.first().map(|t| &t.tok) {
         Some(Tok::Ident(s)) => s.as_str(),
         _ => "",
@@ -377,15 +390,6 @@ fn top_level(code: &str) -> TopLevel {
         "unit" | "rate" if matches!(second, Some(Tok::Ident(_))) => TopLevel::UnitOrRate,
         "import" if matches!(second, Some(Tok::Str(_))) => TopLevel::Other,
         _ => TopLevel::Expression,
-    }
-}
-
-/// The name a value declaration's first line declares (`name = …`).
-fn value_name(code: &str) -> Option<String> {
-    let toks = lex_head(code).ok()?;
-    match (toks.first().map(|t| &t.tok), toks.get(1).map(|t| &t.tok)) {
-        (Some(Tok::Ident(n)), Some(Tok::Sym("="))) => Some(n.clone()),
-        _ => None,
     }
 }
 
@@ -1169,7 +1173,8 @@ impl<'a> Builder<'a> {
                 i += 1;
                 continue;
             }
-            i = match top_level(t) {
+            let (kind, named) = top_level_named(t);
+            i = match kind {
                 TopLevel::UnitOrRate => {
                     let idx = self.continuation(i);
                     let text = self.source_of(&idx).text;
@@ -1177,7 +1182,7 @@ impl<'a> Builder<'a> {
                     idx.last().unwrap() + 1
                 }
                 TopLevel::Expression => {
-                    if let Some(name) = value_name(t) {
+                    if let Some(name) = named {
                         self.value_names.insert(name);
                     }
                     self.continuation(i).last().unwrap() + 1

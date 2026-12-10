@@ -1660,6 +1660,7 @@ Warnings don't change the exit code:
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
 | `stale-annotation` | An annotation or computed cell output that differs from its value ([§11.1](#111-annotations)), at its `# =>` (or the cell's text), naming the value or cell (`affects:` in text). Its hint is one command to paste: `` run `vinex calc 'my model.vx'` `` (the path quoted when a shell needs it; `--markdown -` for Markdown read from stdin). |
 | `annotations-unchecked` | `get`, `eval -f`, `set` or `inputs` couldn't check the file's annotations: its check (which evaluates the whole file) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
+| `convention` | A conversion between calendar time (`month`, `year`, units declared from them) and fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, units declared from them) uses `month` = 1/12 of a 365.2425-day year ([§8.3](#83-units)): "months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)", hint "for calendar months, use EDATE(date, n)". Once per formula or column and unit pair, at the converting expression. `check` and `calc` report every one; `get`, `eval`, `set` and `inputs` those raised while evaluating what was asked (they evaluate it before checking the file's annotations). |
 
 ### 12.2 Semantics
 

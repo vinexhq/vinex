@@ -111,7 +111,9 @@ pub enum Node {
     Coalesce(NodeId, NodeId, Sp),
     To {
         e: NodeId,
-        unit: Box<Unit>,
+        /// The unit, and where `to` is written: the conversion itself
+        /// starts there.
+        unit: Box<(Unit, u32)>,
         hint: crate::value::Hint,
         span: Sp,
     },

@@ -186,7 +186,7 @@
             "path", "internal", "resource", "usage",
             "pragma", "short-row", "confusable-name", "case-name", "invisible-text",
             "shadowed-name", "ambiguous-select", "fence-indent", "unclosed-fence", "fence-container",
-            "stale-annotation", "annotations-unchecked"
+            "stale-annotation", "annotations-unchecked", "convention"
           ]
         },
         { "type": "string" }

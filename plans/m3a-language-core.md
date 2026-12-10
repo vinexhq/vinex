@@ -597,6 +597,22 @@ names cells; `warning:` lines gain codes (`stale-annotation`, `annotations-unche
 in §2). Besides the audit's text: `check --overrides` doesn't exist; `get` reports no
 warnings other than stale annotations; `check`'s cell errors still point at column 1.
 
+**Request-first order (phase 6 POC, §1.3, §5).** *Question:* can `get`, `eval`, `set` and
+`inputs` report the `convention` warnings their request raises without per-value warning
+sets, by evaluating the request before the whole-file stale check, and at what cost?
+*Tried:* the evaluator keeps the warnings it raises in order (once per formula or column
+and unit pair; the text is made only when one is reported); a command reads how many
+there are right after evaluating its request and reports that prefix. `get` and `eval`
+already evaluated the request first. `set` evaluated it after its `--write` read-back,
+which evaluates the whole file, so its request now comes first. `inputs` evaluates only
+literal inputs, which never convert: it has nothing to report. *Learned:* it works with
+no per-value sets: every evaluator starts empty, so each value the request reads is
+evaluated, and warns, during the request; the stale check's later warnings are left out.
+Cost, release, `get v50000` on 50,000 values each reading its own converting value
+(100,000 declarations, 50,000 warnings raised in all): pre-phase 0.65 s, first version
+0.82 s (1.26×: every warning's message was formatted when raised), with the text made
+when reported 0.70 s (1.08×); one converting value read by all 50,000: 0.29 s → 0.30 s.
+
 **Today's JSON, by command** (the input to §1.1): `eval` → `{errors, ok, value}`; `get` →
 `{errors, ok, values, warnings: [string]}`; `set` → `{ok, values: {v: {value, was}},
 written}` with no `errors`, usage errors `{errors: [{code: "arg", message}], ok}`; `check` /

@@ -2708,3 +2708,88 @@ fn json_tells_a_removed_annotation_from_a_cell_that_becomes_empty() {
         "{out}"
     );
 }
+
+#[test]
+fn converting_calendar_months_to_days_warns_convention() {
+    let (code, out, _) = vinex(&["eval", "3 months to days", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["value"]["display"], "91.3106 days");
+    let w = j["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{out}");
+    assert_eq!(
+        (&w[0]["code"], &w[0]["line"], &w[0]["col"]),
+        (
+            &serde_json::json!("convention"),
+            &serde_json::json!(1),
+            &serde_json::json!(10)
+        )
+    );
+    assert_eq!(
+        w[0]["message"],
+        "months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)"
+    );
+    assert_eq!(w[0]["hint"], "for calendar months, use EDATE(date, n)");
+    let (code, out, err) = vinex(&["eval", "3 months to days"]);
+    assert_eq!((code, out.as_str()), (0, "91.3106 days\n"));
+    assert_eq!(
+        err,
+        "<expr>:1:10: warning[convention]: months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)\n 1 | 3 months to days\n   |          ^^^^^^^\n  hint: for calendar months, use EDATE(date, n)\n"
+    );
+    let (code, out, err) = vinex(&["eval", "1 year to months"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "12 months\n", ""));
+}
+
+#[test]
+fn get_reports_the_convention_warnings_its_request_raised() {
+    let src = "# vinex 0.1\na = 3 months to days\nb = a + 1 day\nc = 1 year to h\n";
+    let p = temp_copy("convention-get.vx", src);
+    let path = p.to_str().unwrap();
+    let (code, out, _) = vinex(&["get", path, "b", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let w: Vec<(String, u64, u64)> = j["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "convention")
+        .map(|w| {
+            (
+                w["file"].as_str().unwrap().to_string(),
+                w["line"].as_u64().unwrap(),
+                w["col"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(w, [(path.to_string(), 2, 14)]);
+    let (_, _, err) = vinex(&["get", path, "b"]);
+    assert!(
+        err.contains(":2:14: warning[convention]: months to days"),
+        "{err}"
+    );
+    assert!(!err.contains("years to"), "{err}");
+}
+
+#[test]
+fn set_reports_the_convention_warnings_its_request_raised_before_the_read_back() {
+    let src = "# vinex 0.1\nm = 3 months\nd = m to days  # => 91.3106 days\nc = 1 year to h  # => 8,765.82 h\n";
+    for write in [false, true] {
+        let p = temp_copy("convention-set.vx", src);
+        let path = p.to_str().unwrap();
+        let mut args = vec!["set", path, "m=4 months", "--get", "d", "--json"];
+        if write {
+            args.push("--write");
+        }
+        let (code, out, _) = vinex(&args);
+        assert_eq!(code, 0, "{out}");
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let w: Vec<u64> = j["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "convention")
+            .map(|w| w["line"].as_u64().unwrap())
+            .collect();
+        assert_eq!(w, [3], "write: {write}: {out}");
+    }
+}

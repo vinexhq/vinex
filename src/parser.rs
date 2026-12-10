@@ -550,6 +550,7 @@ impl<'a> Parser<'a> {
     fn parse_convert(&mut self) -> PResult<NodeId> {
         let e = self.parse_additive()?;
         if self.is_kw("to") {
+            let at = u32::try_from(self.here().0).unwrap_or(u32::MAX);
             self.bump();
             let (unit, hint) = self.parse_unit_target()?;
             let span = (self.b.span(e).0, self.prev_end());
@@ -560,7 +561,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(self.b.add(Node::To {
                 e,
-                unit: Box::new(unit),
+                unit: Box::new((unit, at)),
                 hint,
                 span: span.into(),
             }));

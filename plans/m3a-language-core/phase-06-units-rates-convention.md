@@ -124,7 +124,7 @@ hint), `SPEC.md` (§8.3, §8.4)
 stale check), `src/eval.rs` (runtime warnings collected while evaluating),
 `plans/m3a-language-core/phase-06-units-rates-convention.md` (notes)
 **Acceptance criteria:**
-- [ ] request results and stale warnings unchanged on the whole suite; timing of `get` on
+- [x] request results and stale warnings unchanged on the whole suite; timing of `get` on
       the last of 50,000 values each reading one converting value recorded (release),
       within 1.1× of the pre-phase build
 
@@ -164,3 +164,15 @@ messages. Everything else unchanged.
 - [ ] timings, noise check and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+### Task 4 (POC): request-first order
+- Result recorded in the design doc §6 ("Request-first order"). The evaluator collects
+  runtime warnings in order (`Evaluator::warnings`, deduplicated per formula or column and
+  unit pair, text made when reported); `get`, `eval` and `set` report the prefix raised
+  before their stale check. `set` now evaluates its request before the `--write`
+  read-back. `inputs` only evaluates literal inputs, which never convert, so it reports
+  none (no change).
+- The first producer (`to`) landed with the mechanism so it could be tested end to end
+  (`eval "3 months to days"`); the other triggers are Task 5.
+- Timing (release, `get v50000`, 50,000 values each reading its own converting value):
+  pre-phase 0.65 s, phase 0.70 s (1.08×).

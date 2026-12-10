@@ -97,6 +97,10 @@ pub struct Evaluator<'d> {
     /// Names in conditions in function bodies found hiding another one
     /// (`shadowed-name`), and where, so each is noted once.
     shadows: RefCell<Shadows>,
+    /// Warnings raised while evaluating (`convention`, §12.1), in the order
+    /// they were raised, each once per formula or column and what it is
+    /// about. Commands that answer a request report those raised by it.
+    warnings: RefCell<(Vec<RtWarning>, HashSet<WarnKey>)>,
     /// The names that meant something when evaluated, by source and
     /// offset (for the static resolution's tests).
     #[cfg(test)]
@@ -111,6 +115,28 @@ struct StaticRefs {
     done: HashSet<usize>,
     at: HashMap<(usize, usize), Value>,
 }
+
+/// A warning found while evaluating, where it was found: a `convention`
+/// warning about converting between calendar unit `cal` and fixed unit
+/// `fixed` (§8.3). Its text is made when it is reported.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RtWarning {
+    pub code: &'static str,
+    pub cal: String,
+    pub fixed: String,
+    /// The source and bytes it is about.
+    pub origin: (usize, Span),
+}
+
+/// What a warning is noted once for: a formula (by source) or a column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WarnScope {
+    Formula(usize),
+    Column(usize, usize),
+}
+
+/// A warning's scope and the units it is about: noted once.
+type WarnKey = (WarnScope, String, String);
 
 /// Names found hiding another one, and their places (source, offset).
 type Shadows = (Vec<Shadow>, HashSet<(usize, usize)>);
@@ -226,6 +252,7 @@ impl<'d> Evaluator<'d> {
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
             shadows: RefCell::new(Default::default()),
+            warnings: RefCell::default(),
             #[cfg(test)]
             resolved: RefCell::new(Default::default()),
         }
@@ -1251,6 +1278,43 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// The warnings raised so far, in the order they were raised. A
+    /// command answering a request reads how many there are once the
+    /// request is evaluated: those are the request's (§12.1).
+    pub fn warnings(&self) -> Vec<RtWarning> {
+        self.warnings.borrow().0.clone()
+    }
+
+    /// How many warnings were raised so far.
+    pub fn warning_count(&self) -> usize {
+        self.warnings.borrow().0.len()
+    }
+
+    /// Raises a `convention` warning at `origin` for each conversion
+    /// between calendar and fixed-length time noted since the last look,
+    /// once per `scope` and unit pair (§8.3).
+    fn conventions(&self, scope: WarnScope, origin: (usize, Span)) {
+        let mut ws = self.warnings.borrow_mut();
+        for (cal, fixed) in self.reg.take_notes() {
+            let key = (scope, cal, fixed);
+            if ws.1.contains(&key) {
+                continue;
+            }
+            ws.0.push(RtWarning {
+                code: "convention",
+                cal: key.1.clone(),
+                fixed: key.2.clone(),
+                origin,
+            });
+            ws.1.insert(key);
+        }
+    }
+
+    /// A warning's message and hint.
+    pub fn warning_text(&self, w: &RtWarning) -> (String, String) {
+        self.reg.convention_text(&w.cal, &w.fixed)
+    }
+
     /// The names evaluation found hiding another one in conditions in
     /// function bodies.
     pub fn shadowed(&self) -> Vec<Shadow> {
@@ -1400,6 +1464,16 @@ impl<'d> Evaluator<'d> {
     /// Pushes node `id`'s value, located at the node.
     fn done(&self, m: &mut Machine, f: u32, id: NodeId, v: Value) {
         let frame = &m.frames[f as usize];
+        if self.reg.noted() {
+            let span = match &frame.ast[id] {
+                Node::To { span, unit, .. } => (unit.1 as usize, span.get().1),
+                n => n.span(),
+            };
+            self.conventions(
+                WarnScope::Formula(frame.scope.ctx.src),
+                (frame.scope.ctx.src, span),
+            );
+        }
         let v = self.locate(v, frame.scope.ctx.src, frame.ast[id].span());
         self.saw(m, &v);
         m.vals.push(v);
@@ -1587,7 +1661,7 @@ impl<'d> Evaluator<'d> {
                 Err(e) => e,
             },
             (Node::To { unit, hint, .. }, _) => match m.pop() {
-                Value::Num(n) => match ops::convert(&n, unit, *hint, reg) {
+                Value::Num(n) => match ops::convert(&n, &unit.0, *hint, reg) {
                     Ok(n) => Value::from(n),
                     Err(e) => e,
                 },

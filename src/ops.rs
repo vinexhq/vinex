@@ -191,6 +191,9 @@ pub fn value_in(n: &Num, to: &Unit, reg: &Registry) -> Result<(R, bool), Value> 
     if n.unit == *to {
         return Ok((n.v.clone(), n.exact));
     }
+    if let Some(pair) = reg.convention(&n.unit, to) {
+        reg.note(pair);
+    }
     let (f, f_exact) = reg.ratio(&n.unit, to).map_err(range_of)?;
     let exact = n.exact && f_exact;
     Ok((num::mul(&n.v, &f, exact).map_err(range_of)?, exact))

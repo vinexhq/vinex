@@ -784,6 +784,32 @@ fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String)
     (json, text)
 }
 
+/// The first `n` warnings evaluation raised (`convention`, §12.1): those of
+/// the request, as JSON and as text.
+fn request_warnings(ev: &Evaluator, n: usize, at: &Locator) -> (Vec<Json>, String) {
+    let mut json = Vec::new();
+    let mut text = String::new();
+    for w in ev.warnings().into_iter().take(n) {
+        let origin = Some(w.origin);
+        let (msg, hint) = ev.warning_text(&w);
+        let (file, line, col) = at.at(&origin);
+        json.push(
+            json!({"severity": "warning", "code": w.code, "message": esc(&msg),
+                         "hint": esc(&hint), "file": file, "line": line, "col": col,
+                         "names": [], "cause": [], "cause_omitted": 0}),
+        );
+        text.push_str(&report::layout(
+            Sev::Warning,
+            w.code,
+            &msg,
+            Some(&hint),
+            at.place(&origin),
+            None,
+        ));
+    }
+    (json, text)
+}
+
 /// A `stale-annotation` warning (§14.3) for each change, at its `# =>`.
 fn stale_json(stale: &[report::Change], doc: &Doc, file: &File) -> Vec<Json> {
     let hint = report::stale_hint(&file.display, file.markdown);
@@ -983,6 +1009,8 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     };
     let mut ev = Evaluator::new(&doc);
     let (v, src, read) = eval_text(&mut ev, expr);
+    // The request's warnings: those raised before the stale check (§12.1).
+    let raised = ev.warning_count();
     let errors = shown_errors(expr, &v, &ev);
     let (mut out, mut err) = (String::new(), String::new());
     // JSON is written as text: a large table's tree wouldn't fit.
@@ -1003,15 +1031,19 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     if let Some(code) = ran_out(loaded.as_ref().map(|f| f.display.as_str()), json) {
         return code;
     }
-    let (warnings, warning) = match &loaded {
+    let (stale, warning) = match &loaded {
         Some(f) => stale_warnings(f, &doc, &ev),
         None => Default::default(),
     };
+    let file = loaded.as_ref().map(|f| f.display.as_str());
+    let at = Locator::new(&ev, file).labelled(src, "<expr>".into());
+    let (mut warnings, raised) = request_warnings(&ev, raised, &at);
+    warnings.extend(stale);
     match report {
         Some((errors, value)) => print_envelope(&errors, &warnings, &[("value", vec![&value])]),
         None => {
             print!("{out}");
-            eprint!("{err}{warning}");
+            eprint!("{err}{raised}{warning}");
         }
     }
     u8::from(!errors.is_empty())
@@ -1087,12 +1119,16 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             }
         }
     }
+    // The request's warnings: those raised before the stale check (§12.1).
+    let raised = ev.warning_count();
+    let mut at = Locator::new(&ev, Some(&file.display));
+    for (src, label) in labels {
+        at = at.labelled(src, label);
+    }
+    let (mut warnings, raised) = request_warnings(&ev, raised, &at);
     if !json {
-        let mut at = Locator::new(&ev, Some(&file.display));
-        for (src, label) in labels {
-            at = at.labelled(src, label);
-        }
         printed.push((false, errors_text(&text_errors, &at, &own)));
+        printed.push((false, raised));
     }
     if let Some(code) = ran_out(Some(&file.display), json) {
         return code;
@@ -1100,7 +1136,8 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     // Checking the file's annotations evaluates all of it: if that runs out
     // of a resource, the values asked for are still right; say what wasn't
     // checked instead.
-    let (warnings, warning) = stale_warnings(&file, &doc, &ev);
+    let (stale, warning) = stale_warnings(&file, &doc, &ev);
+    warnings.extend(stale);
     if json {
         let keys: Vec<String> = values
             .keys()
@@ -1575,68 +1612,9 @@ fn cmd_set(
         }
     }
     ev.reset();
-    let new_text = if write {
-        // One edit per written cell, and one completion per short row (§9.1).
-        let mut rows: Vec<(usize, usize)> = cell_writes.iter().map(|w| (w.0, w.1)).collect();
-        rows.sort_unstable();
-        rows.dedup();
-        for (t, r) in rows {
-            let table = &doc.tables[t];
-            let here: Vec<&(usize, usize, usize, String)> = cell_writes
-                .iter()
-                .filter(|w| (w.0, w.1) == (t, r))
-                .collect();
-            for w in &here {
-                if w.2 < table.shapes[r].present {
-                    // Cells are placed in the unit's text, not the file's.
-                    let line = doc
-                        .line_text
-                        .get(&table.rows[r][w.2].line)
-                        .map_or("", String::as_str);
-                    edits.push(report::cell_edit(table, r, w.2, line, &w.3));
-                }
-            }
-            edits.extend(report::complete_row(table, r, |c| {
-                match here.iter().find(|w| w.2 == c) {
-                    Some(w) => w.3.clone(),
-                    None if table.cols[c].formula.is_some() => {
-                        display_cell(&ev.cell(t, r, c), &ev.reg, t)
-                    }
-                    None => String::new(),
-                }
-            }));
-        }
-        if let Some(e) = edits
-            .iter()
-            .find(|e| file.places.get(e.line) == Some(&files::Place::Unmapped))
-        {
-            return fail(format!(
-                "line {} is in a block vinex can't write into (see `vinex check`)",
-                e.line + 1
-            ));
-        }
-        let text = match files::apply(&file, &edits) {
-            Ok(t) => t,
-            Err(m) => return load_failed(&file.path, FileError::Internal(m), json),
-        };
-        // The file must read back as what was set.
-        let new_file = files::from_text(&file.path, &text, file.markdown);
-        let new_doc = match main_doc(&new_file, json) {
-            Ok(d) => d,
-            Err(c) => return c,
-        };
-        let new_ev = Evaluator::new(&new_doc);
-        let back = read_back(&doc, &ev, &new_doc, &new_ev, &targets);
-        if let Some(code) = ran_out(Some(&file.display), json) {
-            return code;
-        }
-        if let Err(m) = back {
-            return fail(m);
-        }
-        Some(text)
-    } else {
-        None
-    };
+    // The request is evaluated first: the warnings it raises are those
+    // raised before the read-back and the stale check evaluate the rest
+    // of the file (§12.1).
     let shown: Vec<String> = if doc.refused.is_some() {
         refused
     } else if get.is_empty() {
@@ -1717,12 +1695,82 @@ fn cmd_set(
             printed.push((false, errors_text(&named, &at, own.as_slice())));
         }
     }
+    let raised = ev.warning_count();
+    let new_text = if write {
+        // One edit per written cell, and one completion per short row (§9.1).
+        let mut rows: Vec<(usize, usize)> = cell_writes.iter().map(|w| (w.0, w.1)).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        for (t, r) in rows {
+            let table = &doc.tables[t];
+            let here: Vec<&(usize, usize, usize, String)> = cell_writes
+                .iter()
+                .filter(|w| (w.0, w.1) == (t, r))
+                .collect();
+            for w in &here {
+                if w.2 < table.shapes[r].present {
+                    // Cells are placed in the unit's text, not the file's.
+                    let line = doc
+                        .line_text
+                        .get(&table.rows[r][w.2].line)
+                        .map_or("", String::as_str);
+                    edits.push(report::cell_edit(table, r, w.2, line, &w.3));
+                }
+            }
+            edits.extend(report::complete_row(table, r, |c| {
+                match here.iter().find(|w| w.2 == c) {
+                    Some(w) => w.3.clone(),
+                    None if table.cols[c].formula.is_some() => {
+                        display_cell(&ev.cell(t, r, c), &ev.reg, t)
+                    }
+                    None => String::new(),
+                }
+            }));
+        }
+        if let Some(e) = edits
+            .iter()
+            .find(|e| file.places.get(e.line) == Some(&files::Place::Unmapped))
+        {
+            return fail(format!(
+                "line {} is in a block vinex can't write into (see `vinex check`)",
+                e.line + 1
+            ));
+        }
+        let text = match files::apply(&file, &edits) {
+            Ok(t) => t,
+            Err(m) => return load_failed(&file.path, FileError::Internal(m), json),
+        };
+        // The file must read back as what was set.
+        let new_file = files::from_text(&file.path, &text, file.markdown);
+        let new_doc = match main_doc(&new_file, json) {
+            Ok(d) => d,
+            Err(c) => return c,
+        };
+        let new_ev = Evaluator::new(&new_doc);
+        let back = read_back(&doc, &ev, &new_doc, &new_ev, &targets);
+        if let Some(code) = ran_out(Some(&file.display), json) {
+            return code;
+        }
+        if let Err(m) = back {
+            return fail(m);
+        }
+        Some(text)
+    } else {
+        None
+    };
     if let Some(code) = ran_out(Some(&file.display), json) {
         return code;
     }
+    let mut at = Locator::new(&ev, Some(&file.display));
+    for (src, target) in &labels {
+        at = at.labelled(*src, format!("<value of {target}>"));
+    }
+    let (mut warnings, raised) = request_warnings(&ev, raised, &at);
     // The file's own annotations, as it is.
-    let (warnings, warning) = stale_warnings(&file, &doc, &base);
+    let (stale, warning) = stale_warnings(&file, &doc, &base);
+    warnings.extend(stale);
     if !json {
+        printed.push((false, raised));
         printed.push((false, warning));
     }
     for (to_stdout, text) in printed {
