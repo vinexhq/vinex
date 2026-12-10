@@ -562,7 +562,12 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 cx.eval_is("5 / 1 s", "5 s^-1")?;
                 let v = cx.json(&["eval", "4%/month"], 0)?["value"].clone();
-                check(v["unit"] == "month^-1", || format!("4%/month: {v}"))?;
+                check(
+                    v["unit"] == "month^-1"
+                        && v["display_hint"] == "percent"
+                        && v["display"] == "4%/month",
+                    || format!("4%/month: {v}"),
+                )?;
                 cx.vx("r.vx", "table t\n| r |\n| - |\n| 5 s^-1 |\n");
                 cx.get_is("r.vx", "t[1].r", "5 s^-1")
             },
