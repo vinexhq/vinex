@@ -1964,8 +1964,8 @@ Notes:
 - `VALUE(x)` parses text as a data cell does ([§9.3](#93-data-cells)):
   numbers with optional `,` grouping, percents, quantities with units and
   dates; anything else is a `type` error (`VALUE("(5)")`). A number or a date
-  is returned unchanged, exactly (`VALUE(1/3) * 3` is `1`); a bool is a `type`
-  error.
+  is returned unchanged, exactly (`VALUE(1/3) * 3` is `1`); a bool, a list, a row
+  or a table is a `type` error.
 - `DAYS` returns a quantity in `days` outside Excel mode and a plain number
   in Excel mode, matching `date - date` in each context.
 - **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). Calling
@@ -2071,7 +2071,10 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
   error with a hint (`LEN(5 USD)`: "for its digits use `TEXT(x, "0.00")`; for the
   number, `NUMBER(x, "USD")`"), and so, outside Excel mode, are a date (hint
   `TEXT(x, "yyyy-mm-dd")`) and a bool (hint `IF(x, "yes", "no")`); in Excel mode they
-  are read as they are shown ([§10.2](#102-excel-mode)).
+  are read as they are shown ([§10.2](#102-excel-mode)). A list, a row or a table is
+  `type` in every mode, as it is for `TEXT` and `VALUE`: `LEN([1, 2])` "LEN takes text,
+  found list" (hint `TEXTJOIN(", ", true, x)`), a row with the hint to read one of its
+  cells (`x.name`), a table "cannot make text of a table".
 - `&`, `CONCAT` and `TEXTJOIN` build labels from display text
   ([§11.2](#112-display-rules)): `"a" & 1234567` is `"a1,234,567"`, so
   `LEN("" & 1234567)` is `9` while `LEN(1234567)` is `7`. `CONCAT` takes at least one

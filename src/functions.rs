@@ -259,6 +259,20 @@ fn raw_text_arg(name: &str, v: &Value, ev: &Evaluator, excel: bool) -> Result<St
                 hint,
             ))
         }
+        Value::List(_) => Err(Value::err_hint(
+            "type",
+            format!("{name} takes text, found list"),
+            "join its items: `TEXTJOIN(\", \", true, x)`",
+        )),
+        Value::Row(r) => {
+            let msg = format!("{name} takes text, found row");
+            Err(match r.cols.first() {
+                Some(col) => {
+                    Value::err_hint("type", msg, format!("read one of its cells: `x.{col}`"))
+                }
+                None => Value::err("type", msg),
+            })
+        }
         other => text_arg(other, ev),
     }
 }
@@ -959,6 +973,15 @@ impl<'d> Evaluator<'d> {
                             "type",
                             "VALUE takes text, a number or a date, found bool",
                             "write the number you mean: `IF(x, 1, 0)`",
+                        ))
+                    }
+                    v @ (Value::List(_) | Value::Row(_)) => {
+                        return Err(Value::err(
+                            "type",
+                            format!(
+                                "VALUE takes text, a number or a date, found {}",
+                                v.type_name()
+                            ),
                         ))
                     }
                     _ => {}
@@ -2591,9 +2614,11 @@ mod tests {
 
     #[test]
     fn a_text_hint_pasted_gives_a_value() {
-        let decls = "unit seat";
+        let decls = "unit seat\ntable t\n| name |\n| ---- |\n| ab |";
         // The call with `{}` where the hint applies, and what is there.
         let hinted = [
+            ("LEN({})", "[1234567, 5]"),
+            ("LEFT({}, 1)", "t[1]"),
             ("LEN({})", "5 USD"),
             ("LEN({})", "5 kg"),
             ("LEFT({}, 2)", "12.5 USD/month"),
@@ -3015,5 +3040,34 @@ mod tests {
         let decls = format!("big = \"{}\"\ngrid g\n  A1: = big + 1", "x".repeat(5_000));
         let want = format!("!type: cannot use text \"{}… as a number", "x".repeat(999));
         assert_eq!(message(&decls, "g.A1"), want);
+    }
+
+    #[test]
+    fn a_list_in_a_character_function_is_a_type_error() {
+        assert_eq!(
+            eval("LEFT([1234567], 3)"),
+            "!type: LEFT takes text, found list \
+             (hint: join its items: `TEXTJOIN(\", \", true, x)`)"
+        );
+    }
+
+    #[test]
+    fn a_row_in_a_character_function_is_a_type_error() {
+        let decls = "table t\n| name | n |\n| ---- | - |\n| ab | 1 |";
+        assert_eq!(
+            eval_in(decls, "LEN(t[1])"),
+            "!type: LEN takes text, found row (hint: read one of its cells: `x.name`)"
+        );
+    }
+
+    #[test]
+    fn value_of_a_list_or_a_row_is_a_type_error() {
+        let decls = "table t\n| name |\n| ---- |\n| 5 |";
+        for (src, kind) in [("VALUE([5])", "list"), ("VALUE(t[1])", "row")] {
+            assert_eq!(
+                eval_in(decls, src),
+                format!("!type: VALUE takes text, a number or a date, found {kind}")
+            );
+        }
     }
 }
