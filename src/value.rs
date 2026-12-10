@@ -49,12 +49,182 @@ impl Num {
 /// Where an error started: (source index, byte span).
 pub type Origin = Option<(usize, (usize, usize))>;
 
+/// What an error is: its code, message, hint and where it started.
 #[derive(Clone, Debug, PartialEq)]
-pub struct VxError {
+pub struct ErrInfo {
     pub code: &'static str,
     pub msg: String,
     pub hint: Option<String>,
     pub origin: Origin,
+}
+
+/// A place an error passed through on its way to a value (§12.2 `cause`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// A top-level value, by index.
+    Value(u32),
+    /// A table cell: table, row, column.
+    Cell(u32, u32, u32),
+    /// A grid cell: grid, row, column.
+    GridCell(u32, u32, u32),
+    /// A call to a user function the error came back from.
+    Call(Rc<CallSite>),
+}
+
+/// Where a user function was called: its name, and the call's source and
+/// byte offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallSite {
+    pub name: String,
+    pub src: usize,
+    pub at: usize,
+}
+
+/// An error value: what it is, and the places it passed through, nearest
+/// first. Each place is one shared link prepended to the chain below it
+/// (O(1) per value, cell or call), so error values stay shared however many
+/// read them; each link keeps the place nearest the origin that output
+/// shows, so the frames shown are found in O(20) however long the chain.
+#[derive(Clone)]
+pub struct VxError {
+    info: Rc<ErrInfo>,
+    link: Option<Link>,
+}
+
+#[derive(Clone)]
+struct Link {
+    frame: Frame,
+    /// The error as it was before passing through `frame`.
+    next: Rc<VxError>,
+    /// Frames in the chain, this one included.
+    len: usize,
+    /// In a chain of more than [`CAUSE_END`] frames, the link that many
+    /// frames from the origin: the frames from there down are shown.
+    end: Option<Rc<VxError>>,
+}
+
+/// The most frames of a chain shown nearest the reported value, and nearest
+/// the origin (§12.2).
+pub const CAUSE_END: usize = 10;
+
+impl VxError {
+    pub fn new(code: &'static str, msg: String, hint: Option<String>, origin: Origin) -> VxError {
+        VxError {
+            info: Rc::new(ErrInfo {
+                code,
+                msg,
+                hint,
+                origin,
+            }),
+            link: None,
+        }
+    }
+
+    /// `e` having passed through `frame`.
+    pub fn through(e: &Rc<VxError>, frame: Frame) -> Rc<VxError> {
+        let below = e.cause_len();
+        let end = match &e.link {
+            _ if below == CAUSE_END => Some(e.clone()),
+            Some(l) if below > CAUSE_END => l.end.clone(),
+            _ => None,
+        };
+        Rc::new(VxError {
+            info: e.info.clone(),
+            link: Some(Link {
+                frame,
+                next: e.clone(),
+                len: below + 1,
+                end,
+            }),
+        })
+    }
+
+    /// How many places the error passed through.
+    pub fn cause_len(&self) -> usize {
+        self.link.as_ref().map_or(0, |l| l.len)
+    }
+
+    /// The nearest place it passed through.
+    pub fn head(&self) -> Option<&Frame> {
+        self.link.as_ref().map(|l| &l.frame)
+    }
+
+    /// The error as it was before its nearest place.
+    pub fn below_head(e: &Rc<VxError>) -> Rc<VxError> {
+        match &e.link {
+            Some(l) if Rc::ptr_eq(&l.next.info, &e.info) => l.next.clone(),
+            Some(l) => Rc::new(VxError {
+                info: e.info.clone(),
+                link: l.next.link.clone(),
+            }),
+            None => e.clone(),
+        }
+    }
+
+    /// The frames shown (§12.2): every one of a chain of up to 20, else the
+    /// 10 nearest the value and the 10 nearest the origin; and how many are
+    /// left out between them.
+    pub fn cause(&self) -> (Vec<&Frame>, usize) {
+        let len = self.cause_len();
+        fn walk(from: &VxError, n: usize) -> Vec<&Frame> {
+            let mut out = Vec::with_capacity(n);
+            let mut at = from;
+            while let (Some(l), true) = (&at.link, out.len() < n) {
+                out.push(&l.frame);
+                at = &l.next;
+            }
+            out
+        }
+        if len <= 2 * CAUSE_END {
+            return (walk(self, len), 0);
+        }
+        let mut frames = walk(self, CAUSE_END);
+        let end = self.link.as_ref().and_then(|l| l.end.as_deref());
+        frames.extend(end.map(|e| walk(e, CAUSE_END)).unwrap_or_default());
+        (frames, len - 2 * CAUSE_END)
+    }
+}
+
+impl std::ops::Deref for VxError {
+    type Target = ErrInfo;
+    fn deref(&self) -> &ErrInfo {
+        &self.info
+    }
+}
+
+impl std::ops::DerefMut for VxError {
+    fn deref_mut(&mut self) -> &mut ErrInfo {
+        Rc::make_mut(&mut self.info)
+    }
+}
+
+/// Errors are equal when they are the same error, wherever they passed.
+impl PartialEq for VxError {
+    fn eq(&self, other: &VxError) -> bool {
+        Rc::ptr_eq(&self.info, &other.info) || self.info == other.info
+    }
+}
+
+impl std::fmt::Debug for VxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VxError")
+            .field("info", &self.info)
+            .field("cause_len", &self.cause_len())
+            .finish()
+    }
+}
+
+/// A chain of millions of links is dropped one link at a time.
+impl Drop for VxError {
+    fn drop(&mut self) {
+        let mut next = self.link.take().map(|l| l.next);
+        while let Some(e) = next {
+            next = match Rc::try_unwrap(e) {
+                Ok(mut e) => e.link.take().map(|l| l.next),
+                Err(_) => None,
+            };
+        }
+    }
 }
 
 /// How deep values nested in lists, rows and tables are shown and read for
@@ -206,20 +376,15 @@ impl Value {
         Value::from(Num::plain(v))
     }
     pub fn err(code: &'static str, msg: impl Into<String>) -> Value {
-        Value::Error(Rc::new(VxError {
-            code,
-            msg: msg.into(),
-            hint: None,
-            origin: None,
-        }))
+        Value::Error(Rc::new(VxError::new(code, msg.into(), None, None)))
     }
     pub fn err_hint(code: &'static str, msg: impl Into<String>, hint: impl Into<String>) -> Value {
-        Value::Error(Rc::new(VxError {
+        Value::Error(Rc::new(VxError::new(
             code,
-            msg: msg.into(),
-            hint: Some(hint.into()),
-            origin: None,
-        }))
+            msg.into(),
+            Some(hint.into()),
+            None,
+        )))
     }
     pub fn is_error(&self) -> bool {
         matches!(self, Value::Error(_))
@@ -1168,15 +1333,63 @@ mod tests {
         assert_eq!(json_text(&list, &reg), to_json(&list, &reg).to_string());
     }
 
+    fn chain(n: u32) -> Rc<VxError> {
+        let mut e = Rc::new(VxError::new(
+            "div-zero",
+            "division by zero".into(),
+            None,
+            None,
+        ));
+        for i in 0..n {
+            e = VxError::through(&e, Frame::Value(i));
+        }
+        e
+    }
+
+    #[test]
+    fn a_cause_shows_up_to_20_frames_nearest_first_and_counts_the_rest() {
+        let values = |e: &VxError| -> (Vec<u32>, usize) {
+            let (frames, omitted) = e.cause();
+            let v = frames.iter().map(|f| match f {
+                Frame::Value(i) => *i,
+                _ => unreachable!(),
+            });
+            (v.collect(), omitted)
+        };
+        assert_eq!(values(&chain(0)), (vec![], 0));
+        assert_eq!(values(&chain(3)), (vec![2, 1, 0], 0));
+        assert_eq!(values(&chain(20)), ((0..20).rev().collect(), 0));
+        let mut shown: Vec<u32> = (15..25).rev().collect();
+        shown.extend((0..10).rev());
+        assert_eq!(values(&chain(25)), (shown, 5));
+        let e = chain(25);
+        assert_eq!(e.head(), Some(&Frame::Value(24)));
+        let below = VxError::below_head(&e);
+        assert_eq!(
+            (below.cause_len(), below.head()),
+            (24, Some(&Frame::Value(23)))
+        );
+    }
+
+    #[test]
+    fn a_chain_of_a_million_frames_is_dropped_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| drop(chain(1_000_000)))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn json_error_values_say_where_they_started() {
         let reg = Registry::new();
-        let mut e = VxError {
-            code: "div-zero",
-            msg: "division by zero\u{202e}".into(),
-            hint: None,
-            origin: Some((0, (6, 13))),
-        };
+        let mut e = VxError::new(
+            "div-zero",
+            "division by zero\u{202e}".into(),
+            None,
+            Some((0, (6, 13))),
+        );
         let at = |o: &Origin| match o {
             Some((0, (6, _))) => (json!("f.vx"), json!(4), json!(7)),
             _ => (Json::Null, Json::Null, Json::Null),

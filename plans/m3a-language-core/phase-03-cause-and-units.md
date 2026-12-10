@@ -50,7 +50,7 @@ two shapes below against the pre-phase build: time and peak memory. Record the d
 chosen and the numbers in Notes before going on.
 
 **Acceptance criteria:**
-- [ ] numbers recorded; time and peak memory within 1.1× of the pre-phase build on both
+- [x] numbers recorded; time and peak memory within 1.1× of the pre-phase build on both
       shapes (or a recorded deviation with the reason)
 
 ### Task 2: `cause` in JSON and text
@@ -100,3 +100,31 @@ is a regression.
 - [ ] POC, timings and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+### Task 1: POC — chain representation and cost
+- **Design chosen.** `VxError` is now a link of a shared chain: `{info: Rc<ErrInfo>, link:
+  Option<Link {frame, next: Rc<VxError>, len, end}>}`; `ErrInfo` holds `code`, `msg`,
+  `hint`, `origin` (reached through `Deref`, so readers are unchanged). A frame
+  (`value::Frame`: `Value(i)`, `Cell(t, r, c)`, `GridCell(g, r, c)`, `Call(site)`) is 16
+  bytes; a link is one 64-byte allocation. `end` is the link 10 frames from the origin, so
+  `cause()` walks at most 20 links whatever the length. Drop is iterative (a 1,000,000-link
+  chain drops on a 64 KB stack).
+- **Where frames are added** (one link per boundary, shared by every reader): a key
+  (value, table cell, grid cell) finishing with an error is memoised as that error through
+  itself; a data cell or unparsable formula read as an error (not memoised) gets its link
+  when read; a user-function call returning an error gets a `call` link (`Task::Return`);
+  every member of a cycle gets its own link. What a request *is* is reported without its
+  own link: `ev.value(i)`, `ev.cell(..)`, and an expression whose whole value is a read of a
+  key (`t[-1].run`, `ltv`) drop the head when it names that key (O(1): the link below is
+  the error as it was). Columns are not frames.
+- **Equality** of errors ignores the chain (same code, message, hint, origin).
+- **Numbers** (release, Apple M-series, 2 runs each; pre-phase `3d91668` → POC):
+
+| Shape | before | POC |
+|---|---|---|
+| 100,000-row `prev()` chain, row 1 an error: `get 't[-1].run' --json` | 0.20 s / 167 MB | 0.21 s / 173 MB |
+| same file, `check --json` | 0.28–0.29 s / 251 MB | 0.29 s / 252 MB |
+| same at 1,000,000 rows: `get 't[-1].run' --json` | 2.74 s / 1,689 MB | 2.79–2.82 s / 1,751 MB |
+| 50,000 values `vN = e + N` reading `e = 1 / 0`: `get` of all, `--json` | 0.40 s / 188–189 MB | 0.40 s / 192 MB |
+
+  All within 1.1× (worst: memory at 1,000,000 rows, 1.04×: one link per erroring cell).

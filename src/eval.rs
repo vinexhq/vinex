@@ -7,7 +7,8 @@ use crate::parser::ParseError;
 use crate::resolve::{Found, Shadow};
 use crate::units::Registry;
 use crate::util::{cell_name, closest, is_cell_ref, parse_cell_ref};
-use crate::value::{to_text, RowVal, Rows, TableVal, Value, VxError, SHOWN_DEPTH};
+use crate::value::SHOWN_DEPTH;
+use crate::value::{to_text, CallSite, Frame as Place, RowVal, Rows, TableVal, Value, VxError};
 use std::cell::{Cell as StdCell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -100,12 +101,12 @@ type PlainLists = HashMap<*const Vec<Value>, (usize, Rc<Vec<Value>>)>;
 type Columns = (Rc<Vec<String>>, Rc<Vec<usize>>);
 
 pub fn parse_error_value(e: &ParseError, src: usize) -> Value {
-    Value::Error(Rc::new(VxError {
-        code: e.code,
-        msg: e.msg.clone(),
-        hint: e.hint.clone(),
-        origin: Some((src, e.span)),
-    }))
+    Value::Error(Rc::new(VxError::new(
+        e.code,
+        e.msg.clone(),
+        e.hint.clone(),
+        Some((src, e.span)),
+    )))
 }
 
 impl Drop for Evaluator<'_> {
@@ -126,6 +127,45 @@ fn err_with(code: &'static str, msg: String, hint: Option<String>) -> Value {
 /// that error, whatever it does with it.
 fn is_taint(v: &Value) -> bool {
     matches!(v, Value::Error(e) if e.code == "cycle" || e.code == "unknown-name")
+}
+
+/// The place a key is in an error's `cause` (§12.2); columns are none.
+fn place_of(key: Key) -> Option<Place> {
+    let n = |i: usize| i as u32;
+    match key {
+        Key::Val(i) => Some(Place::Value(n(i))),
+        Key::Cell(t, r, c) => Some(Place::Cell(n(t), n(r), n(c))),
+        Key::GCell(g, r, c) => Some(Place::GridCell(n(g), n(r), n(c))),
+        Key::Col(..) => None,
+    }
+}
+
+/// `v`, an error read from `key`, having passed through it.
+fn through(v: Value, key: Key) -> Value {
+    match (v, place_of(key)) {
+        (Value::Error(e), Some(p)) => Value::Error(VxError::through(&e, p)),
+        (v, _) => v,
+    }
+}
+
+/// `v` as reported for `key` itself: its error without `key` as the
+/// nearest place it passed through.
+fn as_own(v: Value, key: Key) -> Value {
+    match v {
+        Value::Error(e) if e.head().is_some() && e.head() == place_of(key).as_ref() => {
+            Value::Error(VxError::below_head(&e))
+        }
+        v => v,
+    }
+}
+
+/// Where a place in an error's `cause` is (§12.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceAt {
+    /// A byte offset in a source.
+    Src(usize, usize),
+    /// A 0-based file line and a byte column in it.
+    Line(usize, usize),
 }
 
 impl<'d> Evaluator<'d> {
@@ -204,6 +244,56 @@ impl<'d> Evaluator<'d> {
                 "{}.{}",
                 self.doc.tables[*t].name, self.doc.tables[*t].cols[*c].name
             ),
+        }
+    }
+
+    /// The name of a place in an error's `cause`: `ltv`, `t[2].b`, `g.A1`,
+    /// or the function called.
+    pub fn frame_name(&self, p: &Place) -> String {
+        let u = |i: u32| i as usize;
+        match p {
+            Place::Value(i) => self.key_name(&Key::Val(u(*i))),
+            Place::Cell(t, r, c) => self.key_name(&Key::Cell(u(*t), u(*r), u(*c))),
+            Place::GridCell(g, r, c) => self.key_name(&Key::GCell(u(*g), u(*r), u(*c))),
+            Place::Call(site) => site.name.clone(),
+        }
+    }
+
+    /// Where a place in an error's `cause` is: a value where its formula
+    /// starts, a table cell at the cell, a grid cell at its formula (or its
+    /// grid), a call at the call.
+    pub fn frame_at(&self, p: &Place) -> PlaceAt {
+        let u = |i: u32| i as usize;
+        let formula = |key: Key| {
+            let (e, src) = self.key_expr(key)?;
+            let start = match e {
+                Ok(e) => e.span().0,
+                Err(_) => {
+                    let text = &self.source(src).text;
+                    text.len() - text.trim_start().len()
+                }
+            };
+            Some(PlaceAt::Src(src, start))
+        };
+        match p {
+            Place::Value(i) => formula(Key::Val(u(*i))).unwrap_or_else(|| {
+                let d = &self.doc.values[u(*i)];
+                PlaceAt::Src(d.src, 0)
+            }),
+            Place::Cell(t, r, c) => {
+                let cell = &self.doc.tables[u(*t)].rows[u(*r)][u(*c)];
+                let text = self
+                    .doc
+                    .line_text
+                    .get(&cell.line)
+                    .map_or("", String::as_str);
+                let raw = text.get(cell.start..cell.end).unwrap_or("");
+                let col = cell.start + raw.len() - raw.trim_start().len();
+                PlaceAt::Line(cell.line, col)
+            }
+            Place::GridCell(g, r, c) => formula(Key::GCell(u(*g), u(*r), u(*c)))
+                .unwrap_or(PlaceAt::Line(self.doc.grids[u(*g)].line, 0)),
+            Place::Call(site) => PlaceAt::Src(site.src, site.at),
         }
     }
 
@@ -377,9 +467,10 @@ impl<'d> Evaluator<'d> {
             },
         };
         if let Some(v) = known.filter(|v| !is_container(v)) {
-            return v;
+            return as_own(v, key);
         }
         let mut m = Machine::new();
+        m.direct = Some(key);
         match self.read(&mut m, key) {
             Read::Now(v) => m.vals.push(v),
             Read::Later(k) => self.enter(&mut m, k),
@@ -394,7 +485,7 @@ impl<'d> Evaluator<'d> {
     /// aborted (it read a cycle) and the caller must return.
     fn read(&self, m: &mut Machine, key: Key) -> Read {
         if let Some(v) = self.immediate(key) {
-            return Read::Now(v);
+            return Read::Now(through(v, key));
         }
         let found = match self.memo.borrow().get(&key) {
             None => None,
@@ -418,6 +509,10 @@ impl<'d> Evaluator<'d> {
 
     /// Reads `key` as the value of node `id`.
     fn read_at<'e>(&'e self, m: &mut Machine<'e>, f: u32, id: NodeId, key: Key) {
+        // What an expression is, it is reported as: `t[-1].b` is that cell.
+        if m.active.len() == 1 && m.root == Some((f, id)) {
+            m.direct = Some(key);
+        }
         match self.read(m, key) {
             Read::Now(v) => self.done(m, f, id, v),
             Read::Later(k) => {
@@ -534,11 +629,11 @@ impl<'d> Evaluator<'d> {
             let err = self.cycle_error(&members);
             let mut memo = self.memo.borrow_mut();
             for (k, _) in &members {
-                memo.insert(*k, Slot::Done(err.clone()));
+                memo.insert(*k, Slot::Done(through(err.clone(), *k)));
             }
-            err
+            through(err, key)
         } else {
-            let v = settle(self.post_process(key, v), a.taint);
+            let v = through(settle(self.post_process(key, v), a.taint), key);
             self.memo.borrow_mut().insert(key, Slot::Done(v.clone()));
             v
         };
@@ -572,12 +667,12 @@ impl<'d> Evaluator<'d> {
         let origin = self
             .key_expr(first)
             .and_then(|(e, src)| Some((src, e.as_ref().ok()?.span())));
-        Value::Error(Rc::new(VxError {
-            code: "cycle",
-            msg: format!("circular dependency: {}", names.join(" → ")),
-            hint: None,
+        Value::Error(Rc::new(VxError::new(
+            "cycle",
+            format!("circular dependency: {}", names.join(" → ")),
+            None,
             origin,
-        }))
+        )))
     }
 
     /// Where a key's formula is in the file, for ordering cycle members:
@@ -628,7 +723,10 @@ impl<'d> Evaluator<'d> {
         self.drain(&mut m);
         let v = m.pop();
         let taint = m.active.last_mut().expect("the root").taint.take();
-        let v = settle(v, taint);
+        let mut v = settle(v, taint);
+        if let Some(key) = m.direct {
+            v = as_own(v, key);
+        }
         m.vals.push(v);
         self.output(m)
     }
@@ -656,6 +754,11 @@ impl<'d> Evaluator<'d> {
                 Task::Cont(f, id, step) => self.resume(m, f, id, step),
                 Task::Locate(f, id) => {
                     let v = m.pop();
+                    self.done(m, f, id, v);
+                }
+                Task::Return(f, id) => {
+                    let v = m.pop();
+                    let v = self.returned(m, f, id, v);
                     self.done(m, f, id, v);
                 }
                 Task::Leave { call } => {
@@ -1153,7 +1256,24 @@ impl<'d> Evaluator<'d> {
         let mut m = Machine::new();
         m.frames.push(Frame { ast, scope });
         m.tasks.push(Task::Eval(0, id));
+        m.root = Some((0, id));
         self.run(m)
+    }
+
+    /// `v`, returned by the user-function call `id`, having passed through
+    /// the call.
+    fn returned(&self, m: &Machine, f: u32, id: NodeId, v: Value) -> Value {
+        let Value::Error(e) = v else { return v };
+        let frame = &m.frames[f as usize];
+        let Node::Call(c, _) = &frame.ast[id] else {
+            unreachable!("only calls return")
+        };
+        let site = CallSite {
+            name: c.name.clone(),
+            src: frame.scope.ctx.src,
+            at: frame.ast[id].span().0,
+        };
+        Value::Error(VxError::through(&e, Place::Call(Rc::new(site))))
     }
 
     /// Pushes node `id`'s value, located at the node.
@@ -1556,7 +1676,7 @@ impl<'d> Evaluator<'d> {
             let vals = m.vals.split_off(at);
             let body = match &func.body {
                 Ok(b) => b,
-                Err(pe) => return Some(parse_error_value(pe, func.src)),
+                Err(pe) => return Some(self.returned(m, f, id, parse_error_value(pe, func.src))),
             };
             let locals: Locals = func.params.iter().cloned().zip(vals).collect();
             m.active.last_mut().expect("a caller").fns.push(name);
@@ -1568,7 +1688,7 @@ impl<'d> Evaluator<'d> {
                 },
             });
             let body_frame = (m.frames.len() - 1) as u32;
-            m.tasks.push(Task::Locate(f, id));
+            m.tasks.push(Task::Return(f, id));
             m.tasks.push(Task::Leave { call: true });
             m.tasks.push(Task::Eval(body_frame, body.root()));
             return None;
@@ -2105,6 +2225,9 @@ enum Task {
     Cont(u32, NodeId, u32),
     /// Locate the value on top at the node (its result came from a child).
     Locate(u32, NodeId),
+    /// Locate the value a user-function call `node` returned, on top, at
+    /// the call.
+    Return(u32, NodeId),
     /// Leave a function body or a tested row.
     Leave { call: bool },
     /// A tested row's condition is on the value stack.
@@ -2276,6 +2399,10 @@ struct Machine<'e> {
     active: Vec<Active<'e>>,
     pending: Vec<PendingKey>,
     next_index: u32,
+    /// The node the machine evaluates, if it evaluates one.
+    root: Option<(u32, NodeId)>,
+    /// The key whose value the root's value is, read directly.
+    direct: Option<Key>,
 }
 
 impl Machine<'_> {
@@ -2300,6 +2427,8 @@ impl Machine<'_> {
             }],
             pending: Vec::new(),
             next_index: 1,
+            root: None,
+            direct: None,
         }
     }
 
@@ -2495,6 +2624,61 @@ mod tests {
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    /// The places the error `src` is in `decls` passed through, named, and
+    /// how many are left out (§12.2 `cause`).
+    fn cause_of(decls: &str, src: &str) -> (Vec<String>, usize) {
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine::new(no, text))
+            .collect();
+        let doc = parse_doc(&lines);
+        let mut ev = Evaluator::new(&doc);
+        let id = ev.add_source(Source {
+            text: src.into(),
+            map: vec![(0, usize::MAX, 0)],
+        });
+        let e = parse_expression(src, &ev.reg).unwrap();
+        let Value::Error(e) = ev.eval(&e, Ctx::top(id)) else {
+            panic!("{src} is not an error")
+        };
+        let (frames, omitted) = e.cause();
+        (frames.iter().map(|f| ev.frame_name(f)).collect(), omitted)
+    }
+
+    #[test]
+    fn an_error_names_the_values_it_was_read_through_nearest_first() {
+        let decls = "a = 1 / 0\nb = a * 2\nc = b + 1\n";
+        assert_eq!(cause_of(decls, "a"), (vec![], 0));
+        assert_eq!(cause_of(decls, "c"), (vec!["b".into(), "a".into()], 0));
+        assert_eq!(
+            cause_of(decls, "c + 1"),
+            (vec!["c".into(), "b".into(), "a".into()], 0)
+        );
+    }
+
+    #[test]
+    fn an_error_names_the_cells_it_was_read_through_the_10_nearest_each_end() {
+        let mut decls =
+            String::from("table t\n| a | run = (prev(run) ?? 0) + 1 / a |\n| - | - |\n");
+        decls.push_str("| 0 | |\n");
+        decls.push_str(&"| 1 | |\n".repeat(29));
+        let run = |r: usize| format!("t[{r}].run");
+        let mut shown: Vec<String> = (20..30).rev().map(run).collect();
+        shown.extend((1..11).rev().map(run));
+        // The cell asked for is what is reported, not a place it passed.
+        assert_eq!(cause_of(&decls, "t[-1].run"), (shown, 9));
+        assert_eq!(cause_of(&decls, "t[3].run"), (vec![run(2), run(1)], 0));
+        assert_eq!(cause_of(&decls, "t[3].run * 2").0[0], run(3));
+    }
+
+    #[test]
+    fn an_error_names_the_function_calls_it_came_back_from() {
+        let decls = "fn f(x) = 1 / x\nfn g(x) = f(x) + 1\ny = g(0)\n";
+        assert_eq!(cause_of(decls, "y"), (vec!["g".into(), "f".into()], 0));
+        assert_eq!(cause_of(decls, "f(0)"), (vec!["f".into()], 0));
     }
 
     /// The display of `src`'s value (`!code` for an error).
