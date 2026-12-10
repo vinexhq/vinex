@@ -323,6 +323,11 @@ impl<'d> Evaluator<'d> {
     }
 
     pub fn value_by_name(&self, name: &str) -> Option<Value> {
+        // A file for another vinex version answers every request with
+        // its error (§4.1).
+        if let Some(v) = &self.doc.refused {
+            return Some(v.clone());
+        }
         if let Some(&i) = self.doc.value_idx.get(name) {
             return Some(self.value(i));
         }

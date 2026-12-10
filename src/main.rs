@@ -660,6 +660,9 @@ fn eval_text(ev: &mut Evaluator, text: &str) -> (Value, usize, Option<String>) {
         text: text.to_string(),
         map: vec![(0, usize::MAX, 0)],
     });
+    if let Some(v) = &ev.doc.refused {
+        return (v.clone(), src, None);
+    }
     match parse_expression(text, &ev.reg) {
         Ok(e) => {
             let (v, read) = ev.eval_read(&e, Ctx::top(src));
@@ -1201,6 +1204,25 @@ fn cmd_set(
     if assignments.is_empty() && rates.is_empty() {
         return fail("nothing to set: give `name=value` or --rate".into());
     }
+    // A file for another vinex version is neither changed nor written:
+    // every request is its error (§4.1).
+    let refused: Vec<String> = match doc.refused {
+        Some(_) if get.is_empty() => assignments
+            .iter()
+            .map(|a| {
+                split_assignment(a)
+                    .map_or(a.as_str(), |(t, _)| t)
+                    .to_string()
+            })
+            .collect(),
+        Some(_) => get.to_vec(),
+        None => Vec::new(),
+    };
+    let (assignments, rates, write) = if doc.refused.is_some() {
+        (&[][..], &[][..], false)
+    } else {
+        (assignments, rates, write)
+    };
     let mut base = Evaluator::new(&doc);
     let mut ev = Evaluator::new(&doc);
     let mut edits: Vec<Edit> = Vec::new();
@@ -1549,7 +1571,9 @@ fn cmd_set(
     } else {
         None
     };
-    let shown: Vec<String> = if get.is_empty() {
+    let shown: Vec<String> = if doc.refused.is_some() {
+        refused
+    } else if get.is_empty() {
         targets.iter().map(|(n, _)| n.clone()).collect()
     } else {
         get.to_vec()

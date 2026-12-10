@@ -143,7 +143,32 @@ show up immediately as a nonsensical unit.
 - Version pragma on the first line: `# vinex 0.1`. If it is missing, tools
   assume the latest version and warn, and `vinex fmt` and `vinex calc` insert
   it. Files should always carry it, so results stay reproducible when
-  semantics change.
+  semantics change. The rules:
+  - The pragma is the **first non-blank line** (after a byte order mark).
+    There, `# vinex` followed by text starting with a digit must be exactly
+    `N.N` (trailing spaces allowed); anything else (`# vinex 0.1 pricing
+    model`, `# vinex 1`) is a malformed version line, a `parse` error.
+  - A later line of the file's leading comment block (the comment and blank
+    lines before the first declaration) counts only when it is exactly
+    `# vinex N.N`; `# vinex 2 seats per user` there is a comment.
+  - A version other than 0.1 is a `parse` error at its line ("this file is
+    written for vinex 0.2; this vinex reads 0.1"), and so is a malformed
+    one: nothing else in the file is read, evaluated or written (`calc` and
+    `set --write` leave it byte-identical), and `get`, `eval -f` and `set`
+    exit 1 with every requested value being that error.
+  - A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the
+    version line must come first"); `calc` doesn't insert a second one.
+  - Markdown documents need no pragma. A `# vinex X.Y` at the start of a
+    `vinex` block is the pragma of that block's namespace (the shared
+    namespace for shared blocks), refused the same way for another version.
+
+  ```console
+  $ vinex check old.vx
+  old.vx:1:1: error[parse]: this file is written for vinex 0.2; this vinex reads 0.1
+   1 | # vinex 0.2
+     | ^^^^^^^^^^^
+  old.vx: failed, 1 error(s)
+  ```
 - vinex code may also be embedded in Markdown as fenced blocks
   ([§14.5](#145-markdown-files)).
 
@@ -1321,7 +1346,7 @@ Warnings don't change the exit code:
 
 | Code   | When |
 |--------|------|
-| `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file; `calc` adds it. |
+| `pragma` | The version line `# vinex 0.1` is missing from a `.vx` file (`calc` adds it), or is not its first non-blank line ([§4.1](#41-files)). |
 | `short-row` | A table row has fewer cells than its header ([§9.1](#91-syntax)). |
 | `confusable-name` | A declared name looks like another one or a built-in function or unit: their UTS #39 skeletons are equal and one of them isn't ASCII ([§4.3](#43-identifiers-and-keywords)). Once per group of look-alikes. |
 | `case-name` | Two names declared in the same scope differ only by case ([§4.3](#43-identifiers-and-keywords)). Once per group. |

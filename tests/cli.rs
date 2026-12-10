@@ -2407,3 +2407,27 @@ fn a_value_given_to_set_is_a_cause_frame_located_in_its_text() {
         "{out}"
     );
 }
+
+#[test]
+fn a_file_for_another_version_answers_every_request_with_its_error() {
+    let text = "# vinex 0.2\nx = 1\n";
+    let p = temp_copy("v02.vx", text);
+    let f = p.to_str().unwrap();
+    let says = "v02.vx:1:1: error[parse]: this file is written for vinex 0.2; this vinex reads 0.1";
+    for args in [
+        vec!["get", f, "x", "x * 2"],
+        vec!["eval", "-f", f, "x + 1"],
+        vec!["set", f, "x=2", "--write"],
+        vec!["set", f, "x=2", "--get", "x"],
+    ] {
+        let (code, _, err) = vinex(&args);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        assert!(err.contains(says), "{args:?}: {err}");
+        assert!(!err.contains("unknown name"), "{args:?}: {err}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        text,
+        "nothing is written"
+    );
+}

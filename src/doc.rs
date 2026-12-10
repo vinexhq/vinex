@@ -233,7 +233,14 @@ pub struct Doc {
     pub grids: Vec<GridDecl>,
     pub grid_idx: HashMap<String, usize>,
     pub diags: Vec<Diag>,
+    /// The version line `# vinex 0.1` is there (§4.1).
     pub pragma: bool,
+    /// The file (or Markdown namespace) is written for another vinex
+    /// version, or its version line is malformed: nothing in it is read, and
+    /// every request is this `parse` error (§4.1).
+    pub refused: Option<Value>,
+    /// Lines that are version lines: not descriptions.
+    pub version_lines: std::collections::HashSet<usize>,
     pub line_text: HashMap<usize, String>,
     /// Byte column in the file where a line's text starts, when not 0 (an
     /// indented Markdown fence): messages give file columns.
@@ -332,13 +339,28 @@ fn starts_declaration(line: &str) -> bool {
     }
 }
 
-pub fn is_pragma(s: &str) -> bool {
-    let rest = s.trim_start_matches('#').trim();
-    rest.starts_with("vinex ")
-        && rest[6..]
-            .trim()
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.')
+/// A version line (§4.1): `Some(Ok(version))` for `# vinex N.N` (trailing
+/// spaces allowed), `Some(Err(()))` for `# vinex` followed by other text
+/// starting with a digit, `None` for anything else. `exact`: only `# vinex `
+/// with one space counts (a later line of the leading comment block).
+fn version_line(line: &str, exact: bool) -> Option<Result<&str, ()>> {
+    let rest = if exact {
+        line.strip_prefix("# vinex ")?
+    } else {
+        let rest = line.strip_prefix('#')?.trim_start().strip_prefix("vinex")?;
+        rest.strip_prefix(char::is_whitespace)?.trim_start()
+    };
+    let v = rest.trim_end();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if v.split_once('.')
+        .is_some_and(|(a, b)| digits(a) && digits(b))
+    {
+        Some(Ok(v))
+    } else if !exact && v.starts_with(|c: char| c.is_ascii_digit()) {
+        Some(Err(()))
+    } else {
+        None
+    }
 }
 
 /// Why a `unit` or `rate` declaration failed; `retry` when it may succeed
@@ -681,6 +703,8 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         grid_idx: HashMap::new(),
         diags: Vec::new(),
         pragma: false,
+        refused: None,
+        version_lines: Default::default(),
         line_text: lines.iter().map(|l| (l.no, l.text.clone())).collect(),
         line_col: lines
             .iter()
@@ -696,6 +720,9 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         doc,
         max_rows,
     };
+    if b.version() {
+        return b.doc;
+    }
     let refused = b.refused_characters();
     b.units_and_rates();
     b.declarations();
@@ -810,6 +837,74 @@ impl<'a> Builder<'a> {
         let (line, col) = src.loc(off);
         self.warn_invisible(line, col, c, name);
         true
+    }
+
+    /// The version line of each block (§4.1): the first non-blank line, or
+    /// another line of the leading comment block written exactly
+    /// `# vinex N.N`. Returns whether the file is refused: another version,
+    /// or a malformed version line.
+    fn version(&mut self) -> bool {
+        let mut k = 0;
+        while k < self.lines.len() {
+            let block = self.lines[k].block;
+            let mut first = true;
+            let mut leading = true;
+            while k < self.lines.len() && self.lines[k].block == block {
+                let l = &self.lines[k];
+                k += 1;
+                let t = l.text.trim_end();
+                if !leading || t.trim().is_empty() {
+                    continue;
+                }
+                if !t.starts_with('#') || t.starts_with("##") {
+                    leading = false;
+                    continue;
+                }
+                let is_first = std::mem::replace(&mut first, false);
+                let (msg, hint) = match version_line(t, !is_first) {
+                    None => continue,
+                    Some(Ok("0.1")) => {
+                        self.doc.version_lines.insert(l.no);
+                        if block == self.lines[0].block && is_first {
+                            self.doc.pragma = true;
+                        } else if !is_first {
+                            self.doc.pragma = true;
+                            self.doc.diags.push(Diag {
+                                sev: Sev::Warning,
+                                code: "pragma".into(),
+                                msg: "the version line must come first".into(),
+                                hint: Some("move `# vinex 0.1` to the first line".into()),
+                                line: l.no,
+                                col: 0,
+                                len: t.len(),
+                                name: None,
+                            });
+                        }
+                        continue;
+                    }
+                    Some(Ok(v)) => (
+                        format!("this file is written for vinex {v}; this vinex reads 0.1"),
+                        None,
+                    ),
+                    Some(Err(())) => (
+                        "malformed version line: write `# vinex 0.1`".to_string(),
+                        Some("put other text on a comment line of its own".to_string()),
+                    ),
+                };
+                let src = self.add_source(Source::single(t, l.no, 0));
+                let span = (0, t.len());
+                let e = ParseError {
+                    code: "parse",
+                    msg,
+                    hint,
+                    span,
+                };
+                self.doc.diags = vec![diag_from(&e, &self.doc.sources[src], None)];
+                self.doc.refused = Some(crate::eval::parse_error_value(&e, src));
+                return true;
+            }
+        }
+        false
     }
 
     /// `unit` and `rate` lines are read first so that every expression in the
@@ -987,7 +1082,6 @@ impl<'a> Builder<'a> {
         let mut i = 0;
         let mut desc: Vec<String> = Vec::new();
         let mut section: Option<String> = None;
-        let mut first = true;
         while i < n {
             // Reading stops once a resource limit is exceeded (§14.6).
             if !crate::limits::check() {
@@ -1016,21 +1110,16 @@ impl<'a> Builder<'a> {
             if trimmed.starts_with("##") {
                 section = Some(trimmed.trim_start_matches('#').trim().to_string());
                 desc.clear();
-                first = false;
                 i += 1;
                 continue;
             }
             if trimmed.starts_with('#') {
-                if first && is_pragma(trimmed) {
-                    self.doc.pragma = true;
-                } else if !trimmed.starts_with("# =>") {
+                if !trimmed.starts_with("# =>") && !self.doc.version_lines.contains(&no) {
                     desc.push(trimmed.trim_start_matches('#').trim().to_string());
                 }
-                first = false;
                 i += 1;
                 continue;
             }
-            first = false;
             if trimmed.starts_with('|') {
                 self.error(
                     no,
@@ -2147,6 +2236,77 @@ mod tests {
         assert!(doc.diags.is_empty(), "{:?}", doc.diags);
         assert!(doc.reg.resolve("dozen").is_some());
         assert_eq!(doc.rates.len(), 1);
+    }
+
+    #[test]
+    fn a_version_other_than_0_1_refuses_the_file() {
+        let refused = "this file is written for vinex 0.2; this vinex reads 0.1";
+        for (src, line) in [
+            ("# vinex 0.2\nx = 1\ny = = 2", 0),
+            ("# My model\n# vinex 0.2\nx = 1", 1),
+            ("\n# My model\n\n# vinex 0.2  \nx = 1", 3),
+        ] {
+            let doc = doc_of(src);
+            assert_eq!(
+                diags_of(src),
+                [(line, 0, "parse".into(), refused.into())],
+                "{src}"
+            );
+            assert!(doc.refused.is_some() && doc.values.is_empty(), "{src}");
+        }
+        for src in [
+            "# vinex 0.1 pricing model",
+            "# vinex 1",
+            "# vinex 0.1.2",
+            "# vinex 0.",
+        ] {
+            let d = diags_of(src);
+            assert_eq!((d.len(), d[0].0, d[0].2.as_str()), (1, 0, "parse"), "{src}");
+            assert!(
+                d[0].3.starts_with("malformed version line"),
+                "{src}: {}",
+                d[0].3
+            );
+        }
+        // Later lines count only when exactly `# vinex N.N`.
+        for src in [
+            "# Model\n# vinex 2 seats per user\nx = 1",
+            "# vinex is great\nx = 1",
+            "x = 1\n# vinex 0.2",
+        ] {
+            assert!(doc_of(src).refused.is_none(), "{src}");
+            assert!(diags_of(src).is_empty(), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_version_line_that_is_not_first_warns() {
+        let doc = doc_of("# My model\n# vinex 0.1\nx = 1");
+        assert!(doc.pragma);
+        let d: Vec<_> = doc
+            .diags
+            .iter()
+            .map(|d| (d.sev, d.line, d.code.as_str(), d.msg.as_str()))
+            .collect();
+        assert_eq!(
+            d,
+            [(
+                Sev::Warning,
+                1,
+                "pragma",
+                "the version line must come first"
+            )]
+        );
+        let doc = doc_of("\n\n# vinex 0.1\nx = 1");
+        assert!(doc.pragma && doc.diags.is_empty());
+        // In Markdown, each block's first line may carry it.
+        let doc = blocks_of(&[(0, "x = 1"), (1, "# vinex 0.2"), (1, "y = 1")]);
+        assert_eq!(doc.diags.len(), 1);
+        assert_eq!(
+            (doc.diags[0].line, doc.diags[0].code.as_str()),
+            (1, "parse")
+        );
+        assert!(doc.refused.is_some());
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {

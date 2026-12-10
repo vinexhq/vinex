@@ -400,7 +400,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     out.diags.extend(sink.finish());
     out.diags.extend(warnings);
     out.diags.extend(crate::lookalike::check(doc));
-    if !doc.pragma && !markdown {
+    if !doc.pragma && !markdown && doc.refused.is_none() {
         out.diags.push(Diag {
             sev: Sev::Warning,
             code: "pragma".into(),
