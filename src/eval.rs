@@ -21,6 +21,8 @@ pub enum Key {
     Cell(usize, usize, usize),
     GCell(usize, usize, usize),
     Col(usize, usize),
+    /// A grid range, by its index in [`Evaluator::ranges`].
+    Range(u32),
 }
 
 /// Where a formula is evaluated: its source, the row of a computed column
@@ -74,6 +76,14 @@ pub struct Evaluator<'d> {
     /// those are.
     invariant: RefCell<crate::util::FastMap<(usize, usize), Value>>,
     invariant_parts: RefCell<HashMap<usize, Rc<Vec<bool>>>>,
+    /// The grid ranges read so far (grid and bounds), each a key of its
+    /// own so that a range is gathered once however many formulas read it.
+    ranges: RefCell<(Vec<GridRange>, HashMap<GridRange, u32>)>,
+    /// The lists grid ranges gathered, by address (kept alive so their
+    /// address stays theirs), and built-ins applied to nothing but them:
+    /// `= A1 / SUM(A:A)` down a column sums the column once.
+    range_lists: RefCell<HashMap<*const Vec<Value>, Rc<Vec<Value>>>>,
+    range_calls: RefCell<HashMap<RangeCall, Value>>,
     /// Top-level names by length, once a suggestion needs them.
     top_names: OnceCell<Vec<(usize, String)>>,
     /// The most tasks a machine held at once (for tests).
@@ -107,6 +117,13 @@ type Shadows = (Vec<Shadow>, HashSet<(usize, usize)>);
 
 /// Lists known to hold no table or row within so many levels, by address.
 type PlainLists = HashMap<*const Vec<Value>, (usize, Rc<Vec<Value>>)>;
+
+/// A grid and the bounds of a range of it: first and last column, first
+/// and last row.
+type GridRange = (usize, [usize; 4]);
+
+/// A built-in, whether Excel rules apply, and the range lists it is given.
+type RangeCall = (String, bool, Vec<*const Vec<Value>>);
 
 /// Column names, and each one's column in a declared table.
 type Columns = (Rc<Vec<String>>, Rc<Vec<usize>>);
@@ -147,7 +164,7 @@ fn place_of(key: Key) -> Option<Place> {
         Key::Val(i) => Some(Place::Value(n(i))),
         Key::Cell(t, r, c) => Some(Place::Cell(n(t), n(r), n(c))),
         Key::GCell(g, r, c) => Some(Place::GridCell(n(g), n(r), n(c))),
-        Key::Col(..) => None,
+        Key::Col(..) | Key::Range(_) => None,
     }
 }
 
@@ -198,6 +215,9 @@ impl<'d> Evaluator<'d> {
             cells_loaded: StdCell::new(0),
             invariant: RefCell::new(Default::default()),
             invariant_parts: RefCell::new(HashMap::new()),
+            ranges: RefCell::default(),
+            range_lists: RefCell::default(),
+            range_calls: RefCell::default(),
             top_names: OnceCell::new(),
             #[cfg(test)]
             most_tasks: StdCell::new(0),
@@ -239,6 +259,9 @@ impl<'d> Evaluator<'d> {
         let plain = self.plain_lists.borrow_mut().drain().collect::<Vec<_>>();
         values.extend(plain.into_iter().map(|(_, (_, l))| Value::List(l)));
         values.extend(self.invariant.borrow_mut().drain().map(|(_, v)| v));
+        values.extend(self.range_calls.borrow_mut().drain().map(|(_, v)| v));
+        let lists = self.range_lists.borrow_mut().drain().collect::<Vec<_>>();
+        values.extend(lists.into_iter().map(|(_, l)| Value::List(l)));
         // Formulas are known by address: overrides added later may reuse one.
         self.invariant_parts.borrow_mut().clear();
         // Static `ref` errors follow the overrides, which may change.
@@ -258,6 +281,11 @@ impl<'d> Evaluator<'d> {
                 "{}.{}",
                 self.doc.tables[*t].name, self.doc.tables[*t].cols[*c].name
             ),
+            Key::Range(i) => {
+                let (g, [c1, c2, r1, r2]) = self.ranges.borrow().0[*i as usize];
+                let (a, b) = (cell_name(c1, r1), cell_name(c2, r2));
+                format!("{}.{a}:{b}", self.doc.grids[g].name)
+            }
         }
     }
 
@@ -469,7 +497,7 @@ impl<'d> Evaluator<'d> {
                 },
                 None => None,
             },
-            Key::Col(..) => None,
+            Key::Col(..) | Key::Range(_) => None,
         }
     }
 
@@ -483,7 +511,7 @@ impl<'d> Evaluator<'d> {
             };
         }
         match key {
-            Key::Val(_) | Key::Col(..) => None,
+            Key::Val(_) | Key::Col(..) | Key::Range(_) => None,
             Key::Cell(t, r, c) => Some(match self.cell_content(t, r, c) {
                 CellContent::Lit(v) => v.clone(),
                 _ => Value::Blank,
@@ -612,6 +640,12 @@ impl<'d> Evaluator<'d> {
             ))));
             return;
         }
+        if let Key::Range(i) = key {
+            let many = self.grid_cells(i);
+            m.tasks
+                .push(Task::Gather(Box::new(Gather::new(many, 0, None))));
+            return;
+        }
         let (Some((Ok(ast), src)), Some(mut ctx)) = (self.key_expr(key), self.key_ctx(key)) else {
             unreachable!("keys without a formula are immediate")
         };
@@ -639,7 +673,7 @@ impl<'d> Evaluator<'d> {
                 excel: true,
                 ..ctx
             }),
-            Key::Col(..) => None,
+            Key::Col(..) | Key::Range(_) => None,
         }
     }
 
@@ -868,8 +902,7 @@ impl<'d> Evaluator<'d> {
         if g.waiting {
             let v = m.pop();
             self.saw(m, &v);
-            g.out.push(v);
-            g.i += 1;
+            g.put(v);
             g.waiting = false;
         }
         while g.i < g.n {
@@ -880,8 +913,7 @@ impl<'d> Evaluator<'d> {
             match self.read(m, key) {
                 Read::Now(v) => {
                     self.saw(m, &v);
-                    g.out.push(v);
-                    g.i += 1;
+                    g.put(v);
                 }
                 Read::Later(k) => {
                     g.waiting = true;
@@ -893,6 +925,11 @@ impl<'d> Evaluator<'d> {
             }
         }
         let v = g.build();
+        if let (Many::Grid(..), Value::List(l)) = (&g.many, &v) {
+            self.range_lists
+                .borrow_mut()
+                .insert(Rc::as_ptr(l), l.clone());
+        }
         match g.at {
             Some((f, id)) => self.done(m, f, id, v),
             None => m.vals.push(v),
@@ -1898,13 +1935,24 @@ impl<'d> Evaluator<'d> {
             }
             upper => {
                 let vals = m.vals.split_off(m.vals.len() - args.len());
+                let ctx = m.frames[f as usize].scope.ctx;
+                let key = self.range_call(upper, &vals, ctx.excel);
+                if let Some(v) = key
+                    .as_ref()
+                    .and_then(|k| self.range_calls.borrow().get(k).cloned())
+                {
+                    return Some(v);
+                }
                 // Aggregates work through every value they are given.
                 if !crate::limits::step(work(&vals)) {
                     self.stop(m);
                     return None;
                 }
-                let ctx = m.frames[f as usize].scope.ctx;
-                Some(self.builtin(upper, vals, ctx))
+                let v = self.builtin(upper, vals, ctx);
+                if let Some(k) = key {
+                    self.range_calls.borrow_mut().insert(k, v.clone());
+                }
+                Some(v)
             }
         }
     }
@@ -2189,8 +2237,46 @@ impl<'d> Evaluator<'d> {
         if n > 1_000_000 {
             return self.done(m, f, id, Value::err("limit", "range too large"));
         }
-        let many = Many::Range(g, r1, c1, width);
-        self.gather(m, Box::new(Gather::new(many, n, Some((f, id)))));
+        let range = (g, [c1, c2, r1, r2]);
+        let i = {
+            let mut ranges = self.ranges.borrow_mut();
+            let (list, index) = &mut *ranges;
+            *index.entry(range).or_insert_with(|| {
+                list.push(range);
+                (list.len() - 1) as u32
+            })
+        };
+        self.read_at(m, f, id, Key::Range(i));
+    }
+
+    /// The key under which built-in `upper` applied to `vals` is kept: when
+    /// every argument is a grid range's list.
+    fn range_call(&self, upper: &str, vals: &[Value], excel: bool) -> Option<RangeCall> {
+        let lists = self.range_lists.borrow();
+        let ptrs = vals
+            .iter()
+            .map(|v| match v {
+                Value::List(l) if lists.contains_key(&Rc::as_ptr(l)) => Some(Rc::as_ptr(l)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!ptrs.is_empty()).then(|| (upper.to_string(), excel, ptrs))
+    }
+
+    /// The cells of range `i` that are declared, at their places in it (row
+    /// by row): the others are blank, and nothing reads them.
+    fn grid_cells(&self, i: u32) -> Many {
+        let (g, [c1, c2, r1, r2]) = self.ranges.borrow().0[i as usize];
+        let width = c2 + 1 - c1;
+        let cells = self.doc.grids[g]
+            .cells
+            .range((r1, c1)..=(r2, c2))
+            .map(|(&rc, _)| rc)
+            .filter(|&(_, c)| (c1..=c2).contains(&c))
+            .map(|(r, c)| ((r - r1) * width + c - c1, r, c))
+            .collect();
+        let len = (r2 + 1 - r1) * width;
+        Many::Grid(g, len, Rc::new(cells))
     }
 
     /// `prev(col)` or `prev(col, k)`: checks it, then evaluates the lag (if
@@ -2412,8 +2498,9 @@ struct RowLoop {
 enum Many {
     /// A declared column, as a list.
     Col(usize, usize),
-    /// A grid range: grid, first row, first column, columns per row.
-    Range(usize, usize, usize, usize),
+    /// A grid range of so many places: its grid, and its declared cells
+    /// (place, row, column); the other places are blank.
+    Grid(usize, usize, Rc<Vec<(usize, usize, usize)>>),
     /// These declared columns of a view's rows, row by row, as a list.
     Cells(Rc<TableVal>, Rc<Vec<usize>>),
     /// A row's cells, as a list.
@@ -2435,20 +2522,33 @@ struct Gather {
 
 impl Gather {
     fn new(many: Many, n: usize, at: Option<(u32, NodeId)>) -> Gather {
+        let (n, out) = match &many {
+            Many::Grid(_, len, cells) => (cells.len(), vec![Value::Blank; *len]),
+            _ => (n, Vec::new()),
+        };
         Gather {
             many,
             i: 0,
             n,
-            out: Vec::new(),
+            out,
             at,
             waiting: false,
         }
     }
 
+    /// Item `i`'s value is `v`.
+    fn put(&mut self, v: Value) {
+        match &self.many {
+            Many::Grid(_, _, cells) => self.out[cells[self.i].0] = v,
+            _ => self.out.push(v),
+        }
+        self.i += 1;
+    }
+
     fn key(&self, i: usize) -> Key {
         match &self.many {
             Many::Col(t, c) => Key::Cell(*t, i, *c),
-            Many::Range(g, r1, c1, w) => Key::GCell(*g, r1 + i / w, c1 + i % w),
+            Many::Grid(g, _, cells) => Key::GCell(*g, cells[i].1, cells[i].2),
             Many::Cells(t, cols) => {
                 let w = cols.len();
                 Key::Cell(t.table, t.rows.get(i / w), cols[i % w])

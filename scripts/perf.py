@@ -30,6 +30,10 @@ CEILINGS = {
     "balance.vx": 10.0,
     "grid.vx": 2.0,
     "decls.vx": 3.0,
+    # Not from the roadmap: whole-column ranges stay linear (M3a phase 5
+    # review S3; quadratic, they ran out of memory at 10,000 rows).
+    "gridshare.vx": 2.0,
+    "gridsparse.vx": 2.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -144,6 +148,21 @@ def grid_column(cells):
     return "\n".join(out) + "\n"
 
 
+def grid_share(rows):
+    """A grid's share of total: `Bi: = Ai / SUM(A:A)` down `rows` rows."""
+    out = ["# vinex 0.1", "grid g"] + [f"  A{i}: {i}" for i in range(1, rows + 1)]
+    out += [f"  B{i}: = A{i} / SUM(A:A)" for i in range(1, rows + 1)]
+    return "\n".join(out) + "\n"
+
+
+def grid_sparse(cells):
+    """`cells` cells summing column A of a grid with two numbers in it, a
+    million rows apart."""
+    out = ["# vinex 0.1", "grid g", "  A1: 1", "  A1000000: 2"]
+    out += [f"  B{i}: = SUM(A:A)" for i in range(1, cells + 1)]
+    return "\n".join(out) + "\n"
+
+
 def overrides(rows):
     """A computed column with a per-row override in each of `rows` rows."""
     out = ["# vinex 0.1", "table t", "| a | b = a * 2 |", "| - | - |"]
@@ -196,6 +215,10 @@ CASES = [
     # M3a phase 5: whole-column ranges and `check --overrides`.
     ("1,000,000-cell grid column, `get total` of `SUM(A:A)`", "gridcol.vx",
      lambda: grid_column(1_000_000), ["get", "{file}", "total"], "1,000,000", TIMEOUT_S),
+    ("100,000-row grid share of total, `= Ai / SUM(A:A)`", "gridshare.vx",
+     lambda: grid_share(100_000), ["check"], None, TIMEOUT_S),
+    ("1,000 `SUM(A:A)` over a sparse million-row column", "gridsparse.vx",
+     lambda: grid_sparse(1_000), ["check"], None, TIMEOUT_S),
     ("100,000 per-row overrides, `check --overrides --json`", "overrides.vx",
      lambda: overrides(100_000), ["check", "--overrides", "--json", "{file}"],
      '{"schema":1,"ok":true,', TIMEOUT_S),

@@ -2630,3 +2630,29 @@ fn a_grid_reference_past_excels_sheet_is_a_parse_error_wherever_it_is_written() 
     assert!(err.contains("past.vx:4:13: error[parse]"), "{err}");
     assert!(err.contains("past.vx:10:14: error[parse]"), "{err}");
 }
+
+#[test]
+fn whole_column_ranges_are_gathered_once_and_only_where_cells_are() {
+    // Share of total: each `SUM(A:A)` reads the same column, gathered once.
+    let mut share = String::from("# vinex 0.1\ngrid g\n");
+    for i in 1..=1000 {
+        share.push_str(&format!("  A{i}: {i}\n"));
+    }
+    for i in 1..=1000 {
+        share.push_str(&format!("  B{i}: = A{i} / SUM(A:A)\n"));
+    }
+    // Sparse: two declared numbers a million rows apart; one sum works
+    // through the million places once.
+    let mut sparse = String::from("# vinex 0.1\ngrid h\n  A1: 1\n  A1000000: 2\n");
+    for i in 1..=100 {
+        sparse.push_str(&format!("  B{i}: = SUM(A:A)\n"));
+    }
+    for (name, src, steps) in [
+        ("share.vx", share, "100000"),
+        ("sparse.vx", sparse, "2000000"),
+    ] {
+        let p = temp_copy(name, &src);
+        let (code, _, err) = vinex(&["check", p.to_str().unwrap(), "--max-steps", steps]);
+        assert_eq!(code, 0, "{name}: {err}");
+    }
+}
