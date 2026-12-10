@@ -1708,3 +1708,16 @@ fn inputs_json_reports_every_static_error_and_each_erroring_input_once() {
     let want: Vec<(String, u64)> = want.iter().map(|(c, l)| (c.to_string(), *l)).collect();
     assert_eq!(at, want, "{j}");
 }
+
+#[test]
+fn inputs_exits_1_when_the_file_has_errors() {
+    let bad = temp_copy("inputs-exit.vx", "# vinex 0.1\na = 1 / 0\nb = 2\n");
+    let (code, out, _) = vinex(&["inputs", bad.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    let (code, out, _) = vinex(&["inputs", bad.to_str().unwrap(), "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let good = temp_copy("inputs-ok.vx", "# vinex 0.1\nb = 2\nc = = 1\n");
+    assert_eq!(vinex(&["inputs", good.to_str().unwrap()]).0, 1);
+    let good = temp_copy("inputs-fine.vx", "# vinex 0.1\nb = 2\n");
+    assert_eq!(vinex(&["inputs", good.to_str().unwrap(), "--json"]).0, 0);
+}

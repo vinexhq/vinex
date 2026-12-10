@@ -1552,6 +1552,8 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     // Reported once per code and place, in linear time.
     let place = |e: &Json| (e["code"].to_string(), e["line"].as_u64(), e["col"].as_u64());
     let mut seen: std::collections::HashSet<_> = errors.iter().map(place).collect();
+    // Exit 1 on any error, as `check` would (§14.4).
+    let mut failed = doc.diags.iter().any(|d| d.sev == Sev::Error);
     let mut out = String::new();
     let mut section: Option<&String> = None;
     for (i, d) in doc.values.iter().enumerate() {
@@ -1559,9 +1561,11 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
             continue;
         }
         let v = ev.value(i);
+        let shown = shown_errors(&d.name, &v, &ev);
+        failed |= !shown.is_empty();
         if json {
             let at = Some(file.display.as_str());
-            for e in errors_json(&shown_errors(&d.name, &v, &ev), &ev, at) {
+            for e in errors_json(&shown, &ev, at) {
                 if seen.insert(place(&e)) {
                     errors.push(e);
                 }
@@ -1599,7 +1603,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     } else {
         print!("{out}");
     }
-    0
+    u8::from(failed)
 }
 
 #[cfg(test)]
