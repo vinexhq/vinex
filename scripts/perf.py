@@ -315,7 +315,7 @@ CASES = [
     # 3,000 names keep the command line under Windows' 32,767-character limit.
     ("50,000 values reading one error, `get --json` of 3,000", "readers.vx",
      lambda: values_reading_one_error(50_000),
-     ["get", "--json", "{file}"] + [f"v{i}" for i in range(0, 50_000, 17)][:3_000],
+     ["get", "--json", "{file}"] + [f"v{i}" for i in range(0, 48_000, 16)],
      '{"schema":1,"ok":false,', TIMEOUT_S, 1),
     # M3a phase 6: the rate graph and the `convention` warning.
     ("10,000 rates between the 176 ISO 4217 currencies", "rates.vx",
@@ -383,14 +383,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vinex-perf-") as tmp:
         for name, filename, generate, command, expected, timeout, *exit_code in CASES:
             path = os.path.join(tmp, filename)
+            limits = [CEILINGS[filename]] if filename in CEILINGS else []
+            if filename in baselines:
+                limits.append(BASELINE_FACTOR * baselines[filename])
+            limit = min(limits) if limits else None
             try:
                 with open(path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(generate())
                 size = f"{os.path.getsize(path) / 1_000_000:.1f} MB"
-                limits = [CEILINGS[filename]] if filename in CEILINGS else []
-                if filename in baselines:
-                    limits.append(BASELINE_FACTOR * baselines[filename])
-                limit = min(limits) if limits else None
                 seconds, note = run_case(vinex, path, command, expected, timeout, *exit_code)
                 # Shared CI runners have noisy moments (a 4.5x outlier on
                 # macOS): a case over its limit runs twice more and keeps
@@ -398,13 +398,15 @@ def main():
                 for _ in range(RETRIES if target else 0):
                     if seconds is None or limit is None or seconds <= limit:
                         break
-                    again, _ = run_case(vinex, path, command, expected, timeout, *exit_code)
-                    if again is not None:
-                        seconds = min(seconds, again)
-                if seconds is not None and filename in CEILINGS:
+                    again, why = run_case(vinex, path, command, expected, timeout, *exit_code)
+                    if again is None:  # a run that fails fails the case
+                        seconds, note = None, why
+                        break
+                    seconds = min(seconds, again)
+                if seconds is not None and (filename in CEILINGS or filename in baselines):
                     measured[filename] = round(seconds, 2)
             except Exception as e:  # reported, and a failure when enforcing
-                size, seconds, note, limit = "-", None, f"error ({e})", None
+                size, seconds, note = "-", None, f"error ({e})"
             if seconds is None:
                 result, ok = note, False
             else:
