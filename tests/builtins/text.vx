@@ -68,6 +68,7 @@ right_default = RIGHT("abc")  # => "c"
 # ref closed-form = "abc"
 left_beyond = LEFT("abc", 10)  # => "abc"
 
+# vinex-rule §13.3: case mapping is Unicode's full mapping, which may change the length (Excel's page doesn't say; §13.6 in phase 6)
 # ref closed-form = "STRASSE"
 upper_text = UPPER("Straße")  # => "STRASSE"
 
@@ -251,6 +252,7 @@ substitute_second = SUBSTITUTE("a-b-c", "-", "+", 2)  # => "a-b+c"
 # ref closed-form = "a-b-c"
 substitute_missing_instance = SUBSTITUTE("a-b-c", "-", "+", 3)  # => "a-b-c"
 
+# vinex-rule §13.3: instances are counted from the left without overlaps (Excel's page doesn't say; §13.6 in phase 6)
 # ref closed-form = "aab"
 substitute_no_overlap = SUBSTITUTE("aaaa", "aa", "b", 2)  # => "aab"
 
@@ -426,6 +428,7 @@ text_grouped_padding = TEXT(5, "0,000")  # => "0,005"
 # ref closed-form = "-3"
 text_half_away = TEXT(-2.5, "0")  # => "-3"
 
+# vinex-rule §13.3: a negative value whose printed digits are all zero prints no sign (Excel's result is undocumented; §13.6 in phase 6)
 # ref closed-form = "0"
 text_negative_zero = TEXT(-0.4, "0")  # => "0"
 

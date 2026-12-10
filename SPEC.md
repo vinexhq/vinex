@@ -2081,6 +2081,8 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
   argument.
 - **Characters** are Unicode code points, in every mode: `LEN("👍🏽")` is `2` (Excel
   counts UTF-16 units: 4).
+- `UPPER`, `LOWER` and `PROPER` use Unicode's full case mappings, which may change the
+  length: `UPPER("Straße")` is `"STRASSE"` (Excel's page doesn't document this).
 - `PROPER` capitalises a letter that follows a non-letter and lowercases the others:
   `PROPER("hello-world o'neil 2-way")` is `"Hello-World O'Neil 2-Way"`.
 - `TRIM` removes leading and trailing spaces (U+0020) and collapses inner runs of spaces
@@ -2090,7 +2092,8 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
   the text takes the rest of it, and a start beyond it gives `""`.
 - `SUBSTITUTE(t, old, new, [instance])`: an empty `old` returns `t`; `instance` ≥ 1
   replaces only that occurrence, counted from the left without overlaps
-  (`SUBSTITUTE("a-b-c", "-", "+", 2)` is `"a-b+c"`); `instance` < 1 is `arg`.
+  (`SUBSTITUTE("a-b-c", "-", "+", 2)` is `"a-b+c"`, `SUBSTITUTE("aaaa", "aa", "b", 2)`
+  is `"aab"`; Excel's page doesn't say how it counts overlaps); `instance` < 1 is `arg`.
 - `FIND(needle, text, [start])`: case-sensitive; `start` from 1 to `LEN(text) + 1`, else
   `arg`; an empty needle gives `start`; no match is `not-found` (so `IFNA` catches it;
   Excel gives `#VALUE!`).
@@ -2104,7 +2107,7 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
     `int`, an integer part of 0 prints nothing (`TEXT(0, "#")` is `""`,
     `TEXT(0.5, "#.00")` is `".50"`).
   - A negative value whose printed digits are all zero prints no sign
-    (`TEXT(-0.4, "0")` is `"0"`). `%` multiplies by 100 (`TEXT(0.125, "0.0%")` is
+    (`TEXT(-0.4, "0")` is `"0"`; Excel's result is undocumented). `%` multiplies by 100 (`TEXT(0.125, "0.0%")` is
     `"12.5%"`). A quantity is formatted in its own unit, the unit not written
     (`TEXT(5 USD, "0.00")` is `"5.00"`).
 - **`TEXT` for dates**: the tokens `yyyy yy mmmm mmm mm m dddd ddd dd d`, matched
