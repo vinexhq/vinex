@@ -309,8 +309,8 @@ decimal), and one `vinex-rule` error case (`type_two`). Leave the roadmap case o
 task 4.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run characterisation` passes on `finance.vx`
-- [ ] changing one annotation in a copy makes `check_file` fail with the `changes` entry;
+- [x] `cargo nextest run characterisation` passes on `finance.vx`
+- [x] changing one annotation in a copy makes `check_file` fail with the `changes` entry;
       changing one `closed-form` digit fails naming the case and both values;
       `# vinex-rule §99.9` fails naming the missing section
 
@@ -405,4 +405,21 @@ Everything else identical.
   fixture and the "names the new survivor, not the shifted one" checks.
 - `cargo nextest run builtins` matches no test name (nextest filters on test names, not
   binaries): the focused run is `cargo nextest run --test builtins`.
+
+### Task 2
+
+- `finance.vx`'s `vinex-rule` case is `zero_periods = PMT(5%, 0, 100)  # => !domain`
+  (§13.2 states it today), not the plan's `type_two`: `PMT(5%, 30, 100, 0, 2)` is
+  `-5.9138` until phase 2 makes it `arg` (case 8), and its rule isn't in SPEC yet. Phase 2
+  adds `type_two`.
+- The Microsoft pages were fetched (2026-12-10): FV, PMT, PV and NPV print the values in
+  the table above; each was recomputed with Python `fractions` from Excel's formulas.
+  `closed-form` values: fractions where they are short, 10-place decimals otherwise
+  (`fv_start`, `pv_doc`).
+- The harness also: requires a `# docs <FUNCTION> https://support.microsoft.com/…` line
+  for each `excel-doc` function; fails on a reference not directly followed by its
+  declaration (a blank line between, or at the end of the file); compares an inexact
+  value (JSON `fraction` null) through its JSON `value`; accepts `calc --check` exit 3
+  (stale, no errors), reporting the `changes`.
+- Unit tests of the harness: `the_harness_*` in `tests/builtins.rs`.
 

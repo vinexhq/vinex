@@ -1,0 +1,37 @@
+# vinex 0.1
+# Characterisation: finance (SPEC §13.2).
+# docs FV https://support.microsoft.com/office/fv-function-2eef9f44-a084-4c61-bdd8-4fe4bb1b71b3
+# docs PMT https://support.microsoft.com/office/pmt-function-0214da64-9a63-4996-bc20-214433fa6441
+# docs PV https://support.microsoft.com/office/pv-function-23879d31-0e02-4321-be01-da16e8168cbd
+# docs NPV https://support.microsoft.com/office/npv-function-8672cb67-2576-4d07-b67b-ac28acf2a568
+
+# ref excel-doc FV: 2581.40
+# ref closed-form = 2643357055037623453414407/1024000000000000000000
+fv_doc = FV(0.06/12, 10, -200, -500, 1)  # => 2,581.4034
+
+# ref excel-doc FV: 12682.50
+# ref closed-form = 126825030131969720661201/10000000000000000000
+fv_monthly = FV(0.12/12, 12, -1000)  # => 12,682.503
+
+# ref excel-doc FV: 82846.25
+# ref closed-form = 82846.2463718995
+fv_start = FV(0.11/12, 35, -2000, 0, 1)  # => 82,846.2464
+
+# ref excel-doc PMT: -1037.03
+# ref closed-form = -1232535590067343702800200/1188522132260155542003
+pmt_doc = PMT(0.08/12, 10, 10000)  # => -1,037.0321
+
+# ref excel-doc PMT: -1030.16
+# ref closed-form = -408124367571968113510000/396174044086718514001
+pmt_start = PMT(0.08/12, 10, 10000, 0, 1)  # => -1,030.1643
+
+# ref excel-doc PV: -59777.15
+# ref closed-form = -59777.1458511880
+pv_doc = PV(0.08/12, 240, 500)  # => -59,777.1459
+
+# ref excel-doc NPV: 1188.44
+# ref closed-form = 17400000/14641
+npv_doc = NPV(10%, -10000, 3000, 4200, 6800)  # => 1,188.4434
+
+# vinex-rule §13.2: PMT with zero periods is a `domain` error
+zero_periods = PMT(5%, 0, 100)  # => !domain

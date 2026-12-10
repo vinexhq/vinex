@@ -10,6 +10,9 @@
 mod common;
 
 use common::Out;
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{Pow, Signed, Zero};
 use serde_json::{json, Value as Json};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -257,8 +260,335 @@ g.A6 = true";
 
 /// Checks one characterisation file: its annotations are current and its
 /// references hold.
-fn check_file(_path: &Path) -> Outcome {
-    Err("not yet: the harness".into())
+fn check_file(path: &Path) -> Outcome {
+    let file = path.display().to_string();
+    // The exit code can't show staleness: every file has error cases.
+    let j = run_json(&["calc", &file, "--check", "--json"])?;
+    let stale: Vec<&Json> = j["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["changes"] != json!([]))
+        .collect();
+    check(stale.is_empty(), || {
+        let changes: Vec<String> = stale.iter().map(|f| f["changes"].to_string()).collect();
+        format!("{file}: stale annotations, changes {}", changes.join(" "))
+    })?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
+    let refs = references(&text).map_err(|e| format!("{file}:{e}"))?;
+    let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
+    names.dedup();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["get", file.as_str()];
+    args.extend(&names);
+    args.push("--json");
+    let j = run_json(&args)?;
+    let failures: Vec<String> = refs
+        .iter()
+        .filter_map(|r| {
+            r.check(&j["values"][&r.name])
+                .err()
+                .map(|e| format!("{file}:{}: {}: {e}", r.line, r.name))
+        })
+        .collect();
+    check(failures.is_empty(), || failures.join("\n"))
+}
+
+/// A reference comment, and the declaration it describes.
+struct Ref {
+    /// 1-based line of the comment.
+    line: usize,
+    name: String,
+    kind: RefKind,
+}
+
+enum RefKind {
+    /// `# ref closed-form = <value>`.
+    Closed(Stated),
+    /// `# ref excel-doc <FUNCTION>: <decimal>`: compared at its printed
+    /// precision, whatever the unit.
+    ExcelDoc(String, Stated),
+    /// `# vinex-rule §N: <text>`: a rule SPEC section `N` states.
+    Rule(String),
+}
+
+/// A stated value: a number, with the unit vinex's JSON must give
+/// (`None` for a plain number).
+struct Stated {
+    text: String,
+    number: Number,
+    unit: Option<String>,
+}
+
+enum Number {
+    /// `p/q`, compared exactly.
+    Fraction(BigRational),
+    /// A decimal with this many places: vinex's exact value rounded half
+    /// away from zero to them must equal it.
+    Decimal(BigRational, u32),
+    /// `~1e-12 = <decimal>`: an irrational value, within a relative
+    /// 10^-12 of vinex's.
+    Approx(BigRational, u32),
+    /// `!code`: vinex's value is this error.
+    Error(String),
+}
+
+/// The references of a characterisation file, each with the name of the
+/// declaration below it. An error is `<line>: <what>`.
+fn references(text: &str) -> Result<Vec<Ref>, String> {
+    let mut refs = Vec::new();
+    let mut waiting: Vec<(usize, RefKind)> = Vec::new();
+    let docs: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("# docs "))
+        .filter_map(|l| l.split_once(" https://support.microsoft.com/"))
+        .map(|(func, _)| func)
+        .collect();
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        let rule = line
+            .strip_prefix("# vinex-rule §")
+            .map(|r| match r.split_once(": ") {
+                Some((section, text)) if !text.trim().is_empty() => {
+                    Ok(RefKind::Rule(section.into()))
+                }
+                _ => Err(format!("{n}: a rule is `# vinex-rule §N: <text>`")),
+            });
+        if let Some(rule) = rule {
+            waiting.push((n, rule?));
+        } else if let Some(rest) = line.strip_prefix("# ref ") {
+            let kind = ref_kind(rest).map_err(|e| format!("{n}: {e}"))?;
+            if let RefKind::ExcelDoc(func, _) = &kind {
+                check(docs.contains(&func.as_str()), || {
+                    format!("{n}: no `# docs {func} <url>` line in the header")
+                })?;
+            }
+            waiting.push((n, kind));
+        } else if !waiting.is_empty() {
+            let name = line
+                .split_once(" = ")
+                .map(|(name, _)| name.trim())
+                .filter(|name| !name.starts_with('#'))
+                .ok_or_else(|| format!("{n}: a reference must be followed by its declaration"))?;
+            refs.extend(waiting.drain(..).map(|(line, kind)| Ref {
+                line,
+                name: name.to_string(),
+                kind,
+            }));
+        }
+    }
+    match waiting.first() {
+        Some((n, _)) => Err(format!(
+            "{n}: a reference must be followed by its declaration"
+        )),
+        None => Ok(refs),
+    }
+}
+
+fn ref_kind(rest: &str) -> Result<RefKind, String> {
+    if let Some(value) = rest.strip_prefix("closed-form ~1e-12 = ") {
+        return parse_stated(value)
+            .and_then(|mut v| match v.number {
+                Number::Decimal(d, places) => {
+                    v.number = Number::Approx(d, places);
+                    Some(RefKind::Closed(v))
+                }
+                _ => None,
+            })
+            .ok_or_else(|| format!("unreadable closed-form value `{value}`"));
+    }
+    if let Some(value) = rest.strip_prefix("closed-form = ") {
+        return parse_stated(value)
+            .map(RefKind::Closed)
+            .ok_or_else(|| format!("unreadable closed-form value `{value}`"));
+    }
+    if let Some((func, value)) = rest
+        .strip_prefix("excel-doc ")
+        .and_then(|r| r.split_once(": "))
+    {
+        return parse_stated(value)
+            .filter(|v| v.unit.is_none() && matches!(v.number, Number::Decimal(..)))
+            .map(|v| RefKind::ExcelDoc(func.to_string(), v))
+            .ok_or_else(|| format!("unreadable excel-doc value `{value}`"));
+    }
+    Err(format!("unknown reference `# ref {rest}`"))
+}
+
+/// `<number>` or `<number> <unit>`.
+fn parse_stated(s: &str) -> Option<Stated> {
+    if let Some(code) = s.strip_prefix('!') {
+        let ok = !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+        return ok.then(|| Stated {
+            text: s.to_string(),
+            number: Number::Error(code.to_string()),
+            unit: None,
+        });
+    }
+    let (number, unit) = match s.split_once(' ') {
+        Some((n, u)) => (n, Some(u.to_string())),
+        None => (s, None),
+    };
+    let number = match parse_fraction(number) {
+        Some(f) => Number::Fraction(f),
+        None => {
+            let (v, places) = parse_decimal(number)?;
+            Number::Decimal(v, places)
+        }
+    };
+    Some(Stated {
+        text: s.to_string(),
+        number,
+        unit,
+    })
+}
+
+/// `-?digits(.digits)?`, exactly, with its number of places.
+fn parse_decimal(s: &str) -> Option<(BigRational, u32)> {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let ok = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() || !ok(int) || !ok(frac) || (digits.contains('.') && frac.is_empty()) {
+        return None;
+    }
+    let places = u32::try_from(frac.len()).ok()?;
+    let n: BigInt = format!("{int}{frac}").parse().ok()?;
+    let v = BigRational::new(n, BigInt::from(10).pow(places));
+    Some((if s.starts_with('-') { -v } else { v }, places))
+}
+
+/// A JSON `value` (`-1.5`, `1e34`, `-1.5e-7`), exactly.
+fn parse_json_number(s: &str) -> Option<BigRational> {
+    let (mantissa, exp) = match s.split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (s, 0),
+    };
+    let (m, _) = parse_decimal(mantissa)?;
+    let scale = BigRational::from_integer(BigInt::from(10).pow(exp.unsigned_abs()));
+    Some(if exp < 0 { m / scale } else { m * scale })
+}
+
+/// `x` rounded half away from zero to `places` decimals.
+fn round_half_away(x: &BigRational, places: u32) -> BigRational {
+    let scale = BigRational::from_integer(BigInt::from(10).pow(places));
+    let half = BigRational::new(1.into(), 2.into());
+    let y = x.abs() * &scale;
+    let r = (y + half).floor() / scale;
+    if x.is_negative() {
+        -r
+    } else {
+        r
+    }
+}
+
+/// `p/q`, exactly.
+fn parse_fraction(s: &str) -> Option<BigRational> {
+    let (p, q) = s.split_once('/')?;
+    let (p, q): (BigInt, BigInt) = (p.parse().ok()?, q.parse().ok()?);
+    (!q.is_zero()).then(|| BigRational::new(p, q))
+}
+
+impl Ref {
+    /// Whether vinex's JSON value agrees with this reference.
+    fn check(&self, value: &Json) -> Outcome {
+        match &self.kind {
+            RefKind::Closed(stated) => stated.check(value),
+            RefKind::ExcelDoc(_, stated) => {
+                let mut plain = value.clone();
+                plain["unit"] = Json::Null;
+                stated.check(&plain)
+            }
+            RefKind::Rule(section) => check(spec_has_section(section), || {
+                format!("SPEC.md has no section §{section}")
+            }),
+        }
+    }
+}
+
+impl Stated {
+    /// Whether vinex's JSON value is this value.
+    fn check(&self, value: &Json) -> Outcome {
+        if let Number::Error(code) = &self.number {
+            let shown = value["display"].as_str().unwrap_or("none");
+            return check(value["error"]["code"] == code.as_str(), || {
+                format!("stated {}, vinex {shown}", self.text)
+            });
+        }
+        // An inexact value has no `fraction`: its `value` is the decimal.
+        let exact = match value["fraction"].as_str() {
+            Some(f) => parse_fraction(f),
+            None => value["value"].as_str().and_then(parse_json_number),
+        };
+        let unit = value["unit"].as_str();
+        let shown = match (&exact, &self.number) {
+            (None, _) => value["display"].to_string(),
+            (Some(x), Number::Fraction(_)) => with_unit(&x.to_string(), unit),
+            (Some(x), Number::Decimal(_, places) | Number::Approx(_, places)) => {
+                with_unit(&decimal(&round_half_away(x, *places), *places), unit)
+            }
+            (Some(_), Number::Error(_)) => unreachable!("checked above"),
+        };
+        let same = exact.is_some_and(|x| match &self.number {
+            Number::Fraction(f) => x == *f,
+            Number::Decimal(d, places) => round_half_away(&x, *places) == *d,
+            Number::Approx(a, _) => {
+                let tolerance = BigRational::new(1.into(), BigInt::from(10).pow(12u32));
+                (x - a).abs() <= a.abs() * tolerance
+            }
+            Number::Error(_) => false,
+        }) && unit == self.unit.as_deref();
+        check(same, || format!("stated {}, vinex {shown}", self.text))
+    }
+}
+
+/// Whether SPEC.md has a heading numbered `section` (`13.2`, or `13`).
+fn spec_has_section(section: &str) -> bool {
+    static SPEC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let spec = SPEC.get_or_init(|| std::fs::read_to_string(root().join("SPEC.md")).unwrap());
+    spec.lines().any(|l| {
+        let title = l.trim_start_matches('#');
+        title.len() < l.len()
+            && title
+                .strip_prefix(' ')
+                .and_then(|t| t.strip_prefix(section))
+                .is_some_and(|t| t.starts_with(' ') || t.starts_with(". "))
+    })
+}
+
+fn with_unit(number: &str, unit: Option<&str>) -> String {
+    match unit {
+        Some(u) => format!("{number} {u}"),
+        None => number.to_string(),
+    }
+}
+
+/// `x`, a multiple of 10^-places, written with exactly `places` decimals.
+fn decimal(x: &BigRational, places: u32) -> String {
+    let scaled = (x.abs() * BigRational::from_integer(BigInt::from(10).pow(places))).to_integer();
+    let digits = format!(
+        "{:0>width$}",
+        scaled.to_string(),
+        width = places as usize + 1
+    );
+    let (int, frac) = digits.split_at(digits.len() - places as usize);
+    let sign = if x.is_negative() { "-" } else { "" };
+    if places == 0 {
+        format!("{sign}{int}")
+    } else {
+        format!("{sign}{int}.{frac}")
+    }
+}
+
+/// The `--json` output of a vinex run outside a case that ends normally
+/// (0, 1, or 3 for stale annotations).
+fn run_json(args: &[&str]) -> Result<Json, String> {
+    let out = common::vinex(args).limit(NO_HANG).run();
+    check(
+        !out.crashed() && matches!(out.code, Some(0 | 1 | 3)),
+        || format!("vinex {args:?}: {}", out.describe()),
+    )?;
+    parse_json(&out)
 }
 
 /// Runs `scripts/oracle.py` with these arguments.
@@ -1177,4 +1507,159 @@ fn a_crash_fails_the_test_even_in_a_pending_case() {
     assert!(verdict("9", true, Run::Failed("no".into())).is_ok());
     assert!(verdict("9", true, Run::Passed).is_err());
     assert!(verdict("9", false, Run::Passed).is_ok());
+}
+
+/// Every characterisation file's annotations are current and its
+/// references hold.
+#[test]
+fn characterisation() {
+    let dir = root().join("tests/builtins");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "vx"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no .vx file in {}", dir.display());
+    let failures: Vec<String> = files.iter().filter_map(|f| check_file(f).err()).collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// A file in a fresh directory of its own, for the harness's tests.
+fn fixture(test: &str, name: &str, contents: &str) -> PathBuf {
+    let dir = case_dir(&format!("fixture-{test}"));
+    let path = dir.join(name);
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+/// `tests/builtins/finance.vx` with `from` replaced by `to`.
+fn finance_with(from: &str, to: &str) -> String {
+    let text = std::fs::read_to_string(root().join("tests/builtins/finance.vx")).unwrap();
+    assert!(text.contains(from), "finance.vx lacks `{from}`");
+    text.replacen(from, to, 1)
+}
+
+#[test]
+fn the_harness_fails_on_a_stale_annotation() {
+    let f = fixture(
+        "stale",
+        "finance.vx",
+        &finance_with("# => 2,581.4034", "# => 2,581.4035"),
+    );
+    let e = check_file(&f).unwrap_err();
+    assert!(
+        e.contains("changes") && e.contains("2,581.4035") && e.contains("2,581.4034"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_harness_fails_on_a_wrong_closed_form_fraction() {
+    let f = fixture(
+        "fraction",
+        "finance.vx",
+        &finance_with("= 17400000/14641", "= 17400001/14641"),
+    );
+    let e = check_file(&f).unwrap_err();
+    assert!(
+        e.contains("finance.vx:33: npv_doc: stated 17400001/14641, vinex 17400000/14641"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_harness_fails_on_a_rule_citing_a_missing_section() {
+    let f = fixture(
+        "rule",
+        "finance.vx",
+        &finance_with("# vinex-rule §13.2:", "# vinex-rule §99.9:"),
+    );
+    let e = check_file(&f).unwrap_err();
+    assert!(
+        e.contains("finance.vx:36: zero_periods: SPEC.md has no section §99.9"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_harness_names_each_wrong_reference() {
+    let cases = [
+        (
+            "= 82846.2463718995",
+            "= 82846.2463718996",
+            "finance.vx:17: fv_start: stated 82846.2463718996, vinex 82846.2463718995",
+        ),
+        (
+            "= 82846.2463718995",
+            "= 82846.2463718995 USD",
+            "stated 82846.2463718995 USD, vinex 82846.2463718995",
+        ),
+        (
+            "# ref excel-doc PV: -59777.15",
+            "# ref excel-doc PV: -59777.16",
+            "finance.vx:28: pv_doc: stated -59777.16, vinex -59777.15",
+        ),
+        (
+            "# docs NPV https",
+            "# docs NVP https",
+            "finance.vx:32: no `# docs NPV <url>` line in the header",
+        ),
+        (
+            "# ref excel-doc NPV:",
+            "# ref excel NPV:",
+            "finance.vx:32: unknown reference `# ref excel NPV: 1188.44`",
+        ),
+        (
+            "# ref closed-form = 17400000/14641\n",
+            "# ref closed-form = 17400000/14641\n\n",
+            "finance.vx:34: a reference must be followed by its declaration",
+        ),
+        (
+            "# => !domain\n",
+            "# => !domain\n# ref closed-form = 1\n",
+            "finance.vx:38: a reference must be followed by its declaration",
+        ),
+    ];
+    for (i, (from, to, needle)) in cases.iter().enumerate() {
+        let f = fixture(&format!("wrong-{i}"), "finance.vx", &finance_with(from, to));
+        let e = check_file(&f).expect_err(to);
+        assert!(e.contains(needle), "{to}: expected `{needle}` in {e}");
+    }
+}
+
+#[test]
+fn the_harness_compares_an_error_code() {
+    let rule = "# vinex-rule §13.2: PMT with zero periods";
+    let right = fixture(
+        "code-right",
+        "finance.vx",
+        &finance_with(rule, &format!("# ref closed-form = !domain\n{rule}")),
+    );
+    assert_eq!(check_file(&right), Ok(()));
+    let wrong = fixture(
+        "code-wrong",
+        "finance.vx",
+        &finance_with(rule, &format!("# ref closed-form = !arg\n{rule}")),
+    );
+    let e = check_file(&wrong).unwrap_err();
+    assert!(
+        e.contains("finance.vx:36: zero_periods: stated !arg, vinex !domain"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_harness_compares_an_irrational_value_within_1e_12() {
+    let file = |stated: &str| {
+        format!("# vinex 0.1\n# ref closed-form ~1e-12 = {stated}\nr = SQRT(2)  # => 1.4142\n")
+    };
+    let near = fixture("approx-near", "a.vx", &file("1.41421356237410"));
+    assert_eq!(check_file(&near), Ok(()));
+    let far = fixture("approx-far", "a.vx", &file("1.41421356237510"));
+    let e = check_file(&far).unwrap_err();
+    assert!(
+        e.contains("a.vx:2: r: stated 1.41421356237510, vinex 1.41421356237310"),
+        "{e}"
+    );
 }
