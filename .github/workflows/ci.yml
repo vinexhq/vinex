@@ -38,6 +38,12 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo fmt
         run: cargo fmt --all -- --check
+      # Every `# ref closed-form` of the characterisation files, recomputed by
+      # an independent closed form (plans/m3b-builtins.md §1.6). Python 3,
+      # standard library only.
+      - name: oracle
+        if: runner.os == 'Linux'
+        run: python3 -I scripts/oracle.py --check tests/builtins/
 
   fuzz:
     name: fuzz

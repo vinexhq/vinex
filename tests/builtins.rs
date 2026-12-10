@@ -20,9 +20,9 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "1", "2", "3", "4", "4a", "5", "6", "7", "8", "9", "10", "11", "13", "14", "15", "16", "17",
-    "18", "19", "20", "21", "23", "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38",
-    "40", "41", "42", "43", "44", "45", "46",
+    "1", "3", "4", "4a", "5", "6", "7", "8", "9", "10", "11", "13", "14", "15", "16", "17", "18",
+    "19", "20", "21", "23", "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38", "40",
+    "41", "42", "43", "44", "45", "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -592,8 +592,11 @@ fn run_json(args: &[&str]) -> Result<Json, String> {
 }
 
 /// Runs `scripts/oracle.py` with these arguments.
-fn oracle(_args: &[&str]) -> Result<Out, String> {
-    Err("not yet: the oracle".into())
+fn oracle(args: &[&str]) -> Result<Out, String> {
+    let script = root().join("scripts/oracle.py");
+    let mut all = vec![script.to_str().unwrap()];
+    all.extend(args);
+    python(&all)
 }
 
 /// The coverage guard over `tests/builtins/*.vx` (phase 5).
@@ -1306,7 +1309,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             id: "46",
-            run: |cx| {
+            run: |_| {
                 let read = |p: &str| {
                     std::fs::read_to_string(root().join(p)).map_err(|e| format!("{p}: {e}"))
                 };
@@ -1339,15 +1342,12 @@ fn cases() -> Vec<Case> {
                 // 7 lines lower, and one new one: only the new one fails.
                 let fixture = root().join("tests/mutants");
                 let script = root().join("scripts/mutants.py");
-                let out = python(
-                    cx,
-                    &[
-                        script.to_str().unwrap(),
-                        "--known",
-                        fixture.join("KNOWN.md").to_str().unwrap(),
-                        fixture.to_str().unwrap(),
-                    ],
-                )?;
+                let out = python(&[
+                    script.to_str().unwrap(),
+                    "--known",
+                    fixture.join("KNOWN.md").to_str().unwrap(),
+                    fixture.to_str().unwrap(),
+                ])?;
                 exit(&out, 1)
             },
         },
@@ -1398,9 +1398,35 @@ fn off_by_one(text: &str) -> Result<(String, String), String> {
 /// Runs a Python 3 script: `python3`, or `python` where only that exists
 /// (Windows). Isolated mode (`-I`): no user site, no script directory on
 /// the path. No interpreter is a failure, not a skip.
-fn python(cx: &Cx, args: &[&str]) -> Result<Out, String> {
-    let _ = (cx, args);
-    Err("not yet: python".into())
+fn python(args: &[&str]) -> Result<Out, String> {
+    use std::process::Command;
+    static PYTHON: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+    let python = PYTHON.get_or_init(|| {
+        // A `python3` that isn't Python 3 (the Windows Store alias) fails
+        // this and is passed over.
+        ["python3", "python"].into_iter().find(|p| {
+            Command::new(p)
+                .args([
+                    "-I",
+                    "-c",
+                    "import sys; sys.exit(sys.version_info < (3, 8))",
+                ])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+    });
+    let python = python.ok_or("no Python 3 interpreter (python3 or python) on PATH")?;
+    let out = Command::new(python)
+        .arg("-I")
+        .args(args)
+        .output()
+        .map_err(|e| format!("{python}: {e}"))?;
+    Ok(Out {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        ..Out::default()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1661,5 +1687,97 @@ fn the_harness_compares_an_irrational_value_within_1e_12() {
     assert!(
         e.contains("a.vx:2: r: stated 1.41421356237510, vinex 1.41421356237310"),
         "{e}"
+    );
+}
+
+#[test]
+fn the_oracle_computes_excel_fv_exactly() {
+    let out = oracle(&["FV(0.06/12, 10, -200, -500, 1)"]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l == "2643357055037623453414407/1024000000000000000000"),
+        "{}",
+        out.describe()
+    );
+}
+
+/// The oracle's decimal line of `expr`: number and unit.
+fn oracle_decimal(expr: &str) -> (BigRational, String) {
+    let out = oracle(&[expr]).unwrap();
+    assert_eq!(out.code, Some(0), "{expr}: {}", out.describe());
+    let last = out.stdout.lines().last().unwrap_or_default().to_string();
+    let (number, unit) = last.split_once(' ').unwrap_or((&last, ""));
+    let (v, _) = parse_decimal(number).unwrap_or_else(|| panic!("{expr}: {last}"));
+    (v, unit.to_string())
+}
+
+#[test]
+fn the_oracle_converts_a_payment_per_a_shorter_period() {
+    let (v, unit) = oracle_decimal("FV(6%/year, 10 years, -100 USD/month)");
+    assert_eq!(
+        (decimal(&round_half_away(&v, 2), 2), unit.as_str()),
+        ("15816.95".to_string(), "USD")
+    );
+    // A week is 7 days, a month 365.2425 / 12: -434.8125 USD per month.
+    let (v, unit) = oracle_decimal("FV(0.5%/month, 30 years, -100 USD/week)");
+    assert_eq!(
+        (decimal(&round_half_away(&v, 7), 7), unit.as_str()),
+        ("436775.6968964".to_string(), "USD")
+    );
+}
+
+#[test]
+fn the_oracle_agrees_with_every_closed_form_reference() {
+    let dir = root().join("tests/builtins");
+    let out = oracle(&["--check", dir.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+}
+
+#[test]
+fn the_oracle_catches_a_30_day_month() {
+    let f = fixture(
+        "oracle-month",
+        "w.vx",
+        "# vinex 0.1\n# ref closed-form = 430506.4467654 USD\n\
+         w = FV(0.5%/month, 30 years, -100 USD/week)  # => 436,775.70 USD\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout
+            .contains("w.vx:2: w: stated 430506.4467654 USD, oracle 436775.6968964 USD"),
+        "{}",
+        out.describe()
+    );
+}
+
+#[test]
+fn the_oracle_refuses_an_expression_outside_its_subset() {
+    let f = fixture(
+        "oracle-unsupported",
+        "u.vx",
+        "# vinex 0.1\n# ref closed-form = 3\nx = LEN(\"abc\")  # => 3\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout
+            .contains("u.vx:2: x: unsupported expression `LEN(\"abc\")`"),
+        "{}",
+        out.describe()
+    );
+}
+
+/// (1 + r)^n is built exactly: a huge `n` is refused, not computed for hours.
+#[test]
+fn the_oracle_refuses_a_huge_number_of_periods() {
+    let out = oracle(&["FV(5%, 100000000, -1)"]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stderr.contains("unsupported expression"),
+        "{}",
+        out.describe()
     );
 }

@@ -329,14 +329,14 @@ Excel form and the `Q ≤ P` payment conversion; `--check`. Case 2 runs it throu
 doesn't skip).
 
 **Acceptance criteria:**
-- [ ] `python3 scripts/oracle.py 'FV(0.06/12, 10, -200, -500, 1)'` prints
+- [x] `python3 scripts/oracle.py 'FV(0.06/12, 10, -200, -500, 1)'` prints
       `2643357055037623453414407/1024000000000000000000`
-- [ ] `python3 scripts/oracle.py 'FV(6%/year, 10 years, -100 USD/month)'` prints a value
+- [x] `python3 scripts/oracle.py 'FV(6%/year, 10 years, -100 USD/month)'` prints a value
       that rounds to `15816.95` with unit `USD`
-- [ ] `python3 scripts/oracle.py 'FV(0.5%/month, 30 years, -100 USD/week)'` prints
+- [x] `python3 scripts/oracle.py 'FV(0.5%/month, 30 years, -100 USD/week)'` prints
       `436775.6968964…` `USD` (weekly payment −434.8125 USD/month); the fixture of case 2
       stating `430506.4467654 USD` makes `--check` exit 1 naming `w` and both values
-- [ ] `--check tests/builtins/` exits 0; an unsupported expression exits 1
+- [x] `--check tests/builtins/` exits 0; an unsupported expression exits 1
 
 ### Task 4: A payment per a shorter period (B12)
 **Files:**
@@ -422,4 +422,23 @@ Everything else identical.
   value (JSON `fraction` null) through its JSON `value`; accepts `calc --check` exit 3
   (stale, no errors), reporting the `changes`.
 - Unit tests of the harness: `the_harness_*` in `tests/builtins.rs`.
+
+### Task 3
+
+- `python3 -I scripts/oracle.py '<expr>'` prints the fraction with its unit (when it is
+  at most 200 characters) and a 13-place decimal with its unit; `!code` for an error;
+  exit 1 with `unsupported expression: …` on stderr outside its subset.
+- Beyond the phase-1 subset it already derives, from the signed-off design (§1.1, §1.6):
+  `type` other than 0/1 → `!arg`; `type` 1 with a shorter payment period → `!arg`; a
+  per-time payment with a plain rate → `!arg`; an amount with a time → `!arg`; mixed money
+  units, or a plain non-zero beside a unit → `!unit-mismatch`; an `NPV` value per a longer
+  period → `!arg`. A payment per a **longer** period and non-whole period counts are
+  `unsupported` until phase 2. `(1 + r)^n` past 100,000 periods is `unsupported`
+  (exact powers that large take minutes).
+- The tests find the interpreter by running `python3`, then `python`, with
+  `-I -c "import sys; sys.exit(sys.version_info < (3, 8))"`: a `python3` that is the
+  Windows Store alias fails that and is skipped. No interpreter fails the case. No
+  `actions/setup-python` step: every GitHub runner has a Python 3 on PATH (`python` on
+  Windows), and the CI `oracle` step runs on Linux only.
+- Unit tests: `the_oracle_*` in `tests/builtins.rs` (they run the script).
 

@@ -1,0 +1,612 @@
+#!/usr/bin/env python3
+"""An independent closed-form oracle for vinex's built-ins (plans/m3b-builtins.md §1.6).
+
+Written from Excel's published formulas and SPEC.md, never from vinex's source:
+it recomputes the `# ref closed-form` references of `tests/builtins/*.vx`, so a
+value copied from vinex's output, or a period rule vinex and the stated value
+share, is caught.
+
+    python3 -I scripts/oracle.py '<expr>'
+    python3 -I scripts/oracle.py --check <file-or-dir>...
+
+Standard library only; exact arithmetic with `fractions.Fraction`.
+"""
+
+import sys
+from fractions import Fraction
+
+
+class Unsupported(Exception):
+    """An expression outside the oracle's subset."""
+
+
+class VxError(Exception):
+    """A vinex error the oracle derives (`!code`)."""
+
+    def __init__(self, code, why=""):
+        super().__init__(why)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------
+# Values: a number with a unit, {name: exponent}; {} is a plain number.
+
+
+class Q:
+    def __init__(self, v, unit=None):
+        self.v = Fraction(v)
+        self.unit = {k: e for k, e in (unit or {}).items() if e != 0}
+
+    def plain(self):
+        return not self.unit
+
+    def time(self):
+        """(time unit, exponent), or None: at most one time unit is read."""
+        times = [(k, e) for k, e in self.unit.items() if k in DAYS]
+        if len(times) > 1:
+            raise Unsupported("two time units")
+        return times[0] if times else None
+
+    def money(self):
+        """The unit without its time part."""
+        return {k: e for k, e in self.unit.items() if k not in DAYS}
+
+
+# SPEC §8.3: a year is 365.2425 days, a month a twelfth of it, a week 7 days.
+DAYS = {
+    "year": Fraction("365.2425"),
+    "month": Fraction("365.2425") / 12,
+    "week": Fraction(7),
+    "day": Fraction(1),
+}
+PLURALS = {"years": "year", "months": "month", "weeks": "week", "days": "day"}
+
+
+def time_unit(name):
+    """The time unit `name` (singular or plural), or None."""
+    name = PLURALS.get(name, name)
+    return name if name in DAYS else None
+
+
+# ---------------------------------------------------------------------------
+# Parsing: the subset of vinex expressions the oracle reads.
+
+
+def tokens(text):
+    out = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif c.isdigit() or (c == "." and i + 1 < len(text) and text[i + 1].isdigit()):
+            j = i
+            while j < len(text) and (text[j].isdigit() or text[j] in "._"):
+                j += 1
+            raw = text[i:j].replace("_", "")
+            if raw.count(".") > 1:
+                raise Unsupported(f"bad number `{text[i:j]}`")
+            out.append(("num", Fraction(raw)))
+            i = j
+        elif c.isalpha():
+            j = i
+            while j < len(text) and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            out.append(("id", text[i:j]))
+            i = j
+        elif c in "+-*/(),%":
+            out.append((c, c))
+            i += 1
+        else:
+            raise Unsupported(f"unexpected `{c}`")
+    out.append(("end", None))
+    return out
+
+
+class Parser:
+    def __init__(self, text):
+        self.toks = tokens(text)
+        self.i = 0
+
+    def peek(self, k=0):
+        return self.toks[min(self.i + k, len(self.toks) - 1)]
+
+    def take(self, kind=None):
+        t = self.peek()
+        if kind is not None and t[0] != kind:
+            raise Unsupported(f"expected `{kind}`, found `{t[1]}`")
+        self.i += 1
+        return t
+
+    def parse(self):
+        e = self.expr()
+        if self.peek()[0] != "end":
+            raise Unsupported(f"unexpected `{self.peek()[1]}`")
+        return e
+
+    def expr(self):
+        e = self.additive()
+        if self.peek() == ("id", "to"):
+            # `<rate> to %/P`
+            self.take()
+            self.take("%")
+            self.take("/")
+            period = time_unit(self.take("id")[1])
+            if period is None:
+                raise Unsupported("`to %/P` needs a time unit")
+            e = ("to_rate", e, period)
+        return e
+
+    def additive(self):
+        e = self.term()
+        while self.peek()[0] in "+-":
+            op = self.take()[0]
+            e = ("bin", op, e, self.term())
+        return e
+
+    def term(self):
+        e = self.unary()
+        while self.peek()[0] in "*/":
+            op = self.take()[0]
+            e = ("bin", op, e, self.unary())
+        return e
+
+    def unary(self):
+        if self.peek()[0] == "-":
+            self.take()
+            return ("neg", self.unary())
+        return self.primary()
+
+    def primary(self):
+        t = self.peek()
+        if t[0] == "(":
+            self.take()
+            e = self.expr()
+            self.take(")")
+            return e
+        if t[0] == "id" and self.peek(1)[0] == "(":
+            name = self.take()[1]
+            self.take("(")
+            args = []
+            if self.peek()[0] != ")":
+                args.append(self.expr())
+                while self.peek()[0] == ",":
+                    self.take()
+                    args.append(self.expr())
+            self.take(")")
+            return ("call", name, args)
+        if t[0] == "num":
+            return ("lit", self.quantity(self.take()[1]))
+        raise Unsupported(f"unexpected `{t[1]}`")
+
+    def quantity(self, v):
+        """A number literal and what follows it: `6%`, `6%/year`, `10 years`,
+        `100 USD`, `100 USD/month`."""
+        unit = {}
+        if self.peek()[0] == "%":
+            self.take()
+            v = v / 100
+        elif self.peek()[0] == "id" and self.peek(1)[0] != "(" and self.peek()[1] != "to":
+            name = self.take()[1]
+            name = time_unit(name) or name
+            unit[name] = 1
+        else:
+            return Q(v)
+        if self.peek()[0] == "/" and self.peek(1)[0] == "id":
+            self.take()
+            per = time_unit(self.take()[1])
+            if per is None:
+                raise Unsupported("a unit per a unit other than time")
+            if per in unit:
+                raise Unsupported("a time per a time")
+            unit[per] = -1
+        return Q(v, unit)
+
+
+# ---------------------------------------------------------------------------
+# Evaluation.
+
+
+def evaluate(e):
+    kind = e[0]
+    if kind == "lit":
+        return e[1]
+    if kind == "neg":
+        x = evaluate(e[1])
+        return Q(-x.v, x.unit)
+    if kind == "bin":
+        a, b = evaluate(e[2]), evaluate(e[3])
+        if not (a.plain() and b.plain()):
+            raise Unsupported("arithmetic on quantities")
+        op = e[1]
+        if op == "+":
+            return Q(a.v + b.v)
+        if op == "-":
+            return Q(a.v - b.v)
+        if op == "*":
+            return Q(a.v * b.v)
+        if b.v == 0:
+            raise VxError("div-zero", "division by zero")
+        return Q(a.v / b.v)
+    if kind == "to_rate":
+        x = evaluate(e[1])
+        t = x.time()
+        if x.money() or t is None or t[1] != -1:
+            raise VxError("unit-mismatch", "`to %/P` needs a percent per time")
+        # Division by the period ratio: 6%/year to %/month is 0.5%/month.
+        return Q(x.v * DAYS[e[2]] / DAYS[t[0]], {e[2]: -1})
+    if kind == "call":
+        name = e[1].upper()
+        if name not in FUNCTIONS:
+            raise Unsupported(f"the function `{e[1]}`")
+        lo, hi = ARITY[name]
+        if len(e[2]) < lo or (hi is not None and len(e[2]) > hi):
+            raise VxError("arg", f"{name} takes {lo} to {hi} arguments")
+        return FUNCTIONS[name]([evaluate(a) for a in e[2]])
+    raise Unsupported(kind)
+
+
+# (1 + r)^n is built exactly; past this its digits take too long.
+MAX_PERIODS = 100_000
+
+
+def power(base, n):
+    """(base)^n for a whole n."""
+    if n.denominator != 1:
+        raise Unsupported("a non-whole number of periods")
+    if abs(n) > MAX_PERIODS:
+        raise Unsupported(f"more than {MAX_PERIODS} periods")
+    if base == 0 and n < 0:
+        raise VxError("div-zero", "a rate of -100% to a negative power")
+    return base ** int(n)
+
+
+def rate_arg(x):
+    """SPEC §13.2: a plain rate per period, or a percent per time. Returns
+    (rate, period or None)."""
+    if x.plain():
+        return x.v, None
+    t = x.time()
+    if x.money() or t is None or t[1] != -1:
+        raise VxError("arg", "a rate is a plain number or a percent per time")
+    return x.v, t[0]
+
+
+def periods_arg(x, period):
+    """A count of periods, or a time converted to the rate's period."""
+    if x.plain():
+        return x.v
+    t = x.time()
+    if x.money() or t is None or t[1] != 1:
+        raise VxError("arg", "the number of periods is a count or a time")
+    if period is None:
+        raise VxError("arg", "a time period count needs a rate with a period")
+    return x.v * DAYS[t[0]] / DAYS[period]
+
+
+def timing_arg(args, i):
+    if len(args) <= i:
+        return Fraction(0)
+    x = args[i]
+    if not x.plain() or x.v not in (0, 1):
+        raise VxError("arg", "the payment timing must be 0 or 1")
+    return x.v
+
+
+class Money:
+    """The amounts of one call: one unit, a plain 0 going with any."""
+
+    def __init__(self):
+        self.unit = None
+
+    def take(self, x):
+        """`x`'s number, after checking its unit (time part removed) agrees
+        with the call's."""
+        unit = x.money()
+        if not unit and x.v == 0:
+            return x.v
+        if self.unit is None:
+            self.unit = unit
+        elif self.unit != unit:
+            raise VxError("unit-mismatch", "amounts of one call have one unit")
+        return x.v
+
+
+def amount(x, money):
+    """An amount: no time in its unit."""
+    if x.time() is not None:
+        raise VxError("arg", "an amount has no period")
+    return money.take(x)
+
+
+def per_period(x, period, typ, money, longer=None):
+    """A payment (or NPV value) per the rate's period: an amount as is; a
+    value per a shorter time Q is summed over the period (converting its
+    unit), and earns from the period's end."""
+    t = x.time()
+    if t is None:
+        return money.take(x)
+    if t[1] != -1:
+        raise VxError("arg", "a payment is an amount or an amount per time")
+    if period is None:
+        raise VxError("arg", "a payment per time needs a rate with a period")
+    ratio = DAYS[t[0]] / DAYS[period]
+    if ratio > 1:
+        if longer is not None:
+            raise longer
+        raise Unsupported("a payment per a period longer than the rate's (phase 2)")
+    if ratio < 1 and typ == 1:
+        raise VxError("arg", "payments at the start of a shorter period need its rate")
+    return money.take(x) / ratio
+
+
+def fv(args):
+    """Excel: FV = -(pv·(1+r)^n + pmt·(1+r·type)·((1+r)^n − 1)/r);
+    r = 0: -(pv + pmt·n)."""
+    r, period = rate_arg(args[0])
+    n = periods_arg(args[1], period)
+    typ = timing_arg(args, 4)
+    money = Money()
+    pmt = per_period(args[2], period, typ, money)
+    pv = amount(args[3], money) if len(args) > 3 else Fraction(0)
+    q = power(1 + r, n)
+    if r == 0:
+        v = -(pv + pmt * n)
+    else:
+        v = -(pv * q + pmt * (1 + r * typ) * (q - 1) / r)
+    return Q(v, money.unit)
+
+
+def pv(args):
+    """Excel: PV = -(fv + pmt·(1+r·type)·((1+r)^n − 1)/r) / (1+r)^n;
+    r = 0: -(fv + pmt·n)."""
+    r, period = rate_arg(args[0])
+    n = periods_arg(args[1], period)
+    typ = timing_arg(args, 4)
+    money = Money()
+    pmt = per_period(args[2], period, typ, money)
+    fv_ = amount(args[3], money) if len(args) > 3 else Fraction(0)
+    q = power(1 + r, n)
+    if r == 0:
+        v = -(fv_ + pmt * n)
+    elif q == 0:
+        raise VxError("div-zero", "PV with a rate of -100%")
+    else:
+        v = -(fv_ + pmt * (1 + r * typ) * (q - 1) / r) / q
+    return Q(v, money.unit)
+
+
+def pmt(args):
+    """Excel: PMT = -(pv·(1+r)^n + fv)·r / ((1+r·type)·((1+r)^n − 1));
+    r = 0: -(pv + fv)/n. The result is per the rate's period."""
+    r, period = rate_arg(args[0])
+    n = periods_arg(args[1], period)
+    typ = timing_arg(args, 4)
+    money = Money()
+    pv_ = amount(args[2], money)
+    fv_ = amount(args[3], money) if len(args) > 3 else Fraction(0)
+    if n == 0:
+        raise VxError("domain", "PMT needs a non-zero number of periods")
+    timing = 1 + r * typ
+    if timing == 0:
+        raise VxError("div-zero", "1 + rate × type = 0")
+    q = power(1 + r, n)
+    if r == 0:
+        v = -(pv_ + fv_) / n
+    elif q == 1:
+        raise VxError("div-zero", "(1 + rate)^periods = 1")
+    else:
+        v = -(pv_ * q + fv_) * r / (timing * (q - 1))
+    unit = dict(money.unit or {})
+    if period is not None:
+        unit[period] = -1
+    return Q(v, unit)
+
+
+def npv(args):
+    """Excel: NPV = Σ vi / (1+r)^i, i = 1…k. Each value is one period's
+    cash flow: an amount, or per a time no longer than the period."""
+    r, period = rate_arg(args[0])
+    if r == -1:
+        raise VxError("div-zero", "NPV with a rate of -100%")
+    money = Money()
+    longer = VxError("arg", "an NPV value per a period longer than the rate's")
+    total = Fraction(0)
+    for i, x in enumerate(args[1:], start=1):
+        total += per_period(x, period, 0, money, longer) / (1 + r) ** i
+    return Q(total, money.unit)
+
+
+ARITY = {"FV": (3, 5), "PV": (3, 5), "PMT": (3, 5), "NPV": (2, None)}
+FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv}
+
+
+# ---------------------------------------------------------------------------
+# Output.
+
+
+def unit_text(unit):
+    """vinex's JSON `unit`: `USD`, `USD/month`, `month^-1`; None when plain."""
+    if not unit:
+        return None
+    up = [k if e == 1 else f"{k}^{e}" for k, e in unit.items() if e > 0]
+    down = [k if e == -1 else f"{k}^{-e}" for k, e in unit.items() if e < 0]
+    if not up:
+        return "*".join(f"{k}^{e}" for k, e in unit.items())
+    return "*".join(up) + "".join("/" + d for d in down)
+
+
+def show(x):
+    """The value as the oracle prints it: the fraction (when short) and a
+    13-place decimal, each with its unit."""
+    u = unit_text(x.unit)
+    suffix = f" {u}" if u else ""
+    lines = []
+    frac = f"{x.v.numerator}/{x.v.denominator}"
+    if len(frac) <= 200:
+        lines.append(frac + suffix)
+    lines.append(decimal(x.v, 13) + suffix)
+    return "\n".join(lines)
+
+
+def round_half_away(x, places):
+    scale = 10**places
+    y = abs(x) * scale
+    n = int(y)
+    if y - n >= Fraction(1, 2):
+        n += 1
+    return Fraction(n if x >= 0 else -n, scale)
+
+
+def decimal(x, places):
+    r = round_half_away(x, places)
+    scaled = abs(r.numerator * 10**places // r.denominator)
+    digits = str(scaled).rjust(places + 1, "0")
+    sign = "-" if r < 0 else ""
+    if places == 0:
+        return sign + digits
+    return f"{sign}{digits[:-places]}.{digits[-places:]}"
+
+
+def compute(text):
+    try:
+        return evaluate(Parser(text).parse())
+    except ZeroDivisionError:
+        raise VxError("div-zero", "division by zero")
+
+
+# ---------------------------------------------------------------------------
+# --check: the `# ref closed-form` references of characterisation files.
+
+
+def parse_stated(text):
+    """`!code`, or `<number> [unit]` with a fraction or a decimal. Returns
+    (kind, value, places, unit)."""
+    if text.startswith("!"):
+        return ("error", text[1:], None, None)
+    number, _, unit = text.partition(" ")
+    unit = unit or None
+    if "/" in number:
+        p, q = number.split("/")
+        return ("fraction", Fraction(int(p), int(q)), None, unit)
+    places = len(number.partition(".")[2])
+    return ("decimal", Fraction(number), places, unit)
+
+
+def compare(stated, tolerance, text):
+    """None when the oracle agrees with `stated`; otherwise the oracle's
+    value written as `stated` is."""
+    kind, value, places, unit = stated
+    try:
+        x = compute(text)
+    except VxError as e:
+        return None if kind == "error" and e.code == value else f"!{e.code}"
+    u = unit_text(x.unit)
+    suffix = f" {u}" if u else ""
+    if kind == "error":
+        return decimal(x.v, 13) + suffix
+    if kind == "fraction":
+        same = x.v == value
+        shown = f"{x.v.numerator}/{x.v.denominator}"
+    elif tolerance:
+        same = abs(x.v - value) <= abs(value) * tolerance
+        shown = decimal(x.v, places)
+    else:
+        same = round_half_away(x.v, places) == value
+        shown = decimal(x.v, places)
+    return None if same and u == unit else shown + suffix
+
+
+def check_file(path):
+    """The failures of one file, each `<file>:<line>: <name>: <what>`."""
+    failures = []
+    waiting = []  # (line, stated text, tolerance) of closed-form references
+    in_block = False
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    for n, line in enumerate(lines, start=1):
+        if line.startswith("# ref ") or line.startswith("# vinex-rule "):
+            in_block = True
+            rest = line[len("# ref ") :]
+            for prefix, tolerance in (
+                ("closed-form ~1e-12 = ", Fraction(1, 10**12)),
+                ("closed-form = ", None),
+            ):
+                if rest.startswith(prefix):
+                    waiting.append((n, rest[len(prefix) :], tolerance))
+                    break
+            continue
+        if not in_block:
+            continue
+        in_block = False
+        name, sep, expr = line.partition(" = ")
+        if not sep or name.startswith("#"):
+            failures.extend(dangling(path, waiting))
+            waiting = []
+            continue
+        expr = expr.split(" # =>")[0].strip()
+        for r, stated, tolerance in waiting:
+            where = f"{path}:{r}: {name.strip()}"
+            try:
+                got = compare(parse_stated(stated), tolerance, expr)
+            except Unsupported as e:
+                failures.append(f"{where}: unsupported expression `{expr}`: {e}")
+                continue
+            except (ValueError, ZeroDivisionError):
+                failures.append(f"{where}: unreadable stated value `{stated}`")
+                continue
+            if got is not None:
+                failures.append(f"{where}: stated {stated}, oracle {got}")
+        waiting = []
+    failures.extend(dangling(path, waiting))
+    return failures
+
+
+def dangling(path, waiting):
+    return [f"{path}:{r}: a reference must be followed by its declaration" for r, _, _ in waiting]
+
+
+def vx_files(target):
+    import os
+
+    if os.path.isdir(target):
+        found = []
+        for d, _, names in os.walk(target):
+            found.extend(os.path.join(d, x) for x in names if x.endswith(".vx"))
+        return sorted(found)
+    return [target]
+
+
+def check(targets):
+    failures = []
+    count = 0
+    for target in targets:
+        for path in vx_files(target):
+            count += 1
+            failures.extend(check_file(path))
+    for f in failures:
+        print(f)
+    if count == 0:
+        print("no .vx file found", file=sys.stderr)
+        return 1
+    return 1 if failures else 0
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[0] == "--check":
+        return check(argv[1:])
+    if len(argv) == 1:
+        try:
+            print(show(compute(argv[0])))
+        except VxError as e:
+            print(f"!{e.code}")
+        except Unsupported as e:
+            print(f"unsupported expression: {e}", file=sys.stderr)
+            return 1
+        return 0
+    print("usage: oracle.py '<expr>' | oracle.py --check <file-or-dir>...", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
