@@ -237,3 +237,106 @@ What I checked and found right:
 **Verdict: CHANGES REQUESTED** (F1 blocker; F2–F6 should-fix).
 
 ## Resolution
+
+Fixes: 20f8892..13d5092, one commit per finding, each with a test seen failing first
+(F4's new case 36 was checked by widening `FLOOR`/`CEILING`/`DAYS` to `(2, 3)` and by
+moving `LEN` to `(1, 2)`: both fail it). Every commit passes the full gate
+(`git rebase --exec`).
+
+- **F1 (blocker), 20f8892.**
+  - The message shows the fraction as it is: 34 digits ("found 1.9999999"), or `n/d`
+    when those 34 digits would round to a whole number (`1e40 + 0.5`).
+  - `whole` marks a fraction's error; the evaluator writes the hint from the
+    argument's source: `LEFT("abcdef", n / 2)` hints `ROUNDDOWN(n / 2)`. `prev`'s lag
+    does the same. An argument written in over 200 bytes gets "round it first with
+    `ROUNDDOWN` … or `ROUND`" and isn't repeated.
+  - `a_text_hint_pasted_gives_a_value` now pastes `n / 2` and `1.9999999`. New tests:
+    `…_is_shown_as_it_is_not_as_displayed`, `the_whole_number_hint_rounds_the_argument_as_written`,
+    `a_fractional_prev_lag_hints_to_round_the_lag_as_written`. `maths.vx` has both
+    cases. SPEC §13.4 says so.
+- **F2, 729a0f4.**
+  - `XLOOKUP` counts a step for the key, for each key it compares and for the value it
+    returns (with their text). It counts as the scan goes and stops when the budget
+    runs out. Neither list is walked up front. SPEC §14.6 says so.
+  - Test `an_xlookup_counts_the_keys_it_compares_not_its_lists`: an early match in a
+    50,000-item list fits a budget that a late match doesn't.
+  - Release timings, 10,000 cells over a 1,000,000-row column:
+    - early match: `resource` after 7.3 s before, the values in 3.6 s after;
+    - late match: still `resource`, after 334 s, about 33 ns a compared key (bounded,
+      under the ~90 ns a step the budget assumes).
+  - Enforced perf case `xlookupearly.vx`.
+- **F3, 4871575.**
+  - `COUNT`, `COUNTA` and `COUNTBLANK` read lists and cells in place. Release timings,
+    1,000,000-row column (file read about 2 s):
+
+    | Shape | Before | After |
+    |---|---|---|
+    | 1,000 cells `COUNT(t.d, k)`, dates | 5.2 s | 4.0 s |
+    | 1,000 cells `COUNT(t.a, k)`, numbers | 15.2 s | 2.9 s |
+    | 200 cells `COUNTA(t.s, k)`, 20-byte texts | 9.5 s | 2.7 s |
+
+  - Enforced perf case `countmany.vx`: 24.5 s before, 3.3 s after, ceiling 10 s. It is
+    the reproducing test.
+  - Caching a decomposable aggregate's partial result was not done: the per-item cost
+    is now well under the step calibration.
+- **F4, e652a7d.**
+  - Case 36 has its own table of every built-in's least and most argument counts,
+    written from SPEC §13 and Excel's signatures. It doesn't read `arity_of`, and the
+    table must name exactly `BUILTINS`.
+  - It calls each built-in with one argument fewer than the least and one more than
+    the most (both must be count errors), and with the least and the most (neither
+    may be).
+- **F5 and N4, 7fc0244.**
+  - The hint to convert is given only when the two sides differ by a currency alone
+    (`ops::currency_swap`, shared with `MOD`'s `converts_by_rate`):
+    `25 EUR > 1 USD/month` has none.
+  - `MIN` and `MAX` compare in the order written, so `MIN(25 EUR, 1 USD)` names EUR
+    first and hints `to EUR`.
+  - Test `a_currency_hint_pasted_gives_a_value` pastes the hint into `>`, `+`, `-`,
+    `MIN`, `MAX` and `MEDIAN` and gets a value. SPEC §8.5 says so.
+  - Without a declared rate the hint still shows (E2E case 35 asks for it); `to EUR`
+    then hints `rate USD = n EUR`.
+- **F6, 9f26418.**
+  - `SUM` reads in place. Whole exact numbers in the sum's unit are kept in an `i128`
+    and flushed through `ops::add`; everything else goes through `ops::add` as before.
+  - Cost per item went from about 221 ns to 39 ns. Release timings:
+    - 100 cells `SUM(t.a, k)` over 1,000,000 rows: 24.0 s before, 5.6 s after;
+    - 10,000 cells: `resource` after 306 s (about 40 min before).
+  - Test `sum_is_the_values_added_with_plus` checks SUM equals `+` for 13 lists (huge,
+    negative, fractions, percents, per mille, units, money, inexact, the range). It
+    fails when the fast path drops the percent hint. Enforced perf case `summany.vx`
+    (ceiling 15 s). `range_call`'s cache is unchanged.
+- **N1, 2c90a2e.** The finding offered two fixes; I took the documentation one. SPEC
+  §13.4 says an inexact argument is taken as its 34-digit value, so the remainder is
+  that value's, and inexact. `maths.vx` pins `MOD(SQRT(2) * 1e20, 1)` at `0`.
+- **N2, a8ce1bb.** A percent second argument with a first argument in a unit is
+  `unit-mismatch` ("MOD cannot mix %/month and a dimensionless percent"), as `+` is. A
+  percent per time first argument gets the hint `1%/month`. A plain number is still
+  taken in the first argument's unit. SPEC §8.3 rule 5 says so.
+- **N3, 968f5d8.**
+  - List and row indexes (`t[i]`, `t[expr]` selections) and `limit` go through
+    `whole`.
+  - `t limit 1e30` is every row. `[1, 2][1e30]` is `ref` "row 1e30 is out of range
+    (1 to 2)" (integers that fit are still shown without grouping).
+  - A fraction says "found 1.5" with the hint to round the index as written. SPEC §13.4
+    says so.
+- **N5, 13d5092.** Microsoft's `PRODUCT` page (fetched 2026-12-10) says empty cells,
+  bools and text in a range are ignored, but not what no numbers give. SPEC §13.4 now
+  says "as Excel" for `MIN`/`MAX` only, and states `PRODUCT`'s `1` as vinex's rule. A
+  separate §13.6 doesn't exist yet; phase 6 writes it and settles Excel mode.
+- **N6, 909d721.** "the length must be a whole number, found a quantity in m" (the unit
+  as written elsewhere, `%/month`). Only a fraction gets the hint to round.
+
+New user-visible deviations from the signed-off design:
+- The whole-number message writes the fraction in full, without grouping commas (it
+  was the display), and the hint wraps the argument's source.
+- `XLOOKUP`'s steps are the keys compared, not both lists.
+- `MOD`/`FLOOR`/`CEILING` refuse a percent second argument when the first argument has
+  a unit.
+- Indexes and `limit` accept whole numbers of any size.
+
+Gates after the fixes: `git rebase --exec` with the full gate (nextest, clippy, fmt,
+`calc --check SPEC.md`, the oracle, Windows clippy) on every commit 0003e88..HEAD;
+`python3 scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every
+case within its limit (new: `xlookupearly.vx` 3.1 s, `countmany.vx` 3.7 s,
+`summany.vx` 4.6 s). Mutation testing not run (deferred to phase 7).
