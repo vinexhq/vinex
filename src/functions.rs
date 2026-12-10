@@ -2944,4 +2944,30 @@ mod tests {
             "!limit: text longer than 10,000,000 characters"
         );
     }
+
+    #[test]
+    fn text_of_a_list_is_a_type_error_without_a_hint() {
+        assert_eq!(
+            eval("TEXT([1], \"0\")"),
+            "!type: TEXT formats a number or a date, found list"
+        );
+    }
+
+    #[test]
+    fn text_may_make_a_text_of_exactly_the_limit() {
+        let limit = "!limit: text longer than 10,000,000 characters";
+        // A month or a day of one digit is one character, of two digits two.
+        let months = repeated("m", "m ", 5_000_000);
+        let fewer = repeated("f", "m ", 4_000_000);
+        let decls = format!("{months}{fewer}");
+        assert_eq!(eval_in(&decls, "LEN(TEXT(2026-03-05, m))"), "10,000,000");
+        assert_eq!(eval_in(&decls, "TEXT(2026-10-05, f)"), limit);
+        let days = repeated("d", "d ", 5_000_000);
+        let fewer = repeated("f", "d ", 4_000_000);
+        let decls = format!("{days}{fewer}");
+        assert_eq!(eval_in(&decls, "LEN(TEXT(2026-03-05, d))"), "10,000,000");
+        assert_eq!(eval_in(&decls, "TEXT(2026-03-10, f)"), limit);
+        let zeros = repeated("z", "0", 10_000_000);
+        assert_eq!(eval_in(&zeros, "LEN(TEXT(5, z))"), "10,000,000");
+    }
 }
