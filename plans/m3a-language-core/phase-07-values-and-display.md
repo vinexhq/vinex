@@ -177,14 +177,22 @@ description.
 - `SUM` and `COUNTBLANK` over a 1,000,000-row column of blanks: 0.90 s (0.88 s before).
 - `check --json` of a 100,000-item list of `1/0` and a 1,000,000-item list of one error:
   1.6 s, 29 MB of JSON (each item named, as table cells are).
+- Review F1: 10,000 rows of `TEXT(a, "0") & L`, `L` a 1,000,000-item list, `COUNTA` of the
+  column: 1.03 s before the phase (2060b1a), 35.3 s at 562c09d, 1.03 s after c66c6fc.
+  Enforced in `scripts/perf.py` (`textlist.vx`, ceiling 3 s; 0.63 s).
+- Review F8: `check --json` of 300 values each holding one 100,000-error list: 0.71 s
+  (0.71 s before, when the holders weren't named); 300,000 values each holding a shared
+  list twice: 2.4 s (2.1 s before; 28 MB of JSON instead of 20, the holders now named).
 
 ### Commits
 - Task 4 was split into four commits (blanks; condition hint; lists; the percent hint) to
-  keep each within the file limit. The split staged one line of `src/functions.rs`
-  (`ops::lookup_key` in `xlookup`) in the wrong place in 81e9639, a9ac9e2 and 35badb5:
-  those three commits fail clippy (unreachable statement) and one test
-  (`XLOOKUP(blank, [], [])`); 11deb06 puts the line where it belongs and is green. The
-  commits were left as they are (no history rewriting on this branch).
+  keep each within the file limit. The first split staged one line of `src/functions.rs`
+  (`ops::lookup_key` in `xlookup`) in the wrong place, leaving three red commits; the
+  branch was then rebased onto e4de31d and those commits replaced by 8747934, 13eb652 and
+  aec1209, which are green, followed by b5382bf.
+- Review fixes, one commit per finding, each green on its own: c66c6fc (F1), 06ba574
+  (F1b), 0035f9d (F2), b52c39d (F3), 10a2e74 (F4), 5104199 (F5, F11), aa3d6af (F6),
+  a235e83 (F8), 1e0c7ab (F7), 7e0b7c7 (F9), bc41e52 (F10), 17addff (F12).
 
 ### Differential (2060b1a vs this phase, `calc --json` on copies)
 35,506 inputs (SPEC.md, README.md, `examples/`, the `calc`, `document` and `markdown` fuzz
