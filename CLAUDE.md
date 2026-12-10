@@ -39,6 +39,7 @@ and fix the spec first if the spec is what changes.
 cargo build
 cargo nextest run                            # unit + CLI tests (includes SPEC.md conformance), in parallel
 cargo nextest run <filter>                   # just the tests whose name matches, for a TDD cycle
+cargo nextest run --test builtins <filter>   # …within one test file (a filter matches test names, not files)
 cargo test                                   # the same suite one binary at a time (CI; also runs doctests)
 cargo clippy --all-targets -- -D warnings    # lint
 cargo fmt --all -- --check                   # format check (cargo fmt --all to fix)
