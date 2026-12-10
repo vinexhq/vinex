@@ -67,10 +67,10 @@ user-visible deviations at the end.
 ### Task 2: scientific display
 **Files:** `src/value.rs`, `src/num.rs`, `tests/cli.rs`, `SPEC.md` (§11.2)
 **Acceptance criteria:**
-- [ ] `1e30` → `1e30`; `2^200` → `1.60694e60`; `1e-30` → `1e-30`; `3.3e15 IDR` →
+- [x] `1e30` → `1e30`; `2^200` → `1.60694e60`; `1e-30` → `1e-30`; `3.3e15 IDR` →
       `3,300,000,000,000,000 IDR`; `1e21 USD` → `1e21 USD`; `1e-7` → `1e-7`; `1e-6` →
       `0.000001` — case 59
-- [ ] a data cell written as any of these displays reads back as the same value
+- [x] a data cell written as any of these displays reads back as the same value
 
 ### Task 3: errors in arguments
 **Files:** `src/eval.rs` (generic argument check before built-ins; `sort by`),

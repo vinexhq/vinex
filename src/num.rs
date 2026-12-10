@@ -873,6 +873,42 @@ pub fn to_decimal_string(r: &R) -> String {
     s
 }
 
+/// `r` ≠ 0 in scientific form with up to `p` significant digits, rounded
+/// half away from zero, trailing zeros trimmed, no grouping: `1e30`,
+/// `1.60694e60`, `-2.5e-8` (§11.2). Integer arithmetic on `r`'s own size:
+/// never all the digits of a value near 10^±10000.
+pub fn scientific(r: &R, p: u32) -> String {
+    let mut e = floor_log10(r);
+    let shift = p as i64 - 1 - e;
+    let (n, d) = (r.numer().abs(), r.denom().clone());
+    let (n, d) = if shift >= 0 {
+        (n * pow10(shift as u32), d)
+    } else {
+        (n, d * pow10((-shift) as u32))
+    };
+    let (mut q, rem) = n.div_rem(&d);
+    if rem * 2u32 >= d {
+        q += 1u32;
+    }
+    if q == pow10(p) {
+        q = pow10(p - 1);
+        e += 1;
+    }
+    let all = q.to_string();
+    let digits = all.trim_end_matches('0');
+    let mut s = String::new();
+    if r.is_negative() {
+        s.push('-');
+    }
+    s.push_str(&digits[..1]);
+    if digits.len() > 1 {
+        s.push('.');
+        s.push_str(&digits[1..]);
+    }
+    s.push_str(&format!("e{e}"));
+    s
+}
+
 pub fn is_integer(r: &R) -> bool {
     r.denom().is_one()
 }

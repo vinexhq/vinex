@@ -1645,6 +1645,26 @@ same = t[1].f == freq  # => true
 
 - Other numbers: 4 decimal places, or 6 significant digits when that shows
   more (small numbers); trailing zeros trimmed. `6.2069`, `0.000123457`.
+- Huge and tiny: a shown number (after scaling for `%` and `‰`) with
+  magnitude at least 10²¹, or non-zero and below 10⁻⁶, is written in
+  scientific form: 6 significant digits (3 when the small-amount rule above
+  applies), trailing zeros trimmed, `e`, the exponent, no grouping:
+  `1e30`, `1.60694e60`, `1.5e25 USD`, `2e-8 USD`, `1e-10%`. Below 10²¹ every
+  digit shows (`3,300,000,000,000,000 IDR`); `0.000001` is plain, `1e-7`
+  scientific. The form reads back as a literal and as a data cell. JSON
+  `value` keeps up to 34 digits ([§14.3](#143-json-output)).
+
+```vinex isolated
+# vinex 0.1
+big     = 2^200                 # => 1.60694e60
+budget  = 3.3e15 IDR * 1        # => 3,300,000,000,000,000 IDR
+debt    = 1.5e25 USD * 1        # => 1.5e25 USD
+tiny    = 1e-30 * 1             # => 1e-30
+cost    = 2e-8 USD * 1          # => 2e-8 USD
+micro   = 1e-6 * 1              # => 0.000001
+less    = 1e-7 * 1              # => 1e-7
+same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
+```
 - Dates: ISO `2026-12-07`. Text: quoted, with the escapes of
   [§4.4](#44-literals); control, reordering, tag and invisible characters
   are shown as `\u{…}` escapes ([§14.6](#146-limits-and-safety)), so

@@ -494,11 +494,7 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     }
     if n.hint.is_some() {
         let v = &n.v * num::int(n.hint.scale());
-        let s = if small(&v, 2) {
-            sig3(&v)
-        } else {
-            fmt_decimal(&v, 2, true)
-        };
+        let s = shown(&v, Style::Percent);
         let per = match reg.display_per(&n.unit) {
             Some(per) => per,
             None if n.unit.is_none() => String::new(),
@@ -512,25 +508,7 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
         .iter()
         .find(|(u, e)| *e > 0 && reg.is_currency(u))
         .and_then(|(u, _)| reg.def(u).minor);
-    let s = match currency {
-        Some(minor) if small(&n.v, minor) => sig3(&n.v),
-        Some(minor) => {
-            let whole = num::round_dp(&n.v, minor as i64);
-            if num::is_integer(&whole) {
-                fmt_decimal(&n.v, 0, true)
-            } else {
-                fmt_decimal(&n.v, minor, false)
-            }
-        }
-        None => {
-            let dp = if n.v.is_zero() || n.v.abs() >= num::int(1) {
-                4
-            } else {
-                (5 - num::floor_log10(&n.v)).max(4) as u32
-            };
-            fmt_decimal(&n.v, dp, true)
-        }
-    };
+    let s = shown(&n.v, currency.map_or(Style::Plain, Style::Currency));
     if n.unit.is_none() {
         return s;
     }
@@ -538,25 +516,70 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     format!("{s} {}", reg.display_plural(&n.unit, is_one))
 }
 
-/// Whether a non-zero amount shown with `d` decimals (a currency's minor
-/// unit, or a percent's 2) is small enough that `d` decimals would show it as
-/// 0 or with one significant digit, and rounding to them changes it (§11.2).
-/// A value that rounds up to `10^(1-d)` at three digits isn't small.
-fn small(v: &R, d: u32) -> bool {
-    !v.is_zero()
-        && num::floor_log10(v) < 1 - d as i64
-        && num::round_dp(v, sig3_dp(v) as i64).abs() < num::pow10r(1 - d as i64)
+/// How the digits of a shown number are chosen (§11.2).
+#[derive(Clone, Copy)]
+enum Style {
+    /// 4 decimals, or 6 significant digits when that shows more.
+    Plain,
+    /// The minor unit's decimals, none for a whole amount.
+    Currency(u32),
+    /// Up to 2 decimals, trailing zeros trimmed (percent and per mille).
+    Percent,
+}
+
+/// Magnitudes from 10^21, and non-zero ones below 10^-6, are shown in
+/// scientific form (§11.2).
+const SCI_FROM: i64 = 21;
+const SCI_BELOW: i64 = -6;
+
+/// The digits of a shown number `v` (already scaled for `%`/`‰`). Works
+/// from `v`'s decimal exponent, so a value near 10^±10000 never formats
+/// all its digits.
+fn shown(v: &R, style: Style) -> String {
+    if v.is_zero() {
+        return "0".into();
+    }
+    let e = num::floor_log10(v);
+    let small = match style {
+        Style::Plain => false,
+        Style::Currency(d) => small(v, d, e),
+        Style::Percent => small(v, 2, e),
+    };
+    if !(SCI_BELOW..SCI_FROM).contains(&e) {
+        return num::scientific(v, if small { 3 } else { 6 });
+    }
+    if small {
+        return fmt_decimal(v, sig3_dp(e), true);
+    }
+    match style {
+        Style::Plain => {
+            let dp = if e >= 0 { 4 } else { (5 - e).max(4) as u32 };
+            fmt_decimal(v, dp, true)
+        }
+        Style::Currency(d) if num::is_integer(&num::round_dp(v, d as i64)) => {
+            fmt_decimal(v, 0, true)
+        }
+        Style::Currency(d) => fmt_decimal(v, d, false),
+        Style::Percent => fmt_decimal(v, 2, true),
+    }
+}
+
+/// Whether a non-zero amount `v` (decimal exponent `e`) shown with `d`
+/// decimals (a currency's minor unit, or a percent's 2) is small enough
+/// that `d` decimals would show it as 0 or with one significant digit, and
+/// rounding to them changes it (§11.2). A value that rounds up to
+/// `10^(1-d)` at three digits isn't small.
+fn small(v: &R, d: u32, e: i64) -> bool {
+    let below = 1 - d as i64;
+    e < below
+        && (e < below - 1 || num::round_dp(v, sig3_dp(e) as i64).abs() < num::pow10r(below))
         && num::round_dp(v, d as i64) != *v
 }
 
-/// Decimals that show three significant digits of `v` ≠ 0.
-fn sig3_dp(v: &R) -> u32 {
-    (2 - num::floor_log10(v)).max(0) as u32
-}
-
-/// Three significant digits, trailing zeros trimmed: `0.015`, `0.0137`.
-fn sig3(v: &R) -> String {
-    fmt_decimal(v, sig3_dp(v), true)
+/// Decimals that show three significant digits of a number whose decimal
+/// exponent is `e`.
+fn sig3_dp(e: i64) -> u32 {
+    (2 - e).max(0) as u32
 }
 
 /// `dp` decimals with `,` grouping; trailing zeros trimmed when `trim`.
@@ -1643,6 +1666,81 @@ mod tests {
         assert_eq!(fmt_num(&usd("0.015"), &reg), "0.015 USD");
         // Rounding up to the minor unit's range shows the minor unit.
         assert_eq!(fmt_num(&usd("0.09996"), &reg), "0.10 USD");
+    }
+
+    #[test]
+    fn huge_numbers_show_in_scientific_form() {
+        let reg = Registry::new();
+        assert_eq!(fmt_num(&n("1e30"), &reg), "1e30");
+        let two_200 = Num::plain(num::pow10r(0) * num::int(2).pow(200));
+        assert_eq!(fmt_num(&two_200, &reg), "1.60694e60");
+        assert_eq!(fmt_num(&Num::plain(-n("1e21").v), &reg), "-1e21");
+        assert_eq!(
+            fmt_num(&n("999999999999999999999"), &reg),
+            "999,999,999,999,999,999,999"
+        );
+        assert_eq!(fmt_num(&n("9999995e15"), &reg), "1e22");
+        let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
+        assert_eq!(fmt_num(&usd("1e21"), &reg), "1e21 USD");
+        assert_eq!(fmt_num(&usd("1.5e25"), &reg), "1.5e25 USD");
+        let idr = Num::with_unit(parse_decimal("3.3e15").unwrap(), Unit::single("IDR"));
+        assert_eq!(fmt_num(&idr, &reg), "3,300,000,000,000,000 IDR");
+        let mut p = n("1e19");
+        p.hint = Hint::Percent;
+        assert_eq!(fmt_num(&p, &reg), "1e21%");
+    }
+
+    #[test]
+    fn tiny_numbers_show_in_scientific_form() {
+        let reg = Registry::new();
+        assert_eq!(fmt_num(&n("1e-30"), &reg), "1e-30");
+        assert_eq!(fmt_num(&n("1e-7"), &reg), "1e-7");
+        assert_eq!(fmt_num(&n("1e-6"), &reg), "0.000001");
+        assert_eq!(
+            fmt_num(&Num::plain(-n("1.234567e-7").v), &reg),
+            "-1.23457e-7"
+        );
+        // The small-value rule applies first: 3 significant digits.
+        let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
+        assert_eq!(fmt_num(&usd("2e-8"), &reg), "2e-8 USD");
+        assert_eq!(fmt_num(&usd("1.23456e-7"), &reg), "1.23e-7 USD");
+        let mut p = n("1e-12");
+        p.hint = Hint::Percent;
+        assert_eq!(fmt_num(&p, &reg), "1e-10%");
+        let near_limit = Num::plain(num::pow10r(-10_000) * num::int(3));
+        assert_eq!(fmt_num(&near_limit, &reg), "3e-10000");
+    }
+
+    #[test]
+    fn scientific_displays_read_back_as_data_cells() {
+        let reg = Registry::new();
+        for written in [
+            "1e30",
+            "1.60694e60",
+            "-1e21",
+            "1e-30",
+            "-1.23457e-7",
+            "1e21 USD",
+            "2e-8 USD",
+            "1.23e-7 USD/kWh",
+            "1e-10%",
+            "1e21%",
+            "3e-10000",
+        ] {
+            let lines: Vec<crate::doc::SrcLine> = ["table t", "| a |", "| - |"]
+                .into_iter()
+                .map(String::from)
+                .chain([format!("| {written} |")])
+                .enumerate()
+                .map(|(no, text)| crate::doc::SrcLine::new(no, text))
+                .collect();
+            let doc = crate::doc::parse_doc(&lines);
+            let ev = crate::eval::Evaluator::new(&doc);
+            match ev.cell(0, 0, 0) {
+                Value::Num(n) => assert_eq!(fmt_num(&n, &reg), written),
+                v => panic!("{written:?} read back as {v:?}"),
+            }
+        }
     }
 
     #[test]
