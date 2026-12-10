@@ -1209,6 +1209,11 @@ impl<'d> Evaluator<'d> {
                         format!("write `= (expression) to {}`", self.reg.display(u)),
                     );
                 }
+                // Of another dimension: a `type` error, as for a literal
+                // cell (§9.3).
+                if self.reg.dims(&n.unit) != self.reg.dims(u) {
+                    return crate::doc::apply_spec(v, &col.spec, &self.reg, &col.name, false);
+                }
                 let hint = match hint {
                     crate::value::Hint::None if u.is_none() => n.hint,
                     h => *h,

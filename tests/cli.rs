@@ -3113,3 +3113,22 @@ fn excluded_and_lower_case_currency_codes_get_a_hint_that_says_why() {
     );
     assert!(err.contains("hint: did you mean `EUR`?"), "{err}");
 }
+
+#[test]
+fn a_formula_result_in_a_unit_column_is_checked_like_a_literal() {
+    let src = "# vinex 0.1\ntable t\n| p: % | q: % = 5 USD | r: h = 2 days |\n| - | - | - |\n| = 5 USD | | |\n| 5 USD | | |\n";
+    let p = temp_copy("unit-col-formulas.vx", src);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err.matches("column `p` holds % values, found USD").count(),
+        2,
+        "{err}"
+    );
+    assert_eq!(
+        err.matches("column `q` holds % values, found USD").count(),
+        1,
+        "{err}"
+    );
+    assert!(!err.contains("cannot convert"), "{err}");
+}
