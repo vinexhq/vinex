@@ -305,3 +305,16 @@ the 10,000,000-number outputs ~40% faster. ¹ Measured before the envelope fix: 
 version copied a value's JSON text twice when wrapping it in the envelope (eval peaked at
 4.2–4.3 GB); `envelope` now copies it once into a string of the right size (eval back to
 3.4 GB); `get` was not re-measured.
+
+### After the review (`adbc8f8`..`14a88f9`)
+Fixes for B1, B2, S1–S7, N1–N5, N7 (see the review's Resolution). User-visible changes
+beyond the plan:
+- `inputs` exits 1 when it reports an error (planned for phase 2), so `ok` follows the exit
+  code.
+- Errors of literal data and grid cells start at the cell, and a failed conversion to a
+  column's unit at the formula: `check` text and JSON point there and give one diagnostic
+  per cell (A24, case 35, planned for phase 5).
+- A Markdown file with no shared `vinex` block is a JSON `path` error under `--json`
+  (`get`, `set`, `inputs`, `eval -f`).
+- `stale-annotation` warnings name their value or cell; a request repeated in `get` or
+  `set --get` is reported once in JSON.

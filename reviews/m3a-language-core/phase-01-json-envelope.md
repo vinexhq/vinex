@@ -230,4 +230,19 @@ here). N4 is the only avoidable cost found.
 **CHANGES REQUESTED** (B1, B2; S1–S7).
 
 ## Resolution
-Pending author response.
+- **B1** fixed (`e033075`): dedupe with a `HashSet` of (code, line, col). 20,000 erroring inputs, debug: 1.4 s (was 118.7 s); 100,000: 7.2 s; release 100,000: 1.4 s. Shape added to `scripts/perf.py` (`c721bf3`, a case may now expect exit 1).
+- **B2** fixed (`adbc8f8`): perf.py expects `{"schema":1,"ok":true,"errors":[],`; no other JSON consumer in `scripts/` or `.github/`. `perf.py target/release/vinex --enforce aarch64-apple-darwin` at `14a88f9` (local M-series): every case within its limit, exit 0 (`get --json t` 5.87 s, `inputs --json` 1.01 s).
+- **S1/S2** fixed (`6c247db`): a literal data or grid cell's error starts at the cell (its own source); a failed conversion to a column's unit starts at the formula (cell or column). `get`/`set`/`inputs` locate them; `check` gives one diagnostic per cell (case 35 delivered early). Text output of `check` now points at the cell, not column 1.
+- **S3** fixed (`0fbbc36`): escapes restored; `spec_md_holds_no_raw_dangerous_or_invisible_characters` refuses raw reordering, tag and invisible characters (emoji joiners aside). Cause: the shell turned `\u202e` in a here-document into the character.
+- **S4** fixed (`181b67a`): `get`/`set`/`inputs`/`eval -f` print the request-error envelope, code `path` with `file`; SPEC §12.1 `path` lists it. Text unchanged.
+- **S5** fixed (`221210d`): character marks every 256 bytes for long lines (`Doc::file_col`) and for command-line expressions. 480,000 errors on one 2.4 MB line, `get --json`, debug: 12.4 s (was 35.1 s; pre-phase 9.1 s); 160,000: 4.1 s (linear).
+- **S6** fixed (`f0cede0`): the helper skips `--max-steps`/`--max-memory`/`--timeout` values; a `--json` run with no known command fails validation (test).
+- **S7** fixed (`09d5fad`): no fallback for `check`/`calc`; the `request-error` def allows only codes `path`, `resource`, `internal`, `usage`, `arg` (set's usage code until phase 2), `limit`, `parse`, with `names` `[]`; SPEC §14.3 and the schema list the 50 MB `limit` and non-UTF-8 `parse` (exit 1).
+- **N1** fixed (`67bd3e5`): canonical patterns (plain exponent −6…33, scientific outside; fraction `0/1` for zero, no `-0`, no leading zeros).
+- **N2** fixed (`1df8df6`): `names` is the value or cell; §12.1 wording updated.
+- **N3** fixed (`ee0bf27`): a request repeated in `get` or `set --get` is reported once in JSON (text unchanged).
+- **N4** fixed (`b5d4d31`): diagnostics written as text, no tree copy.
+- **N5** fixed (`14a88f9`): `peak_memory()` with `limit()` panics in the helper (test).
+- **N6** deferred to phase 2 (`<expr N>`): a command-line value's position will be named there.
+- **N7** fixed (`52f09fa`): `inputs` exits 1 on any static error or erroring input, text and JSON; SPEC §14.4 says so.
+- Case 55's two accepted codes: to pin in phase 6.
