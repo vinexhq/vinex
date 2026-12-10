@@ -507,7 +507,7 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
         .0
         .iter()
         .find(|(u, e)| *e > 0 && reg.is_currency(u))
-        .map(|(u, _)| reg.def(u).minor);
+        .and_then(|(u, _)| reg.def(u).minor);
     let s = match currency {
         Some(minor) => {
             let whole = num::round_dp(&n.v, minor as i64);

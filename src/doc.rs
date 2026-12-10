@@ -1404,7 +1404,7 @@ impl<'a> Builder<'a> {
             if !self.doc.reg.is_currency(&name) {
                 return Err(DeclError::parse(
                     format!("`{name}` is not an ISO 4217 currency code"),
-                    None,
+                    self.doc.reg.withdrawn(&name),
                 ));
             }
             let Some((v, unit)) = value else {

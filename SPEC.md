@@ -878,6 +878,16 @@ names. To give a computed number a unit, multiply: `n * 1 day`,
 | energy, power | `J kJ kWh W kW MW` |
 | currency    | every ISO 4217 code (`USD EUR BRL JPY …`). Each currency is its own dimension. |
 
+Currencies are the codes of ISO 4217 List One as published by SIX on
+2026-09-17 (withdrawn codes from List Three of 2026-01-01), generated into
+the implementation by `scripts/iso4217.py`; `XTS` (testing) and `XXX` (no
+currency) are left out. A currency shows its minor unit's decimals
+([§11.2](#112-display-rules)): `JPY` none, `USD` 2, `KWD` 3, `CLF` and `UYW`
+4; a code with no minor unit (`XAU`, `XDR`) shows like a plain number. A
+withdrawn code is an `unknown-unit` error whose hint names its successor:
+`1 ZWL` → "`ZWL` was withdrawn from ISO 4217 in 2024-09; use `ZWG`" (`ANG` →
+`XCG`, `BGN` → `EUR`).
+
 Each unit is also accepted under these names (case-sensitive, like every
 unit name):
 
@@ -894,6 +904,11 @@ unit name):
 
 Display uses the plural of a full word (`day`, `week`, `month`, `year` and
 declared units) when the value isn't 1 (`6.2069 months`, `3 boxes`).
+
+An unknown unit's hint suggests the nearest units ignoring case, within two
+edits, those nearer in case first, one name per unit and at most 3: `3 foo`
+→ "did you mean `foot`?". Currency codes are suggested only for input in
+upper case, or that differs from a code by case alone (`3 usd` → `USD`).
 
 #### Unit algebra
 
@@ -929,8 +944,11 @@ is an `arg` error. Arithmetic on dates
 never overflows or wraps.
 
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
-- `date + n` where `n` is in `days` or `weeks` → date. To add a computed count,
-  give it a unit: `start + n * 1 day`.
+- `date + n` and `date - n`, where `n` is a fixed-length time (`days`,
+  `weeks`, `h`, `min`, `s`, `ms`, or a unit declared from them) that is a
+  whole number of days (`24 h`, `86400 s`, `2 weeks`) → date. A fraction of
+  a day is a `type` error: "dates move by whole days; 36 h is 1.5 days". To
+  add a computed count, give it a unit: `start + n * 1 day`.
 - `date + 3 months` and `date + 1 year` are errors with the hint "use
   `EDATE(date, n)`", because calendar months have different lengths.
 - There is no `TODAY()`/`NOW()`: calling one is an `unknown-name` error
@@ -958,7 +976,10 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 
 - `rate X = n Y` declares that 1 X = n Y. Rates work in both directions
   (`to EUR` from USD divides by 1.08).
-- Conversions may chain through declared rates (EUR → USD → BRL).
+- Conversions may chain through declared rates (EUR → USD → BRL). With no
+  path between two currencies, `1 EUR to JPY` is a `unit-mismatch` error,
+  "no rate converts EUR to JPY", hint "declare how many JPY one EUR is worth:
+  `rate EUR = n JPY`".
 - Declared rates must agree: around every loop of rates (EUR → USD → BRL →
   EUR) the rates multiply to 1 within one part in 10⁹. Currencies connected
   by rates form a **component**; in a component with a loop that doesn't

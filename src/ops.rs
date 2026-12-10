@@ -215,7 +215,7 @@ pub fn convert(n: &Num, target: &Unit, hint: Hint, reg: &Registry) -> Result<Num
                 return Err(Value::err_hint(
                     "unit-mismatch",
                     format!("no rate converts {from} to {to}"),
-                    format!("declare one, e.g. `rate {from} = 1.08 {to}`"),
+                    format!("declare how many {to} one {from} is worth: `rate {from} = n {to}`"),
                 ))
             }
             Ok(Some((rate, rate_exact))) => {
@@ -321,7 +321,13 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         }
     };
     if !num::is_integer(&days) {
-        return Value::err("type", "dates can only move by whole days");
+        let msg = if n.unit.is_none() {
+            "dates move by whole days".to_string()
+        } else {
+            let shown = fmt_num(&Num::with_unit(days, Unit::single("day")), reg);
+            format!("dates move by whole days; {} is {shown}", fmt_num(n, reg))
+        };
+        return Value::err("type", msg);
     }
     let moved = num::to_i64(&days)
         .and_then(|k| {
@@ -766,7 +772,7 @@ mod tests {
     #[test]
     fn a_chain_of_huge_rates_is_a_limit_error() {
         let codes = [
-            "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+            "AED", "AFN", "ALL", "AMD", "AOA", "BAM", "ARS", "AUD", "AWG", "AZN",
         ];
         let mut reg = Registry::new();
         for w in codes.windows(2) {
@@ -833,6 +839,54 @@ mod tests {
             convert(&eur, &Unit::single("GBP"), Hint::None, &reg)
                 .unwrap()
                 .exact
+        );
+    }
+
+    #[test]
+    fn a_missing_rate_says_how_to_declare_it() {
+        let reg = Registry::new();
+        let eur = Num::with_unit(int(1), Unit::single("EUR"));
+        let Err(Value::Error(e)) = convert(&eur, &Unit::single("JPY"), Hint::None, &reg) else {
+            panic!("expected an error");
+        };
+        assert_eq!(e.code, "unit-mismatch");
+        assert_eq!(e.msg, "no rate converts EUR to JPY");
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("declare how many JPY one EUR is worth: `rate EUR = n JPY`")
+        );
+    }
+
+    #[test]
+    fn dates_move_by_any_fixed_length_time_that_is_whole_days() {
+        let reg = Registry::new();
+        let d = crate::dates::date(2026, 1, 1).unwrap();
+        let q = |n: &str, u: &str| Num::with_unit(num::parse_decimal(n).unwrap(), Unit::single(u));
+        assert_eq!(
+            date_shift(d, &q("24", "h"), &reg, false, false),
+            Value::Date(d + 1)
+        );
+        assert_eq!(
+            date_shift(d, &q("86400", "s"), &reg, false, false),
+            Value::Date(d + 1)
+        );
+        assert_eq!(
+            date_shift(d, &q("2", "week"), &reg, false, true),
+            Value::Date(d - 14)
+        );
+        let Value::Error(e) = date_shift(d, &q("36", "h"), &reg, false, false) else {
+            panic!("expected an error");
+        };
+        assert_eq!(
+            (e.code, e.msg.as_str()),
+            ("type", "dates move by whole days; 36 h is 1.5 days")
+        );
+        let Value::Error(e) = date_shift(d, &q("1", "month"), &reg, false, false) else {
+            panic!("expected an error");
+        };
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("use `EDATE(date, n)` to move by months")
         );
     }
 }

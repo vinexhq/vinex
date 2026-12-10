@@ -7,6 +7,7 @@ pub mod emoji;
 pub mod eval;
 pub mod files;
 pub mod functions;
+pub mod iso4217;
 pub mod lexer;
 pub mod limits;
 pub mod lookalike;

@@ -1119,7 +1119,9 @@ fn unknown_unit(reg: &Registry, name: &str, span: Span) -> ParseError {
     ParseError {
         code: "unknown-unit",
         msg: format!("unknown unit `{}`", crate::text::brief(name)),
-        hint: if power {
+        hint: if let Some(h) = reg.withdrawn(name) {
+            Some(h)
+        } else if power {
             Some(format!(
                 "for a power, write `{base}^{}`",
                 &name[base.len()..]

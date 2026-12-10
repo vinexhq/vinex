@@ -16,8 +16,9 @@ pub struct UnitDef {
     /// Full-word units are pluralised when displayed (`6.2 months`).
     pub word: bool,
     pub currency: bool,
-    /// Decimal places of the currency's minor unit.
-    pub minor: u32,
+    /// Decimal places of the currency's minor unit (`None` for a code
+    /// without one, such as `XAU`: shown like a plain number).
+    pub minor: Option<u32>,
     /// Built into vinex, not declared by a file.
     pub builtin: bool,
     /// How a full-word unit is written for any amount but 1 (`boxes`).
@@ -67,10 +68,6 @@ impl Unit {
         self.0.iter().all(|(_, e)| e.abs() <= MAX_UNIT_EXP)
     }
 }
-
-const ISO_4217: &str = "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWL";
-const ZERO_DECIMAL: &str = "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF";
-const THREE_DECIMAL: &str = "BHD IQD JOD KWD LYD OMR TND";
 
 /// Words that can never be unit names (§4.3).
 pub const KEYWORDS: &[&str] = &[
@@ -238,7 +235,7 @@ impl Registry {
                     factor,
                     word,
                     currency: false,
-                    minor: 0,
+                    minor: None,
                     builtin: true,
                     plural: format!("{name}s"),
                 },
@@ -248,14 +245,7 @@ impl Registry {
                 r.aliases.insert((*a).into(), name.into());
             }
         }
-        for code in ISO_4217.split(' ') {
-            let minor = if ZERO_DECIMAL.contains(code) {
-                0
-            } else if THREE_DECIMAL.contains(code) {
-                3
-            } else {
-                2
-            };
+        for &(code, minor) in crate::iso4217::CURRENCIES {
             r.defs.insert(
                 code.into(),
                 UnitDef {
@@ -284,6 +274,18 @@ impl Registry {
 
     pub fn def(&self, canon: &str) -> &UnitDef {
         &self.defs[canon]
+    }
+
+    /// The hint for a currency code withdrawn from ISO 4217 (§8.3), naming
+    /// what replaced it.
+    pub fn withdrawn(&self, code: &str) -> Option<String> {
+        let &(_, when, then) = crate::iso4217::WITHDRAWN.iter().find(|w| w.0 == code)?;
+        let mut hint = format!("`{code}` was withdrawn from ISO 4217 in {when}");
+        if !then.is_empty() {
+            let then: Vec<String> = then.iter().map(|c| format!("`{c}`")).collect();
+            hint.push_str(&format!("; use {}", then.join(" or ")));
+        }
+        Some(hint)
     }
 
     pub fn is_currency(&self, canon: &str) -> bool {
@@ -351,7 +353,7 @@ impl Registry {
             factor,
             word: true,
             currency: false,
-            minor: 0,
+            minor: None,
             builtin: false,
             plural,
         };
@@ -702,21 +704,34 @@ impl Registry {
         self.display(u)
     }
 
-    /// Unit names similar to `name`, for `unknown-unit` hints.
+    /// Unit names similar to `name`, for `unknown-unit` hints (§8.3): those
+    /// nearest ignoring case (within two edits), nearer in case first, one
+    /// per unit, at most 3. Currency codes only for upper-case input or a
+    /// difference of case alone (`usd` → `USD`).
     pub fn suggest(&self, name: &str) -> Vec<String> {
-        let mut c: Vec<(usize, &String)> = self
+        let lower = name.to_lowercase();
+        let upper = name.chars().any(char::is_uppercase) && !name.chars().any(char::is_lowercase);
+        let mut c: Vec<(usize, usize, &String)> = self
             .aliases
             .keys()
-            .map(|k| {
-                (
-                    crate::util::levenshtein(&k.to_lowercase(), &name.to_lowercase()),
-                    k,
-                )
+            .filter_map(|k| {
+                let d = crate::util::levenshtein(&k.to_lowercase(), &lower);
+                let canon = &self.aliases[k];
+                if d > 2 || (self.is_currency(canon) && !upper && d > 0) {
+                    return None;
+                }
+                Some((d, crate::util::levenshtein(k, name), k))
             })
-            .filter(|(d, _)| *d <= 2)
             .collect();
         c.sort();
-        c.into_iter().take(3).map(|(_, k)| k.clone()).collect()
+        let best = c.first().map_or(0, |x| x.0);
+        let mut seen = std::collections::HashSet::new();
+        c.into_iter()
+            .take_while(|x| x.0 == best)
+            .filter(|x| seen.insert(&self.aliases[x.2]))
+            .take(3)
+            .map(|x| x.2.clone())
+            .collect()
     }
 }
 
@@ -1082,5 +1097,46 @@ mod tests {
                 "the plural of `seat`: `seats` is already a unit".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn currencies_are_iso_4217_list_one_with_its_minor_units() {
+        let reg = Registry::new();
+        let minor = |c: &str| reg.def(reg.resolve(c).unwrap()).minor;
+        assert_eq!(minor("VED"), Some(2));
+        assert_eq!(minor("CLF"), Some(4));
+        assert_eq!(minor("UYW"), Some(4));
+        assert_eq!(minor("JPY"), Some(0));
+        assert_eq!(minor("KWD"), Some(3));
+        assert_eq!(minor("XAU"), None);
+        assert_eq!(minor("XDR"), None);
+        for gone in ["ZWL", "ANG", "XTS", "XXX"] {
+            assert_eq!(reg.resolve(gone), None, "{gone}");
+        }
+        assert_eq!(
+            reg.withdrawn("ZWL").as_deref(),
+            Some("`ZWL` was withdrawn from ISO 4217 in 2024-09; use `ZWG`")
+        );
+        assert_eq!(
+            reg.withdrawn("VEF").as_deref(),
+            Some("`VEF` was withdrawn from ISO 4217 in 2018-08; use `VES` or `VED`")
+        );
+        assert_eq!(
+            reg.withdrawn("USS").as_deref(),
+            Some("`USS` was withdrawn from ISO 4217 in 2014-03")
+        );
+        assert_eq!(reg.withdrawn("USD"), None);
+    }
+
+    #[test]
+    fn suggestions_rank_by_case_and_offer_currencies_only_for_upper_case() {
+        let reg = Registry::new();
+        assert_eq!(reg.suggest("foo"), ["foot"]);
+        assert_eq!(reg.suggest("usd"), ["USD"]);
+        assert_eq!(reg.suggest("Kg"), ["kg"]);
+        assert_eq!(reg.suggest("meterz"), ["meter"]);
+        assert_eq!(reg.suggest("EUX"), ["EUR"]);
+        assert!(reg.suggest("qqqqqq").is_empty());
+        assert!(reg.suggest("UAX").len() <= 3);
     }
 }

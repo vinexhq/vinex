@@ -111,12 +111,12 @@ literal combination), `src/doc.rs` (`unit name (plural)`), `tests/cli.rs`, `SPEC
 (use the table; hint ranking; messages), `src/ops.rs` (date ± whole days; missing-rate
 hint), `SPEC.md` (§8.3, §8.4)
 **Acceptance criteria:**
-- [ ] `1 VED` → `1 VED`; `1 ZWL` → `unknown-unit` hint `ZWG`; `1.23456 CLF` → `1.2346 CLF`;
+- [x] `1 VED` → `1 VED`; `1 ZWL` → `unknown-unit` hint `ZWG`; `1.23456 CLF` → `1.2346 CLF`;
       `2 XAU` → `2 XAU` — case 51
-- [ ] `3 foo` → hint "did you mean `foot`?"; `3 usd` → hint `USD` only — case 54
-- [ ] `1 EUR to JPY` with no rate → hint "declare how many JPY one EUR is worth:
+- [x] `3 foo` → hint "did you mean `foot`?"; `3 usd` → hint `USD` only — case 54
+- [x] `1 EUR to JPY` with no rate → hint "declare how many JPY one EUR is worth:
       `rate EUR = n JPY`" — case 55
-- [ ] `2026-01-01 + 24 h` → `2026-01-02`; `+ 36 h` → `type` "dates move by whole days" —
+- [x] `2026-01-01 + 24 h` → `2026-01-02`; `+ 36 h` → `type` "dates move by whole days" —
       case 56
 
 ### Task 4: POC — request-first evaluation order
