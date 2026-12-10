@@ -2959,3 +2959,9 @@ fn rates_around_a_loop_must_agree_exactly_whatever_the_currency_names() {
     let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
     assert_eq!(code, 1, "{err}");
 }
+
+#[test]
+fn data_cell_convention_warnings_are_once_per_column_of_each_table() {
+    let src = "# vinex 0.1\ntable t\n| d: days |\n|---|\n| 1 month |\ntable u\n| d: days |\n|---|\n| 2 months |\n";
+    assert_eq!(conventions("conv-two-tables.vx", src), [(5, 3), (9, 3)]);
+}

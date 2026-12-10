@@ -924,9 +924,10 @@ struct Builder<'a> {
     value_names: HashSet<String>,
     /// Each rate declaration's index in `doc.rates`, by line.
     rate_at: HashMap<usize, usize>,
-    /// The `convention` warnings given for data cells, by column (the
-    /// offset of its name) and unit pair: once each (§8.3).
-    cell_conventions: HashSet<(usize, String, String)>,
+    /// The `convention` warnings given for data cells, by table (its index:
+    /// the table being read is the next), column (the offset of its name)
+    /// and unit pair: once each (§8.3).
+    cell_conventions: HashSet<(usize, usize, String, String)>,
     /// Most rows a table may have ([`MAX_ROWS`]).
     max_rows: usize,
 }
@@ -2281,11 +2282,11 @@ impl<'a> Builder<'a> {
         line: usize,
         col: usize,
     ) {
-        let key = (column.at.0, cal, fixed);
+        let key = (self.doc.tables.len(), column.at.0, cal, fixed);
         if self.cell_conventions.contains(&key) {
             return;
         }
-        let (msg, hint) = self.doc.reg.convention_text(&key.1, &key.2);
+        let (msg, hint) = self.doc.reg.convention_text(&key.2, &key.3);
         self.cell_conventions.insert(key);
         self.doc.diags.push(Diag {
             sev: Sev::Warning,
