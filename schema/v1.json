@@ -93,7 +93,7 @@
       "required": ["schema", "ok", "errors", "warnings", "inputs"]
     },
     "request-error": {
-      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing. (Otherwise check and calc always give each file its entry in `files`.)",
+      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",
       "type": "object",
       "properties": {
         "schema": { "$ref": "#/$defs/SchemaVersion" },
@@ -111,7 +111,10 @@
                   { "type": "string" }
                 ]
               },
-              "names": { "maxItems": 0 }
+              "names": {
+                "description": "Empty, except for a `limit` in a value given to `set`: its target (`price`, `t[2].b`, `--rate EUR`)",
+                "maxItems": 1
+              }
             }
           }
         },

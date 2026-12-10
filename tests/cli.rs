@@ -281,7 +281,11 @@ fn set_with_a_huge_number_is_refused() {
             }
             let (code, out, err) = vinex(&args);
             assert_eq!(code, 2, "{assignment} write={write}: {out}{err}");
-            assert!(err.starts_with("error[limit]: "), "{assignment}: {err}");
+            let target = assignment.split('=').next().unwrap();
+            assert!(
+                err.starts_with(&format!("<value of {target}>:1:1: error[limit]: ")),
+                "{assignment}: {err}"
+            );
             assert_eq!(std::fs::read_to_string(&p).unwrap(), src, "{assignment}");
         }
     }
@@ -307,7 +311,10 @@ fn a_huge_rate_is_a_limit_error() {
     );
     let (code, _, err) = vinex(&["set", p.to_str().unwrap(), "--rate", "EUR=1e999999 USD"]);
     assert_eq!(code, 2);
-    assert!(err.starts_with("error[limit]: "), "{err}");
+    assert!(
+        err.starts_with("<value of --rate EUR>:1:1: error[limit]: "),
+        "{err}"
+    );
 }
 
 /// Runs vinex, killing it after `limit`; `None` means it timed out.
@@ -341,7 +348,7 @@ fn set_refuses_a_formula_cell_that_does_not_parse() {
     let p = temp_copy("bad-formula-set.vx", src);
     let file = p.to_str().unwrap();
     for (assignment, code) in [
-        ("t[1].d=1e999999", "error[limit]: "),
+        ("t[1].d=1e999999", "<value of t[1].d>:1:1: error[limit]: "),
         ("t[1].d=1 +", "error[usage]: "),
     ] {
         let (exit, out, err) = vinex(&["set", file, assignment, "--force", "--write"]);
@@ -1991,6 +1998,21 @@ fn a_set_value_beyond_the_literal_limits_is_a_limit_error_in_the_value() {
             &1.into(),
             &5.into()
         ),
+        "{out}"
+    );
+    assert_eq!(e["names"], serde_json::json!(["x"]), "{out}");
+    let (code, _, err) = vinex(&["set", path, "x=2 * 1e999999"]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        err,
+        "<value of x>:1:5: error[limit]: number is out of range (beyond 10^10000)\n \
+         1 | 2 * 1e999999\n   |     ^^^^^^^^\n"
+    );
+    let (_, out, _) = vinex(&["set", path, "--rate", "EUR=1e999999 USD", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j["errors"][0]["names"],
+        serde_json::json!(["--rate EUR"]),
         "{out}"
     );
 }

@@ -949,24 +949,47 @@ fn cmd_set(
         Ok(d) => d,
         Err(c) => return c,
     };
-    // `at`: the 1-based line and column in the value given.
-    let fail_at = |code: &str, msg: String, at: Option<(usize, usize)>| {
+    let fail_with = |code: &str, msg: String| {
         if json {
-            let (line, col) = at.unzip();
-            let j = diagnostic(code, &msg, None, None, line, col);
+            let j = diagnostic(code, &msg, None, None, None, None);
             print_json_text(&envelope(&[j], &[], &[]));
         } else {
             eprintln!("error[{code}]: {}", esc(&msg));
         }
         2u8
     };
-    let fail = |msg: String| fail_at("usage", msg, None);
-    // A number beyond the literal limits at byte `off` of `text` (§12.1).
-    let too_big = |text: &str, off: usize, msg: String| {
-        let before = text.get(..off).unwrap_or(text);
-        let line = before.matches('\n').count() + 1;
-        let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-        fail_at("limit", msg, Some((line, col)))
+    let fail = |msg: String| fail_with("usage", msg);
+    // A number beyond the literal limits at bytes `span` of `text`, the
+    // value given for `target` (§12.1): named by it, located in it.
+    let too_big = |target: &str, text: &str, span: (usize, usize), msg: String| {
+        let off = span.0.min(text.len());
+        let off = (0..=off)
+            .rev()
+            .find(|&k| text.is_char_boundary(k))
+            .unwrap_or(0);
+        let start = text[..off].rfind('\n').map_or(0, |k| k + 1);
+        let end = text[off..].find('\n').map_or(text.len(), |k| off + k);
+        let line = text[..off].matches('\n').count() + 1;
+        let col = text[start..off].chars().count() + 1;
+        if json {
+            let mut j = diagnostic("limit", &msg, None, None, Some(line), Some(col));
+            j["names"] = json!([target]);
+            print_json_text(&envelope(&[j], &[], &[]));
+        } else {
+            let label = format!("<value of {target}>");
+            let at = report::Place {
+                file: &label,
+                line,
+                col,
+                text: &text[start..end],
+                span: (off - start, span.1.min(end).max(off) - start),
+            };
+            eprint!(
+                "{}",
+                report::layout(Sev::Error, "limit", &msg, None, Some(at), None)
+            );
+        }
+        2u8
     };
     if assignments.is_empty() && rates.is_empty() {
         return fail("nothing to set: give `name=value` or --rate".into());
@@ -1009,7 +1032,9 @@ fn cmd_set(
             });
             let e = parse_expression(&value, &ev.reg);
             match &e {
-                Err(pe) if pe.code == "limit" => return too_big(&value, pe.span.0, pe.msg.clone()),
+                Err(pe) if pe.code == "limit" => {
+                    return too_big(&name, &value, pe.span, pe.msg.clone())
+                }
                 Err(pe) => return fail(format!("cannot parse `{value}`: {}", pe.msg)),
                 Ok(_) => {}
             }
@@ -1108,14 +1133,16 @@ fn cmd_set(
                 Ok(e) if !typed.is_empty() && (e.is_constant() || names_known(&e)) => {
                     Some(typed.to_string())
                 }
-                Err(pe) if pe.code == "limit" => return too_big(typed, pe.span.0, pe.msg.clone()),
+                Err(pe) if pe.code == "limit" => {
+                    return too_big(&shown_target, typed, pe.span, pe.msg.clone())
+                }
                 _ => None,
             },
         };
         let (content, shown) = match (literal, formula) {
             // A number beyond the literal limits: refuse, as for a value.
             (Some(Value::Error(e)), _) if e.code == "limit" => {
-                return too_big(typed, 0, e.msg.clone())
+                return too_big(&shown_target, typed, (0, typed.len()), e.msg.clone())
             }
             // Read back the way the file reader reads the cell, so memory
             // and the file agree and a column's type error is the real one.
@@ -1134,7 +1161,9 @@ fn cmd_set(
                 }
                 let parsed = parse_in_row(&f, &ev.reg);
                 match &parsed {
-                    Err(pe) if pe.code == "limit" => return too_big(&f, pe.span.0, pe.msg.clone()),
+                    Err(pe) if pe.code == "limit" => {
+                        return too_big(&shown_target, &f, pe.span, pe.msg.clone())
+                    }
                     Err(pe) => return fail(format!("cannot parse `{f}`: {}", pe.msg)),
                     Ok(_) => {}
                 }
@@ -1244,7 +1273,9 @@ fn cmd_set(
                     }
                 }
             }
-            Err(pe) if pe.code == "limit" => return too_big(value, pe.span.0, pe.msg.clone()),
+            Err(pe) if pe.code == "limit" => {
+                return too_big(&format!("--rate {code}"), value, pe.span, pe.msg.clone())
+            }
             _ => return fail(format!("--rate expects \"EUR=1.10 USD\", got `{r}`")),
         }
     }
