@@ -523,3 +523,179 @@ were recomputed with Python `fractions`; "today" values were re-run on `4db0429`
 - **N13 — fixed.** `COUNTBLANK` of `""` uses `excel-doc`; there is no human sheet.
 - **N14 — fixed.** The range applies to the result: `DATE(0, 13, 1)` → `0001-01-01`,
   `DATE(0, 1, 1)` `domain` (case 37); Excel mode adds 1900 to years 0–1899.
+
+## Re-review (2026-12-10)
+
+- **Reviewer:** the same fresh-context agent as round 1; a scoped re-review of
+  `git diff 1c3dd93..7f0adeb` (draft 2) and the Resolution above
+- **Verification:** draft 2's new values were recomputed with Python `fractions`:
+  - `FV(0.5%/month, 30 years, -12000 USD/year)` = 977,189.3769… The exact fraction equals
+    the brute-force sum `Σ 12000·1.005^(360−12j)` for j = 1…30.
+  - `type` 1: 1,037,460.28. It equals the brute-force sum with payments at the start of
+    each year.
+  - `PV`: 162,254.41.
+  - `FV(0.5%/month, 1 year, -1200 USD/year)`: 1,200.
+  - The roadmap case: 15,816.95.
+  - The weekly payment: −434.8125 USD/month, and `FV` 436,775.70.
+  - `FV(5%, 10, -100 kg)`: 1,257.7893.
+
+  All are right. (Nit: the fraction has 804 numerator and 798 denominator digits, not
+  "797 digits".)
+
+### Status of round-1 findings
+
+| Finding | Status | Note |
+|---------|--------|------|
+| B1 | **resolved** | The model is coherent, and both directions and `type` 1 are verified exactly. One gap remains: R2, a zero rate |
+| B2 | **resolved** (one should-fix left: R3) | The amendment is honest, quoted exactly and put to the human as D1. No hidden gate remains, since §9 is unchanged and the human check is dropped. Undocumented Excel-mode corners are openly deferred to 0.2's importer, consistent with roadmap §2 |
+| S1 | resolved | `g.B12`, case 44 |
+| S2 | resolved, with a regression | R1: the reference rule is wrong for `AND`/`OR`/`XOR` |
+| S3 | resolved | §5 row added; booleans and dates are `type` |
+| S4 | resolved | The grammar matches the prose; cases 19–21 |
+| S5 | resolved | Amount and per time are defined by dimension; NPV values; §8.3 rule 6 |
+| S6 | resolved | Tolerance 10⁻¹²; the harness runs on all three OSes |
+| S7 | partly | R3 |
+| S8 | resolved | Case 40 |
+| S9 | resolved | Per-group `--re` after the dispatch split |
+| S10 | resolved | Line-free keys and `scripts/mutants.py`; case 46. Minor: two identical source lines in one function collide, so add an occurrence index |
+| S11 | resolved | All four listed; case 28 |
+| S12 | resolved | Now D2. Recommendation (b) is sound and matches today's values (`AND([])` true, `OR([])`/`XOR([])` false, verified) |
+| N1–N14 | resolved | Each checked in the draft |
+
+### New findings
+
+**R1 — should-fix — §1.8 "Excel-mode coercions", the reference rule.**
+
+The rule lists `AND`, `OR` and `XOR` among the aggregates that skip "text and booleans that
+come from a reference". Booleans in references are exactly what these functions read.
+
+- **Scenario:** with grid `A3: true`, `= AND(A3)` would skip `A3`, find no logical value,
+  and give `arg` under D2. Excel gives TRUE. In `table t excel`, `ok = AND(paid)` gives
+  `arg` on every row.
+- **Microsoft's documentation** for `AND`/`OR`/`XOR`: "If an array or reference argument
+  contains text or empty cells, those values are ignored." Booleans and numbers in
+  references count, and a number is true when non-zero.
+- **Fix:** for `AND`/`OR`/`XOR`, a reference skips only text and blanks. Add
+  `= AND(A3)` → `true` and `= OR(A1:A4)` (with `A1: 5`) → `true` to cases 42–45.
+
+**R2 — should-fix — §1.1 longer-period formula, a zero rate.**
+
+With `r = 0`, `R = (1 + r)^k − 1 = 0`, so both formulas are 0/0. Excel's own formula has
+the separate zero-rate branch `FV = −(pv + pmt·nper)`, and today's code has one too. Reused
+as written, with `n` periods, it gives 12× too much.
+
+- **Scenario:** `FV(0%/month, 30 years, -12000 USD/year)`. The right value is
+  `360,000 USD` (N = 30 payments). The existing zero-rate branch would give
+  `4,320,000 USD` (n = 360).
+- **Fix:** state `r = 0`: `FV = −(pv + pmt·N·…)` and `PV = −(fv + pmt·N)`, with `type`
+  irrelevant. Add the case to case 4.
+
+**R3 — should-fix — §1.6 `closed-form` references, D1's "independent script".**
+
+`oracle.py --check` proves that the stated value equals `oracle(<call>)`, and the harness
+proves that vinex equals the stated value. A value copied from a wrong vinex is therefore
+caught, and case 2 tests that.
+
+But for the unit cases the call's arguments are derived by hand:
+`fvk(0.005, 360, 12, -12000)` stands for `FV(0.5%/month, 30 years, -12000 USD/year)`. So
+`k`, `n`, `N`, the week/month ratio and the `type` rules are worked out by the same author
+as the implementation, and nothing re-derives them independently. That unit and period
+logic is exactly the class of bug B12 and B1 were.
+
+- **Scenario:** an author who believes a month is 30 days writes
+  `closed-form: fv(0.005, 360, -100*30/7)` for the weekly case and implements the same
+  ratio. Both checks pass with the wrong value: the right ratio is 365.2425/12/7, so
+  −434.8125 USD/month.
+- **Fix:** have `oracle.py` take the call as written, with units (a small parser for
+  `%/P`, `n years|months|weeks|days`, `x CUR/P`, and the SPEC §8.3 time factors), and
+  derive `k`, `n`, `N` itself. At least cases 3–5 and 11 must use it. The harness also
+  checks that a `closed-form` call's text matches the annotated expression's arguments.
+- Also reword the amendment's "independent" as "written from Excel's formulas and SPEC,
+  not vinex's code, with its unit handling re-derived". CI can't enforce independence;
+  only review can.
+
+**R4 — should-fix — §9 "Settled by Excel or the spec", whole-number arguments.**
+
+§8.4's "only a fraction is an `arg` error" is about a date's year, month and day. §13.1
+says "semantics match Excel unless stated otherwise", and Excel truncates `LEFT`, `ROUND`
+digits, `FIND` start and `EDATE` months. So the spec, if anything, points the other way.
+
+The audit's "spec changes to settle" table assigns B-S7 to M3b's design for human sign-off.
+Draft 1 had it as a real choice (D1, with options). Moving it to "settled" removes the
+choice from the human's view.
+
+- **Scenario:** `LEFT("abc", 1.9)` gives `arg` under draft 2's "settled" rule; Excel and
+  §13.1's default give `"a"`.
+- **Fix:** restore it to "Real choices" with both options. The other moved items are
+  argued well enough to stay as recommendations: text order (a case-insensitive `<` would
+  disagree with `==`), `0^0`, and code points.
+
+**R5 — nit — §1.1, `type` 1 with a shorter payment period.**
+
+"No Excel formula expresses it" is false under the draft's own model. Every payment inside
+a period earns from that period's end, so `type` 1 has the same value as `type` 0 (Excel's
+formula with `type` 0). Refusing it is still right, because it would silently ignore
+`type`.
+
+- **Fix:** give that as the reason.
+
+**R6 — nit — §1.8 `FLOOR`/`CEILING`, significance 0.**
+
+Draft 1 had `CEILING(x, 0)` → `0` (Excel). Draft 2 makes it `div-zero` because "Excel
+doesn't document it". Microsoft documents `0` for zero significance on the sibling
+`CEILING.PRECISE`/`FLOOR.PRECISE` pages, and Excel's `CEILING(5, 0)` is widely reported as
+0.
+
+- **Scenario:** a grid with `= CEILING(5, 0)` gives `div-zero` in the design; Excel gives
+  0.
+- **Fix:** keep `0` for `CEILING` (at least in Excel mode), or cite why not.
+
+**R7 — nit — D2 rationale.**
+
+"`SUM`, `COUNT`, `MIN` of nothing are already neutral (0)": a minimum of nothing being 0
+isn't neutral, it is Excel's convention.
+
+- **Fix:** say "already defined without error".
+
+### Verdict
+
+**CHANGES REQUESTED.** No blockers remain: B1 and B2 are resolved. There are four
+should-fix items: R1, R2, R3 and R4. Each is small and local. Per `phases.md`, fixing
+them needs no further full re-review; R4 needs the human's choice.
+
+### Resolution (draft 3)
+
+- **R1 — fixed.** §1.8: `AND`, `OR`, `XOR` are out of the aggregates' reference rule; from
+  a reference they read booleans and numbers (non-zero is `true`) and skip only text and
+  blanks, quoting Microsoft's documentation. Case 42 adds `= AND(A3)` → `true`,
+  `= OR(A1:A4)` → `true` and `= AND(A3, A4, A9)` → `true`; case 45 adds `ok = AND(a)` →
+  `true` in row 1.
+- **R2 — fixed.** §1.1 adds the `R = 0` branch: `FV = −(pv·(1 + r)^n + pmt·N)`,
+  `PV = −(fv + pmt·N) / (1 + r)^n`, `type` irrelevant. The test is on `R`, so it also
+  covers −200% with an even `k`. New case 4a: `FV(0%/month, 30 years, -12000 USD/year)` →
+  `360,000 USD` (also with `type` 1 and for `PV`), and `FV(0%, 10, -100)` → `1,000`
+  (today's value, checked).
+- **R3 — fixed.** A `closed-form` reference no longer carries a hand-written call: the
+  oracle parses the annotated expression as written (literals with `%/P`, `x UNIT/P`,
+  durations, dates, `to`) and derives `P`, `Q`, `k`, `n`, `N`, the conversions and the
+  `type`/whole-count errors itself from SPEC §8.3's time factors; it states errors as
+  `!arg`. Expressions it can't parse are an oracle error, so nothing needs a text match.
+  Case 2's third check is the reviewer's scenario: a stated `430506.4467654 USD` (30-day
+  month) for the weekly `FV` fails `oracle.py --check` against `436775.6968964 USD`. The
+  amendment now reads "a script written from Excel's formulas and SPEC, not from vinex's
+  code, that derives the unit and period handling itself", and §1.6 says independence is
+  checked in review, not CI.
+- **R4 — fixed.** Whole-number arguments are D3 again in §9's real choices: (a) `arg` with
+  the `ROUNDDOWN` hint, extending §8.4's date-part rule; (b) truncate as Excel and §13.1's
+  default. Recommended (a). Excel mode truncates either way. §1.8, §2, §3 and §13.6 point
+  to D3; case 30 gives both outcomes.
+- **R5 — fixed.** The reason is now that `type` 1 would give `type` 0's value and silently
+  ignore the argument.
+- **R6 — fixed, following Excel.** `CEILING(x, 0)` is `0` in both modes (Microsoft
+  documents a zero result for a zero significance on `CEILING.PRECISE`/`CEILING.MATH`, and
+  Excel's `CEILING` gives it). `FLOOR(x, 0)` stays `div-zero`, Excel's reported `#DIV/0!`,
+  listed in §13.6 as undocumented. Case 27 updated.
+- **R7 — fixed.** D2 now says "already defined without an error".
+- **Digits nit — fixed.** 804-digit numerator, 798-digit denominator.
+- **S10 minor — fixed.** `KNOWN.md` keys add the occurrence index among identical lines
+  in the function.

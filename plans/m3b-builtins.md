@@ -1,7 +1,8 @@
 # M3b — Built-in semantics
 
-- **Status:** draft 2, answering design review round 1 (`reviews/m3b-builtins/design.md`:
-  2 blockers, 12 should-fix, 14 nits; every finding answered in its Resolution section)
+- **Status:** draft 3, answering design review round 1 (2 blockers, 12 should-fix, 14
+  nits) and its re-review (R1–R7) in `reviews/m3b-builtins/design.md`; every finding is
+  answered in its Resolution sections
 - **Date:** 2026-12-10
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M3b (release criteria "every built-in has
   characterisation tests" and "mutation testing"; §6 row for §10.2 / §4.3 `TRUE`/`FALSE`).
@@ -25,8 +26,8 @@
   job and its recorded survivors
 - **Verified against:** `4db0429` (this branch's base), debug build, 2026-12-10; draft 2's
   new values recomputed with Python `fractions` (§6)
-- **Decision numbering:** `D1`–`D2` are this design's (§9; draft 1's D1–D5 were folded
-  into rules the spec or Excel settles, or replaced). The roadmap's are written "roadmap
+- **Decision numbering:** `D1`–`D3` are this design's (§9; draft 1's D1 is D3 again, its
+  D2–D5 were folded into rules the spec or Excel settles, or replaced). The roadmap's are written "roadmap
   D5", M3a's "M3a D2"
 
 ## Goal
@@ -90,9 +91,10 @@ from the rate's period `P`:
   `-100 USD/month` is `-1,200 USD/year`, so the first line is Excel's
   `FV(6%, 10, -1200)`. This is the roadmap's acceptance value. A non-whole ratio works the
   same way (`-100 USD/week` with a `%/month` rate is `-434.8125 USD/month`, and warns
-  `convention`). Only `type` 0 is allowed: with `type` 1 a payment inside a period earns
-  nothing until its end, which no Excel formula expresses, so it is `arg` with the hint
-  "give the rate the payment's period: `6%/year to %/month`". For monthly compounding,
+  `convention`). Only `type` 0 is allowed: under the model a payment made anywhere inside a
+  period earns from that period's end, so `type` 1 would give exactly `type` 0's value and
+  silently ignore the argument; it is `arg` instead, with the hint "give the rate the
+  payment's period: `6%/year to %/month`". For monthly compounding,
   that conversion is also the answer (third line).
 - **`Q` longer than `P`** (yearly payments, monthly rate): each payment is paid at the end
   of its own period and earns interest from then on. With `k = Q/P` periods per payment,
@@ -104,13 +106,23 @@ from the rate's period `P`:
 
   For `FV(0.5%/month, 30 years, -12000 USD/year)`: `k = 12`, `n = 360`, `N = 30`,
   `R = 1.005^12 − 1`, `FV = 12000 · (1.005^360 − 1) / (1.005^12 − 1)` =
-  **977,189.3769…** (exact rational, 797 digits; equal to the sum of the 30 payments
+  **977,189.3769…** (exact rational, 804-digit numerator and 798-digit denominator;
+  equal to the sum of the 30 payments
   `Σ 12000 · 1.005^(360 − 12j)`, j = 1…30, computed separately). `type` 1 pays at the
   start of each payment period: `× (1 + R)`, giving 1,037,460.28 USD. `k` and `N` must be
   whole numbers; otherwise `arg` ("30.5 years is not a whole number of yearly payments";
   "a month is not a whole number of weeks"). `R` is exact, so results stay exact whenever
   `n` is whole.
-- `Q = P` is Excel's formula unchanged (`k = 1`, `R = r`).
+
+  **When `R = 0`** the formulas are 0/0, so, as Excel's own zero-rate branch, each payment
+  is simply added: `FV = −(pv·(1 + r)^n + pmt·N)` and `PV = −(fv + pmt·N) / (1 + r)^n`;
+  `type` makes no difference. The test is on `R`, not `r`, so it also covers a rate of
+  −200% with an even `k` (`(1 + r)^k = 1`); for `r = 0` it is `−(pv + pmt·N)`. The count is
+  the number of payments `N`, not of periods `n`: `FV(0%/month, 30 years, -12000 USD/year)`
+  is `360,000 USD` (30 × 12,000), where reusing today's zero-rate branch with `n = 360`
+  would give `4,320,000 USD`.
+- `Q = P` is Excel's formula unchanged (`k = 1`, `R = r`, `N = n`), its zero-rate branch
+  included.
 
 Draft 1 converted the longer direction too, which gave 1,004,515.04 USD for the 30-year
 case: 2.8% too much, because it moved each payment's cash into the months before it was
@@ -325,24 +337,39 @@ the expected display, with reference comments above the cases that have one:
 # docs FV https://support.microsoft.com/office/fv-function-2eef9f44-a084-4c61-bdd8-4fe4bb1b71b3
 
 # ref excel-doc FV: 2581.40
-# ref closed-form: fv(0.06/12, 10, -200, -500, 1) = 2643357055037623453414407/1024000000000000000000
+# ref closed-form = 2643357055037623453414407/1024000000000000000000
 fv_doc = FV(0.06/12, 10, -200, -500, 1)  # => 2,581.4034
 
-# ref closed-form: fvk(0.005, 360, 12, -12000) = 977189.37694430820
+# ref closed-form = 977189.37694430820 USD
 yearly = FV(0.5%/month, 30 years, -12000 USD/year)  # => 977,189.38 USD
+
+# ref closed-form = 436775.6968964 USD
+weekly = FV(0.5%/month, 30 years, -100 USD/week)  # => 436,775.70 USD
+
+# ref closed-form = !arg
+half = FV(0.5%/month, 30.5 years, -12000 USD/year)  # => !arg
 
 # vinex-rule §13.6: Excel treats a non-zero type as 1
 type_two = PMT(5%, 30, 100, 0, 2)  # => !arg
 ```
 
 **Reference kinds:**
-- `closed-form: <call> = <value>` — `<call>` is a function of `scripts/oracle.py`, a
-  closed-form implementation in Python's standard library (`fractions` for exact results,
-  `decimal` at 50 digits for irrational ones, `datetime` for dates), written from Excel's
-  published formulas and definitions, not from vinex's code. `<value>` is a fraction
-  (compared exactly with the JSON `fraction`), a decimal (the JSON `value` rounded half
-  away from zero to its decimals), or, tagged `closed-form ~1e-12:`, an irrational value
-  compared with relative tolerance 10⁻¹² until M8's precision contract (S6).
+- `closed-form = <value>` — `scripts/oracle.py` computes the **expression on the next
+  line, as written, units included**. It parses a small subset of vinex (built-in calls on
+  literals: numbers, `%`, `%/P`, quantities `x UNIT` and `x UNIT/P`, durations
+  `n years|months|weeks|days`, dates, `to`) and **derives the periods itself**: `P`, `Q`,
+  `k`, `n`, `N`, the payment conversions and the `type` and whole-count rules of §1.1,
+  with SPEC §8.3's time factors (a year is 365.2425 days, a month a twelfth of it, a week
+  7 days). Expressions outside the subset are an oracle error, so a `closed-form`
+  reference can't be stated for a call the oracle can't read (R3). It is a closed-form
+  implementation in Python's standard library (`fractions` for exact results, `decimal` at
+  50 digits for irrational ones, `datetime` for dates), written from Excel's published
+  formulas and SPEC, not from vinex's code. `<value>` is a fraction (compared exactly with
+  the JSON `fraction`), a decimal (the JSON `value` rounded half away from zero to its
+  decimals), with the unit the oracle derives (compared with the JSON `unit`), `!<code>`
+  for the period and unit errors the oracle derives too, or, tagged
+  `closed-form ~1e-12 =`, an irrational value compared with relative tolerance 10⁻¹² until
+  M8's precision contract (S6). All finance cases with units (E2E 3–5, 9, 11) use it.
 - `excel-doc <FUNCTION>: <value>` — a result printed in Microsoft's documentation of that
   function, at the printed precision; the file header gives the page (`# docs`).
 - `vinex-rule §N` — no external reference: a behaviour vinex defines, citing the SPEC
@@ -354,9 +381,12 @@ type_two = PMT(5%, 30, 100, 0, 2)  # => !arg
   cases, N8); then checks every `closed-form` and `excel-doc` value against the JSON, and
   every `vinex-rule §N` against a section that exists. It runs in `cargo test`, so on
   Linux, macOS and Windows in CI.
-- **`scripts/oracle.py --check tests/builtins/`** recomputes every `closed-form` call and
-  fails on any difference from the stated value, so a value copied from vinex's output is
-  caught (S7). It is a CI step on Linux (Python 3 is preinstalled on the runners; standard
+- **`scripts/oracle.py --check tests/builtins/`** recomputes every `closed-form`
+  expression and fails on any difference from the stated value, so a value copied from
+  vinex's output is caught (S7), and so is a period rule that vinex and the stated value
+  share but the oracle derives differently (a 30-day month gives 430,506.45 USD for the
+  weekly line, R3). The oracle's independence is a review matter, not a CI one: it is
+  reviewed against Excel's formulas and SPEC, never against `src/`. It is a CI step on Linux (Python 3 is preinstalled on the runners; standard
   library only), not a cargo test.
 - **Coverage guard** (S8): every Excel-named built-in has a value case, an error case, and
   at least one `excel-doc` or `closed-form` reference; vinex's own built-ins (`ROUNDBANK`
@@ -369,7 +399,7 @@ These files are the seed of the M12 conformance suite (`tests/conformance/`); M1
 them, M3b doesn't.
 
 **Excel-mode results Excel doesn't document** (General format's switch to `E` form,
-`FLOOR`/`CEILING` with significance 0, `PMT` timing 2, `IF("TRUE", …)`, collation of
+`FLOOR` with significance 0, `PMT` timing 2, `IF("TRUE", …)`, collation of
 accented text) are `vinex-rule §13.6` cases listed as "unverified against Excel". Excel
 mode is unstable in 0.1 until 0.2's importer checks it against Excel's cached values
 (roadmap §2), which is where they get verified. No human check in Excel is needed (D1).
@@ -381,8 +411,8 @@ mode is unstable in 0.1 until 0.2's importer checks it against Excel's cached va
   gate runner since `051d07f`), and lists equivalent mutants in `exclude_re`, each with a
   comment giving the reason (S10).
 - **`mutants/KNOWN.md`** records the survivors that aren't equivalent, keyed without line
-  or column numbers: file, function, mutation text and the mutated source line's text
-  (trimmed), plus the owning milestone (M8 or M12) and the date, commit and duration of
+  or column numbers: file, function, mutation text, the mutated source line's text
+  (trimmed) and its occurrence index among identical lines of that function, plus the owning milestone (M8 or M12) and the date, commit and duration of
   the run. `scripts/mutants.py` normalises a run's `missed.txt` to those keys and compares.
 - `.github/workflows/mutants.yml`: weekly `schedule` and `workflow_dispatch`, sharded
   (`--shard k/N`, N set in phase 7 so each shard stays under 60 minutes on
@@ -409,9 +439,12 @@ mode is unstable in 0.1 until 0.2's importer checks it against Excel's cached va
 | What `LEN` counts (B-N7) | Unicode code points, in both modes, for every character function (`LEN("👍🏽")` is 2; Excel counts UTF-16 units, 4; §13.6). Grapheme clusters were rejected: their boundaries change between Unicode versions, which would make the frozen 0.1 contract depend on a table. |
 | Excel's text rules (B-S8) | `PROPER` capitalises a letter that follows a non-letter (`O'Neil`, `2-Way`) and lowercases the rest; `TRIM` removes leading and trailing U+0020 and collapses inner runs of U+0020 to one, leaving tabs; `LEFT`/`RIGHT` length ≥ 0, `MID` start ≥ 1 and length ≥ 0, else `arg`; `SUBSTITUTE(t, old, new, [instance])`: empty `old` returns `t`, `instance` ≥ 1 replaces that occurrence only; `FIND(needle, hay, [start])`: case-sensitive, `start` from 1 to `LEN(hay) + 1` else `arg`, an empty needle gives `start`, no match is `not-found`. |
 | `MOD` signs and units (B-S11) | `MOD(a, b) = a − b·FLOOR(a/b)`: the sign of the divisor (`MOD(-3, 2)` 1, `MOD(3, -2)` −1), `b = 0` `div-zero`. The result is in `a`'s unit; `b` is in a compatible unit (converted, first unit wins) or plain, taken in `a`'s unit (`MOD(10 USD, 3)` is `1 USD`); a plain `a` with a unit `b`, other dimensions and other currencies are `unit-mismatch`. Exact within §8.1's range (Excel gives `#NUM!` from a quotient of 2²⁷, §13.6); a quotient beyond 10^±10000 is `limit`. |
-| `FLOOR`, `CEILING` (roadmap) | `FLOOR(x, s) = s·⌊x/s⌋`, `CEILING(x, s) = s·⌈x/s⌉`, which gives every example in Excel's documentation (`FLOOR(-2.5, -2)` −2, `FLOOR(-2.5, 2)` −4, `CEILING(-2.5, -2)` −4, `CEILING(-2.5, 2)` −2). `x > 0` with `s < 0` is `domain` (documented for `FLOOR`). `s = 0` is `div-zero` for both (a vinex rule; Excel doesn't document it, §13.6). Units as `MOD`'s second argument (`FLOOR(12.34 USD, 0.05)` is `12.30 USD`). Two arguments, both required. Adding them as built-ins makes a user function named `floor` or `Ceiling` a `duplicate-name` (M2's rule). |
+| `FLOOR`, `CEILING` (roadmap) | `FLOOR(x, s) = s·⌊x/s⌋`, `CEILING(x, s) = s·⌈x/s⌉`, which gives every example in Excel's documentation (`FLOOR(-2.5, -2)` −2, `FLOOR(-2.5, 2)` −4, `CEILING(-2.5, -2)` −4, `CEILING(-2.5, 2)` −2). `x > 0` with `s < 0` is `domain` (documented for `FLOOR`). `CEILING(x, 0)` is `0` (in `x`'s unit), as Excel: Microsoft documents a zero result for a
+zero significance on `CEILING.PRECISE` and `CEILING.MATH`, and Excel's `CEILING` gives it
+too. `FLOOR(x, 0)` is `div-zero`, Excel's reported `#DIV/0!` (its page doesn't document it,
+so it is a §13.6 entry, unverified until 0.2). Units as `MOD`'s second argument (`FLOOR(12.34 USD, 0.05)` is `12.30 USD`). Two arguments, both required. Adding them as built-ins makes a user function named `floor` or `Ceiling` a `duplicate-name` (M2's rule). |
 | `0^0` (B-S20) | `1` for `^` and `POWER` outside Excel mode (unchanged: the mathematical convention, as Rust, Python and IEEE `pow` give); `domain` in Excel mode, Excel's `#NUM!`, because §10.2 promises Excel's results there. |
-| Fractional whole-number arguments (B-S7) | Outside Excel mode a fraction where a whole number is needed (`ROUND…` digits, `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`, `EDATE`/`EOMONTH` months, `WEEKDAY` type, `prev(col, k)`) is `arg` with the hint `ROUNDDOWN(x)` (toward zero, as Excel truncates) or `ROUND(x)`: §8.4 already says so for dates ("only a fraction is an `arg` error"), and every built-in follows it. In Excel mode it is truncated toward zero, as Excel does. |
+| Fractional whole-number arguments (B-S7) | **D3.** Recommended: outside Excel mode a fraction where a whole number is needed (`ROUND…` digits, `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`, `EDATE`/`EOMONTH` months, `WEEKDAY` type, `prev(col, k)`) is `arg` with the hint `ROUNDDOWN(x)` (toward zero, as Excel truncates) or `ROUND(x)`, extending §8.4's rule for a date's parts to every built-in. In Excel mode it is truncated toward zero, as Excel does (either option). |
 | Lookups and counts (B-S6, B-S10) | `XLOOKUP`'s lookup and return lists must have the same length, else `arg`. `COUNT` counts numbers (any unit) and dates; `COUNTA` everything but blanks (an error inside a list too, as Excel); `COUNTBLANK` blanks (Excel mode: also cells holding `""`, as Microsoft documents). |
 | Empty inputs and Excel's error values (B-N3) | `SUM` 0, `PRODUCT` 1, `MIN`/`MAX` 0 (Excel); `AVERAGE` `div-zero`; `MEDIAN` `domain` (Excel `#NUM!`); `LOG(x, 1)` `div-zero` (Excel `#DIV/0!`); `CONCAT()` `arg`. `AND`/`OR`/`XOR` with no `true`/`false` value: **D2**. `FIND` with no match stays `not-found`, so `IFNA` catches it (Excel `#VALUE!`; §13.6). |
 | Percent hint (B-N1) | §8.2's rule, per function: kept when every number read is a percent by `SUM`, `MIN`, `MAX`, `AVERAGE`, `MEDIAN`; the value's own hint kept by `ABS`, `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK`, `INT`, `FLOOR`, `CEILING` (the first argument's), `FIRST`, `LAST`, `XLOOKUP`, `IF`, `IFS`, `SWITCH`, `IFERROR`, `IFNA`, `VALUE`; `MOD` keeps it when both arguments are percents; every other built-in drops it (`PRODUCT`, `POWER`, `SQRT`, `SIGN`, `EXP`, `LN`, `LOG`, `LOG10`, `NPV`, `PMT`, `PV`, `FV`, `NUMBER`, the counts). |
@@ -419,7 +452,7 @@ mode is unstable in 0.1 until 0.2's importer checks it against Excel's cached va
 | `DATE` and the year (B3, B-S19, N14) | Outside Excel mode the year is the year; the 0001–9999 range applies to the **result**, not the year argument: `DATE(26, 1, 1)` is `0026-01-01`, `DATE(0, 13, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is `domain`. Months and days overflow as in Excel (`DATE(2026, 13, 1)` is `2027-01-01`, `DATE(2026, 2, 29)` `2026-03-01`). In Excel mode, Excel's rule: a year argument from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`), below 0 or above 9999 is `domain`. |
 | `WEEKDAY` type (B-S8) | `WEEKDAY(d, [type])` with Excel's types 1 (Sunday = 1, the default), 2 (Monday = 1), 3 (Monday = 0), 11–17 (Monday … Sunday = 1); others `domain` (Excel `#NUM!`). |
 | Text ordering (B-S17, S1) | Outside Excel mode, `<`, `>`, `sort by` and `MIN`/`MAX` order text by Unicode code point, case-sensitive like `==` (`"Zebra" < "apple"`): a case-insensitive `<` would disagree with `==`, and collations depend on versioned tables. For another order, sort by a computed `LOWER(name)` column. **Excel mode (§10.2, unchanged):** `<` and `==` compare the lowercase text, so `"A" < "a"` is `false` and `"a" == "A"` `true`; `sort by` is stable, so equal keys keep table order. Accented letters may order differently from Excel's collation (§13.6). |
-| Excel-mode coercions (B-S16, B-N9, S2, roadmap §6) | The table below, applied to every built-in argument by what the parameter takes, except that **aggregates** (`SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX`, `COUNT`, `AND`, `OR`, `XOR`) **skip text and booleans that come from a reference** (a grid cell or range, or in a `table … excel` a column read in its row) and convert them only when given directly (a literal or a computed value), as Excel documents. `TRUE`/`FALSE` in any letter case are the booleans in Excel-mode formulas and cells (`$TRUE` reaches a top-level value of that name). Dates are serial numbers counted from 1899-12-30. |
+| Excel-mode coercions (B-S16, B-N9, S2, roadmap §6) | The table below, applied to every built-in argument by what the parameter takes, except that **aggregates** (`SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX`, `COUNT`) **skip text and booleans that come from a reference** (a grid cell or range, or in a `table … excel` a column read in its row) and convert them only when given directly (a literal or a computed value), as Excel documents. **`AND`, `OR`, `XOR`** read booleans and numbers (non-zero is `true`) from references and **skip only text and blanks** there, as Microsoft documents ("If an array or reference argument contains text or empty cells, those values are ignored"): `AND(A3)` with `A3: true` is `true`. `TRUE`/`FALSE` in any letter case are the booleans in Excel-mode formulas and cells (`$TRUE` reaches a top-level value of that name). Dates are serial numbers counted from 1899-12-30. |
 
 **Excel-mode argument coercion** (SPEC §10.2, new table):
 
@@ -456,7 +489,7 @@ Status checked by running each audit scenario against `4db0429`. Phases: §8.
 | B-S2 | open: `fv = 0` with a currency → `unit-mismatch` | a plain `0` goes with any unit | 2 |
 | B-S3 | open: `PMT(5%, 30, 100, 0, 2)` → `-5.9138` | `type` is 0 or 1, else `arg` (Excel mode: non-zero is 1) | 2, 6 |
 | B-S6 | partly (M3a: errors and blanks in keys): lists of different length truncated | `arg`; match/search modes and a table as return array stay M8 | 4 |
-| B-S7 | open: `LEFT("abc", 1.9)` → `arg` without a hint, undocumented for non-date functions | §8.4's rule for every whole-number argument, with a `ROUNDDOWN` hint; truncated in Excel mode | 4, 6 |
+| B-S7 | open: `LEFT("abc", 1.9)` → `arg` without a hint, undocumented for non-date functions | D3 (recommended: §8.4's date rule for every whole-number argument, with a `ROUNDDOWN` hint); truncated in Excel mode | 4, 6 |
 | B-S8 | open (every bullet) | Excel's `PROPER`, `TRIM`, bounds, empty `SUBSTITUTE` pattern; `SUBSTITUTE` instance, `FIND` start, `WEEKDAY` type added | 3, 5 |
 | B-S9 | partly (M3a: `TEXT(1/0, …)` is `div-zero`): `TEXT(5, "00")` → `"5"` etc. | the `TEXT` grammar (§1.8) implemented exactly, `arg` outside it; `type` for kind mismatches | 3 |
 | B-S10 | partly (M3a: errors in `COUNT` arguments settled in §12.2): dates not counted | `COUNT` counts dates | 4 |
@@ -490,7 +523,7 @@ Status checked by running each audit scenario against `4db0429`. Phases: §8.
 | §8.2 | The hint list completed per function (§1.8) |
 | §8.3 unit algebra 5 | `MOD`, `FLOOR`, `CEILING`: a plain second argument is in the first's unit |
 | §8.3 unit algebra 6 | "finance period arguments" becomes "finance period arguments, payments and `NPV` values" (`USD/week` with a `%/month` rate warns) |
-| §8.4 | `DATE`'s year rule in both modes, the range on the result; "only a fraction is an `arg` error" extended to every whole-number argument, with the `ROUNDDOWN` hint |
+| §8.4 | `DATE`'s year rule in both modes, the range on the result; per D3 (recommended), "only a fraction is an `arg` error" extended to every whole-number argument, with the `ROUNDDOWN` hint |
 | §9.3 | Excel-mode cells: `TRUE`/`FALSE` in any case are booleans |
 | §10.2 | The coercion table; the reference rule for aggregates (replacing "convert direct arguments"); date serials from 1899-12-30 and the 1900 difference; General format; `DATE` year rule; whole numbers truncated; `0^0` `domain`; `COUNTBLANK` counts `""`; `type` non-zero is 1; `ISNUMBER(date)` `true`; `TEXT` in Excel mode; `IF("TRUE", …)`; text comparison unchanged |
 | §12.1 | No new codes. `domain` gains `FLOOR`/`CEILING` signs and `WEEKDAY` types; `arg` the finance timing, period and amount rules |
@@ -519,14 +552,14 @@ instead of 15-digit floating point (§8.1); no implicit conversion (§5) except 
 number's canonical text in character functions, so a bool, date or quantity there is
 `type` (Excel: `LEFT(TRUE, 1)` is `"T"`, `LEN` of a date counts its serial); blanks as
 errors (§9.7); errors in arguments (§12.2); a fraction where a whole number is needed is
-`arg`; `DATE` years 0–1899 are those years; text compares and orders by code point,
+`arg` (per D3); `DATE` years 0–1899 are those years; text compares and orders by code point,
 case-sensitive; `0^0` is 1; `MOD` exact within §8.1's range; `TEXT` of text is `type`;
 finance `type` other than 0 or 1 is `arg`; `ISNUMBER(date)` is `false`; `&`, `CONCAT`,
 `TEXTJOIN` use display text; empty `AND`/`OR`/`XOR` per D2. *Both modes:* character
 functions count code points; `FIND` with no match is `not-found`; serials before
 1900-03-01 differ (above); text order approximates Excel's collation for accented letters;
 month and day names are English. *Vinex rules where Excel's result is undocumented
-(unverified until 0.2's importer):* `FLOOR`/`CEILING` with significance 0 (`div-zero`);
+(unverified until 0.2's importer):* `FLOOR` with significance 0 (`div-zero`);
 `TEXT` of a negative value that rounds to zero (no sign); General format's `E`
 thresholds; `PMT` timing other than 0/1 in Excel mode (non-zero is 1, as LibreOffice);
 `IF("TRUE", …)` accepted in Excel mode.
@@ -674,9 +707,10 @@ exit 1 and the code; the message where it is given.
 | # | Ph | Input | Expected |
 |---|---:|-------|----------|
 | 1 | 1 | `eval "FV(6%/year, 10 years, -100 USD/month)"` (roadmap) | `15,816.95 USD`, exit 0, no warnings |
-| 2 | 1 | the harness and `scripts/oracle.py --check` on `tests/builtins/finance.vx`; then on a copy whose one `closed-form` value is off by 1 in its last digit; then on a copy whose `<call>` is changed but whose value is vinex's | pass; the harness fails naming the case and both values; `oracle.py --check` fails on the third |
+| 2 | 1 | the harness and `scripts/oracle.py --check` on `tests/builtins/finance.vx`; then on a copy whose one `closed-form` value is off by 1 in its last digit; then `oracle.py --check` on a fixture `FV(0.5%/month, 30 years, -100 USD/week)` stating `430506.4467654 USD` (a 30-day month) | pass; the harness fails naming the case and both values; `oracle.py --check` fails, naming the case, `436775.6968964 USD` and the stated value |
 | 3 | 2 | `PV(6%/year, 10 years, -100 USD/month)`; `FV(6%/year to %/month, 10 years, -100 USD/month)`; `FV(0.5%/month, 30 years, -100 USD/week) --json` | `8,832.10 USD`; `16,387.93 USD`; `436,775.70 USD` with one `convention` warning |
 | 4 | 2 | `FV(0.5%/month, 30 years, -12000 USD/year)`; `FV(0.5%/month, 1 year, -1200 USD/year)`; `FV(0.5%/month, 30 years, -12000 USD/year, 0, 1)`; `PV(0.5%/month, 30 years, -12000 USD/year)`; `FV(0.5%/month, 360, -12000 USD/year)` | `977,189.38 USD`; `1,200 USD`; `1,037,460.28 USD`; `162,254.41 USD`; `977,189.38 USD` |
+| 4a | 2 | `FV(0%/month, 30 years, -12000 USD/year)`; `FV(0%/month, 30 years, -12000 USD/year, 0, 1)`; `PV(0%/month, 30 years, -12000 USD/year)`; `FV(0%, 10, -100)` | `360,000 USD` ×3; `1,000` (no `div-zero`) |
 | 5 | 2 | `FV(0.5%/month, 30.5 years, -12000 USD/year)`; `FV(1%/week, 1 year, -100 USD/month)`; `FV(6%/year, 10 years, -100 USD/month, 0, 1)` | `arg` ×3 (not a whole number of payments; a month isn't a whole number of weeks; hint `6%/year to %/month`) |
 | 6 | 2 | `FV(6%/year, 10 years, -100)`; `FV(0.5%/month, 12 months, -100 USD)`; `PMT(0.5%/month, 360, 300000)` | `1,318.0795`; `1,233.56 USD`; `-1,798.6516 month^-1` |
 | 7 | 2 | `PMT(0.5%/month, 360 months, 300000 USD, 0, 1)`; `PMT(6%/year to %/month, 30 years, 300000 USD) --json` | `-1,789.70 USD/month`; display `-1,798.65 USD/month`, `warnings` `[]` |
@@ -699,10 +733,10 @@ exit 1 and the code; the message where it is given.
 | 24 | 4 | `MOD(10 USD, 3)`, `MOD(-3, 2)`, `MOD(3, -2)`, `MOD(25%, 10%)`, `MOD(1 h, 25 min)` | `1 USD`, `1`, `-1`, `5%`, `0.166667 h` |
 | 25 | 4 | `MOD(10, 3 USD)`; `rate EUR = 1.1 USD`, `MOD(10 USD, 3 EUR)`; `MOD(5, 0)` | `unit-mismatch` ×2; `div-zero` |
 | 26 | 4 | `FLOOR(3.7, 2)`, `FLOOR(-2.5, -2)`, `FLOOR(-2.5, 2)`, `FLOOR(1.58, 0.1)`, `FLOOR(0.234, 0.01)`, `CEILING(2.5, 1)`, `CEILING(-2.5, -2)`, `CEILING(-2.5, 2)`, `CEILING(1.5, 0.1)`, `CEILING(0.234, 0.01)` (Excel's documentation) | `2`, `-2`, `-4`, `1.5`, `0.23`, `3`, `-4`, `-2`, `1.5`, `0.24` |
-| 27 | 4 | `FLOOR(2.5, -2)`; `CEILING(2.5, -2)`; `FLOOR(5, 0)`; `CEILING(5, 0)`; `FLOOR(12.34 USD, 0.05)`; `CEILING(12.34 USD, 0.05 USD)`; `FLOOR(12.5%, 1%)`; `FLOOR(5 USD, 1 m)`; `FLOOR(5)` | `domain` ×2; `div-zero` ×2; `12.30 USD`; `12.35 USD`; `12%`; `unit-mismatch`; `arg` |
+| 27 | 4 | `FLOOR(2.5, -2)`; `CEILING(2.5, -2)`; `FLOOR(5, 0)`; `CEILING(5, 0)`; `FLOOR(12.34 USD, 0.05)`; `CEILING(12.34 USD, 0.05 USD)`; `FLOOR(12.5%, 1%)`; `FLOOR(5 USD, 1 m)`; `FLOOR(5)` | `domain` ×2; `div-zero`; `0`; `12.30 USD`; `12.35 USD`; `12%`; `unit-mismatch`; `arg` |
 | 28 | 4 | `fn floor(x, s) = x - MOD(x, s)` / `y = floor(7, 2)`; `check` | exit 1, `duplicate-name` at the function's name |
 | 29 | 4 | `0^0`; `POWER(0, 0)`; `POWER(0, -1)` | `1`; `1`; `div-zero` |
-| 30 | 4 | `LEFT("abc", 1.9)`; `ROUND(1.5, 1.5)`; `EDATE(2026-01-31, 1.5)`; `DATE(2026, 1.5, 1)` | `arg` ×4, each "… must be a whole number, found …" with a hint naming `ROUNDDOWN` |
+| 30 | 4 | `LEFT("abc", 1.9)`; `ROUND(1.5, 1.5)`; `EDATE(2026-01-31, 1.5)`; `DATE(2026, 1.5, 1)` | per D3 — recommended (a): `arg` ×4, each "… must be a whole number, found …" with a hint naming `ROUNDDOWN`; (b): `"a"`, `1.5`, `2026-02-28`, `2026-01-01` |
 | 31 | 4 | `XLOOKUP(1, [1, 2], [3])`; `XLOOKUP(2, [1, 2], [3, 4])` | `arg` naming both lengths; `4` |
 | 32 | 4 | `COUNT([2026-01-01, 1])`; `COUNT(["a", true, 1, 2 USD])`; `COUNTA([1, 1/0])`; `COUNTBLANK(["", blank])` | `2`; `2`; `2`; `1` |
 | 33 | 4 | `MEDIAN([])`; `LOG(8, 1)`; `AVERAGE([])`; `MIN([])`; `AND([])`; `OR([])`; `XOR([])` | `domain`; `div-zero`; `div-zero`; `0`; and per D2 (recommended: `true`, `false`, `false`) |
@@ -714,10 +748,10 @@ exit 1 and the code; the message where it is given.
 | 39 | 5 | `"a" < "B"`; `"Zebra" < "apple"`; table `n` with `apple`, `Zebra`, `banana`; `get` of `(n sort by name).name` | `false`; `true`; `["Zebra", "apple", "banana"]` |
 | 40 | 5 | coverage guard over `tests/builtins/*.vx` | every Excel-named built-in in `functions::BUILTINS` (with `FLOOR`, `CEILING`) has a value case, an error case and an `excel-doc` or `closed-form` reference; `NUMBER`, `UNITOF`, `ROWS`, `FIRST`, `LAST`, `prev`, `row` a value case, an error case and a SPEC citation; every `vinex-rule §N` names an existing section |
 | 41 | 6 | `x.vx` (§1.5): `get` of `g.B1` … `g.B12`, `g.A6` | exactly §1.5's output, exit 0 |
-| 42 | 6 | grid with `A1: 5`, `A3: true`, `A5: 2026-01-01`, `A9` empty: `= ROUND(A9, 0)`, `= MOD(A9, 2)`, `= LEN(A9)`, `= UPPER(A9)`, `= A5 * 1`, `= YEAR(45000)`, `= COUNT(A1:A5)`, `= MAX(A3, 0)`, `= YEAR(A9)` | `0`, `0`, `0`, `""`, `46,023`, `2,023`, `2`, `0`, `1,899` |
+| 42 | 6 | grid with `A1: 5`, `A3: true`, `A5: 2026-01-01`, `A9` empty: `= ROUND(A9, 0)`, `= MOD(A9, 2)`, `= LEN(A9)`, `= UPPER(A9)`, `= A5 * 1`, `= YEAR(45000)`, `= COUNT(A1:A5)`, `= MAX(A3, 0)`, `= YEAR(A9)`, `= AND(A3)`, `= OR(A1:A4)` (with `A4: "5"`), `= AND(A3, A4, A9)` | `0`, `0`, `0`, `""`, `46,023`, `2,023`, `2`, `0`, `1,899`, `true`, `true`, `true` |
 | 43 | 6 | grid: `= LEFT("abc", 1.9)`, `= EDATE(A5, 1.5)`, `= 0^0`, `= POWER(A9, 0)`, `= PMT(5%, 30, 100, 0, 2)`, `= IF("yes", 1, 2)`, `= LEN(1/3)`, `= "x" & 1234567`, `= TEXT(A5, "0")` | `"a"`, `2026-02-01`, `domain` ×2, `-6.1954`, `type`, `17`, `"x1234567"`, `"46023"` |
 | 44 | 6 | top level of the same file: `y = TRUE`; `z = ISNUMBER(2026-01-01)`; grid `= ISNUMBER(A5)`; grid `= "a" == "A"` | `unknown-name`, hint "did you mean `true`?"; `false`; `true`; `true` |
-| 45 | 6 | `table t excel` with `a` `TRUE`, `"5"`, empty, and `c = a + 1`, `s = SUM(a)` | `c`: `2`, `6`, `1`; `s` in row 1 `0` (a column read in its row is a reference) |
+| 45 | 6 | `table t excel` with `a` `TRUE`, `"5"`, empty, and `c = a + 1`, `s = SUM(a)`, `ok = AND(a)` | `c`: `2`, `6`, `1`; `s` in row 1 `0` (a column read in its row is a reference); `ok` in row 1 `true` |
 | 46 | 7 | `.cargo/mutants.toml`, `.github/workflows/mutants.yml`, `mutants/KNOWN.md`, `scripts/mutants.py` on a fixture `missed.txt` holding one recorded survivor (at a shifted line) and one new one | the config names the four files and `test_tool = "nextest"`; the workflow has a `schedule` and runs `cargo mutants --shard`; no `KNOWN.md` row is for `src/functions.rs`; the script accepts the shifted one and exits 1 naming the new one |
 | 47 | all | SPEC.md, README.md, `examples/` | `calc --check` passes; no diagnostic other than those the phase lists |
 
@@ -741,7 +775,8 @@ the **N × M shape** (`policies.md`), per-item work counted towards `--max-steps
 
 Depends on: nothing. `tests/builtins.rs` with every case `PENDING`; the harness
 (`calc --check --json`, references, the coverage guard written but its case pending);
-`scripts/oracle.py` with `fv`, `pv`, `pmt`, `npv` and `--check`, and its CI step;
+`scripts/oracle.py` (its expression parser, the period and unit rules of §1.1 for the
+shorter direction, `FV`, `PV`, `PMT`, `NPV`, and `--check`) and its CI step;
 `tests/builtins/finance.vx` with the roadmap case and Excel's documented examples (today's
 values for the latter); the `Q < P` payment conversion for `FV` and `PV` (B12) — nothing
 else of finance. SPEC §13.2 (the shorter-period rule only). Acceptance: cases 1–2.
@@ -753,7 +788,7 @@ Depends on: phase 1. The period model's longer direction, `type` with a converte
 amounts and per-time values by dimension, one money unit and N1, results (B-S1), plain `0`
 (B-S2), `type` (B-S3), `NPV` values, the `convention` trigger; the dispatch split by group
 and `.cargo/mutants.toml` (so this and later reviews run per-group mutants). SPEC §8.3
-rule 6, §13.2 (rest, with the isolated example of §3). Acceptance: cases 3–12.
+rule 6, §13.2 (rest, with the isolated example of §3). Acceptance: cases 3–12 (with 4a).
 Shapes: `PMT(5%, 1000000, 100)`, and `FV` with a 10⁹-period `nper` and `k = 12`; 10,000
 cells each `NPV(r, L)` with `L` a 100,000-item list (N × M: finishes or fails with
 `resource`, never hangs).
@@ -823,7 +858,8 @@ Shapes: the full run's duration per shard, recorded in `KNOWN.md` and the phase 
 | # | Decision | Options | Recommendation |
 |---|----------|---------|----------------|
 | D1 | What counts as a reference value (roadmap §3 amendment, quoted below) | (a) keep the roadmap's text: LibreOffice at a pinned version (a CI container) or hand-verified Excel results (a human run of Excel); (b) amend it to also accept Microsoft's documented examples and exact closed forms re-computed in CI, leaving undocumented Excel-mode corners to 0.2's importer | **(b)**: offline, re-checked by CI, exact for finance; no human Excel session and no LibreOffice container; the corners left over are in Excel mode, which is unstable until 0.2's importer checks it anyway |
-| D2 | `AND`, `OR`, `XOR` with no `true`/`false` value (`AND((orders where total > 1000).paid)` with no matching rows) | (a) Excel: `arg` (`#VALUE!`); (b) vacuous truth outside Excel mode (`true`, `false`, `false`, as today), Excel's `arg` in Excel mode | **(b)**: vinex filters tables in place, so empty inputs are common; `SUM`, `COUNT`, `MIN` of nothing are already neutral (0); Excel mode keeps Excel's result. Listed in §13.6 |
+| D2 | `AND`, `OR`, `XOR` with no `true`/`false` value (`AND((orders where total > 1000).paid)` with no matching rows) | (a) Excel: `arg` (`#VALUE!`); (b) vacuous truth outside Excel mode (`true`, `false`, `false`, as today), Excel's `arg` in Excel mode | **(b)**: vinex filters tables in place, so empty inputs are common; `SUM`, `COUNT`, `MIN` of nothing are already defined without an error; Excel mode keeps Excel's result. Listed in §13.6 |
+| D3 | A fraction where a built-in needs a whole number, outside Excel mode (`LEFT("abc", 1.9)`, `ROUND(x, 1.5)`, `EDATE(d, 1.5)`; B-S7) | (a) `arg` with the hint `ROUNDDOWN(x)` or `ROUND(x)`, extending §8.4's rule for a date's year, month and day to every built-in; (b) truncate toward zero, as Excel and §13.1's "semantics match Excel" default (`"a"`). Excel mode truncates either way | **(a)**: a fraction there is usually a slip (a percent, a unit, a `/2` meant as `ROUNDDOWN`), and silent truncation hides it; it matches how dates already behave and costs one `ROUNDDOWN`. Listed in §13.6. Case 30 follows the choice |
 
 **Proposed roadmap amendment (D1).** Roadmap §3, "Correctness", first bullet, today:
 
@@ -836,8 +872,9 @@ becomes:
 > Every built-in in SPEC §13 has characterisation tests: reference values checked
 > against LibreOffice (pinned version), hand-verified Excel results, the Excel results
 > printed in Microsoft's documentation of the function (cited by URL), or exact closed
-> forms recomputed in CI by an independent script (`scripts/oracle.py`); error cases; and
-> unit flow. Behaviour no reference covers is a vinex rule written in SPEC (§13.6);
+> forms recomputed in CI by a script written from Excel's formulas and SPEC, not from
+> vinex's code, that derives the unit and period handling itself (`scripts/oracle.py`);
+> error cases; and unit flow. Behaviour no reference covers is a vinex rule written in SPEC (§13.6);
 > Excel-mode results Excel doesn't document stay unverified until 0.2's importer checks
 > them against Excel's cached values
 
@@ -850,13 +887,12 @@ gates) is **unchanged**: no human check is added.
 - **Finance:** the period model (§1.1): shorter payment periods summed (the roadmap's
   `15,816.95 USD`), longer ones at Excel's rate per payment period (`977,189.38 USD`);
   `type` 1 only when the payment's period is at least the rate's; units by dimension;
-  plain `0` with any unit; `type` 0/1; currencies never converted (§8.5).
+  plain `0` with any unit; `type` 0/1; a zero rate per payment adds the `N` payments;
+  currencies never converted (§8.5).
 - **Text:** canonical text for plain numbers only (roadmap `LEN(1234567)` = 7; §5 keeps
   quantities, dates and booleans `type`, so draft 1's D5 is the spec's rule);
   `&`/`CONCAT`/`TEXTJOIN` keep display (§11.2); code points; Excel's `PROPER`, `TRIM`,
   bounds, optional arguments; the `TEXT` grammar; `VALUE` of a number unchanged.
-- **Whole-number arguments** (draft 1's D1): §8.4 already makes a fraction `arg` for dates;
-  every built-in follows it, Excel mode truncates.
 - **Text order** (draft 1's D2): code point outside Excel mode, because §5's `==` is
   case-sensitive; Excel mode unchanged (§10.2).
 - **`0^0`** (draft 1's D3): unchanged `1` outside Excel mode; `domain` in Excel mode
