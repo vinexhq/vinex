@@ -159,9 +159,9 @@ ISO table changes (minor units, new and withdrawn codes), `convention` warnings,
 messages. Everything else unchanged.
 
 ## Phase acceptance
-- [ ] cases 46–57 delivered
-- [ ] gates green; SPEC §6.3, §8.3, §8.4, §8.5, §12.1, §17.2, Appendix A updated
-- [ ] timings, noise check and differential run reported; user-visible deviations listed
+- [x] cases 46–57 delivered
+- [x] gates green; SPEC §6.3, §8.3, §8.4, §8.5, §12.1, §17.2, Appendix A updated
+- [x] timings, noise check and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
 
@@ -190,3 +190,49 @@ messages. Everything else unchanged.
 - `XLOOKUP`, `MATCH` and the conditional aggregates don't exist yet (M3b): they will
   compare through `ops`, which notes.
 - Case 57 delivered.
+
+### Phase review N6 (phase 5): typed columns type-check formula results
+- Done here (same path as a computed result converted into its header's unit): a formula
+  cell or computed column whose result is of another type than the column's is a `type`
+  error at the formula (SPEC §9.3). Errors the column gives a formula are now located at
+  the formula as written, not at the blank before it (one column later).
+
+### Timings (release, aarch64-apple-darwin; pre-phase = db4b4cf)
+| Input | Pre-phase | Phase |
+|-------|----------:|------:|
+| 10,000 rates between the 176 ISO 4217 currencies (300 don't exist), consistent, `check` | errors¹ | 0.08 s |
+| the same with one conflicting rate at the end | errors¹ | 0.07 s (one `rate-conflict`) |
+| 100,000-row column `d = m to days` + `SUM`, `check` | 0.42 s | 0.46 s (one warning) |
+| `get v50000` of 50,000 values each reading one converting value | 0.67 s | 0.72 s |
+| the same with no conversion warning (`to years`) | 0.65 s | 0.64 s |
+| 100,000-row `SUM` over mixed `month`/`day` cells | 0.29 s | 0.31 s (one warning) |
+| 100,000 plain declarations / 100,000 unit literals | 0.47 / 0.77 s | 0.47 / 0.78 s |
+
+¹ pre-phase rejects 2,577 of these rates (codes missing from its table, and pairs it took
+as reverse duplicates). The 50,000-warning case costs ~1 µs a warning; the text is made
+once per unit pair. `perf.py --enforce aarch64-apple-darwin`: every case within its limit,
+with two new enforced cases (ceiling 2 s): `rates.vx` 0.09 s, `convention.vx` 0.46 s.
+Fuzz 60 s: `calc` 15,037 runs, `document` 20,685 runs, no crash.
+
+### Noise check (phase binary, `calc --json`/`eval --json`; 55,947 inputs)
+SPEC.md, README.md, `examples/`: 0 hits for every rule. Corpus (design §6 in brackets):
+`convention` 4 files [4] (mutated `month → h`, `month → s`); value name inside a unit
+(C9) ~114 files [101] (unknown-unit where the old parse divided by an unknown value or
+failed to parse); rate loops 0 [0], reverse pairs 0; built-in unit redeclared 3 new [3]
+(22 more already errored as "declared differently" and now say "is a built-in unit");
+user unit named like a new alias or ISO code 0 [0].
+
+### Differential (db4b4cf vs phase, `calc --json` on copies; `eval --json` for the
+expression corpora)
+55,947 inputs, 54,194 identical, 1,753 differ, every one in an expected class:
+- 1,477 message/hint text: unknown-unit suggestions ranked case-aware and nearest only
+  (C30; 1,343), the missing-rate hint (39), built-in redeclaration wording (22), "declare
+  it with `unit …`" where no unit is near (89).
+- ~170 C9 / combined literals: `parse`, `unknown-name` → `unknown-unit` (unit expressions
+  continue across `*` and `/`).
+- 99 column shifts by one: column-unit errors located at the formula (N6 fix).
+- 25 + 34 new `type` errors: formula results in typed columns (N6).
+- 5 malformed plural declarations (parse message), 2 self-rates (`parse`), 4 `convention`
+  warnings, 1 new ISO code (`USN`) no longer unknown.
+- SPEC.md: the old binary fails on the new spec examples (plurals, combined literals);
+  README and `examples/` identical.
