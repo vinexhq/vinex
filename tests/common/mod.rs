@@ -292,6 +292,8 @@ pub fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
     }
     match subcommand(args) {
         Some(cmd) if VALIDATED.contains(&cmd) => schema::check_output(cmd, &out.stdout),
+        // No command: only a usage error can be printed.
+        None => schema::check_output("request-error", &out.stdout),
         cmd => Err(format!("no schema for the command {cmd:?}")),
     }
 }

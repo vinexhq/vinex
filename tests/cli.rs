@@ -2139,3 +2139,53 @@ fn nothing_goes_to_stderr_under_json_with_stale_annotations() {
         vinex(&args);
     }
 }
+
+#[test]
+fn clap_errors_in_json_keep_what_is_wrong_and_how_to_fix_it() {
+    let (code, out, _) = vinex(&["get", "--json"]);
+    assert_eq!(code, 2, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &j["errors"][0];
+    assert_eq!(
+        e["message"], "the following required arguments were not provided: <FILE>, <NAMES>...",
+        "{out}"
+    );
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Usage: vinex get"),
+        "{out}"
+    );
+    let (_, out, _) = vinex(&["check", "--bogus", "x.vx", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        j["errors"][0]["hint"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("'-- --bogus'"),
+        "{out}"
+    );
+}
+
+#[test]
+fn json_may_come_before_the_command() {
+    let p = temp_copy("json-first.vx", "# vinex 0.1\nx = 1\n");
+    let (code, out, err) = vinex(&["--json", "check", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["ok"], true, "{out}");
+}
+
+#[test]
+fn vinex_alone_prints_its_help() {
+    let (code, out, err) = vinex(&[]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(!err.contains("error["), "{err}");
+    assert!(err.contains("Usage: vinex"), "{err}");
+    let (code, out, _) = vinex(&["--json"]);
+    assert_eq!(code, 2, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let msg = j["errors"][0]["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("requires a subcommand"), "{out}");
+}

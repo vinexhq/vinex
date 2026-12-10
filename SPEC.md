@@ -1435,7 +1435,10 @@ stdin, which is read as `.vx`, or as Markdown with `--markdown` (`--markdown`
 with any other file argument, or none, is a usage error). A wrong command line
 (an unknown option, a missing argument) is `error[usage]` followed by the
 command's usage lines, or a JSON report with that one error when `--json` is
-anywhere on the command line; `--help` and `--version` print text and exit 0.
+anywhere on the command line (its message names what is wrong, its hint gives
+the tip and usage line); `--help` and `--version` print text and exit 0, and
+`vinex` alone prints the help and exits 2. `--json` and the limits may come
+before or after the command (`vinex --json check model.vx`).
 Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 
 ### 14.1 Commands

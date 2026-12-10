@@ -35,6 +35,9 @@ struct Cli {
     /// Most time for the whole command, e.g. 30s or 500ms [default: none]
     #[arg(long, global = true, value_name = "DURATION", value_parser = vinex::limits::parse_duration)]
     timeout: Option<std::time::Duration>,
+    /// Print one JSON report on stdout (SPEC §14.3)
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 /// `--markdown`: stdin is read as Markdown.
@@ -48,16 +51,12 @@ enum Cmd {
         expr: String,
         #[arg(short, long)]
         file: Option<PathBuf>,
-        #[arg(long)]
-        json: bool,
     },
     /// Print values or expressions from a file
     Get {
         file: PathBuf,
         #[arg(required = true)]
         names: Vec<String>,
-        #[arg(long)]
-        json: bool,
     },
     /// What-if: change inputs or table cells in memory (or with --write)
     Set {
@@ -76,15 +75,11 @@ enum Cmd {
         /// Allow overriding formulas and computed cells
         #[arg(long)]
         force: bool,
-        #[arg(long)]
-        json: bool,
     },
     /// Report errors and warnings without writing anything
     Check {
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        #[arg(long)]
-        json: bool,
     },
     /// Recompute and write `# =>` annotations and computed cells
     Calc {
@@ -93,15 +88,9 @@ enum Cmd {
         /// Don't write; exit 3 if anything would change
         #[arg(long)]
         check: bool,
-        #[arg(long)]
-        json: bool,
     },
     /// List inputs with their values and descriptions
-    Inputs {
-        file: PathBuf,
-        #[arg(long)]
-        json: bool,
-    },
+    Inputs { file: PathBuf },
 }
 
 /// Exit codes (§14.4). Precedence: 2, then 1, then 3.
@@ -160,6 +149,7 @@ fn run() -> u8 {
         if paths.is_empty() || paths.iter().any(|p| p.as_os_str() != "-") {
             return usage_error(
                 "--markdown applies to stdin (`-`) only; a file's extension decides how it is read",
+                None,
                 json,
             );
         }
@@ -170,9 +160,10 @@ fn run() -> u8 {
         memory: cli.max_memory.unwrap_or(vinex::limits::DEFAULT_MEMORY),
         timeout: cli.timeout,
     });
+    let json = cli.json;
     let code = match cli.cmd {
-        Cmd::Eval { expr, file, json } => cmd_eval(&expr, file.as_deref(), json),
-        Cmd::Get { file, names, json } => cmd_get(&file, &names, json),
+        Cmd::Eval { expr, file } => cmd_eval(&expr, file.as_deref(), json),
+        Cmd::Get { file, names } => cmd_get(&file, &names, json),
         Cmd::Set {
             file,
             assignments,
@@ -180,36 +171,63 @@ fn run() -> u8 {
             rates,
             write,
             force,
-            json,
         } => cmd_set(&file, &assignments, &get, &rates, write, force, json),
-        Cmd::Check { files, json } => cmd_check(&files, json, None),
-        Cmd::Calc { files, check, json } => cmd_check(&files, json, Some(check)),
-        Cmd::Inputs { file, json } => cmd_inputs(&file, json),
+        Cmd::Check { files } => cmd_check(&files, json, None),
+        Cmd::Calc { files, check } => cmd_check(&files, json, Some(check)),
+        Cmd::Inputs { file } => cmd_inputs(&file, json),
     };
     code
 }
 
-/// Clap's own errors are `usage` errors (§12.1), followed by its usage
-/// lines; `--help` and `--version` print as clap prints them, exit 0.
+/// Clap's own errors are `usage` errors (§12.1), followed by its tip and
+/// usage lines (in JSON, its message whole and the rest as the hint).
+/// `--help` and `--version` print as clap prints them, exit 0; `vinex`
+/// alone prints its help, exit 2.
 fn clap_error(e: &clap::Error, json: bool) -> u8 {
+    use clap::error::ErrorKind;
     if e.exit_code() == 0 {
         let _ = e.print();
         return 0;
     }
+    // `vinex` alone (with `--json` it is a missing command, below).
+    if e.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
+        let _ = e.print();
+        return 2;
+    }
     let text = e.render().to_string();
     let text = text.strip_prefix("error: ").unwrap_or(&text);
-    if json {
-        let msg = text.lines().next().unwrap_or_default();
-        return usage_error(msg, true);
+    if !json {
+        eprint!("error[usage]: {}", esc_lines(text));
+        return 2;
     }
-    eprint!("error[usage]: {}", esc_lines(text));
-    2
+    let mut parts = text.split("\n\n").map(str::trim).filter(|p| !p.is_empty());
+    // `…not provided:` then one argument per line.
+    let mut lines = parts.next().unwrap_or_default().lines().map(str::trim);
+    let mut msg = lines.next().unwrap_or_default().to_string();
+    let listed: Vec<&str> = lines.collect();
+    if !listed.is_empty() {
+        msg.push(' ');
+        msg.push_str(&listed.join(", "));
+    }
+    let hint: Vec<String> = parts
+        .filter(|p| !p.starts_with("For more information"))
+        .map(|p| {
+            p.strip_prefix("tip: ")
+                .unwrap_or(p)
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let hint = (!hint.is_empty()).then(|| hint.join("; "));
+    usage_error(&msg, hint.as_deref(), true)
 }
 
 /// A `usage` error (§12.1): exit 2.
-fn usage_error(msg: &str, json: bool) -> u8 {
+fn usage_error(msg: &str, hint: Option<&str>, json: bool) -> u8 {
     if json {
-        let j = diagnostic("usage", msg, None, None, None, None);
+        let j = diagnostic("usage", msg, hint, None, None, None);
         print_json_text(&envelope(&[j], &[], &[]));
     } else {
         eprintln!("error[usage]: {}", esc(msg));
