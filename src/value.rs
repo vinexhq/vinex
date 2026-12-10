@@ -105,6 +105,9 @@ pub struct ErrInfo {
     /// It wins at the point of reading, like `cycle` and `unknown-name`: a
     /// static `ref` error (§12.2).
     pub wins: bool,
+    /// The argument, by index, that must be a whole number and isn't: the
+    /// evaluator writes the hint to round it, with its source (§13.4).
+    pub round_arg: Option<usize>,
 }
 
 /// A place an error passed through on its way to a value (§12.2 `cause`).
@@ -165,6 +168,7 @@ impl VxError {
                 hint,
                 origin,
                 wins: false,
+                round_arg: None,
             }),
             link: None,
         }

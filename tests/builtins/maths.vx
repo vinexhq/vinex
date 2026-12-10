@@ -53,6 +53,12 @@ eomonth_fraction = EOMONTH(2026-01-31, -0.5)  # => !arg
 # vinex-rule §13.4: outside Excel mode a fractional date part is `arg`
 date_fraction = DATE(2026, 1.5, 1)  # => !arg
 
+# vinex-rule §13.4: a fraction just below a whole number is `arg`, not rounded
+left_almost_whole = LEFT("abcdef", 1.9999999)  # => !arg
+
+# vinex-rule §13.4: a computed fraction is `arg`
+left_computed = LEFT("abcdef", 3 / 2)  # => !arg
+
 # vinex-rule §13.4: a whole number of any size is accepted
 left_huge = LEFT("abc", 1e30)  # => "abc"
 

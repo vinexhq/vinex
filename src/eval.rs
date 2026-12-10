@@ -2157,6 +2157,7 @@ impl<'d> Evaluator<'d> {
                     return None;
                 }
                 let v = self.builtin(upper, vals, ctx);
+                let v = self.with_round_hint(v, m.frames[f as usize].ast, args, ctx.src);
                 // And through the text it makes.
                 if let Value::Text(s) = &v {
                     if !crate::limits::step((s.len() / TEXT_STEP) as u64) {
@@ -2170,6 +2171,17 @@ impl<'d> Evaluator<'d> {
                 Some(v)
             }
         }
+    }
+
+    /// A whole-number argument's error with the hint to round it as written
+    /// (§13.4), so that pasting it keeps the formula.
+    fn with_round_hint(&self, v: Value, ast: &Expr, args: &[NodeId], src: usize) -> Value {
+        let Value::Error(e) = &v else { return v };
+        let Some(&arg) = e.round_arg.and_then(|i| args.get(i)) else {
+            return v;
+        };
+        let written = self.source(src).slice(ast[arg].span()).trim();
+        Value::err_hint("arg", e.msg.clone(), crate::functions::round_hint(written))
     }
 
     /// Tests the next row of a `where` or `t[pred]`, or finishes.
@@ -2699,7 +2711,11 @@ impl<'d> Evaluator<'d> {
         let c = self.doc.tables[t].col(col).expect("checked by prev()");
         let k = match crate::functions::whole(lag, "the prev() lag", &self.reg) {
             Ok(k) => k,
-            Err(e) => return self.done(m, f, id, e),
+            Err(e) => {
+                let e = crate::functions::round_arg(e, 1);
+                let e = self.with_round_hint(e, frame.ast, args, frame.scope.ctx.src);
+                return self.done(m, f, id, e);
+            }
         };
         if k < 1 {
             let e = crate::functions::arg_err("the prev() lag must be at least 1");
@@ -3384,6 +3400,33 @@ mod tests {
         assert!(
             got[0].starts_with("!arg: the prev() lag must be a whole number, found 1.5 @"),
             "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_fractional_prev_lag_hints_to_round_the_lag_as_written() {
+        let decls = "n = 3\ntable t\n| a | p = prev(a, n / 2) |\n| - | - |\n| 1 | |\n| 2 | |\n";
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine::new(no, text))
+            .collect();
+        let doc = parse_doc(&lines);
+        let mut ev = Evaluator::new(&doc);
+        let id = ev.add_source(Source {
+            text: "t[2].p".into(),
+            map: vec![(0, usize::MAX, 0)],
+        });
+        let e = parse_expression("t[2].p", &ev.reg).unwrap();
+        let Value::Error(e) = ev.eval(&e, Ctx::top(id)) else {
+            panic!("not an error")
+        };
+        assert_eq!(
+            e.hint.as_deref(),
+            Some(
+                "round it first: `ROUNDDOWN(n / 2)` (toward zero, as Excel does) \
+                 or `ROUND(n / 2)`"
+            )
         );
     }
 

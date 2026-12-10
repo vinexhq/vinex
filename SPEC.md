@@ -2155,9 +2155,12 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
   `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`'s
   parts, `EDATE`/`EOMONTH` months and `prev(col, k)`'s lag must be whole
   numbers, of any size (`LEFT("abc", 1e30)` is `"abc"`; a `prev` lag beyond the first
-  row is blank). Outside Excel mode a fraction is `arg`: "the length must be a whole
-  number, found 1.9", hint "round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel
-  does) or `ROUND(1.9)`".
+  row is blank). Outside Excel mode a fraction is `arg`, showing it as it is, not as
+  displayed (`LEFT(s, 1.9999999)`: "found 1.9999999"; a fraction whose 34 digits
+  round to a whole number is written as one, `n/d`), with the hint to round the
+  argument as written: `LEFT(s, n / 2)` with `n = 3` is "the length must be a whole
+  number, found 1.5", hint "round it first: `ROUNDDOWN(n / 2)` (toward zero, as Excel
+  does) or `ROUND(n / 2)`".
 - `MOD(a, b) = a − b·FLOOR(a/b)`: the result has the divisor's sign (`MOD(-3, 2)` is
   `1`, `MOD(3, -2)` is `-1`); `b = 0` is `div-zero`. Units: [§8.3](#83-units) rule 5; a
   plain `a` with a unit `b`, other dimensions and two currencies are `unit-mismatch`
