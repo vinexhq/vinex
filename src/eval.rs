@@ -1997,6 +1997,13 @@ impl<'d> Evaluator<'d> {
         match ops::as_bool(&m.pop(), excel, what) {
             Ok(true) => rows.found.push(rows.i),
             Ok(false) => {}
+            // Not true or false: say why it was read as a condition (§7.4).
+            Err(Value::Error(err)) if err.code == "type" && matches!(ast[id], Node::Index(..)) => {
+                let mut err = (*err).clone();
+                let scope = &m.frames[f as usize].scope;
+                err.hint = Some(self.condition_hint(ast, pred, &rows.t, scope));
+                return self.done(m, f, id, Value::Error(Rc::new(err)));
+            }
             Err(Value::Error(err)) => {
                 let v = self.row_error(ast, pred, err, rows.i, src);
                 return self.done(m, f, id, v);
@@ -2005,6 +2012,33 @@ impl<'d> Evaluator<'d> {
         }
         rows.i += 1;
         self.next_row(m, f, id, rows);
+    }
+
+    /// Why `t[pred]` is a row condition (a bracket name is a column of
+    /// `t`), and how to write a row number instead.
+    fn condition_hint(&self, ast: &Expr, pred: NodeId, t: &TableVal, scope: &Scope) -> String {
+        let names = ast.bracket_names_with(pred, &self.cols_of(ast));
+        let col = names
+            .into_iter()
+            .find(|n| t.cols.iter().any(|c| c == n))
+            .unwrap_or("x");
+        let written = self.source(scope.ctx.src).slice(ast[pred].span()).trim();
+        let table = &self.doc.tables[t.table].name;
+        let mut ways = Vec::new();
+        if scope.ctx.row.is_some() || scope.tested.is_some() {
+            ways.push(format!("`[@{col}]` (this row's value)"));
+        }
+        if self.doc.value_idx.contains_key(col) {
+            ways.push(format!("`[${col}]` (the top-level value)"));
+        }
+        let why = format!(
+            "`[{written}]` names the column `{col}` of `{table}`, so it is a row condition"
+        );
+        if ways.is_empty() {
+            format!("{why}: compare it, e.g. `[{col} > 0]`")
+        } else {
+            format!("{why}; for a row number write {}", ways.join(" or "))
+        }
     }
 
     /// The result of a finished row loop.

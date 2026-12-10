@@ -2656,3 +2656,35 @@ fn whole_column_ranges_are_gathered_once_and_only_where_cells_are() {
         assert_eq!(code, 0, "{name}: {err}");
     }
 }
+
+#[test]
+fn a_bracket_read_as_a_condition_says_why_and_how_to_index() {
+    let p = temp_copy(
+        "parent.vx",
+        "# vinex 0.1\ntable t\n| name | parent | parent_name = t[parent].name |\n| - | - | - |\n\
+         | root | 1 | |\n| kid | 1 | |\nparent = 2\nseats = t[parent].name\n",
+    );
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("error[type]: the row condition must be true or false, found a number"),
+        "{err}"
+    );
+    // In a computed column: this row's value, or the top-level one.
+    assert!(
+        err.contains(
+            "hint: `[parent]` names the column `parent` of `t`, so it is a row condition; \
+             for a row number write `[@parent]` (this row's value) or `[$parent]` (the \
+             top-level value)"
+        ),
+        "{err}"
+    );
+    // Outside a row: only the top-level one.
+    assert!(
+        err.contains(
+            "hint: `[parent]` names the column `parent` of `t`, so it is a row condition; \
+             for a row number write `[$parent]` (the top-level value)"
+        ),
+        "{err}"
+    );
+}

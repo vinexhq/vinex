@@ -681,9 +681,11 @@ tier     = IFS(seats >= 100, "enterprise", seats >= 20, "team", true, "pro")
   bracket a condition. A nested `where`, or `…[…]` of anything else, is
   taken as a condition.
   A condition must be `true` or `false` for each row ("the row condition
-  must be true or false"), an index a whole number ("a row index must be a
-  whole number", with a hint saying the bracket names no column of the
-  table).
+  must be true or false", with a hint naming the column that makes it one
+  and how to write a row number instead: `[@parent]` for the current row's
+  value, `[$parent]` for a top-level one), an index a whole number ("a row
+  index must be a whole number", with a hint saying the bracket names no
+  column of the table).
 
 ```vinex isolated
 # vinex 0.1
