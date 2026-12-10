@@ -227,10 +227,19 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
     text_arg_around(v, ev, &[])
 }
 
+/// How to make text of a table's values (§9.6).
+pub const TABLE_TEXT_HINT: &str = "join a column's values with `TEXTJOIN(\", \", true, t.column)`";
+
 /// [`text_arg`] of a value inside rows or tables of the tables `around`.
 fn text_arg_around(v: &Value, ev: &Evaluator, around: &[usize]) -> Result<String, Value> {
     match v {
         Value::Error(_) => Err(v.clone()),
+        // As for `&` (§9.6): a table's text would read none of its cells.
+        Value::Table(_) => Err(Value::err_hint(
+            "type",
+            "cannot make text of a table",
+            TABLE_TEXT_HINT,
+        )),
         other => to_text_around(other, &ev.reg, around, &ev.held),
     }
 }

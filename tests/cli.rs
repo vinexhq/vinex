@@ -3234,6 +3234,26 @@ fn joining_a_table_to_text_is_a_type_error() {
 }
 
 #[test]
+fn a_text_function_given_a_table_is_a_type_error() {
+    let p = temp_copy(
+        "text-table.vx",
+        "# vinex 0.1\ntable t\n| a | b = 1 / a |\n| - | --------- |\n| 1 |   |\n| 0 |   |\n",
+    );
+    for expr in ["UPPER(t)", "LEN(t)", "LEFT(t, 2)", "CONCAT([t])"] {
+        let (code, _, err) = vinex(&["eval", expr, "-f", p.to_str().unwrap()]);
+        assert_eq!(code, 1, "{expr}: {err}");
+        assert!(
+            err.contains("error[type]: cannot make text of a table"),
+            "{expr}: {err}"
+        );
+        assert!(
+            err.contains("hint: join a column's values with `TEXTJOIN(\", \", true, t.column)`"),
+            "{expr}: {err}"
+        );
+    }
+}
+
+#[test]
 fn sorting_by_a_column_with_an_error_cell_is_that_error() {
     let p = temp_copy(
         "sort-error.vx",

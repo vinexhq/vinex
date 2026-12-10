@@ -151,7 +151,8 @@ description.
    by the path to it (`y[1]`, `w`), under the shallowest error the list holds, which
    keeps `check` linear (300 values each holding a 100,000-error list: 0.71 s, as before).
 6. **`&` with a table no longer reads its cells**: it is a `type` error (SPEC §9.6 says
-   so). Text made from a list or row holding an error looks through every item, not only
+   so), and so is a table given to a text function where it takes text (`UPPER(t)` was
+   `"TABLE (2 ROWS)"`; review F10). Text made from a list or row holding an error looks through every item, not only
    the 10 shown.
 7. **The small-value rule's three digits carry into scientific form**: `1.23e-7 USD` (the
    design: "the small-value rule applies first"). A value that rounds up to `10^(1-d)` at

@@ -1840,7 +1840,10 @@ Warnings don't change the exit code:
 - Text made from a value that holds an error, at any depth
   ([§11.2](#112-display-rules)), is that error: `"a" & [1, 1/0]` and
   `CONCAT([[1, 1/0]])` are `div-zero`. `&` with a table is a `type` error
-  ("cannot join a table to text", hint `TEXTJOIN(", ", true, t.column)`).
+  ("cannot join a table to text", hint `TEXTJOIN(", ", true, t.column)`),
+  and so is a table where a text function takes text (`UPPER(t)`,
+  `LEN(t)`: "cannot make text of a table"); `CONCAT` and `TEXTJOIN` read a
+  table argument's cells.
 
 ```vinex isolated
 # vinex 0.1

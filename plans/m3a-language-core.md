@@ -850,5 +850,7 @@ user-visible ones:
   match; a quantity of another dimension is `unit-mismatch` for both.
 - `t sort by b` with an error cell is located where the error started (D1), the cell in its
   `cause`; case 60 asserted the cell's line and was corrected.
-- `&` with a table is a `type` error and reads no cell; the small-value rule's three digits
-  carry into scientific form (`1.23e-7 USD`); `AVERAGE` keeps the percent hint.
+- `&` with a table, or a table where a text function takes text (`UPPER(t)`), is a `type`
+  error and reads no cell; the small-value rule's three digits carry into scientific form
+  (`1.23e-7 USD`); the aggregates keep the percent hint exactly when every number they
+  read is a percent (`MIN(5%, 1)` is `0.05`).

@@ -2285,7 +2285,7 @@ impl<'d> Evaluator<'d> {
             return Value::err_hint(
                 "type",
                 "cannot join a table to text",
-                "join a column's values with `TEXTJOIN(\", \", true, t.column)`",
+                crate::functions::TABLE_TEXT_HINT,
             );
         }
         // The left side's text grows in place: a long `&` chain copies each
