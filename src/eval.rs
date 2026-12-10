@@ -442,6 +442,16 @@ impl<'d> Evaluator<'d> {
             .unwrap_or(&self.doc.tables[t].rows[r][c].content)
     }
 
+    /// A value known without evaluating anything: a literal, or one
+    /// evaluated already.
+    fn known(&self, key: Key) -> Option<Value> {
+        self.immediate(key)
+            .or_else(|| match self.memo.borrow().get(&key) {
+                Some(Slot::Done(v)) => Some(v.clone()),
+                _ => None,
+            })
+    }
+
     pub fn cell(&self, t: usize, r: usize, c: usize) -> Value {
         self.demand(Key::Cell(t, r, c))
     }
@@ -2408,7 +2418,7 @@ impl<'d> Evaluator<'d> {
             {
                 let mut err = (*err).clone();
                 let blank = (err.code == "blank")
-                    .then(|| self.blank_in_condition(ast, id, at, &rows.t.cols, src))
+                    .then(|| self.blank_in_condition(ast, id, at, rows, src))
                     .flatten();
                 err.msg = match &blank {
                     Some((col, _)) => format!("row {}: `{col}` is blank: {}", rows.i + 1, err.msg),
@@ -2432,18 +2442,25 @@ impl<'d> Evaluator<'d> {
         ast: &Expr,
         id: NodeId,
         at: Span,
-        cols: &[String],
+        rows: &RowLoop,
         src: usize,
     ) -> Option<(String, String)> {
         let (Node::Where(_, pred, _) | Node::Index(_, pred, _)) = ast[id] else {
             return None;
         };
         let (a, b) = ast.comparison_at(pred, at)?;
-        let column = |x: NodeId| match &ast[x] {
-            Node::Name(n, _) if cols.iter().any(|c| c == n.as_str()) => Some(n.to_string()),
+        // A side that is a column of the rows tested whose cell in this
+        // row is blank (read already, by the comparison).
+        let t = &rows.t;
+        let blank_column = |x: NodeId| match &ast[x] {
+            Node::Name(n, _) => {
+                let i = t.cols.iter().position(|c| c == n.as_str())?;
+                let key = Key::Cell(t.table, t.rows.get(rows.i), t.col_idx[i]);
+                matches!(self.known(key), Some(Value::Blank)).then(|| n.to_string())
+            }
             _ => None,
         };
-        let (col, side, other) = match (column(a), column(b)) {
+        let (col, side, other) = match (blank_column(a), blank_column(b)) {
             (Some(c), _) => (c, a, b),
             (None, Some(c)) => (c, b, a),
             (None, None) => return None,

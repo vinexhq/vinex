@@ -3386,3 +3386,21 @@ fn text_made_from_a_list_counts_its_items_against_max_steps() {
     assert_eq!(code("y"), 2);
     assert_eq!(code("c"), 2);
 }
+
+#[test]
+fn a_condition_names_the_column_whose_cell_is_blank_and_no_other() {
+    let p = temp_copy(
+        "where-which-blank.vx",
+        "# vinex 0.1\nx = blank\ntable t\n| r | s |\n| - | - |\n| EU | EU |\n| US |  |\n\
+         a = t where r == s\nw = t where r == x\n",
+    );
+    let f = p.to_str().unwrap();
+    let (_, _, err) = vinex(&["get", f, "a"]);
+    assert!(err.contains("error[blank]: row 2: `s` is blank:"), "{err}");
+    assert!(err.contains("`where not ISBLANK(s) and r == s`"), "{err}");
+    let (_, _, err) = vinex(&["get", f, "w"]);
+    assert!(
+        err.contains("error[blank]: row 1: comparison with a blank value"),
+        "{err}"
+    );
+}
