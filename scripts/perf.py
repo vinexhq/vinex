@@ -41,6 +41,11 @@ CEILINGS = {
     # in near-linear time, and a convention warning costs once per column.
     "rates.vx": 2.0,
     "convention.vx": 2.0,
+    # Not from the roadmap (M3a phase 7): showing a number costs divisions
+    # on its own size, never a gcd or all the digits of 10^±10000 (20 s
+    # before, in text and JSON).
+    "magnitudes.vx": 5.0,
+    "magnitudes_json.vx": 6.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -217,6 +222,19 @@ def convention_column(rows):
     return "\n".join(out) + "\n"
 
 
+def magnitudes(rows):
+    """A table of `rows` 61-digit numbers near 10^9900 and 10^-9900, plain,
+    in USD and in percent: every one shown in scientific form."""
+    rng = random.Random(7)
+    out = ["# vinex 0.1", "table t", "| a |", "| - |"]
+    for i in range(rows):
+        digits = "".join(rng.choice("0123456789") for _ in range(60))
+        exp = 9900 if i % 2 == 0 else -9900
+        unit = ["", " USD", "%"][i % 3]
+        out.append(f"| 1.{digits}e{exp}{unit} |")
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -278,6 +296,12 @@ CASES = [
      lambda: rates(10_000), ["check"], None, TIMEOUT_S),
     ("100,000-row column converting months to days", "convention.vx",
      lambda: convention_column(100_000), ["check"], None, TIMEOUT_S),
+    # M3a phase 7: display of huge and tiny magnitudes.
+    ("50,000 values near 10^±9900, `get t` (text)", "magnitudes.vx",
+     lambda: magnitudes(50_000), ["get", "{file}", "t"], None, TIMEOUT_S),
+    ("50,000 values near 10^±9900, `get --json t`", "magnitudes_json.vx",
+     lambda: magnitudes(50_000), ["get", "--json", "{file}", "t"],
+     '{"schema":1,"ok":true,', TIMEOUT_S),
 ]
 
 

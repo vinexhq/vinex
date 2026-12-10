@@ -799,13 +799,19 @@ pub fn to_f64(r: &R) -> f64 {
     r.to_f64().unwrap_or(f64::NAN)
 }
 
-/// Fixed-point digits: (negative, integer part, fractional part).
-pub fn fixed_parts(r: &R, dp: u32) -> (bool, String, String) {
-    // round(|r| × 10^dp) by integer division: no gcd over large values.
+/// round(|r| × 10^dp), half away from zero, by one integer division (no
+/// gcd, so `r` may be unreduced).
+pub fn round_scaled(r: &R, dp: u32) -> BigInt {
     let (mut q, rem) = (r.numer().abs() * pow10(dp)).div_rem(r.denom());
     if rem * 2 >= *r.denom() {
         q += 1;
     }
+    q
+}
+
+/// Fixed-point digits: (negative, integer part, fractional part).
+pub fn fixed_parts(r: &R, dp: u32) -> (bool, String, String) {
+    let q = round_scaled(r, dp);
     let neg = r.is_negative() && !q.is_zero();
     let mut s = q.to_string();
     if s.len() <= dp as usize {

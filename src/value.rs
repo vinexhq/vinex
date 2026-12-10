@@ -4,7 +4,7 @@ use crate::dates;
 use crate::num::{self, R};
 use crate::text::escaped_at;
 use crate::units::{Registry, Unit};
-use num_traits::{One, Signed, Zero};
+use num_traits::{One, Zero};
 use serde_json::{json, Value as Json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -493,7 +493,8 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
         }
     }
     if n.hint.is_some() {
-        let v = &n.v * num::int(n.hint.scale());
+        // Unreduced: display divides once and never needs a gcd.
+        let v = R::new_raw(n.v.numer() * n.hint.scale(), n.v.denom().clone());
         let s = shown(&v, Style::Percent);
         let per = match reg.display_per(&n.unit) {
             Some(per) => per,
@@ -556,7 +557,7 @@ fn shown(v: &R, style: Style) -> String {
             let dp = if e >= 0 { 4 } else { (5 - e).max(4) as u32 };
             fmt_decimal(v, dp, true)
         }
-        Style::Currency(d) if num::is_integer(&num::round_dp(v, d as i64)) => {
+        Style::Currency(d) if (num::round_scaled(v, d) % num::pow10(d)).is_zero() => {
             fmt_decimal(v, 0, true)
         }
         Style::Currency(d) => fmt_decimal(v, d, false),
@@ -571,9 +572,10 @@ fn shown(v: &R, style: Style) -> String {
 /// `10^(1-d)` at three digits isn't small.
 fn small(v: &R, d: u32, e: i64) -> bool {
     let below = 1 - d as i64;
+    let dp = sig3_dp(e);
     e < below
-        && (e < below - 1 || num::round_dp(v, sig3_dp(e) as i64).abs() < num::pow10r(below))
-        && num::round_dp(v, d as i64) != *v
+        && (e < below - 1 || num::round_scaled(v, dp) < num::pow10((below + dp as i64) as u32))
+        && !(v.numer() * num::pow10(d) % v.denom()).is_zero()
 }
 
 /// Decimals that show three significant digits of a number whose decimal
