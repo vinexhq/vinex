@@ -522,9 +522,17 @@ impl<'d> Resolver<'d> {
                 // of the known shape, or, unknown, of any declared table.
                 Node::Index(a, i, _)
                     if e.may_be_condition(*i) && {
+                        let doc = self.doc;
+                        let cols_of = |id| {
+                            let t = &doc.tables[doc.table_named(e, id)?];
+                            Some(Rc::new(t.cols.iter().map(|c| c.name.clone()).collect()))
+                        };
                         match self.shape(e, *a, scope, &tested, place, &mut shapes) {
-                            Shape::Known(cols, _) => e.is_condition(*i, &cols),
-                            Shape::Unknown => e.bracket_names(*i).any(|n| self.columns.contains(n)),
+                            Shape::Known(cols, _) => e.is_condition_with(*i, &cols, &cols_of),
+                            Shape::Unknown => e
+                                .bracket_names_with(*i, &cols_of)
+                                .into_iter()
+                                .any(|n| self.columns.contains(n)),
                         }
                     } =>
                 {
@@ -1428,6 +1436,15 @@ mod tests {
             found(&format!("{t}x = t[n + nosuch]")),
             ["6:11 unknown-name: unknown name `nosuch`"]
         );
+    }
+
+    #[test]
+    fn a_nested_row_index_is_part_of_the_outer_bracket() {
+        // `u[k]` is an index of `u` (no column `k`), so `k` is `t`'s column
+        // and `t[…]` a condition.
+        let tu = "table t\n| k | name |\n| - | - |\n| 1 | a |\n\
+                  table u\n| x |\n| - |\n| 10 |\n";
+        assert!(found(&format!("{tu}r = t[u[k].x == 10].name")).is_empty());
     }
 
     #[test]

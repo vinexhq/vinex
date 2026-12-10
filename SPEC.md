@@ -675,6 +675,11 @@ tier     = IFS(seats >= 100, "enterprise", seats >= 20, "team", true, "pro")
   of `t` (a bare name read as [§9.5](#95-name-resolution-inside-a-row) step
   1, outside conditions nested in it), and otherwise a row index:
   `t[ISBLANK(since)]` is a condition, `t[n]` with a top-level `n` an index.
+  A nested `u[…]` of a declared table `u` is decided by the same rule, and
+  when it is an index its names count for the outer bracket: in
+  `t[u[k].x == 20]`, `u` having no column `k`, `k` is `t`'s column and the
+  bracket a condition. A nested `where`, or `…[…]` of anything else, is
+  taken as a condition.
   A condition must be `true` or `false` for each row ("the row condition
   must be true or false"), an index a whole number ("a row index must be a
   whole number", with a hint saying the bracket names no column of the

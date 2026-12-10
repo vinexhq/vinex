@@ -5,6 +5,9 @@ use std::rc::Rc;
 /// Byte span within a declaration's source text.
 pub type Span = (usize, usize);
 
+/// The columns of the table a node is, when known (§7.4's nested brackets).
+pub type ColsOf<'a> = dyn Fn(NodeId) -> Option<Rc<Vec<String>>> + 'a;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BinOp {
     Add,
@@ -386,30 +389,82 @@ impl Expr {
 
     /// The bare names in the bracket `id` of `t[…]`, outside the row
     /// conditions nested in it: the bracket is a row condition when one of
-    /// them is a column of `t` (§7.4), otherwise a row index.
-    pub fn bracket_names(&self, id: NodeId) -> impl Iterator<Item = &str> + '_ {
-        let mut stack = vec![id];
-        std::iter::from_fn(move || loop {
-            let n = stack.pop()?;
-            match &self[n] {
-                Node::Name(name, _) => return Some(name.as_str()),
-                // A nested condition's names are its own rows' first.
-                Node::Where(a, ..) | Node::Index(a, ..) => stack.push(*a),
-                node => stack.extend(node.children()),
+    /// them is a column of `t` (§7.4), otherwise a row index. A nested
+    /// `u[…]` is a row index, and its bracket's names count, when
+    /// `cols_of(u)` gives `u`'s columns and the bracket names none of them;
+    /// when `u` isn't known (`None`), it is taken as a condition.
+    pub fn bracket_names_with(&self, id: NodeId, cols_of: &ColsOf) -> Vec<&str> {
+        enum Step {
+            Enter(NodeId),
+            /// A nested bracket starts: its names begin here in `out`.
+            Mark,
+            /// A nested bracket ended: a condition of a table with these
+            /// columns keeps its names.
+            Decide(Rc<Vec<String>>),
+        }
+        // Each node's names end up together at the end of `out`, so a
+        // nested bracket's are `out[start..]` when it ends: one walk, each
+        // name tested once per bracket it is in (at most 256, §7).
+        let mut out = Vec::new();
+        let mut starts = Vec::new();
+        let mut stack = vec![Step::Enter(id)];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Enter(n) => match &self[n] {
+                    Node::Name(name, _) => out.push(name.as_str()),
+                    // A nested condition's names are its own rows' first.
+                    Node::Where(a, ..) => stack.push(Step::Enter(*a)),
+                    Node::Index(a, i, _) => {
+                        stack.push(Step::Enter(*a));
+                        if let Some(cols) = cols_of(*a) {
+                            stack.extend([Step::Decide(cols), Step::Enter(*i), Step::Mark]);
+                        }
+                    }
+                    node => stack.extend(node.children().into_iter().map(Step::Enter)),
+                },
+                Step::Mark => starts.push(out.len()),
+                Step::Decide(cols) => {
+                    let start = starts.pop().expect("marked");
+                    if out[start..].iter().any(|n| cols.iter().any(|c| c == n)) {
+                        out.truncate(start);
+                    }
+                }
             }
-        })
+        }
+        out
+    }
+
+    /// The bare names of bracket `id`, nested brackets taken as conditions.
+    pub fn bracket_names(&self, id: NodeId) -> Vec<&str> {
+        self.bracket_names_with(id, &|_| None)
     }
 
     /// Whether `t[id]` is a row condition, `t` having columns `cols`.
     pub fn is_condition<S: AsRef<str>>(&self, id: NodeId, cols: &[S]) -> bool {
-        self.bracket_names(id)
+        self.is_condition_with(id, cols, &|_| None)
+    }
+
+    /// [`Expr::is_condition`], knowing nested tables' columns (see
+    /// [`Expr::bracket_names_with`]).
+    pub fn is_condition_with<S: AsRef<str>>(
+        &self,
+        id: NodeId,
+        cols: &[S],
+        cols_of: &ColsOf,
+    ) -> bool {
+        self.bracket_names_with(id, cols_of)
+            .into_iter()
             .any(|n| cols.iter().any(|c| c.as_ref() == n))
     }
 
     /// Whether `t[id]` may be a row condition: it names something that a
-    /// table could have as a column. Decided when `t` is known.
+    /// table could have as a column, nested row indexes included. Decided
+    /// when `t` is known.
     pub fn may_be_condition(&self, id: NodeId) -> bool {
-        self.bracket_names(id).next().is_some()
+        let none = Rc::new(Vec::new());
+        !self
+            .bracket_names_with(id, &|_| Some(none.clone()))
+            .is_empty()
     }
 }
 

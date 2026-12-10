@@ -1674,7 +1674,7 @@ impl<'d> Evaluator<'d> {
                 ),
             },
             (Node::Index(_, idx, _), 0) => match m.pop() {
-                Value::Table(t) if ast.is_condition(*idx, &t.cols) => {
+                Value::Table(t) if ast.is_condition_with(*idx, &t.cols, &self.cols_of(ast)) => {
                     let rows = RowLoop {
                         t,
                         i: 0,
@@ -2253,6 +2253,12 @@ impl<'d> Evaluator<'d> {
         self.read_at(m, f, id, Key::Range(i));
     }
 
+    /// The columns of the declared table a node of `ast` names, for
+    /// deciding nested brackets (§7.4).
+    fn cols_of<'a>(&'a self, ast: &'a Expr) -> impl Fn(NodeId) -> Option<Rc<Vec<String>>> + 'a {
+        move |id| Some(self.columns[self.doc.table_named(ast, id)?].0.clone())
+    }
+
     /// The key under which built-in `upper` applied to `vals` is kept: when
     /// every argument is a grid range's list.
     fn range_call(&self, upper: &str, vals: &[Value], excel: bool) -> Option<RangeCall> {
@@ -2789,7 +2795,7 @@ impl<'d> Evaluator<'d> {
     ) -> Result<usize, Value> {
         let ctx = Ctx::top(src);
         let view = Rc::new(self.view(t));
-        if !ast.is_condition(sel, &view.cols) {
+        if !ast.is_condition_with(sel, &view.cols, &self.cols_of(ast)) {
             return self.row_of(t, &self.eval_at(ast, sel, ctx));
         }
         let mut found = Vec::new();
@@ -3884,6 +3890,19 @@ table t
             "{got:?}"
         );
         assert!(got[2].starts_with("!arg: a row index must be a whole number, found bool"));
+    }
+
+    #[test]
+    fn a_nested_row_index_is_part_of_the_outer_bracket() {
+        let decls = "table t\n| k | name |\n| - | - |\n| 1 | a |\n| 2 | b |\n\
+                     table u\n| x |\n| - |\n| 10 |\n| 20 |\n";
+        assert_eq!(
+            shown(
+                decls,
+                &["t[u[k].x == 20].name", "t[u[2].x == 20 and k == 2].name"]
+            ),
+            ["\"b\"", "\"b\""]
+        );
     }
 
     #[test]

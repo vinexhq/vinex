@@ -292,6 +292,16 @@ pub enum NameKind {
 }
 
 impl Doc {
+    /// The declared table node `id` of `e` names (`u` or `$u`), if any.
+    pub fn table_named(&self, e: &crate::ast::Expr, id: crate::ast::NodeId) -> Option<usize> {
+        match &e[id] {
+            crate::ast::Node::Name(n, _) | crate::ast::Node::Top(n, _) => {
+                self.table_idx.get(&**n).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// The 1-based file column, in characters, of byte `col` of line
     /// `line`'s text. The indentation before the text is spaces.
     pub fn file_col(&self, line: usize, col: usize) -> usize {
