@@ -227,3 +227,48 @@
 - Differential, phase end before the review (`e72765a`) vs `21e50ca`, release, all 63,512 inputs (SPEC, README, examples, every fuzz corpus file), `check --json` + `calc -`: 1,036 differ, none in exit code, no `calc`-only change. Classes: "unexpected indentation" restored for indented declarations and `= …` lines, with the declaration above no longer broken (S1; 939 inputs, the stale-annotation and `=`-only-for-declarations changes follow); "this block" in Markdown (N9, 30); "a second version line" (N1, 12); rates shown as written (S6); duplicates at the later line (S7); `unit`/`rate` followed by something other than a name now read as a value declaration rather than skipped in silence (`rate% EUR = …`: "expected `name = expression`", B1/N6).
 - Noise: `ambiguous-select` 0 in SPEC/README/examples and 0 corpus files; quoted-cell escape errors (S5) 0 in SPEC/README/examples and 0 corpus files.
 - Fuzz (75 s each): lexer 1.63 M runs, document 31 k, markdown (dictionary) 26 k: clean.
+
+## Fix re-review (2026-12-10)
+
+Scoped to `git diff e72765a..610e9c4`: the fixes, plus regressions in the changed lines.
+Run at `610e9c4`; `cargo test` green.
+
+| Finding | Status | Checked |
+|---|---|---|
+| B1 | **Fixed** | 20,000 `rate (` lines: 0.41 s / 14 MB (release; was 95 s / 1.6 GB). Variants are linear too: `unit [` ×10k 0.01 s; `x = [` + `rate (` ×20k 0.02 s; `rate EUR = (` ×20k 0.09 s; `unit a = 1 (` + blank ×20k 0.10 s; `x = (` + indented `rate (` ×20k 0.07 s |
+| S1 | **Fixed** | `unit seat`/blank/`    x = 1`, `x = 1`/blank/`    y = 2`, `cac = 180 USD`/blank/`   = 180 USD`: one "unexpected indentation" at the stray line, and the declaration above keeps its value (`payback` 6.2069, `y = 2 seats`). Corpus `4435bb…`: 8:1 "unexpected indentation", no `!parse`. Still continue as expected: `x = a` / `    == 1`; `IF(true,` / indented args; the §4.5 `gross_margin` example; `x = 1 +` / `    rate * 2` (with `rate` a value) |
+| S2 | **Fixed** | `set v2.vx --rate 'EUR=1 USD' --write --json`: `ok:false`, names `["--rate EUR"]`, exit 1, file untouched |
+| S3 | **Fixed** | `v = other`, `set --force 'v=items' --get r` gives `!ref`; the reverse (`v = items`, `--force 'v=other'`) gives `r = 5` |
+| S4 | **Fixed** | `ambiguous-select` fires for `SUM(t select a, b)`, `[t select a, b]`, `sort by … desc, b`, after `where`, and over a value `v = t`. Silent for `$b`, `(b)`, `b * 2`, `(t select a), b`, names that aren't columns, and over unknown shapes (`fn f(u, b) = ROWS(u select a, b)`). Expected, still "true" warnings: a parameter `b` meant as the next argument (`fn f(b) = ROWS(t select a, b)`, `XLOOKUP(1, t sort by a, b)`) warns; it is silenced with `(t select a), b`, see N10 |
+| S5 | **Fixed** | `"x\qy"` → `parse` "unknown escape `\q`" at the cell; `"\u{zz}"` → invalid escape at the cell; `"ok\n"` still fine |
+| S6 | **Fixed** | "rate EUR is already declared as 1.0800001 USD" |
+| S7 | **Fixed** | `unit a = 2 b` / `unit a = 3` / `unit b = 1`: error at 3:6, hint line 2, and `1 a to b` = `2 bs` (the first declaration applies); reversed order: `3 bs`, error at 3:6 |
+| N1 | Fixed | "a second version line", hint "delete it" |
+| N2 | Fixed (per resolution; not re-run) | |
+| N3 | Fixed | `s = F(1)` gets the declaration's error and `r = f(1)` is `unknown-name`. But see N11: its message says `F` |
+| N4, N5 | Fixed (per resolution; not re-run) | |
+| N6 | Fixed | by B1 |
+| N7 | Deferred to phase 6 | accepted, it's tracked |
+| N8 | Accepted | listed for the PR |
+| N9 | Fixed (per resolution; not re-run) | |
+
+`rate% EUR = 1.08 USD` now gives `2:1 error[parse]: expected `name = expression``, hint
+"declarations look like `name = expression`". Nothing is skipped silently any more, and
+`rate = 5%` / `unit = 3` values still work.
+
+### New nits (no blockers)
+- **N10.** The `ambiguous-select` hint only offers "to select it too, parenthesise:
+  `(t select a, b)`". When `b` really is the next argument (a parameter, or the `XLOOKUP`
+  return list), say how to keep that meaning: "or write `(t select a), b`".
+- **N11.** (The message is older than this phase; the N3 fix makes it show.) With
+  `fn F(a a)` rejected, `r = f(1)` reports "unknown function `F`" with hint `FV`. The
+  message upper-cases the name the user wrote (`f`), so it reads as if the declared `F` were
+  unknown. Show the name as written.
+- **N12.** Error message regression for `unit`/`rate` followed by something other than a name. `unit 5x = 1`,
+  `rate 1.08`, `rate% EUR = …` and `unit "x"` were "expected a name after `unit`" (or
+  `rate`). They are now "expected `name = expression`", hint "declarations look like
+  `name = expression`", which points away from what the author meant. Keep the old
+  message, at the token, when the line starts with `unit`/`rate` and a space.
+
+### Verdict
+**APPROVE**: no blockers or should-fix items left; N10–N12 are nits.
