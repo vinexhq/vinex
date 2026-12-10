@@ -1606,12 +1606,38 @@ fn running_out_of_steps_in_a_computed_column_is_one_error() {
 }
 
 #[test]
-fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
-    // `v40` holds 2^40 numbers: its display can't be built.
+fn checking_annotations_shows_only_the_values_that_have_one() {
+    // `v40` holds 2^40 numbers and nothing annotates it: `get` and `eval`
+    // never build its display just to check the file's annotations.
     let mut text = "# vinex 0.1\nv0 = 1\n".to_string();
     for i in 1..=40 {
         text.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
     }
+    text.push_str("w = ROWS(v40)  # => 3\n");
+    let f = temp_copy("doubling_unannotated.vx", &text);
+    let p = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["get", p, "v3", "--max-memory", "64M"]);
+    assert_eq!(
+        (code, out.trim()),
+        (0, "[[[1, 1], [1, 1]], [[1, 1], [1, 1]]]"),
+        "{err}"
+    );
+    assert!(
+        err.contains(":43:16: warning[stale-annotation]: 1 stale annotation (line 43)"),
+        "{err}"
+    );
+    assert!(!err.contains("annotations-unchecked"), "{err}");
+}
+
+#[test]
+fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
+    // `v40` holds 2^40 numbers: its display can't be built, and its
+    // annotation can't be checked.
+    let mut text = "# vinex 0.1\nv0 = 1\n".to_string();
+    for i in 1..=40 {
+        text.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
+    }
+    text = text.replace("v40 = [v39, v39]\n", "v40 = [v39, v39]  # => 1\n");
     let f = temp_copy("doubling.vx", &text);
     let p = f.to_str().unwrap();
     let start = std::time::Instant::now();

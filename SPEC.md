@@ -1786,7 +1786,7 @@ Warnings don't change the exit code:
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
 | `stale-annotation` | An annotation or computed cell output that differs from its value ([§11.1](#111-annotations)), at its `# =>` (or the cell's text), naming the value or cell (`affects:` in text). Its hint is one command to paste: `` run `vinex calc 'my model.vx'` `` (the path quoted when a shell needs it; `--markdown -` for Markdown read from stdin). |
-| `annotations-unchecked` | `get`, `eval -f`, `set` or `inputs` couldn't check the file's annotations: its check (which evaluates the whole file) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
+| `annotations-unchecked` | `get`, `eval -f`, `set` or `inputs` couldn't check the file's annotations: its check (which evaluates the whole file and shows each annotated value) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
 | `convention` | A conversion between calendar time (`month`, `year`, units declared from them) and fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, units declared from them) uses `month` = 1/12 of a 365.2425-day year ([§8.3](#83-units)): "months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)", hint "for calendar months, use EDATE(date, n)"; for years, "years to days uses 1 year = 365.2425 days", hint "for calendar years, use EDATE(date, 12 * n)". Once per formula (or column, for data cells) and unit pair, at the converting expression (for data cells, the first such cell). `check` and `calc` report every one; `get`, `eval` and `set` those raised while evaluating what was asked (the values it reads, data cells included), and a cell `set` writes (they evaluate the request before checking the file's annotations). Never changes the exit code. |
 
 ### 12.2 Semantics
@@ -2397,7 +2397,8 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   v1]`, …, 40 levels deep holds 2^40 numbers), and its display or JSON then
   runs out of memory. A plain number is stored once however many times it is
   written. When the check for stale annotations of `get`, `eval -f`, `set` or
-  `inputs` (which evaluates the whole file) runs out, the values asked for are
+  `inputs` (which evaluates the whole file, but shows only the values that
+  carry an annotation) runs out, the values asked for are
   still printed, with `warning[annotations-unchecked]: annotations not
   checked: …`.
 - **Reading.** vinex reads regular files whose name ends in `.vx`, `.md` or

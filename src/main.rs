@@ -733,11 +733,11 @@ fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String)
             }
         }
     };
-    note(analyze(doc, ev, file.markdown).changes, doc);
+    note(report::analyze_stale(doc, ev, file.markdown).changes, doc);
     for unit in file.units.iter().filter(|u| u.mode == Mode::Isolated) {
         let d = parse_doc(&unit.lines);
         let e = Evaluator::new(&d);
-        note(analyze(&d, &e, file.markdown).changes, &d);
+        note(report::analyze_stale(&d, &e, file.markdown).changes, &d);
     }
     if let Some(x) = vinex::limits::forgive() {
         let msg = format!(

@@ -378,6 +378,17 @@ pub fn static_errors(doc: &Doc, ev: &Evaluator) -> Vec<Diag> {
 }
 
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
+    analyze_with(doc, ev, markdown, true)
+}
+
+/// [`analyze`] for the stale-annotation check of `get`, `eval`, `set` and
+/// `inputs`: annotations `calc` would add aren't made, so a value nothing
+/// annotates is never shown (a huge one would run out of memory).
+pub fn analyze_stale(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
+    analyze_with(doc, ev, markdown, false)
+}
+
+fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool) -> Analysis {
     let mut out = Analysis::default();
     let static_lines: HashSet<(usize, usize)> = doc
         .diags
@@ -418,7 +429,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                 text(decl.annot.line),
                 &mut out,
             );
-        } else if decl.expr.is_ok() {
+        } else if decl.expr.is_ok() && (new_annotations || decl.annot.existing.is_some()) {
             annotate(
                 &decl.name,
                 &decl.annot,
