@@ -99,6 +99,9 @@ mod_money_cents = MOD(10 USD, 0.75 USD)  # => 0.25 USD
 # ref closed-form = 1/6 year
 mod_time = MOD(1 year, 5 months)  # => 0.166667 years
 
+# vinex-rule §13.4: an inexact value's remainder is its 34-digit value's
+mod_inexact = MOD(SQRT(2) * 1e20, 1)  # => 0
+
 # vinex-rule §8.3: a percent divisor isn't taken in the dividend's unit
 mod_rate_by_percent = MOD(4%/month, 1%)  # => !unit-mismatch
 

@@ -2171,7 +2171,9 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
   ("MOD cannot mix USD and EUR", with the hint `to USD` when a rate is declared). A
   percent when both are percents (`MOD(25%, 10%)` is `5%`). Exact within
   [§8.1](#81-exact-arithmetic)'s range (Excel fails from a quotient of 2²⁷); a quotient
-  above 10^10000 in size is `limit`.
+  above 10^10000 in size is `limit`. An inexact argument is taken as its 34-digit
+  value, so its remainder is that value's and inexact too: `MOD(SQRT(2) * 1e20, 1)` is
+  `0` (Excel gives `#NUM!`).
 - `FLOOR(x, s) = s·⌊x/s⌋` and `CEILING(x, s) = s·⌈x/s⌉`, both arguments required:
   `FLOOR(-2.5, -2)` is `-2`, `FLOOR(-2.5, 2)` `-4`, `CEILING(-2.5, -2)` `-4`,
   `CEILING(-2.5, 2)` `-2`. A positive `x` with a negative `s` is `domain`.
