@@ -1445,7 +1445,9 @@ lit = 5
 
 `check` reports an annotation `calc` would remove as `stale-annotation`:
 "`4` is removed: a literal input isn't annotated", and `calc --check` as
-"would change: `4` → removed". In JSON, its change has `new` `""`.
+"would change: `4` → removed". In JSON, its change has `new` `""` and
+`"removed": true` (a computed cell that becomes empty also has `new` `""`,
+without `removed`).
 
 ```vinex isolated
 # vinex 0.1
@@ -1887,7 +1889,7 @@ $ vinex eval "1 + 1" --json
 | `value` | `eval` | the value |
 | `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
 | `written` | `set` | whether a file was written |
-| `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes ([§11.1](#111-annotations)) |
+| `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes, which also has `"removed": true` ([§11.1](#111-annotations)), and for a computed cell that becomes empty |
 | `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |

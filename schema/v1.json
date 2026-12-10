@@ -411,7 +411,8 @@
       "properties": {
         "line": { "type": "integer", "minimum": 1 },
         "old": { "type": ["string", "null"] },
-        "new": { "description": "\"\" when calc removes the annotation", "type": "string" }
+        "new": { "description": "\"\" when calc removes the annotation, or a computed cell becomes empty", "type": "string" },
+        "removed": { "description": "Present when calc removes the annotation (a literal input's, or one not on a declaration's last line)", "const": true }
       },
       "required": ["line", "old", "new"]
     },

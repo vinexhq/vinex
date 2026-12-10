@@ -2688,3 +2688,23 @@ fn a_bracket_read_as_a_condition_says_why_and_how_to_index() {
         "{err}"
     );
 }
+
+#[test]
+fn json_tells_a_removed_annotation_from_a_cell_that_becomes_empty() {
+    let p = temp_copy(
+        "removed.vx",
+        "# vinex 0.1\ntable t\n| a | b = IF(a > 1, a, blank) |\n| - | - |\n| 1 | 5 |\n\
+         lit = 5  # => 5\n",
+    );
+    let (code, out, err) = vinex(&["calc", "--check", "--json", p.to_str().unwrap()]);
+    assert_eq!(code, 3, "{out}{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j["files"][0]["changes"],
+        serde_json::json!([
+            {"line": 5, "old": "5", "new": ""},
+            {"line": 6, "old": "5", "new": "", "removed": true}
+        ]),
+        "{out}"
+    );
+}

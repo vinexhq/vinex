@@ -1959,7 +1959,11 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>, list_overrides: 
                 stale += usize::from(old.is_some());
                 if json {
                     let old = old.as_deref().map(esc);
-                    changes.push(json!({"line": line + 1, "old": old, "new": esc(new)}));
+                    let mut change = json!({"line": line + 1, "old": old, "new": esc(new)});
+                    if c.removed.is_some() {
+                        change["removed"] = json!(true);
+                    }
+                    changes.push(change);
                     // Stale annotations are warnings, unless calc fixes them.
                     if c.old.is_some() && calc != Some(false) {
                         warnings.extend(stale_json(std::slice::from_ref(c), &doc, &file));
