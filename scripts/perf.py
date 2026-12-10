@@ -62,6 +62,11 @@ CEILINGS = {
     # (48 s before, quadratic past 10 MB; 1.7 s on a laptop, about 4 s
     # expected on Windows). CI baselines pending, as above.
     "concatmany.vx": 10.0,
+    # M3b phase 3 fix re-review R1: a needle longer than the text is not
+    # found before a searcher is built over it (6.9 s for 1,000 rows
+    # before, so about 70 s for these 10,000; 0.9 s after). CI baselines
+    # pending, as above.
+    "findneedle.vx": 10.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -280,6 +285,16 @@ def find_in_one_text(rows, chars):
     return "\n".join(out) + "\n"
 
 
+def find_long_needle(rows, chars):
+    """`rows` cells each looking for one `chars`-character text in a short
+    one: the needle is longer than the text, so it isn't searched for."""
+    out = ["# vinex 0.1", 'big = "' + "x" * chars + '"', "table t",
+           '| k | at = IFNA(FIND(big, "y" & k), 0) |', "| - | - |"]
+    out += [f"| {i} | |" for i in range(1, rows + 1)]
+    out.append("n = COUNT(t.at)")
+    return "\n".join(out) + "\n"
+
+
 def concat_multibyte(rows, chars):
     """`CONCAT` of a `rows`-row column of `chars` two-byte characters each:
     past 10 MB, every part counted against the text limit once."""
@@ -366,6 +381,9 @@ CASES = [
     ("10,000 cells each FIND in one 1,000,000-character text", "findmany.vx",
      lambda: find_in_one_text(10_000, 1_000_000), ["get", "{file}", "n"], "10,000",
      TIMEOUT_S),
+    ("10,000 cells each FIND a 1,000,000-character needle in a short text",
+     "findneedle.vx", lambda: find_long_needle(10_000, 1_000_000), ["get", "{file}", "n"],
+     "10,000", TIMEOUT_S),
     ("CONCAT of 600,000 rows of 10 two-byte characters", "concatmany.vx",
      lambda: concat_multibyte(600_000, 10), ["get", "{file}", "n"], "6,000,000",
      TIMEOUT_S),

@@ -2121,9 +2121,9 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
   number format such as `"0.00"`), a number format for a date (`"yyyy-mm-dd"`), text
   (`VALUE(x)`) or a bool (`IF(x, 1, 0)`) as `x`, and a format that isn't text
   (`TEXT(1234.5, 0.00)`: "TEXT's format is text, found number", hint: write the format
-  in quotes, such as `"0.00"`), in every mode. Any other format is `arg`, listing the
-  supported forms ("supported: 0, #, #,##0, 0.00, 0.0#, 0%, and dates such as
-  yyyy-mm-dd or d mmm yyyy").
+  in quotes, such as `"0.00"`, or `"yyyy-mm-dd"` for a date), in every mode. Any other
+  format is `arg`, listing the supported forms ("supported: 0, #, #,##0, 0.00, 0.0#, 0%,
+  and dates such as yyyy-mm-dd or d mmm yyyy").
 
 ```vinex isolated
 # vinex 0.1

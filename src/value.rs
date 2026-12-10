@@ -631,16 +631,33 @@ pub fn escape_controls(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub fn quote(s: &str) -> String {
+    quote_within(s, usize::MAX)
+}
+
+/// `s` quoted, escapes and all, while it fits in `cap` bytes; past that,
+/// cut after the last whole character or escape that fits, with `…` for
+/// the closing quote.
+fn quote_within(s: &str, cap: usize) -> String {
     let mut out = String::from("\"");
+    let mut buf = [0; 4];
     for (i, c) in s.char_indices() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if escaped_at(s, i, c) => out.push_str(&crate::text::escaped_char(c)),
-            _ => out.push(c),
+        let escape;
+        let piece = match c {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\t' => "\\t",
+            c if escaped_at(s, i, c) => {
+                escape = crate::text::escaped_char(c);
+                escape.as_str()
+            }
+            c => c.encode_utf8(&mut buf),
+        };
+        if out.len() + piece.len() > cap {
+            out.push('…');
+            return out;
         }
+        out.push_str(piece);
     }
     out.push('"');
     out
@@ -687,23 +704,10 @@ pub fn display_brief(v: &Value, reg: &Registry) -> String {
 }
 
 /// `s` quoted for a message, as [`display_brief`] shows a text: cut with
-/// `…` after about 1,000 bytes, without quoting the rest.
+/// `…` after about 1,000 bytes, without quoting the rest; shown whole, with
+/// its closing quote, when it fits.
 pub fn quote_brief(s: &str) -> String {
-    const BRIEF: usize = 1000;
-    let head = match s.char_indices().nth(BRIEF) {
-        Some((at, _)) => &s[..at],
-        None => s,
-    };
-    let mut q = quote(head);
-    if q.len() > BRIEF {
-        let mut at = BRIEF;
-        while !q.is_char_boundary(at) {
-            at -= 1;
-        }
-        q.truncate(at);
-        q.push('…');
-    }
-    q
+    quote_within(s, 1000)
 }
 
 /// [`display_around`] as text (§11.2), or a `limit` error when it would be

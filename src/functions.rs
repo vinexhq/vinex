@@ -958,7 +958,14 @@ impl<'d> Evaluator<'d> {
                     .char_indices()
                     .nth(start - 1)
                     .map_or(hay.len(), |(i, _)| i);
-                match hay[from..].find(&needle) {
+                // A needle longer than the text left can't be in it: no
+                // searcher is built over it (that costs more than its steps).
+                let found = if needle.len() > hay.len() - from {
+                    None
+                } else {
+                    hay[from..].find(&needle)
+                };
+                match found {
                     Some(i) => {
                         Value::num(int((start + hay[from..from + i].chars().count()) as i64))
                     }
@@ -1011,11 +1018,17 @@ impl<'d> Evaluator<'d> {
                     Value::Text(t) => t,
                     e @ Value::Error(_) => return Err(e),
                     other => {
+                        // A format that suits the value, so the hint pastes.
+                        let like = if matches!(v, Value::Date(_)) {
+                            "yyyy-mm-dd"
+                        } else {
+                            "0.00"
+                        };
                         return Err(Value::err_hint(
                             "type",
                             format!("TEXT's format is text, found {}", other.type_name()),
-                            "write the format in quotes, such as `\"0.00\"`",
-                        ))
+                            format!("write the format in quotes, such as `\"{like}\"`"),
+                        ));
                     }
                 };
                 Value::Text(text_format(&v, &fmt)?)
@@ -2663,6 +2676,7 @@ mod tests {
             ("TEXT({}, \"0\")", "true"),
             ("TEXT(5, {})", "\"yyyy-mm-dd\""),
             ("TEXT(1234.5, {})", "0.00"),
+            ("TEXT(2026-03-05, {})", "2026-01-01"),
             ("TEXT(2026-03-05, {})", "\"0\""),
         ];
         for (call, given) in hinted {
@@ -3059,6 +3073,21 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_text_shown_whole_is_not_marked_cut() {
+        let decls = format!("big = \"{}\"", "x".repeat(999));
+        let want = format!("!not-found: \"{}\" not found", "x".repeat(999));
+        assert_eq!(message(&decls, "FIND(big, \"a\")"), want);
+    }
+
+    #[test]
+    fn a_quoted_text_is_cut_between_escapes() {
+        // `\u{1}` is shown as its 5-byte escape: 199 of them fit.
+        let decls = format!("big = \"{}\"", "\\u{1}".repeat(600));
+        let want = format!("!not-found: \"{}… not found", "\\u{1}".repeat(199));
+        assert_eq!(message(&decls, "FIND(big, \"a\")"), want);
+    }
+
+    #[test]
     fn value_shows_a_long_text_cut() {
         let decls = format!("big = \"{}\"", "é".repeat(5_000));
         let shown = message(&decls, "VALUE(big)");
@@ -3108,6 +3137,15 @@ mod tests {
             eval("TEXT(1234.5, 0.00)"),
             "!type: TEXT's format is text, found number \
              (hint: write the format in quotes, such as `\"0.00\"`)"
+        );
+    }
+
+    #[test]
+    fn a_format_that_is_not_text_hints_one_for_a_dates_kind() {
+        assert_eq!(
+            eval("TEXT(2026-01-01, 2026-01-01)"),
+            "!type: TEXT's format is text, found date \
+             (hint: write the format in quotes, such as `\"yyyy-mm-dd\"`)"
         );
     }
 

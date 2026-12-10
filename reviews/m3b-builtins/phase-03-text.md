@@ -288,3 +288,23 @@ mutation run this round.
 
 **APPROVE.** The blocker and every should-fix are resolved and verified. R1–R3 are nits
 for the author to take or leave.
+
+### Nits R1–R3 (taken before phase 4)
+
+- **R2.** `quote_brief` and `quote` share one quoting loop that stops before the
+  character or escape that would pass about 1,000 bytes: a text that fits is shown
+  whole with its closing quote (999 `x`), and a cut never splits an escape (600 ×
+  `\u{1}` ends in 199 whole escapes and `…`). Tests
+  `a_quoted_text_shown_whole_is_not_marked_cut` (red first) and
+  `a_quoted_text_is_cut_between_escapes` (passed with the fix; seen failing on the
+  old `value.rs`).
+- **R3.** A format that isn't text hints `"yyyy-mm-dd"` when `x` is a date, `"0.00"`
+  otherwise. Test `a_format_that_is_not_text_hints_one_for_a_dates_kind` (red first);
+  `a_text_hint_pasted_gives_a_value` pastes the date case; SPEC §13.3 says so.
+- **R1.** `FIND` returns `not-found` before building a searcher when the needle has
+  more bytes than the text from `start` on. `IFNA(FIND(big, "y" & k), 0)` with a
+  1,000,000-character `big`: 1,000 rows 6.9 s → 0.6 s; 10,000 rows 0.9 s (10^8 steps,
+  so now cheaper than its steps say). `--max-steps 1000000` stops it in 0.05 s. A
+  needle no longer than the text still costs its searcher (about 3× its steps at
+  worst, when both are the same length); the text's own steps cover that. Enforced as
+  `findneedle.vx` in `scripts/perf.py` (ceiling 10 s; about 70 s before).
