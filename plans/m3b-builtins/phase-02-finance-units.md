@@ -399,9 +399,17 @@ each class and list it in Notes.
   0.03 s; `FV(0%/month, 1200000000, -12000 USD/year)`: `1,200,000,000,000 USD`, instant.
   `FV(1%/ms, 1 year, -1 USD/year)` (`k` = 31,556,952,000): `limit`, 0.03 s;
   `FV(0.0000001%/ms, 12 months, -1 USD/month)`: a value, 0.03 s.
-- **N × M**, 10,000 cells each `NPV(i * 0.001%, big.v)` over a 100,000-row column (no
-  two calls alike, so the built-in cache doesn't help): **549 s**, finishes under the
-  default limits (10⁹ steps of the 10¹⁰ allowed). Before task 4 it was 1.43 s a call
+- **N × M**, 10,000 cells each `NPV(i * 0.001%, big.v)` over a 100,000-row column:
+  **549 s**, finishes under the default limits (10⁹ steps of the 10¹⁰ allowed). There is
+  no cache of built-in calls (only the evaluator's memo of each name), so identical
+  calls cost the same: 200 cells of the same `NPV(0.001%, big.v)` take 10.8 s, 54 ms
+  each (review S5), and 10,000 of them would also take about 9 minutes. `SUM` is in the
+  same N × M class (21 ms a call).
+- **Follow-up (future evaluator work, out of this phase's scope):** memoise pure
+  built-in calls on identical arguments, or hoist invariant subexpressions out of
+  computed columns, so `share = cash / NPV(5%, flows.v)` (or `/ SUM(flows.v)`) in a
+  10,000-row table computes the call once. It is a general evaluator feature, not an
+  `NPV` fix, and belongs in the roadmap. Before task 4 it was 1.43 s a call
   (100 cells: 143 s at `771b437`), about 4 hours for the 10,000. Now 59 ms a call
   (100 cells: 5.9 s); the same shape with `SUM(big.v, i)` takes 20 ms a call.
   Values per week (`v: USD/week`, a `%/month` rate): 105 ms a call (100 cells: 10.5 s;
