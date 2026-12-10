@@ -457,7 +457,10 @@ pub fn underline(text: &str, start: usize, end: usize) -> (String, String) {
             return 1;
         }
         let mut b = [0; 4];
-        escape_controls(c.encode_utf8(&mut b)).chars().count()
+        match escape_controls(c.encode_utf8(&mut b)) {
+            std::borrow::Cow::Borrowed(_) => crate::text::display_width(c),
+            std::borrow::Cow::Owned(e) => e.len(),
+        }
     };
     // Only the start of a long line is measured, and only a window around
     // the caret is looked at, so a huge line costs nothing extra.
@@ -529,15 +532,20 @@ fn underline_short(text: &str, start: usize, end: usize) -> (String, String) {
     let mut caret: String = text
         .get(..start)
         .map(|p| {
-            escape_each(p)
-                .chars()
-                .map(|c| if c == '\t' { '\t' } else { ' ' })
-                .collect()
+            let mut pad = String::new();
+            for c in escape_each(p).chars() {
+                if c == '\t' {
+                    pad.push('\t');
+                } else {
+                    pad.extend(std::iter::repeat_n(' ', crate::text::display_width(c)));
+                }
+            }
+            pad
         })
         .unwrap_or_default();
     let width = text
         .get(start..end)
-        .map(|t| escape_each(t).chars().count())
+        .map(|t| escape_each(t).chars().map(crate::text::display_width).sum())
         .unwrap_or(1)
         .max(1);
     caret.push_str(&"^".repeat(width));
@@ -914,9 +922,49 @@ mod tests {
         let at = line.find("nope").unwrap();
         let (shown, caret) = underline(line, line.find('\u{200d}').unwrap() + 3, at + 4);
         assert_eq!(shown, "x = \"\u{1f468}\\u{200d}\u{1f469}\" & nope");
-        assert_eq!(caret.find('^'), Some(6 + 8), "{caret:?}");
+        // `x = "` + a wide emoji (2 columns) + the 8-character escape.
+        assert_eq!(caret.find('^'), Some(5 + 2 + 8), "{caret:?}");
         let (_, caret) = underline(line, at, at + 4);
-        assert_eq!(caret, format!("{}^^^^", " ".repeat(19)));
+        assert_eq!(caret, format!("{}^^^^", " ".repeat(21)));
+    }
+
+    #[test]
+    fn the_caret_lines_up_under_wide_and_combining_characters() {
+        // `é` written `e` + U+0301 takes one column; a CJK character two.
+        let line = "x = \"cafe\u{301}\" & (1/0)";
+        let at = line.find("1/0").unwrap();
+        assert_eq!(
+            underline(line, at, at + 3).1,
+            format!("{}^^^", " ".repeat(14))
+        );
+        let line = "名前 = \"日本\" & (1/0)";
+        let at = line.find("1/0").unwrap();
+        assert_eq!(
+            underline(line, at, at + 3).1,
+            format!("{}^^^", " ".repeat(17))
+        );
+        // The span's own width: two wide characters are four carets.
+        let at = line.find("日本").unwrap();
+        assert_eq!(
+            underline(line, at, at + 6).1,
+            format!("{}^^^^", " ".repeat(8))
+        );
+        // A long line is cut by display width too.
+        let long = format!("{}{line}", "日".repeat(300));
+        let at = long.find("1/0").unwrap();
+        let (shown, caret) = underline(&long, at, at + 3);
+        let col = caret.find('^').unwrap();
+        let width: usize = shown
+            .chars()
+            .scan(0, |w, c| {
+                let r = *w;
+                *w += crate::text::display_width(c);
+                Some((r, c))
+            })
+            .find(|&(_, c)| c == '1')
+            .map(|(w, _)| w)
+            .unwrap();
+        assert_eq!(col, width, "{shown}\n{caret}");
     }
 
     #[test]

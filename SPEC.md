@@ -1313,7 +1313,9 @@ model.vx:9:18: error[unit-mismatch]: cannot add USD/month and a dimensionless pe
 
 That is `<file>:<line>:<col>: <severity>[<code>]: <message>`, then the source
 line after one space, the line number and ` | `, and a caret under the span in
-the same gutter; then `  hint: …` and `  affects: …`. The source line and
+the same gutter, lined up by display width (an East Asian wide character takes
+two columns, a combining mark none; a tab is kept as a tab); then `  hint: …`
+and `  affects: …`. The source line and
 caret are left out when there is no position, the hint and `affects` when
 there is nothing to say. A diagnostic with no position (a request-level
 error, [§12.1](#121-codes)) is `error[<code>]: <message>`; one about a file
