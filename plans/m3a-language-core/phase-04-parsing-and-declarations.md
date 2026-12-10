@@ -276,3 +276,21 @@ within its limit.
 
 **Fuzz** (75 s each): lexer 1.5 M runs, expr 54 k, calc 22 k — clean. document found a panic
 (`grid:x`, fixed in `39cf70f`), then 23 k runs clean; calc re-run 35 k runs clean.
+
+### After the review (`639a3e6`..`21e50ca`)
+Fixes for B1, S1–S7, N1–N6, N9 (see the review's Resolution). User-visible changes beyond the
+notes above:
+- An indented line that starts a declaration (`name =`, `fn`/`unit`/`rate`/`table`/`grid` and a
+  name) or starts with `=` ends the declaration above and is "unexpected indentation".
+- An indented `# =>` line after a declaration is now a comment (N8): `calc` writes the
+  annotation on the code line and leaves the old line as a comment.
+- New warning `ambiguous-select` (S4): a bare column name read as the next argument after a
+  `select`/`sort by` list in arguments. 0 hits in SPEC/README/examples and the corpora.
+- A quoted data cell with an unknown or malformed escape is a `parse` error (S5).
+- Duplicate units: the later line in file order is the error and the first applies (S7);
+  duplicate rates are shown as first written (S6).
+- `set --rate` on a refused file exits 1 (request `--rate EUR`); "a second version line";
+  "this block is written for vinex 0.2" in Markdown.
+- `unit`/`rate` followed by something other than a name (`rate% EUR = …`, `rate (`) is read as
+  a value declaration ("expected `name = expression`"), no longer skipped in silence.
+- Not fixed: N7 (a unit named like another unit's plural) belongs to phase 6 (D11).

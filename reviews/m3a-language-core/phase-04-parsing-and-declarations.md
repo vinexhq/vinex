@@ -204,4 +204,26 @@
 **CHANGES REQUESTED**: 1 blocker (B1), 7 should-fix (S1–S7), 9 nits.
 
 ## Resolution
-Pending author response.
+- **B1** fixed in `639a3e6`: `units_and_rates` walks the top-level declarations in one forward pass with the classifier `declarations` uses, and only `unit`/`rate` followed by a name starts one. 20,000 `rate (` lines: 0.41 s / 13 MB release (was 95 s / 1.6 GB); 20,000 `unit [`: 0.01 s. No other caller recomputes a continuation per line (`value`, `function` and `declarations` jump past it).
+- **S1** fixed in `a2f1363`: an indented line that starts a declaration, or starts with `=`, ends the declaration above and is "unexpected indentation" at its own line. SPEC §4.5. Re-run corpus: see below.
+- **S2** fixed in `c2cf9e1`: `set --rate` on a refused file exits 1, and requests `--rate EUR` (`ok: false`). Other writing commands (`calc`, `set x=… --write`) already exited 1.
+- **S3** fixed in `97ee75c`: static `ref` shapes follow `set`'s overrides (`resolve::Overrides`), and the cache is cleared on `reset`. `set --force 'v=items' --get r` now gives `!ref`, exit 1.
+- **S4** fixed in `61ca687`: warning `ambiguous-select` (parser notes lists that `,` cut; resolver checks the next bare name against the known shape). SPEC §9.6, §12.1; schema code. Noise: 0 in SPEC/README/examples; corpus count below.
+- **S5** fixed in `0d93268`: a quoted data cell with an unknown or malformed escape is `parse` at the cell; an unquoted one keeps backslashes. SPEC §9.3. Corpus count below.
+- **S6** fixed in `bbc315a`: the duplicate-rate message shows the first rate as written.
+- **S7** fixed in `bbc315a`: later duplicate units are compared after every first declaration is resolved, so the error is at the later line and the first applies; deviation 11 withdrawn.
+- **N1** fixed in `70d4bde`: "a second version line" (hint "delete it"). `00.1` left as the spec's letter.
+- **N2** fixed in `f7bd4e3`: the `= =` hint only for a cell target.
+- **N3** fixed in `f7bd4e3`: `rejected_fns` keyed by the declared name; looked up only where a call is otherwise unknown.
+- **N4** fixed in `21e50ca`: a static `ref` isn't prefixed with a condition's row.
+- **N5** fixed in `21e50ca`: SPEC §12.2 says a static `ref` is met when its column is read.
+- **N6** fixed by B1 (`639a3e6`): `rate (2)]` inside a bracket is part of the value only.
+- **N7** not fixed: plurals and names that clash with them are phase 6 (D11, C26/N10: "declaring a unit whose name is another unit's name or plural is `duplicate-name`"); noted in the phase file.
+- **N8** accepted: listed in the phase file's user-visible changes for the PR.
+- **N9** fixed in `70d4bde`: "this block is written for vinex 0.2".
+
+### After the fixes (`639a3e6`..`21e50ca`)
+- Gates: test + clippy (native and `x86_64-pc-windows-msvc`) + fmt + `calc --check SPEC.md` green at every fix commit.
+- Differential, phase end before the review (`e72765a`) vs `21e50ca`, release, all 63,512 inputs (SPEC, README, examples, every fuzz corpus file), `check --json` + `calc -`: 1,036 differ, none in exit code, no `calc`-only change. Classes: "unexpected indentation" restored for indented declarations and `= …` lines, with the declaration above no longer broken (S1; 939 inputs, the stale-annotation and `=`-only-for-declarations changes follow); "this block" in Markdown (N9, 30); "a second version line" (N1, 12); rates shown as written (S6); duplicates at the later line (S7); `unit`/`rate` followed by something other than a name now read as a value declaration rather than skipped in silence (`rate% EUR = …`: "expected `name = expression`", B1/N6).
+- Noise: `ambiguous-select` 0 in SPEC/README/examples and 0 corpus files; quoted-cell escape errors (S5) 0 in SPEC/README/examples and 0 corpus files.
+- Fuzz (75 s each): lexer 1.63 M runs, document 31 k, markdown (dictionary) 26 k: clean.
