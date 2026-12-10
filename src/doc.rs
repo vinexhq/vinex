@@ -2277,7 +2277,7 @@ impl<'a> Builder<'a> {
                     Some(annot_for(&l.text, l.no)),
                 )
             } else if value.is_empty() {
-                (CellContent::Blank, None)
+                (CellContent::Blank, Some(annot_for(&l.text, l.no)))
             } else {
                 let v = parse_data_literal(value, &self.doc.reg).unwrap_or_else(|| {
                     bare_text(
@@ -2288,7 +2288,8 @@ impl<'a> Builder<'a> {
                         },
                     )
                 });
-                (CellContent::Lit(self.located(v, value, l.no, vstart)), None)
+                let lit = CellContent::Lit(self.located(v, value, l.no, vstart));
+                (lit, Some(annot_for(&l.text, l.no)))
             };
             if cells
                 .insert(

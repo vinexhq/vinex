@@ -481,9 +481,17 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             }
             let v = ev.grid_cell(g, *row, *col);
             sink.report(&v, || format!("{}.{r}", grid.name), grid.line);
-            if let (Some(a), CellContent::Formula(Ok(_), _)) = (&cell.annot, &cell.content) {
-                let name = format!("{}.{r}", grid.name);
-                annotate(&name, a, &display(&v, &ev.reg), text(a.line), &mut out);
+            let name = || format!("{}.{r}", grid.name);
+            match (&cell.annot, &cell.content) {
+                (Some(a), CellContent::Formula(Ok(_), _)) => {
+                    annotate(&name(), a, &display(&v, &ev.reg), text(a.line), &mut out);
+                }
+                // A cell's written value is visible: like a literal input.
+                (Some(a), CellContent::Lit(_) | CellContent::Blank) => {
+                    let why = "a literal input isn't annotated";
+                    unannotate(&name(), a, why, text(a.line), &mut out);
+                }
+                _ => {}
             }
         }
     }
@@ -939,6 +947,24 @@ mod tests {
         );
         assert_eq!(calc_of(src), "x = 1 +\n    2  # => 3\nlit = 5");
         assert_eq!(changes_of(&calc_of(src)), []);
+    }
+
+    #[test]
+    fn an_annotation_on_a_grid_literal_cell_is_stale_and_removed() {
+        let src = "grid g\n  A1: 5  # => 4\n  A2: Revenue  # note  # => 9\n  A3:  # => 1\n  B1: = A1  # => 4";
+        assert_eq!(
+            changes_of(src),
+            [
+                (1, Some("4".into()), String::new()),
+                (2, Some("9".into()), String::new()),
+                (3, Some("1".into()), String::new()),
+                (4, Some("4".into()), "5".into())
+            ]
+        );
+        assert_eq!(
+            calc_of(src),
+            "grid g\n  A1: 5\n  A2: Revenue  # note\n  A3:\n  B1: = A1  # => 5"
+        );
     }
 
     #[test]

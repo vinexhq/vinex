@@ -1426,7 +1426,12 @@ big = customers where seats > 20   # => table (2 rows)
   a list of them: `fee = 20 USD`, `l = [1, -2]`) is not annotated, since its
   value is already visible: an annotation on one is stale, and `calc` removes
   it with the spaces before it. Other inputs, constant expressions, are
-  annotated (`fee = 2 * 5 USD  # => 10 USD`).
+  annotated (`fee = 2 * 5 USD  # => 10 USD`). A grid cell that holds a
+  value rather than a formula (`A1: 5`, `A2: Revenue`) is a literal input
+  too.
+- Value declarations and grid formulas are annotated; nothing else is. On a
+  `fn`, `unit` or `rate` line, or after a table row, `# =>` is an ordinary
+  comment: `calc` neither writes nor checks it.
 - When `calc` removes an annotation, it cuts the line at the first `# =>` the
   rule above could pick, so nothing left behind becomes an annotation:
   `lit = 5  # n  # => 1  # => 4` becomes `lit = 5  # n`.
