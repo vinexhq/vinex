@@ -52,13 +52,13 @@ In this phase `affects` for `get`/`eval`/`set` names the requested value only
 - `SPEC.md` §12.3 (exact gutter: one space, line number, ` | `)
 
 **Acceptance criteria:**
-- [ ] `vinex get c.vx total` (c.vx: design §1.1) → exit 1, stderr starts with
+- [x] `vinex get c.vx total` (c.vx: design §1.1) → exit 1, stderr starts with
       `c.vx:4:7: error[div-zero]: division by zero` / ` 4 | ltv = price / churn` /
       `   |       ^^^^^^^^^^^^^` — case 6 (up to the `affects` line)
-- [ ] `vinex eval "29 USD + 7%"` → `<expr>:1:1: error[unit-mismatch]: …`, ` 1 | 29 USD + 7%`,
+- [x] `vinex eval "29 USD + 7%"` → `<expr>:1:1: error[unit-mismatch]: …`, ` 1 | 29 USD + 7%`,
       caret, `  hint: to increase by 7%, write  29 USD * (1 + 7%)`; `--json` → `file` null,
       `line` 1, `col` 1; `get c.vx 'a/0' 'b/0'` → `<expr 1>`, `<expr 2>` — case 7
-- [ ] table `t` with `b = 1 / a` and rows `0`, `0`: `check` prints `affects: t[1].b, t[2].b`
+- [x] table `t` with `b = 1 / a` and rows `0`, `0`: `check` prints `affects: t[1].b, t[2].b`
       — case 12
 
 ### Task 2: request-level codes
@@ -123,3 +123,21 @@ codes. `calc` documents byte-identical.
 - [ ] timings and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+### Task 1: one renderer
+- `report::layout` prints every diagnostic; `report::Place` is where it is (a file as given
+  or a command-line label, line, column, source line, span). `check` goes through it too.
+- `affects:` lists names in order, at most 20, then `and 99,980 more` (grouped digits);
+  `check`/`calc` still print it only for two or more names (as before: a single name is
+  the declaration at the source line). `get`/`eval`/`set` print it always, except for an
+  error that started in the request's own command-line expression (`<expr>` already names
+  it): `eval "29 USD + 7%"` has no `affects` line, as in design §1.2.
+- `get`/`eval`/`set` text: the errors of a table's cells are grouped by the place they
+  started (one diagnostic naming all its cells in `affects`), at most 20 places, then
+  `… and N more cells with errors`. JSON keeps one diagnostic per cell (design §1.1).
+- **Deviation (user-visible; design silent):** a value given to `set` is labelled
+  `<value of churn>` (`<value of t[1].b>` for a cell) in text.
+- Files: 7 (process exception) — `tests/evaluator.rs`, `tests/safety.rs` and
+  `tests/contract.rs` pinned the old text (`affects 20 cells`, `  | ^`, `error[parse]` at
+  the start of stderr) and had to change with it.
+

@@ -615,7 +615,8 @@ fn cases() -> Vec<Case> {
                 })?;
                 cx.vinex(&["check", "cc.vx"])
                     .exit(1)?
-                    .all_has("affects 20 cells")?;
+                    .all_has("affects: t[1].c, t[2].c, ")?
+                    .all_has(", t[20].c\n")?;
                 Ok(Done::Passed)
             },
         },

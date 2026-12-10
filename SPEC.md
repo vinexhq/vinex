@@ -1292,13 +1292,48 @@ Warnings don't change the exit code:
 
 ### 12.3 Message format
 
-Messages follow the compiler layout models already know:
+Every command prints every error and warning in the compiler layout models
+already know:
 
 ```
 model.vx:9:18: error[unit-mismatch]: cannot add USD/month and a dimensionless percent
-   9 | price_with_tax = price + 7%
-     |                  ^^^^^^^^^^
+ 9 | price_with_tax = price + 7%
+   |                  ^^^^^^^^^^
   hint: to increase by 7%, write  price * (1 + 7%)
+```
+
+That is `<file>:<line>:<col>: <severity>[<code>]: <message>`, then the source
+line after one space, the line number and ` | `, and a caret under the span in
+the same gutter; then `  hint: …` and `  affects: …`. The source line and
+caret are left out when there is no position, the hint and `affects` when
+there is nothing to say. A diagnostic with no position (a request-level
+error, [§12.1](#121-codes)) is `error[<code>]: <message>`; one about a file
+names the file in its message.
+
+- A command-line expression is named `<expr>` when the command has one
+  (`eval`), and `<expr N>` when it has several (`get f.vx 'a/0' 'b/0'` →
+  `<expr 1>`, `<expr 2>`, N its position among the requested names); its
+  line and column count within the expression. A value given to `set` is
+  named `<value of churn>` by its target.
+- `affects:` names what the diagnostic is reported for: the values, cells
+  (`t[2].b`) and grid cells it affects, the first 20, then
+  `and 99,980 more`. `check` and `calc` list them when there are several.
+  `get`, `eval` and `set` name the requested value (or its cells), except
+  for an error that started in the request's own command-line expression,
+  which its label already names; errors of a table's cells are printed once
+  per place they started, at most 20 places.
+
+```console
+$ vinex get c.vx total
+c.vx:4:7: error[div-zero]: division by zero
+ 4 | ltv = price / churn
+   |       ^^^^^^^^^^^^^
+  affects: total
+$ vinex eval "29 USD + 7%"
+<expr>:1:1: error[unit-mismatch]: cannot add USD and a dimensionless percent
+ 1 | 29 USD + 7%
+   | ^^^^^^^^^^^
+  hint: to increase by 7%, write  29 USD * (1 + 7%)
 ```
 
 Every error has a code, a location, and when possible a **hint containing
@@ -1632,7 +1667,7 @@ tests validate every output against a closed version of the schema.
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are listed (`t[2].b: error[…]`, at most 20 on stderr; all of them in JSON `errors`, each with its `names`, and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. For `get`, `eval` and `set`, a requested value that is an error, or a table or row holding a cell that is an error; those cells are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names`, and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 

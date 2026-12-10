@@ -535,66 +535,103 @@ pub fn render(d: &Diag, file: &str, doc: &Doc) -> String {
 /// Like [`render`], for a diagnostic on the source line `line_text`, at the
 /// 1-based file column `col`.
 pub fn render_on(d: &Diag, file: &str, line_text: &str, col: usize) -> String {
-    let kind = if d.sev == Sev::Error {
+    // A look-alike warning's names are in its message already.
+    let lists_names = matches!(d.code.as_str(), "confusable-name" | "case-name");
+    let affects = d
+        .name
+        .as_ref()
+        .filter(|n| !lists_names && n.contains(", "))
+        .map(|n| affects(n));
+    let at = Place {
+        file,
+        line: d.line + 1,
+        col,
+        text: line_text,
+        span: (d.col, d.col + d.len),
+    };
+    layout(d.sev, &d.code, &d.msg, d.hint.as_deref(), Some(at), affects)
+}
+
+/// Where a diagnostic is, for its text (§12.3).
+pub struct Place<'a> {
+    /// The file as given, or a command-line expression's label (`<expr>`).
+    pub file: &'a str,
+    /// 1-based line and column (in characters).
+    pub line: usize,
+    pub col: usize,
+    /// The source line, and the bytes of it underlined.
+    pub text: &'a str,
+    pub span: (usize, usize),
+}
+
+/// One diagnostic in the layout every command prints (§12.3):
+///
+/// ```text
+/// <file>:<line>:<col>: <severity>[<code>]: <message>
+///  <line> | <source line>
+///  <pad>  | <caret under the span>
+///   hint: <hint>
+///   affects: <names>
+/// ```
+///
+/// Without a place, the first line is `<severity>[<code>]: <message>`; the
+/// source line is left out when blank, `hint` and `affects` when `None`.
+pub fn layout(
+    sev: Sev,
+    code: &str,
+    msg: &str,
+    hint: Option<&str>,
+    at: Option<Place>,
+    affects: Option<String>,
+) -> String {
+    let kind = if sev == Sev::Error {
         "error"
     } else {
         "warning"
     };
-    let mut s = format!(
-        "{}:{}:{}: {kind}[{}]: {}\n",
-        escape_controls(file),
-        d.line + 1,
-        col,
-        d.code,
-        escape_controls(&d.msg)
-    );
-    if !line_text.trim().is_empty() {
-        let n = format!("{}", d.line + 1);
+    let mut s = match &at {
+        Some(p) => format!(
+            "{}:{}:{}: {kind}[{code}]: {}\n",
+            escape_controls(p.file),
+            p.line,
+            p.col,
+            escape_controls(msg)
+        ),
+        None => format!("{kind}[{code}]: {}\n", escape_controls(msg)),
+    };
+    if let Some(p) = at.filter(|p| !p.text.trim().is_empty()) {
+        let n = p.line.to_string();
         let pad = " ".repeat(n.len());
-        let (shown, caret) = underline(line_text, d.col, d.col + d.len);
+        let (shown, caret) = underline(p.text, p.span.0, p.span.1);
         s.push_str(&format!(" {n} | {shown}\n"));
         s.push_str(&format!(" {pad} | {caret}\n"));
     }
-    if let Some(h) = &d.hint {
+    if let Some(h) = hint {
         s.push_str(&format!("  hint: {}\n", escape_controls(h)));
     }
-    // A look-alike warning's names are in its message already.
-    let lists_names = matches!(d.code.as_str(), "confusable-name" | "case-name");
-    if let Some(n) = d.name.as_ref().filter(|_| !lists_names) {
-        if n.contains(", ") {
-            s.push_str(&format!("  {}\n", affects(n)));
-        }
+    if let Some(a) = affects {
+        s.push_str(&format!("  {a}\n"));
     }
     s
 }
 
-/// What a diagnostic affects, from its names: the first 20 values by name,
-/// then how many more; cells (whose names have a `.`: `t[2].c`, `g.B3`)
-/// counted, since a computed column can have millions.
+/// What a diagnostic affects, from its comma-separated names.
 fn affects(names: &str) -> String {
+    let names: Vec<&str> = names.split(", ").collect();
+    affects_line(&names)
+}
+
+/// What a diagnostic affects (§12.3): the values and cells it names, the
+/// first 20, then how many more (a computed column can have millions).
+pub fn affects_line<S: AsRef<str>>(names: &[S]) -> String {
     const SHOWN: usize = 20;
-    let (cells, values): (Vec<&str>, Vec<&str>) = names.split(", ").partition(|n| n.contains('.'));
-    let plural = |n: usize, one: &str| match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {one}s"),
-    };
-    let mut parts =
-        vec![escape_controls(&values[..values.len().min(SHOWN)].join(", ")).into_owned()];
-    if values.len() > SHOWN {
-        parts.push(plural(values.len() - SHOWN, "more value"));
+    let shown: Vec<&str> = names.iter().take(SHOWN).map(AsRef::as_ref).collect();
+    let mut s = format!("affects: {}", escape_controls(&shown.join(", ")));
+    if names.len() > SHOWN {
+        let more = crate::num::group_thousands(&(names.len() - SHOWN).to_string());
+        s.push_str(&format!(" and {more} more"));
     }
-    if !cells.is_empty() {
-        parts.push(plural(cells.len(), "cell"));
-    }
-    match (values.is_empty(), parts.len()) {
-        (true, _) => format!("affects {}", plural(cells.len(), "cell")),
-        (false, 1) => format!("affects: {}", parts[0]),
-        (false, n) => format!(
-            "affects: {} and {}",
-            parts[..n - 1].join(", "),
-            parts[n - 1]
-        ),
-    }
+    s
 }
 
 pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
@@ -701,7 +738,7 @@ mod tests {
         ]);
         assert_eq!(cells.len(), 1, "{cells:?}");
         assert!(
-            cells[0].ends_with("  affects: x and 2 cells\n"),
+            cells[0].ends_with("  affects: x, t[1].c, t[2].c\n"),
             "{}",
             cells[0]
         );
@@ -783,20 +820,20 @@ mod tests {
         // The third row's `b` is its own formula.
         assert!(warnings[0].starts_with("f.vx:3:15: "), "{}", warnings[0]);
         assert!(
-            warnings[0].ends_with("  affects 2 cells\n"),
+            warnings[0].ends_with("  affects: t[1].b, t[2].b\n"),
             "{}",
             warnings[0]
         );
         assert!(warnings[1].starts_with("f.vx:5:10: "), "{}", warnings[1]);
         assert!(
-            warnings[1].ends_with("  affects 3 cells\n"),
+            warnings[1].ends_with("  affects: t[1].c, t[2].c, t[3].c\n"),
             "{}",
             warnings[1]
         );
     }
 
     #[test]
-    fn affects_lists_at_most_20_values() {
+    fn affects_names_values_and_cells_at_most_20_then_how_many_more() {
         let names = |n: usize| (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
         let first20 = names(20).join(", ");
         assert_eq!(
@@ -805,12 +842,11 @@ mod tests {
         );
         assert_eq!(
             affects(&names(100).join(", ")),
-            format!("affects: {first20} and 80 more values")
+            format!("affects: {first20} and 80 more")
         );
-        assert_eq!(
-            affects(&format!("{}, t[1].c, t[2].c", names(21).join(", "))),
-            format!("affects: {first20}, 1 more value and 2 cells")
-        );
+        assert_eq!(affects("x, t[1].c, t[2].c"), "affects: x, t[1].c, t[2].c");
+        let cells: Vec<String> = (1..=100_000).map(|r| format!("t[{r}].b")).collect();
+        assert!(affects(&cells.join(", ")).ends_with(", t[20].b and 99,980 more"));
     }
 
     #[test]

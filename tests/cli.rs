@@ -94,7 +94,8 @@ fn short_circuiting_functions_evaluate_only_what_they_return() {
                     e = 2\nb5 = 3\nf = 40\nb6 = 41\no = false\nb7 = true\nc = 5\nb8 = 6\n\
                     none = \"none\"\nother = true\n";
     assert_eq!(out, expected, "{err}");
-    assert!(err.contains("first: error[div-zero]"), "{err}");
+    assert!(err.contains(": error[div-zero]"), "{err}");
+    assert!(err.ends_with("  affects: first\n"), "{err}");
 }
 
 #[test]
@@ -238,7 +239,10 @@ fn number_literals_have_a_range_and_a_digit_limit() {
     for expr in ["1e10001", "1e-10001", &"1".repeat(1001)] {
         let (code, _, err) = vinex(&["eval", expr]);
         assert_eq!(code, 1, "{expr}");
-        assert!(err.starts_with("error[limit]: "), "{expr}: {err}");
+        assert!(
+            err.starts_with("<expr>:1:1: error[limit]: "),
+            "{expr}: {err}"
+        );
     }
 }
 
@@ -260,7 +264,7 @@ fn data_cells_beyond_the_number_limits_are_limit_errors() {
 fn value_of_a_huge_number_is_a_limit_error() {
     let (code, _, err) = vinex(&["eval", "VALUE(\"1e999999\")"]);
     assert_eq!(code, 1);
-    assert!(err.starts_with("error[limit]: "), "{err}");
+    assert!(err.starts_with("<expr>:1:1: error[limit]: "), "{err}");
 }
 
 #[test]
@@ -399,7 +403,10 @@ fn a_percent_column_can_scale_a_cell_out_of_range() {
 fn eval_error(expr: &str) -> String {
     let (code, _, err) = vinex(&["eval", expr]);
     assert_eq!(code, 1, "{expr}: {err}");
-    err.lines().next().unwrap_or_default().to_string()
+    // `<expr>:1:5: error[…]: …`, without its place.
+    let first = err.lines().next().unwrap_or_default();
+    assert!(first.starts_with("<expr>:"), "{expr}: {err}");
+    first.splitn(4, ": ").skip(1).collect::<Vec<_>>().join(": ")
 }
 
 #[test]
@@ -1472,7 +1479,10 @@ fn columns_in_an_indented_fence_are_the_file_columns() {
     let report: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["errors"][0]["col"], 7, "{out}");
     let (_, _, err) = vinex(&["eval", "x", "-f", path]);
-    assert!(err.contains("--> line 4:7"), "{err}");
+    assert!(
+        err.starts_with(&format!("{path}:4:7: error[div-zero]")),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1501,7 +1511,8 @@ fn a_table_or_row_with_error_cells_fails_get_and_eval() {
     let (code, out, err) = vinex(&["get", p, "t"]);
     assert_eq!(code, 1, "{out}{err}");
     assert!(out.contains("!cycle"), "{out}");
-    assert!(err.contains("t[1].b: error[cycle]"), "{err}");
+    assert!(err.contains(": error[cycle]"), "{err}");
+    assert!(err.contains("  affects: t[1].b"), "{err}");
     let (code, out, _) = vinex(&["get", p, "t[1]", "--json"]);
     assert_eq!(code, 1, "{out}");
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -1916,4 +1927,20 @@ fn inputs_reports_the_static_errors_check_finds() {
     let (code, _, err) = vinex(&["inputs", f]);
     assert_eq!(code, 1);
     assert!(err.contains("error[unknown-name]"), "{err}");
+}
+
+#[test]
+fn an_error_in_a_value_given_to_set_is_named_by_its_target() {
+    let p = temp_copy(
+        "set-label.vx",
+        "# vinex 0.1\nchurn = 4%\nltv = 100 / churn\n",
+    );
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", path, "churn=2 / 0", "--get", "ltv"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(
+        err,
+        "<value of churn>:1:1: error[div-zero]: division by zero\n \
+         1 | 2 / 0\n   | ^^^^^\n  affects: ltv\n"
+    );
 }

@@ -317,6 +317,9 @@ struct Locator<'a> {
     /// [`MARK_BYTES`] bytes: many errors in a long expression each cost a
     /// bounded count.
     marks: std::cell::RefCell<std::collections::HashMap<usize, Vec<Mark>>>,
+    /// The label of each command-line expression in text: `<expr>`,
+    /// `<expr 2>` (§12.3); `<expr>` when it has none.
+    labels: std::collections::HashMap<usize, String>,
 }
 
 /// `(byte, line, column)` of a place in a command-line expression.
@@ -330,7 +333,47 @@ impl<'a> Locator<'a> {
             ev,
             file,
             marks: Default::default(),
+            labels: Default::default(),
         }
+    }
+
+    fn labelled(mut self, src: usize, label: String) -> Self {
+        self.labels.insert(src, label);
+        self
+    }
+
+    /// Where an error started, for its text (§12.3); `None` without an
+    /// origin.
+    fn place(&self, origin: &Origin) -> Option<report::Place<'_>> {
+        let (src, span) = (*origin)?;
+        let ev = self.ev;
+        let source = ev.source(src);
+        let len = span.1.saturating_sub(span.0);
+        if src < ev.doc.sources.len() {
+            let (line, col) = source.loc(span.0);
+            return Some(report::Place {
+                file: self.file.unwrap_or_default(),
+                line: line + 1,
+                col: ev.doc.file_col(line, col),
+                text: ev.doc.line_text.get(&line).map_or("", String::as_str),
+                span: (col, col + len),
+            });
+        }
+        let text = source.text.as_str();
+        let mut off = span.0.min(text.len());
+        while !text.is_char_boundary(off) {
+            off -= 1;
+        }
+        let (line, col) = self.expr_loc(src, off);
+        let start = text[..off].rfind('\n').map_or(0, |k| k + 1);
+        let end = text[off..].find('\n').map_or(text.len(), |k| off + k);
+        Some(report::Place {
+            file: self.labels.get(&src).map_or("<expr>", String::as_str),
+            line,
+            col,
+            text: &text[start..end],
+            span: (off - start, off - start + len),
+        })
     }
 
     fn at(&self, origin: &Origin) -> (Json, Json, Json) {
@@ -347,8 +390,14 @@ impl<'a> Locator<'a> {
                 json!(ev.doc.file_col(line, col)),
             );
         }
-        let text = &source.text;
-        let off = span.0.min(text.len());
+        let (line, col) = self.expr_loc(src, span.0.min(source.text.len()));
+        (Json::Null, json!(line), json!(col))
+    }
+
+    /// 1-based line and column of byte `off` of command-line expression
+    /// `src`.
+    fn expr_loc(&self, src: usize, off: usize) -> (usize, usize) {
+        let text = &self.ev.source(src).text;
         let mut marks = self.marks.borrow_mut();
         let marks = marks.entry(src).or_insert_with(|| {
             let mut m = vec![(0, 1, 1)];
@@ -373,7 +422,7 @@ impl<'a> Locator<'a> {
                 (line, col + 1)
             };
         }
-        (Json::Null, json!(line), json!(col))
+        (line, col)
     }
 }
 
@@ -434,34 +483,6 @@ fn main_doc(file: &File, json: bool) -> Result<Doc, u8> {
         }
         None => Ok(parse_doc(&[])),
     }
-}
-
-/// Renders an error from a command-line expression.
-fn render_expr_error(v: &Value, ev: &Evaluator, expr_src: Option<usize>) -> String {
-    let Value::Error(e) = v else {
-        return String::new();
-    };
-    let mut s = format!("error[{}]: {}\n", e.code, escape_controls(&e.msg));
-    if let Some((src, span)) = e.origin {
-        if Some(src) == expr_src {
-            let (shown, caret) = report::underline(&ev.source(src).text, span.0, span.1);
-            s.push_str(&format!("  | {shown}\n  | {caret}\n"));
-        } else {
-            let (line, col) = ev.source(src).loc(span.0);
-            if let Some(t) = ev.doc.line_text.get(&line) {
-                s.push_str(&format!(
-                    "  --> line {}:{}\n  | {}\n",
-                    line + 1,
-                    ev.doc.file_col(line, col),
-                    report::shown_line(t)
-                ));
-            }
-        }
-    }
-    if let Some(h) = &e.hint {
-        s.push_str(&format!("  hint: {}\n", escape_controls(h)));
-    }
-    s
 }
 
 fn parse_error_value(e: &ParseError, src: usize) -> Value {
@@ -580,22 +601,49 @@ fn errors_json(errors: &[(String, Value)], ev: &Evaluator, file: Option<&str>) -
         .collect()
 }
 
-/// The errors of a table's or row's cells (at most 20), for stderr.
-fn cell_errors_text(errors: &[(String, Value)], ev: &Evaluator) -> String {
+/// The errors a requested value shows (§14.4) as text (§12.3): one per
+/// place they started, with the value or cells it affects, at most 20. An
+/// error that started in the request's own command-line expression (`own`)
+/// names nothing more: its label says where it is.
+fn errors_text(errors: &[(String, Value)], at: &Locator, own: Option<usize>) -> String {
     const SHOWN: usize = 20;
+    // Each place's error, and the names it affects, in order.
+    let mut groups: Vec<(&vinex::value::VxError, Vec<&str>)> = Vec::new();
+    let mut index = std::collections::HashMap::new();
+    let mut more = 0;
+    for (name, v) in errors {
+        let Value::Error(e) = v else { continue };
+        let key = (e.code, e.origin, e.msg.as_str());
+        match index.get(&key) {
+            Some(&i) => {
+                let (_, names): &mut (_, Vec<&str>) = &mut groups[i];
+                names.push(name);
+            }
+            None if groups.len() < SHOWN => {
+                index.insert(key, groups.len());
+                groups.push((e, vec![name]));
+            }
+            None => more += 1,
+        }
+    }
     let mut s = String::new();
-    for (name, v) in errors.iter().take(SHOWN) {
-        s.push_str(&format!(
-            "{}: {}",
-            esc(name),
-            render_expr_error(v, ev, None)
+    for (e, names) in &groups {
+        let affects = match e.origin {
+            Some((src, _)) if Some(src) == own => None,
+            _ => Some(report::affects_line(names)),
+        };
+        let place = at.place(&e.origin);
+        s.push_str(&report::layout(
+            Sev::Error,
+            e.code,
+            &e.msg,
+            e.hint.as_deref(),
+            place,
+            affects,
         ));
     }
-    if errors.len() > SHOWN {
-        s.push_str(&format!(
-            "… and {} more cells with errors\n",
-            errors.len() - SHOWN
-        ));
+    if more > 0 {
+        s.push_str(&format!("… and {more} more cells with errors\n"));
     }
     s
 }
@@ -649,12 +697,13 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
             &[],
             &[("value", value_json_text(&ev, &v, file))],
         ))
-    } else if v.is_error() {
-        err = render_expr_error(&v, &ev, Some(src));
-        None
     } else {
-        out = show_value(&v, &ev, None);
-        err = cell_errors_text(&errors, &ev);
+        if !v.is_error() {
+            out = show_value(&v, &ev, None);
+        }
+        let file = loaded.as_ref().map(|f| f.display.as_str());
+        let at = Locator::new(&ev, file).labelled(src, "<expr>".into());
+        err = errors_text(&errors, &at, Some(src));
         None
     };
     if let Some(code) = ran_out(loaded.as_ref().map(|f| f.display.as_str()), json) {
@@ -686,7 +735,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     let mut errors = Vec::new();
     // What is printed, in order: (to stdout, text).
     let mut printed: Vec<(bool, String)> = Vec::new();
-    for name in names {
+    for (n, name) in names.iter().enumerate() {
         // A name is shown as its NFKC form (§4.3); an expression as typed.
         let normal = vinex::text::ident(name).map(|n| n.into_owned());
         let name = normal.as_ref().unwrap_or(name);
@@ -708,17 +757,23 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         if json {
             errors.extend(errors_json(&shown, &ev, Some(&file.display)));
             values.insert(name.clone(), value_json_text(&ev, &v, Some(&file.display)));
-        } else if v.is_error() {
-            let e = format!("{}: {}", esc(name), render_expr_error(&v, &ev, src));
-            printed.push((false, e));
         } else {
-            let label = if names.len() > 1 {
-                Some(name.as_str())
-            } else {
-                None
-            };
-            printed.push((true, show_value(&v, &ev, label)));
-            printed.push((false, cell_errors_text(&shown, &ev)));
+            if !v.is_error() {
+                let label = (names.len() > 1).then_some(name.as_str());
+                printed.push((true, show_value(&v, &ev, label)));
+            }
+            // A command-line expression is `<expr>`, or `<expr N>` among
+            // several requests (§12.3).
+            let mut at = Locator::new(&ev, Some(&file.display));
+            if let Some(src) = src {
+                let label = if names.len() > 1 {
+                    format!("<expr {}>", n + 1)
+                } else {
+                    "<expr>".into()
+                };
+                at = at.labelled(src, label);
+            }
+            printed.push((false, errors_text(&shown, &at, src)));
         }
     }
     if let Some(code) = ran_out(Some(&file.display), json) {
@@ -833,6 +888,8 @@ fn cmd_set(
     let mut ev = Evaluator::new(&doc);
     let mut edits: Vec<Edit> = Vec::new();
     let mut targets: Vec<(String, Target)> = Vec::new();
+    // Each value's source, labelled by its target in text (§12.3).
+    let mut labels: Vec<(usize, String)> = Vec::new();
     // (table, row, column, cell text) for each cell assignment.
     let mut cell_writes: Vec<(usize, usize, usize, String)> = Vec::new();
     for a in assignments {
@@ -870,6 +927,7 @@ fn cmd_set(
                 Ok(_) => {}
             }
             ev.value_overrides.insert(i, (e, src));
+            labels.push((src, format!("<value of {}>", name.as_ref())));
             if write {
                 match decl.rhs {
                     Some((line, start, end)) => edits.push(Edit {
@@ -998,6 +1056,7 @@ fn cmd_set(
                     map: vec![(0, usize::MAX, 0)],
                 });
                 let shown = format!("= {}", escape_pipes(&f));
+                labels.push((src, format!("<value of {shown_target}>")));
                 (CellContent::Formula(parsed, src), shown)
             }
             (None, None) if typed.is_empty() => (CellContent::Blank, String::new()),
@@ -1213,12 +1272,11 @@ fn cmd_set(
                 format!("{name} = {n}    (was {o})\n")
             };
             printed.push((!to_stdout, line));
-            let errs = if new.is_error() {
-                render_expr_error(&new, &ev, None)
-            } else {
-                cell_errors_text(&shown_errs, &ev)
-            };
-            printed.push((false, errs));
+            let mut at = Locator::new(&ev, Some(&file.display));
+            for (src, label) in &labels {
+                at = at.labelled(*src, label.clone());
+            }
+            printed.push((false, errors_text(&shown_errs, &at, None)));
         }
     }
     if let Some(code) = ran_out(Some(&file.display), json) {

@@ -17,10 +17,10 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3a is done when this is empty.
 const PENDING: &[&str] = &[
-    "6", "7", "8", "9", "11", "12", "13", "14", "15", "17", "18", "19", "20", "21", "22", "23",
-    "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "36", "37", "38", "39", "40",
-    "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56",
-    "57", "58", "59", "60", "61", "62", "63",
+    "8", "9", "11", "13", "14", "15", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26",
+    "27", "28", "29", "30", "31", "32", "33", "34", "36", "37", "38", "39", "40", "41", "42", "43",
+    "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59",
+    "60", "61", "62", "63",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -1476,7 +1476,11 @@ fn a_crash_fails_the_test_even_in_a_pending_case() {
 fn tests_common_measures_peak_memory_and_keeps_stderr_clean() {
     let out = common::vinex(["eval", "1 +"]).peak_memory().run();
     assert_eq!(out.code, Some(1), "{}", out.describe());
-    assert!(out.stderr.starts_with("error[parse]"), "{}", out.describe());
+    assert!(
+        out.stderr.starts_with("<expr>:1:4: error[parse]"),
+        "{}",
+        out.describe()
+    );
     assert!(!out.stderr.contains(" real "), "{}", out.describe());
     if cfg!(any(target_os = "macos", target_os = "linux")) {
         assert!(out.peak_mb.is_some(), "{out:?}");

@@ -370,9 +370,9 @@ fn cases() -> Vec<Case> {
                     "2026-01-011",
                 ] {
                     let out = cx.eval(expr);
-                    out.exit(1)?.stderr_has("error[parse]")?;
+                    out.exit(1)?.stderr_has("<expr>:1:1: error[parse]")?;
                     // The caret under the source line starts at column 1.
-                    check(out.stderr.lines().any(|l| l.starts_with("  | ^")), || {
+                    check(out.stderr.lines().any(|l| l.starts_with("   | ^")), || {
                         format!("{expr}: error not at column 1: {}", out.describe())
                     })?;
                 }
