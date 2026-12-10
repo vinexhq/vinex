@@ -721,11 +721,11 @@ fn errors_json(errors: &[(String, Value)], ev: &Evaluator, file: Option<&str>) -
         .collect()
 }
 
-/// The errors a requested value shows (§14.4) as text (§12.3): one per
-/// place they started, with the value or cells it affects, at most 20. An
-/// error that started in the request's own command-line expression (`own`)
-/// names nothing more: its label says where it is.
-fn errors_text(errors: &[(String, Value)], at: &Locator, own: Option<usize>) -> String {
+/// The errors the requested values show (§14.4) as text (§12.3): one per
+/// place they started, with the values or cells it affects, at most 20
+/// places. An error that started in a request's own command-line text
+/// (`own`) names nothing more: its label says where it is.
+fn errors_text(errors: &[(String, Value)], at: &Locator, own: &[usize]) -> String {
     const SHOWN: usize = 20;
     // Each place's error, and the names it affects, in order.
     let mut groups: Vec<(&vinex::value::VxError, Vec<&str>)> = Vec::new();
@@ -737,7 +737,10 @@ fn errors_text(errors: &[(String, Value)], at: &Locator, own: Option<usize>) -> 
         match index.get(&key) {
             Some(&i) => {
                 let (_, names): &mut (_, Vec<&str>) = &mut groups[i];
-                names.push(name);
+                // Several requests may reach one cell or value.
+                if !names.contains(&name.as_str()) {
+                    names.push(name);
+                }
             }
             None if groups.len() < SHOWN => {
                 index.insert(key, groups.len());
@@ -749,7 +752,7 @@ fn errors_text(errors: &[(String, Value)], at: &Locator, own: Option<usize>) -> 
     let mut s = String::new();
     for (e, names) in &groups {
         let affects = match e.origin {
-            Some((src, _)) if Some(src) == own => None,
+            Some((src, _)) if own.contains(&src) => None,
             _ => Some(report::affects_line(names)),
         };
         let place = at.place(&e.origin);
@@ -766,6 +769,18 @@ fn errors_text(errors: &[(String, Value)], at: &Locator, own: Option<usize>) -> 
         s.push_str(&format!("… and {more} more cells with errors\n"));
     }
     s
+}
+
+/// `errors` with the request `name` (a command-line expression) shown as
+/// its `label` (`<expr 2>`): an expression in `affects` would be ambiguous.
+fn relabel(errors: &[(String, Value)], name: &str, label: &str) -> Vec<(String, Value)> {
+    errors
+        .iter()
+        .map(|(n, v)| {
+            let n = if n == name { label } else { n };
+            (n.to_string(), v.clone())
+        })
+        .collect()
 }
 
 /// Reports that the work on `file` (or, for `None`, the expression) ran
@@ -819,7 +834,8 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
         }
         let file = loaded.as_ref().map(|f| f.display.as_str());
         let at = Locator::new(&ev, file).labelled(src, "<expr>".into());
-        err = errors_text(&errors, &at, Some(src));
+        let named = relabel(&errors, expr, "<expr>");
+        err = errors_text(&named, &at, &[src]);
         None
     };
     if let Some(code) = ran_out(loaded.as_ref().map(|f| f.display.as_str()), json) {
@@ -855,6 +871,11 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     // Each value's JSON text, by name (sorted, as serde_json's maps are).
     let mut values = std::collections::BTreeMap::new();
     let mut errors = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // For text: every request's errors, its expressions' labels and sources.
+    let mut text_errors = Vec::new();
+    let mut labels = Vec::new();
+    let mut own = Vec::new();
     // What is printed, in order: (to stdout, text).
     let mut printed: Vec<(bool, String)> = Vec::new();
     for (n, name) in names.iter().enumerate() {
@@ -877,7 +898,12 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             code = 1;
         }
         if json {
-            errors.extend(errors_json(&shown, &ev, Some(&file.display)));
+            // Once per place and name, however many requests reach it.
+            for e in errors_json(&shown, &ev, Some(&file.display)) {
+                if seen.insert(e.to_string()) {
+                    errors.push(e);
+                }
+            }
             values.insert(name.clone(), value_json_text(&ev, &v, Some(&file.display)));
         } else {
             if !v.is_error() {
@@ -886,17 +912,27 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             }
             // A command-line expression is `<expr>`, or `<expr N>` among
             // several requests (§12.3).
-            let mut at = Locator::new(&ev, Some(&file.display));
-            if let Some(src) = src {
-                let label = if names.len() > 1 {
-                    format!("<expr {}>", n + 1)
-                } else {
-                    "<expr>".into()
-                };
-                at = at.labelled(src, label);
+            match src {
+                Some(src) => {
+                    let label = if names.len() > 1 {
+                        format!("<expr {}>", n + 1)
+                    } else {
+                        "<expr>".into()
+                    };
+                    text_errors.extend(relabel(&shown, name, &label));
+                    labels.push((src, label));
+                    own.push(src);
+                }
+                None => text_errors.extend(shown),
             }
-            printed.push((false, errors_text(&shown, &at, src)));
         }
+    }
+    if !json {
+        let mut at = Locator::new(&ev, Some(&file.display));
+        for (src, label) in labels {
+            at = at.labelled(src, label);
+        }
+        printed.push((false, errors_text(&text_errors, &at, &own)));
     }
     if let Some(code) = ran_out(Some(&file.display), json) {
         return code;
@@ -1012,11 +1048,11 @@ fn cmd_set(
     if assignments.is_empty() && rates.is_empty() {
         return fail("nothing to set: give `name=value` or --rate".into());
     }
-    let base = Evaluator::new(&doc);
+    let mut base = Evaluator::new(&doc);
     let mut ev = Evaluator::new(&doc);
     let mut edits: Vec<Edit> = Vec::new();
     let mut targets: Vec<(String, Target)> = Vec::new();
-    // Each value's source, labelled by its target in text (§12.3).
+    // Each value's source and its target, which labels it in text (§12.3).
     let mut labels: Vec<(usize, String)> = Vec::new();
     // (table, row, column, cell text) for each cell assignment.
     let mut cell_writes: Vec<(usize, usize, usize, String)> = Vec::new();
@@ -1057,7 +1093,7 @@ fn cmd_set(
                 Ok(_) => {}
             }
             ev.value_overrides.insert(i, (e, src));
-            labels.push((src, format!("<value of {}>", name.as_ref())));
+            labels.push((src, name.to_string()));
             if write {
                 match decl.rhs {
                     Some((line, start, end)) => edits.push(Edit {
@@ -1190,7 +1226,7 @@ fn cmd_set(
                     map: vec![(0, usize::MAX, 0)],
                 });
                 let shown = format!("= {}", escape_pipes(&f));
-                labels.push((src, format!("<value of {shown_target}>")));
+                labels.push((src, shown_target.clone()));
                 (CellContent::Formula(parsed, src), shown)
             }
             (None, None) if typed.is_empty() => (CellContent::Blank, String::new()),
@@ -1372,22 +1408,37 @@ fn cmd_set(
     let mut code = 0;
     let mut out = serde_json::Map::new();
     let mut errors = Vec::new();
-    for name in &shown {
+    for (k, name) in shown.iter().enumerate() {
         // JSON has one entry per request: a repeated one is reported once.
         if json && out.contains_key(name) {
             continue;
         }
-        let lookup = |e: &Evaluator| -> Value {
-            if let Some((_, t)) = targets.iter().find(|(n, _)| n == name) {
-                return match t {
+        // A target, a name, or else an expression (labelled as in `get`);
+        // `own`: the command-line text the value comes from.
+        let target = targets.iter().find(|(n, _)| n == name).map(|(_, t)| t);
+        let (old, new, own, label) = match target {
+            Some(t) => {
+                let at = |e: &Evaluator| match t {
                     Target::Value(i) => e.value(*i),
                     Target::Cell(t, r, c) => e.cell(*t, *r, *c),
                 };
+                let own = labels.iter().find(|(_, n)| n == name).map(|(s, _)| *s);
+                (at(&base), at(&ev), own, None)
             }
-            e.value_by_name(name)
-                .unwrap_or_else(|| Value::err("unknown-name", format!("unknown name `{name}`")))
+            None => match (base.value_by_name(name), ev.value_by_name(name)) {
+                (Some(o), Some(n)) => (o, n, None, None),
+                _ => {
+                    let (o, _) = eval_text(&mut base, name);
+                    let (n, src) = eval_text(&mut ev, name);
+                    let label = if shown.len() > 1 {
+                        format!("<expr {}>", k + 1)
+                    } else {
+                        "<expr>".to_string()
+                    };
+                    (o, n, Some(src), Some((src, label)))
+                }
+            },
         };
-        let (old, new) = (lookup(&base), lookup(&ev));
         let shown_errs = shown_errors(name, &new, &ev);
         if !shown_errs.is_empty() {
             code = 1;
@@ -1409,10 +1460,17 @@ fn cmd_set(
             };
             printed.push((!to_stdout, line));
             let mut at = Locator::new(&ev, Some(&file.display));
-            for (src, label) in &labels {
-                at = at.labelled(*src, label.clone());
+            for (src, target) in &labels {
+                at = at.labelled(*src, format!("<value of {target}>"));
             }
-            printed.push((false, errors_text(&shown_errs, &at, None)));
+            let named = match label {
+                Some((src, label)) => {
+                    at = at.labelled(src, label.clone());
+                    relabel(&shown_errs, &shown[k], &label)
+                }
+                None => shown_errs,
+            };
+            printed.push((false, errors_text(&named, &at, own.as_slice())));
         }
     }
     if let Some(code) = ran_out(Some(&file.display), json) {
@@ -1873,7 +1931,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         err.push_str(&errors_text(
             &new_errors,
             &Locator::new(&ev, Some(&file.display)),
-            None,
+            &[],
         ));
         err.push_str(&warning);
         print!("{out}");

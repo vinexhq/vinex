@@ -1329,9 +1329,12 @@ names the file in its message.
 - `affects:` names what the diagnostic is reported for: the values, cells
   (`t[2].b`) and grid cells it affects, the first 20, then
   `and 99,980 more`. `check` and `calc` list them when there are several.
-  `get`, `eval` and `set` name the requested value (or its cells), except
-  for an error that started in the request's own command-line expression,
-  which its label already names; errors of a table's cells are printed once
+  `get`, `eval` and `set` name the requested values (or their cells), a
+  command-line expression by its label (`affects: <expr 2>`), except for an
+  error that started in the request's own command-line text (an expression,
+  or a value given to `set`), which its label already names. An error several
+  requests reach is printed once, naming each (in JSON, once per place and
+  name). `set --get` takes expressions as `get` does. Errors are printed once
   per place they started: the first 20 places in row order, then one line
   `… and 10 more cells with errors` counting the cells whose places weren't
   shown (JSON lists every cell).

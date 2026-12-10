@@ -2209,3 +2209,58 @@ fn get_shows_the_first_20_places_cells_failed_then_how_many_more_cells() {
         "{err}"
     );
 }
+
+#[test]
+fn set_get_evaluates_expressions_as_get_does() {
+    let p = temp_copy(
+        "set-get-expr.vx",
+        "# vinex 0.1\nchurn = 4%\nltv = 100 / churn\n",
+    );
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", path, "churn=5%", "--get", "ltv * 2"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "ltv * 2 = 4,000    (was 5,000)\n"),
+        "{err}"
+    );
+    let (code, _, err) = vinex(&["set", path, "churn=5%", "--get", "ltv / 0"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err,
+        "<expr>:1:1: error[div-zero]: division by zero\n 1 | ltv / 0\n   | ^^^^^^^\n"
+    );
+    // An error in a value given is named by its label alone.
+    let (_, _, err) = vinex(&["set", path, "churn=1/0"]);
+    assert_eq!(
+        err,
+        "<value of churn>:1:1: error[div-zero]: division by zero\n 1 | 1/0\n   | ^^^\n"
+    );
+    let (_, out, _) = vinex(&["set", path, "churn=5%", "--get", "nosuch", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (&j["errors"][0]["line"], &j["errors"][0]["col"]),
+        (&1.into(), &1.into()),
+        "{out}"
+    );
+}
+
+#[test]
+fn affects_names_an_expression_by_its_label() {
+    let p = temp_copy("affects-label.vx", "# vinex 0.1\nx = 1 / 0\n");
+    let path = p.to_str().unwrap();
+    // Once per place, naming every request that reaches it.
+    let (_, _, err) = vinex(&["get", path, "x", "MAX(x, 1)", "x"]);
+    assert_eq!(err.matches("error[").count(), 1, "{err}");
+    assert!(err.ends_with("  affects: x, <expr 2>\n"), "{err}");
+    let (_, out, _) = vinex(&["get", path, "x", "MAX(x, 1)", "x", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["errors"].as_array().map(Vec::len), Some(2), "{out}");
+    let (_, _, err) = vinex(&["eval", "MAX(x, 1)", "-f", path]);
+    assert!(err.ends_with("  affects: <expr>\n"), "{err}");
+    let (_, _, err) = vinex(&["set", path, "x=1/0", "--get", "MAX(x, 1)"]);
+    assert!(
+        err.starts_with("<value of x>:1:1: error[div-zero]"),
+        "{err}"
+    );
+    assert!(err.ends_with("  affects: <expr>\n"), "{err}");
+}
