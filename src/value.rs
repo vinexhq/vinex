@@ -7,7 +7,7 @@ use crate::units::{Registry, Unit};
 use num_traits::{One, Zero};
 use serde_json::{json, Value as Json};
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// How a dimensionless number is shown (§8.2): `7%`, `5‰`.
@@ -948,64 +948,93 @@ pub fn held_error(v: &Value, around: &[usize], held: &HeldErrors) -> Option<Valu
     }
 }
 
-/// The errors list `v` holds at any depth its display reaches
-/// ([`SHOWN_DEPTH`]), each named by its path from `name`: `x[2]`,
-/// `l[2][2]` (§14.4). Lists in `walked` (by address, with the depth they
-/// were looked through from) aren't looked through again from as deep or
-/// deeper, and lists in `skip` (other values' own lists, reported under
-/// their names) not at all, so looking through many values costs each list
-/// once.
-pub fn list_errors(
-    v: &Value,
-    name: &str,
-    walked: &mut HashMap<usize, usize>,
-    skip: &HashSet<usize>,
-) -> Vec<(String, Value)> {
+/// The errors lists hold (§14.4), found once per list however many values
+/// hold it.
+#[derive(Default)]
+pub struct ListErrors {
+    /// Lists held by more than one value, by address: the list (kept alive,
+    /// so the address stays its), the depth it was looked through from, and
+    /// the shallowest error found in it, with how many lists down it sits.
+    walked: HashMap<usize, Walked>,
+}
+
+/// A shared list looked through: see [`ListErrors::walked`].
+type Walked = (Rc<Vec<Value>>, usize, Option<(Value, usize)>);
+
+/// An error found in a list: the path to it (or to the list holding it
+/// that was already looked through), the error, and the depth of the list
+/// it is an item of.
+type Found = (Vec<usize>, Value, usize);
+
+impl ListErrors {
+    /// The errors list `v` holds at any depth its display reaches
+    /// ([`SHOWN_DEPTH`]), each named by its path from `name`: `x[2]`,
+    /// `l[2][2]`. A list already looked through from as shallow a depth is
+    /// named once, as a whole, by the path to it (`y[1]`, `w`), with the
+    /// shallowest error it holds: each holder costs one name, not a walk,
+    /// so the work is linear in the lists' sizes, which building them
+    /// already counted (§14.6).
+    pub fn find(&mut self, v: &Value, name: &str) -> Vec<(String, Value)> {
+        let Value::List(items) = v else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        self.walk(items, 0, &mut Vec::new(), &mut found);
+        found
+            .into_iter()
+            .map(|(path, e, _)| {
+                let mut n = name.to_string();
+                for i in path {
+                    n.push_str(&format!("[{i}]"));
+                }
+                (n, e)
+            })
+            .collect()
+    }
+
     fn walk(
+        &mut self,
         items: &Rc<Vec<Value>>,
         depth: usize,
         path: &mut Vec<usize>,
-        found: &mut Vec<(Vec<usize>, Value)>,
-        walked: &mut HashMap<usize, usize>,
-        skip: &HashSet<usize>,
+        found: &mut Vec<Found>,
     ) {
         let ptr = Rc::as_ptr(items) as usize;
-        if depth > 0 && skip.contains(&ptr) {
-            return;
+        let shared = Rc::strong_count(items) > 1;
+        if shared {
+            if let Some((_, d, first)) = self.walked.get(&ptr) {
+                if *d <= depth {
+                    if let Some((e, down)) = first {
+                        if depth + down < SHOWN_DEPTH {
+                            found.push((path.clone(), e.clone(), depth + down));
+                        }
+                    }
+                    return;
+                }
+            }
         }
-        if Rc::strong_count(items) > 1 {
-            match walked.get(&ptr) {
-                Some(&d) if d <= depth => return,
-                _ => walked.insert(ptr, depth),
-            };
-        }
+        let start = found.len();
         for (i, x) in items.iter().enumerate() {
             path.push(i + 1);
             match x {
-                Value::Error(_) => found.push((path.clone(), x.clone())),
+                Value::Error(_) => found.push((path.clone(), x.clone(), depth)),
                 Value::List(inner) if depth + 1 < SHOWN_DEPTH => {
-                    walk(inner, depth + 1, path, found, walked, skip)
+                    self.walk(inner, depth + 1, path, found)
                 }
                 _ => {}
             }
             path.pop();
         }
-    }
-    let Value::List(items) = v else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    walk(items, 0, &mut Vec::new(), &mut found, walked, skip);
-    found
-        .into_iter()
-        .map(|(path, e)| {
-            let mut n = name.to_string();
-            for i in path {
-                n.push_str(&format!("[{i}]"));
+        if shared {
+            let mut first: Option<(Value, usize)> = None;
+            for (_, e, at) in &found[start..] {
+                if first.as_ref().is_none_or(|(_, down)| at - depth < *down) {
+                    first = Some((e.clone(), at - depth));
+                }
             }
-            (n, e)
-        })
-        .collect()
+            self.walked.insert(ptr, (items.clone(), depth, first));
+        }
+    }
 }
 
 /// Text for `&` concatenation: numbers use display rules, text is raw; the

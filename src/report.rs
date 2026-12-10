@@ -4,10 +4,9 @@
 use crate::doc::{Annot, CellContent, Diag, Doc, Sev, TableDecl};
 use crate::eval::Evaluator;
 use crate::files::Edit;
-use crate::value::{display, display_cell, escape_controls, list_errors, Value};
+use crate::value::{display, display_cell, escape_controls, ListErrors, Value};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 #[derive(Debug, Default)]
 pub struct Analysis {
@@ -430,26 +429,15 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
         }
     }
     // A list holding an error at any depth counts like a table holding an
-    // error cell (§14.4). Each list is looked through once, from the first
-    // value that holds it; another value's own list is that value's.
-    let lists: Vec<(usize, Value)> = (0..doc.values.len())
-        .map(|i| (i, ev.value(i)))
-        .filter(|(_, v)| matches!(v, Value::List(_)))
-        .collect();
-    let skip: HashSet<usize> = lists
-        .iter()
-        .filter_map(|(_, v)| match v {
-            Value::List(l) => Some(Rc::as_ptr(l) as usize),
-            _ => None,
-        })
-        .collect();
-    let mut walked = HashMap::new();
-    for (i, v) in &lists {
+    // error cell (§14.4). Each list is looked through once; another value
+    // holding it is named by the path to it.
+    let mut lists = ListErrors::default();
+    for (i, decl) in doc.values.iter().enumerate() {
         if out_of() {
             return out;
         }
-        let decl = &doc.values[*i];
-        for (name, e) in list_errors(v, &decl.name, &mut walked, &skip) {
+        let v = ev.value(i);
+        for (name, e) in lists.find(&v, &decl.name) {
             sink.report(&e, || name, decl.line);
         }
     }

@@ -146,11 +146,10 @@ description.
    `div-zero`, located where it started (`b`'s formula, line 3), with `t[2].b` at line 6
    as its cause, as every read of a computed cell's error is. The case asserted
    `line == 6`, which no read of a computed cell gives.
-5. **List errors are named once** (user-visible; the design is silent on sharing): each
-   list is looked through once, from the first value holding it, and another top-level
-   value's own list is reported under that value's name, so `ok = IFERROR(x, 0)` adds no
-   `ok[2]` and `y = [x]` no `y[1][2]`. This bounds the work to the lists' sizes (300,000
-   values holding each other stay linear).
+5. *(Withdrawn after review F8.)* Lists holding errors were named only from the first
+   value holding them. Each value holding a list another value holds is now named once,
+   by the path to it (`y[1]`, `w`), under the shallowest error the list holds, which
+   keeps `check` linear (300 values each holding a 100,000-error list: 0.71 s, as before).
 6. **`&` with a table no longer reads its cells**: it is a `type` error (SPEC §9.6 says
    so). Text made from a list or row holding an error looks through every item, not only
    the 10 shown.

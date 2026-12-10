@@ -3337,12 +3337,45 @@ fn a_list_holding_an_error_at_any_depth_fails_check_naming_where_it_is() {
         .iter()
         .map(|e| &e["names"])
         .collect();
-    // `ok` is `x`'s list: reported once, under the first name.
+    // `ok` is `x`'s list: named once, as a whole.
     assert_eq!(
         names,
         [
-            &serde_json::json!(["x[2]"]),
+            &serde_json::json!(["x[2]", "ok"]),
             &serde_json::json!(["l[2][2]"])
+        ],
+        "{out}"
+    );
+}
+
+#[test]
+fn every_value_holding_a_list_with_an_error_is_named_once() {
+    let p = temp_copy(
+        "list-holders.vx",
+        "# vinex 0.1\nx = [1, LEN(blank)]\ny = [x]\nz = [[2, 1/0], x]\nw = IF(true, z, 0)\n",
+    );
+    let (code, out, _) = vinex(&["check", p.to_str().unwrap(), "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let names: Vec<(&serde_json::Value, &serde_json::Value)> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (&e["code"], &e["names"]))
+        .collect();
+    // A list held by another value is named once, by the path to it
+    // there, with the shallowest error it holds (the first if several).
+    assert_eq!(
+        names,
+        [
+            (
+                &serde_json::json!("blank"),
+                &serde_json::json!(["x[2]", "y[1]", "z[2]"])
+            ),
+            (
+                &serde_json::json!("div-zero"),
+                &serde_json::json!(["z[1][2]", "w"])
+            ),
         ],
         "{out}"
     );

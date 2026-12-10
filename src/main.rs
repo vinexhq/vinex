@@ -875,9 +875,7 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
             .filter(|(c, _)| c.is_error())
             .map(|(c, (col, &k))| (cell(r.table, r.row, col), own(c, r.table, r.row, k)))
             .collect(),
-        Value::List(_) => {
-            vinex::value::list_errors(v, name, &mut Default::default(), &Default::default())
-        }
+        Value::List(_) => vinex::value::ListErrors::default().find(v, name),
         _ => Vec::new(),
     }
 }
