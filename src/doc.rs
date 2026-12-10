@@ -304,6 +304,34 @@ impl Doc {
     }
 }
 
+fn first_line_len(text: &str) -> usize {
+    text.lines().next().map_or(0, str::len)
+}
+
+/// A column-0 line that starts a declaration or a section (§4.5): `name =`
+/// (not `==`), `table`/`grid`/`fn`/`unit`/`rate` followed by a name,
+/// `import` followed by a path, or a `##` heading.
+fn starts_declaration(line: &str) -> bool {
+    if line.starts_with("##") {
+        return true;
+    }
+    let mut lx = crate::lexer::Lexer::new(line);
+    let (Some(Ok(first)), Some(Ok(second))) = (lx.next(), lx.next()) else {
+        return false;
+    };
+    match (&first.tok, &second.tok) {
+        (Tok::Ident(_), Tok::Sym("=")) => true,
+        (Tok::Ident(kw), Tok::Ident(_)) => {
+            matches!(
+                kw.as_str(),
+                "table" | "grid" | "fn" | "unit" | "rate" | "import"
+            )
+        }
+        (Tok::Ident(kw), Tok::Str(_)) => kw == "import",
+        _ => false,
+    }
+}
+
 pub fn is_pragma(s: &str) -> bool {
     let rest = s.trim_start_matches('#').trim();
     rest.starts_with("vinex ")
@@ -788,13 +816,14 @@ impl<'a> Builder<'a> {
     /// file can use them, whatever their position.
     fn units_and_rates(&mut self) {
         let mut pending: Vec<(usize, String)> = Vec::new();
-        for l in self.lines {
+        for (i, l) in self.lines.iter().enumerate() {
             let (code, _) = split_comment(&l.text);
             let t = code.trim_end();
-            if (t.starts_with("unit ") || t.starts_with("rate ")) && !t.starts_with(' ') {
+            if t.starts_with("unit ") || t.starts_with("rate ") {
                 let Ok(toks) = lex_head(t) else { continue };
                 if toks.len() >= 2 && toks[1].tok != Tok::Sym("=") {
-                    pending.push((l.no, t.to_string()));
+                    let text = self.source_of(&self.continuation(i)).text;
+                    pending.push((l.no, text.trim_end().to_string()));
                 }
             }
         }
@@ -812,7 +841,7 @@ impl<'a> Builder<'a> {
                         errors.insert(no, e);
                         rest.push((no, text));
                     }
-                    Err(e) => self.error(no, 0, text.len(), e.code, e.msg, e.hint),
+                    Err(e) => self.error(no, 0, first_line_len(&text), e.code, e.msg, e.hint),
                 }
             }
             pending = rest;
@@ -821,7 +850,7 @@ impl<'a> Builder<'a> {
             let e = errors
                 .remove(&no)
                 .unwrap_or_else(|| DeclError::parse("invalid declaration".into(), None));
-            self.error(no, 0, text.len(), e.code, e.msg, e.hint);
+            self.error(no, 0, first_line_len(&text), e.code, e.msg, e.hint);
         }
     }
 
@@ -902,7 +931,7 @@ impl<'a> Builder<'a> {
                     from: name.clone(),
                     to: target.clone(),
                     line: no,
-                    end: text.len(),
+                    end: first_line_len(text),
                 });
             }
             self.doc
@@ -1027,7 +1056,9 @@ impl<'a> Builder<'a> {
                 "table" if second_is_ident => self.table(i, d, section.clone()),
                 "grid" if second_is_ident => self.grid(i),
                 "fn" if second_is_ident => self.function(i),
-                "unit" | "rate" if second.is_some() && second != Some(Tok::Sym("=")) => i + 1,
+                "unit" | "rate" if second.is_some() && second != Some(Tok::Sym("=")) => {
+                    self.continuation(i).last().unwrap() + 1
+                }
                 "import" if matches!(second, Some(Tok::Str(_))) => {
                     self.error(
                         no,
@@ -1044,8 +1075,10 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Lines of a declaration: the first line plus indented continuation
-    /// lines, and any lines while brackets are open.
+    /// Lines of a value, `fn`, `unit` or `rate` declaration (§4.5): the
+    /// first line, then each line that is blank, indented, or at column 0
+    /// while a `(` or `[` is open — up to a line that starts a declaration
+    /// or a `##` heading. Trailing blank and comment lines aren't part of it.
     fn continuation(&self, i: usize) -> Vec<usize> {
         let mut idx = vec![i];
         let mut depth = bracket_depth(split_comment(&self.lines[i].text).0);
@@ -1053,20 +1086,21 @@ impl<'a> Builder<'a> {
         // A Markdown block is a syntactic unit: nothing continues past it.
         while j < self.lines.len() && self.lines[j].block == self.lines[i].block {
             let t = &self.lines[j].text;
-            if t.trim().is_empty() {
-                if depth > 0 {
-                    j += 1;
-                    continue;
-                }
+            let blank = t.trim().is_empty();
+            let indented = !blank && t.starts_with(char::is_whitespace);
+            if !(blank || indented || depth > 0) || (!blank && !indented && starts_declaration(t)) {
                 break;
             }
-            if depth > 0 || t.starts_with(char::is_whitespace) {
-                idx.push(j);
-                depth += bracket_depth(split_comment(t).0);
-                j += 1;
-            } else {
+            idx.push(j);
+            depth += bracket_depth(split_comment(t).0);
+            j += 1;
+        }
+        while idx.len() > 1 {
+            let last = &self.lines[*idx.last().unwrap()].text;
+            if !split_comment(last).0.trim().is_empty() {
                 break;
             }
+            idx.pop();
         }
         idx
     }
@@ -2061,6 +2095,58 @@ mod tests {
         let doc = doc_of(&src);
         assert_eq!(doc.grids[0].cells.len(), 2);
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// Each value's name and the file lines its source spans.
+    fn extents(doc: &Doc) -> Vec<(String, Vec<usize>)> {
+        doc.values
+            .iter()
+            .map(|v| {
+                let lines = doc.sources[v.src].map.iter().map(|m| m.1).collect();
+                (v.name.clone(), lines)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_declaration_continues_over_blank_and_indented_lines_up_to_the_next_one() {
+        let doc = doc_of("a = SUM(1, 2\n\nb = 10\nc = b * 2");
+        assert_eq!(
+            extents(&doc),
+            [
+                ("a".into(), vec![0]),
+                ("b".into(), vec![2]),
+                ("c".into(), vec![3])
+            ]
+        );
+        assert_eq!(
+            diags_of("a = SUM(1, 2\n\nb = 10\nc = b * 2"),
+            [(0, 7, "parse".into(), "unclosed `(`".into())]
+        );
+        for (src, lines, ok) in [
+            ("l = [\n  1,\n\n  2\n]", vec![0, 1, 2, 3, 4], true),
+            ("g =\n    1\n\n    + 2", vec![0, 1, 2, 3], true),
+            ("x = (1 +\n# note\n2\n)", vec![0, 1, 2, 3], true),
+            ("x = 1 +\n  2\n\n# c\n\ny = 1", vec![0, 1], true),
+            ("x = (1 +\n2 == 2)", vec![0, 1], true),
+            ("x = (1 +\n  2\n\n# c\n## h\ny = 1", vec![0, 1], false),
+            ("x = (1 +\n  2\ntable t\n| a |", vec![0, 1], false),
+            ("x = (1 +\n  2\nfn f(a) = a", vec![0, 1], false),
+            ("x = (1 +\n  2\nunit seat", vec![0, 1], false),
+        ] {
+            let doc = doc_of(src);
+            let unclosed = doc.diags.iter().any(|d| d.msg == "unclosed `(`");
+            assert_eq!(unclosed, !ok, "{src}: {:?}", doc.diags);
+            assert_eq!(extents(&doc)[0].1, lines, "{src}");
+        }
+    }
+
+    #[test]
+    fn unit_and_rate_declarations_continue_like_values() {
+        let doc = doc_of("unit dozen =\n    12\n\nrate EUR =\n  1.08 USD\nx = 1 dozen");
+        assert!(doc.diags.is_empty(), "{:?}", doc.diags);
+        assert!(doc.reg.resolve("dozen").is_some());
+        assert_eq!(doc.rates.len(), 1);
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {

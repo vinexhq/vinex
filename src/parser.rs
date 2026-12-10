@@ -292,6 +292,32 @@ impl<'a> Parser<'a> {
         r
     }
 
+    /// [`Self::nested`] inside a `(` or `[` at `at`: running out of input
+    /// before it closes is "unclosed `(`" at the bracket (§4.5).
+    fn bracket<T>(
+        &mut self,
+        at: Span,
+        open: char,
+        f: impl FnOnce(&mut Self) -> PResult<T>,
+    ) -> PResult<T> {
+        let end = self.end;
+        self.nested(at, f).map_err(|e| {
+            if e.code == "parse" && e.span.0 >= end && self.peek().is_none() {
+                ParseError {
+                    code: "parse",
+                    msg: format!("unclosed `{open}`"),
+                    hint: Some(format!(
+                        "close it with `{}`",
+                        if open == '[' { ']' } else { ')' }
+                    )),
+                    span: at,
+                }
+            } else {
+                e
+            }
+        })
+    }
+
     pub fn parse_expr(&mut self) -> PResult<NodeId> {
         let mut e = self.parse_or()?;
         let start = self.b.span(e).0;
@@ -702,7 +728,7 @@ impl<'a> Parser<'a> {
             } else if self.is_sym("[") {
                 let at = self.here();
                 self.bump();
-                let idx = self.nested(at, |p| {
+                let idx = self.bracket(at, '[', |p| {
                     let idx = p.parse_expr()?;
                     p.expect_sym("]")?;
                     Ok(idx)
@@ -778,7 +804,7 @@ impl<'a> Parser<'a> {
                 if self.is_sym("(") {
                     let at = self.here();
                     self.bump();
-                    let args = self.nested(at, |p| p.parse_args(")"))?;
+                    let args = self.bracket(at, '(', |p| p.parse_args(")"))?;
                     return Ok(self.b.add(Node::Call(
                         Box::new(Call { name, args }),
                         (span.0, self.prev_end()).into(),
@@ -801,13 +827,13 @@ impl<'a> Parser<'a> {
                 }
                 Ok(self.b.add(Node::Name(Box::new(name), span.into())))
             }
-            Tok::Sym("(") => self.nested(span, |p| {
+            Tok::Sym("(") => self.bracket(span, '(', |p| {
                 let e = p.parse_expr()?;
                 p.expect_sym(")")?;
                 Ok(e)
             }),
             Tok::Sym("[") => {
-                let items = self.nested(span, |p| p.parse_args("]"))?;
+                let items = self.bracket(span, '[', |p| p.parse_args("]"))?;
                 Ok(self.b.add(Node::List(
                     Box::new(items),
                     (span.0, self.prev_end()).into(),
@@ -978,6 +1004,22 @@ mod tests {
             e.hint.as_deref(),
             Some("`_` goes only between two digits: `1_000`")
         );
+    }
+
+    #[test]
+    fn a_bracket_open_at_the_end_is_unclosed_at_the_bracket() {
+        for (src, msg, at) in [
+            ("SUM(1, 2", "unclosed `(`", 3),
+            ("SUM(1, ", "unclosed `(`", 3),
+            ("(1 + [2, (3)", "unclosed `[`", 5),
+            ("f(g(1)", "unclosed `(`", 1),
+            ("t[1", "unclosed `[`", 1),
+        ] {
+            let e = perr_of(src);
+            assert_eq!((e.msg.as_str(), e.span.0), (msg, at), "{src}");
+        }
+        assert_eq!(perr_of("(1 + -").msg, "unclosed `(`");
+        assert_eq!(perr_of("SUM(1 2)").msg, "expected `)`, found number `2`");
     }
 
     #[test]

@@ -319,13 +319,48 @@ error[parse]: 2026-02-29 is not a valid date (February 2026 has 28 days)
 
 ### 4.5 Lines and continuation
 
-Each declaration starts at column 0. An expression continues onto following
-lines when the next line is indented, or while a `(` or `[` is open:
+Each declaration starts at column 0. A value, `fn`, `unit` or `rate`
+declaration continues onto each following line that is **blank**,
+**indented**, or — while a `(` or `[` is open — at column 0, **unless** that
+line starts a declaration (`name =`, not `==`; `table`, `grid`, `fn`, `unit`,
+`rate` or `import` followed by a name or path) or a `##` heading. Blank and
+comment lines at its end aren't part of it. Inside an open bracket a
+column-0 `)`, `]` or `# comment` line continues it:
 
 ```vinex skip
 gross_margin =
     (revenue - cogs)
+
     / revenue
+```
+
+A bracket still open where the declaration ends is a `parse` error at the
+bracket, "unclosed `(`" (or `[`), and the next declaration is read as usual:
+
+```vinex skip
+a = SUM(1, 2        # error[parse]: unclosed `(`, at the `(`
+
+b = 10              # still declared
+```
+
+So a missing `)` reaches no further than the next column-0 declaration or
+heading. Tables end at the first line that doesn't start with `|`
+([§9.1](#91-syntax)); grids at the first non-blank line that isn't indented
+([§10.1](#101-syntax)).
+
+```vinex isolated
+# vinex 0.1
+total = SUM([
+  1,
+
+  2
+]) +
+    3
+
+    + (4 +
+# a comment inside the bracket
+5
+)  # => 15
 ```
 
 Expressions nest at most **256** deep: each open bracket, function call, index
