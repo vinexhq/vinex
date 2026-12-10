@@ -121,3 +121,26 @@
 - **N3** not changed: by §12.3 `check` lists `affects:` only when there are several names; pre-existing and as specified.
 - Re-check vs `fcab05e` (3,603 inputs, 18,624 runs): JSON byte-identical except grid-cell frame columns (S2); text differs only in the `(through …)` form.
 
+
+## Fix re-review (2026-12-10)
+
+Scoped to `git diff fcab05e..15174fa` (9abd213, 7bb0d7f, 0c8b0a6, d32fa09, 06ac7b0). Gates re-run at 15174fa: `cargo test` (all suites), clippy `-D warnings`, fmt check, `calc --check SPEC.md` → all green. Release builds; `/usr/bin/time -l`.
+
+| Finding | Status | Evidence |
+|---|---|---|
+| B1 memory limit during output | **Fixed** | 300k-row chain `get t --json --max-memory 1G`: exit 1, 565 MB printed, peak **1.11 GB** (was 2.1 GB; ≈ pre-phase 1.08 GB). 100k at 350M: exit 1, peak **375 MB** (was 700 MB). 100k at 250M: exit 2, `resource` only (266 B), peak 294 MB. `errors_json` stops at the limit (`take_while(limits::check)`); `print_envelope` writes parts, no concatenated copy. Closed pipe (`| head -c 40`): no panic. Test `the_memory_limit_holds_while_json_output_is_built` added. |
+| S1 quadratic text `get t` | **Fixed** | 100k-row chain `get big.vx t` (text): **0.28 s** (was 26.4 s; pre-phase 9.5 s). `HashSet` per group; `(through …)` built for the ≤ 20 names shown only. |
+| S2 literal grid-cell frame | **Fixed** | `gl.vx`: `z` → frame `g.A2` at **5:7** (the cell), was 3:1. Formula grid cells are now at the cell's text start (`g.A3` at 6:7, the `=`), consistent with table cells; SPEC §14.3 says so. |
+| S3 container gap / meaning of `[]` | **Fixed (documented)** | SPEC §14.3 "Which reads are followed" states the rule exactly (holding vs being the error, cycle members), and `[]` = "no followed read"; the wrong sentence is gone. Unit test covers `SUM(c)`, `r.b + 1`, `SUM(x)`, `y + 1`. Accepted for 0.1. |
+| S4 untested behaviour | **Fixed** | `tests/order.rs::shown` now includes `cause`, and the r_k/v_k check compares the error without it; CLI tests for elision, call frames (file, `<expr 2>`, `<value of y>`), `set --json` override frame; case 15 checks `display`/`display_hint`; the `(0, 0)` branch is removed (a call without a place now omits ` at …` rather than printing `0:0`). |
+| S5 committed bytecode | **Fixed** | `git ls-files | grep pycache` → none; `.gitignore` has `__pycache__/`. |
+| Text `(through …)` vs design | **Matches the design's form** | ≤ 3 places shown in full; else nearest → `… N more …` → first: `affects: t[30].run (through t[29].run → … 27 more … → t[1].run)`; §12.3 example `t[100000].run (through t[99999].run → … 99,997 more … → t[1].run)`. N is the true count between the two shown (the design's 99,979 was JSON's `cause_omitted`), so the human should note that number differs from the design text. JSON keeps 20. |
+| N1 spec ellipses | **Fixed** | §12.3 now shows the literal output form only. |
+| N2 single-read request name | **Fixed** | `get c.vx 't[-1].run'` → `affects: t[30].run (through …)`; `get g2.vx g.A3` → `affects: g.A3 (through g.A1 → e)`; `eval x -f`, `set --get ltv` likewise; non-reads keep `<expr N>`. |
+| N3 `check` affects for a function-body origin | **Rejected, accepted** | Pre-existing and as §12.3 specifies (one name → no `affects:` line in `check`). |
+
+Regressions looked for in the changed lines: JSON output assembled in parts (`get` `values` braces/commas, `eval`, `set`, `check`, `inputs`, usage/path/resource envelopes) — the suites and contract schema validation pass and outputs parse; text dedup by name within a group (same origin) loses nothing that was shown before; `take_while` truncation only happens when `ran_out` then replaces the whole output with `resource`. None found.
+
+Nit (no action needed): with exactly 4 places the elided form (`t[5].run (through t[4].run → … 2 more … → t[1].run)`) is as long as listing all four.
+
+**Verdict: APPROVE** — no blockers or should-fix items open.
