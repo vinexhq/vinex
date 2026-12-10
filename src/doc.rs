@@ -754,7 +754,8 @@ struct Builder<'a> {
     lines: &'a [SrcLine],
     doc: Doc,
     /// The first line declaring each unit, and each rate's pair.
-    decl_lines: HashMap<(String, String), usize>,
+    /// and the value as written.
+    decl_lines: HashMap<(String, String), (usize, String)>,
     /// Most rows a table may have ([`MAX_ROWS`]).
     max_rows: usize,
 }
@@ -1015,6 +1016,18 @@ impl<'a> Builder<'a> {
                 TopLevel::Other => i + 1,
             };
         }
+        // A unit declared again is compared with the first declaration in
+        // file order, once every first one is known (§6.3).
+        let mut seen = std::collections::HashSet::new();
+        let (mut pending, again): (Vec<_>, Vec<_>) = pending.into_iter().partition(|(_, text)| {
+            let toks = lex_head(text).unwrap_or_default();
+            match (toks.first().map(|t| &t.tok), toks.get(1).map(|t| &t.tok)) {
+                (Some(Tok::Ident(kw)), Some(Tok::Ident(name))) if kw == "unit" => {
+                    seen.insert(name.clone())
+                }
+                _ => true,
+            }
+        });
         // Bare units first, then derived units and rates, retrying until
         // nothing changes so declarations may reference each other.
         let mut progress = true;
@@ -1039,6 +1052,11 @@ impl<'a> Builder<'a> {
                 .remove(&no)
                 .unwrap_or_else(|| DeclError::parse("invalid declaration".into(), None));
             self.decl_error(no, &text, e);
+        }
+        for (no, text) in again {
+            if let Err(e) = self.unit_or_rate(no, &text) {
+                self.decl_error(no, &text, e);
+            }
         }
     }
 
@@ -1110,11 +1128,18 @@ impl<'a> Builder<'a> {
             (Some((_, u)), "rate") => format!("{name} {u:?}"),
             _ => name.clone(),
         };
-        let first = self.decl_lines.get(&(kw.clone(), key.clone())).copied();
+        let first = self.decl_lines.get(&(kw.clone(), key.clone())).cloned();
+        // The value as written (`1.0800001 USD`), for the next one's message.
+        let written = toks.get(2).map_or("", |t| text[t.end..].trim()).to_string();
         let duplicate = |(code, msg): (&'static str, String)| {
             let mut e = DeclError::new(code, msg);
             if code == "duplicate-name" {
-                e.hint = first.map(|l| format!("first declared on line {}", l + 1));
+                if let Some((line, was)) = &first {
+                    e.hint = Some(format!("first declared on line {}", line + 1));
+                    if kw == "rate" {
+                        e.msg = format!("rate {name} is already declared as {was}");
+                    }
+                }
                 e.at = Some((toks[1].start, toks[1].end));
             }
             e
@@ -1131,7 +1156,7 @@ impl<'a> Builder<'a> {
                 .at((toks[1].start, toks[1].end)));
             }
             self.doc.reg.define(&name, value).map_err(duplicate)?;
-            self.decl_lines.entry((kw, key)).or_insert(no);
+            self.decl_lines.entry((kw, key)).or_insert((no, written));
             self.site(&name, NameKind::Unit, no, toks[1].start, toks[1].end);
             Ok(())
         } else {
@@ -1165,7 +1190,7 @@ impl<'a> Builder<'a> {
                 .reg
                 .add_rate(&name, v, &target)
                 .map_err(duplicate)?;
-            self.decl_lines.entry((kw, key)).or_insert(no);
+            self.decl_lines.entry((kw, key)).or_insert((no, written));
             Ok(())
         }
     }
@@ -2672,6 +2697,11 @@ mod tests {
             )]
         );
         assert!(d("rate EUR = 1.08 USD\nrate EUR = 1.08 USD\nunit u = 2\nunit u = 2").is_empty());
+        // The first rate as written, not as displayed.
+        assert_eq!(
+            d("rate EUR = 1.0800001 USD\nrate EUR = 1.0800002 USD")[0].3,
+            "rate EUR is already declared as 1.0800001 USD"
+        );
     }
 
     #[test]
@@ -2744,6 +2774,26 @@ mod tests {
         }
         assert!(matches!(cell(1), Value::Text(t) if &*t == "C:\\temp"));
         assert!(matches!(cell(2), Value::Error(e) if e.msg.starts_with("invalid escape")));
+    }
+
+    #[test]
+    fn a_differing_duplicate_unit_is_reported_at_the_later_line() {
+        let doc = doc_of("unit a = 2 b\nunit a = 3\nunit b = 1\nx = 1 a to b");
+        let d: Vec<_> = doc
+            .diags
+            .iter()
+            .map(|d| (d.line, d.col, d.code.as_str(), d.hint.clone()))
+            .collect();
+        assert_eq!(
+            d,
+            [(
+                1,
+                5,
+                "duplicate-name",
+                Some("first declared on line 1".into())
+            )]
+        );
+        assert_eq!(doc.reg.def("a").factor, crate::num::int(2));
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {

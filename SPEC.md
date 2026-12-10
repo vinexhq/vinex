@@ -510,8 +510,9 @@ estimated before it is built: a factor or a result beyond 10^±10000 is a
 
 A unit or rate declared twice must be declared the same way: identical
 duplicates are allowed (as across imports, [§6.5](#65-imports)), differing
-ones are a `duplicate-name` error at the second name, the hint naming the
-line of the first. A rate is shown as a value:
+ones are a `duplicate-name` error at the later name in file order (whatever
+order units are resolved in), the hint naming the line of the first, which
+is the one that applies. A rate is shown as the first declaration writes it:
 
 ```
 rates.vx:3:6: error[duplicate-name]: rate EUR is already declared as 1.08 USD

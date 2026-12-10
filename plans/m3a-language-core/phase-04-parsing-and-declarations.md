@@ -214,8 +214,8 @@ User-visible (design silent or design text adjusted):
    and `_`, and doesn't start with a digit"); `grid:x` is not.
 10. A function rejected for clashing with a built-in (`fn abs`) still lets `abs(…)` call the
     built-in; only names that are no built-in get the declaration's error.
-11. Duplicate units: when a derived unit is resolved after a later declaration of the same
-    name, the error is at the earlier line, naming the later one.
+11. ~~Duplicate units reported at the earlier line~~: withdrawn after the review (S7):
+    the later line in file order is the error, the first applies.
 12. `fn g(x y)`: "expected `,` or `)` after the parameter `x`".
 
 ### Differential check (pre-phase `0834e35` vs `f6301f3`, release; `39cf70f` only changes `table:`/`grid:` glued to a symbol)
