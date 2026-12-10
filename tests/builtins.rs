@@ -1877,3 +1877,23 @@ fn the_oracle_mixes_no_units_it_cannot_convert() {
     let out = oracle(&["PMT(5%, 10, 100 USD, 10 EUR)"]).unwrap();
     assert_eq!(out.stdout.trim(), "!unit-mismatch", "{}", out.describe());
 }
+
+/// A huge exact result is shown, never a Python traceback (review F4).
+#[test]
+fn the_oracle_shows_a_huge_exact_result() {
+    let out = oracle(&["FV(6%/year, 99999 years, -1)"]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+    assert!(!out.stderr.contains("Traceback"), "{}", out.describe());
+    let f = fixture(
+        "oracle-huge",
+        "h.vx",
+        "# vinex 0.1\n# ref closed-form = 1/2\nx = FV(5%, 5000, -1)  # => 1\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout.contains("h.vx:2: x: stated 1/2, oracle "),
+        "{}",
+        out.describe()
+    );
+}

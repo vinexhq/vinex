@@ -455,11 +455,20 @@ def show(x):
     u = unit_text(x.unit)
     suffix = f" {u}" if u else ""
     lines = []
-    frac = f"{x.v.numerator}/{x.v.denominator}"
-    if len(frac) <= 200:
+    frac = short_fraction(x.v)
+    if frac is not None:
         lines.append(frac + suffix)
     lines.append(decimal(x.v, 13) + suffix)
     return "\n".join(lines)
+
+
+def short_fraction(v):
+    """`p/q`, or None when it would pass 200 characters (checked on the
+    bit lengths, before any digit is built)."""
+    bits = v.numerator.bit_length() + v.denominator.bit_length()
+    if bits > 600:  # 600 bits are about 181 digits
+        return None
+    return f"{v.numerator}/{v.denominator}"
 
 
 def round_half_away(x, places):
@@ -520,7 +529,7 @@ def compare(stated, tolerance, text):
         return decimal(x.v, 13) + suffix
     if kind == "fraction":
         same = x.v == value
-        shown = f"{x.v.numerator}/{x.v.denominator}"
+        shown = short_fraction(x.v) or decimal(x.v, 13) + " (fraction too long to show)"
     elif tolerance:
         same = abs(x.v - value) <= abs(value) * tolerance
         shown = decimal(x.v, places)
@@ -561,12 +570,14 @@ def check_file(path):
         for r, stated, tolerance in waiting:
             where = f"{path}:{r}: {name.strip()}"
             try:
-                got = compare(parse_stated(stated), tolerance, expr)
-            except Unsupported as e:
-                failures.append(f"{where}: unsupported expression `{expr}`: {e}")
-                continue
+                parsed = parse_stated(stated)
             except (ValueError, ZeroDivisionError):
                 failures.append(f"{where}: unreadable stated value `{stated}`")
+                continue
+            try:
+                got = compare(parsed, tolerance, expr)
+            except Unsupported as e:
+                failures.append(f"{where}: unsupported expression `{expr}`: {e}")
                 continue
             if got is not None:
                 failures.append(f"{where}: stated {stated}, oracle {got}")
@@ -621,5 +632,19 @@ def main(argv):
     return 2
 
 
+def run(argv):
+    """`main`, with no traceback ever: an unexpected failure is one line."""
+    # Values can have more digits than Python 3.11+ converts by default.
+    if hasattr(sys, "set_int_max_str_digits"):
+        sys.set_int_max_str_digits(0)
+    try:
+        return main(argv)
+    except RecursionError:
+        print("unsupported expression: nested too deeply", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - reported, not raised
+        print(f"oracle error: {type(e).__name__}: {e}", file=sys.stderr)
+    return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(run(sys.argv[1:]))
