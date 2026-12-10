@@ -856,6 +856,51 @@ pub fn text_cell(s: &str, reg: &Registry) -> String {
 
 /// Text for `&` concatenation: numbers use display rules, text is raw; a
 /// `limit` error when it would be longer than [`MAX_TEXT`] characters.
+/// The first error a list or row holds, at any depth its display reaches
+/// ([`SHOWN_DEPTH`]), every item included (not only the 10 shown). Rows of
+/// a table already around aren't looked into, as they show as `row (…)`;
+/// tables show as `table (N rows)` and aren't either. Each shared list is
+/// looked through once per place it can show differently.
+pub fn held_error(v: &Value, around: &[usize]) -> Option<Value> {
+    fn walk(
+        v: &Value,
+        depth: usize,
+        around: &mut Vec<usize>,
+        seen: &mut HashMap<(usize, Vec<usize>), usize>,
+    ) -> Option<Value> {
+        if depth >= SHOWN_DEPTH && is_nested(v) {
+            return None;
+        }
+        match v {
+            Value::Error(_) => Some(v.clone()),
+            Value::List(items) => {
+                if Rc::strong_count(items) > 1 {
+                    let key = (Rc::as_ptr(items) as usize, around.clone());
+                    match seen.get(&key) {
+                        Some(&d) if d <= depth => return None,
+                        _ => seen.insert(key, depth),
+                    };
+                }
+                items.iter().find_map(|x| walk(x, depth + 1, around, seen))
+            }
+            Value::Row(r) if !around.contains(&r.table) => {
+                around.push(r.table);
+                let found = r
+                    .loaded()
+                    .iter()
+                    .find_map(|x| walk(x, depth + 1, around, seen));
+                around.pop();
+                found
+            }
+            _ => None,
+        }
+    }
+    match v {
+        Value::List(_) | Value::Row(_) => walk(v, 0, &mut around.to_vec(), &mut HashMap::new()),
+        _ => None,
+    }
+}
+
 pub fn to_text(v: &Value, reg: &Registry) -> Result<String, Value> {
     to_text_around(v, reg, &[])
 }
@@ -865,7 +910,10 @@ pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> Result<Str
     match v {
         Value::Text(s) => Ok(s.clone()),
         Value::Blank => Ok(String::new()),
-        _ => display_text(v, reg, around),
+        _ => match held_error(v, around) {
+            Some(e) => Err(e),
+            None => display_text(v, reg, around),
+        },
     }
 }
 

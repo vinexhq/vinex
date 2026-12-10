@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Case ids not yet delivered. M3a is done when this is empty.
-const PENDING: &[&str] = &["33", "60", "61", "62", "63"];
+const PENDING: &[&str] = &["33", "61", "62", "63"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(60);
@@ -1289,9 +1289,14 @@ fn cases() -> Vec<Case> {
                 ] {
                     cx.eval_err(e, Some("t.vx"), code)?;
                 }
+                // Where it started (D1: `b`'s formula), through row 2's cell.
                 let j = cx.eval_err("t sort by b", Some("t.vx"), "div-zero")?;
                 let at = &j["value"]["error"];
-                check(at["line"] == 6, || format!("located at row 2's cell: {j}"))
+                let cell = &one(&j, "errors", "div-zero")?["cause"][0];
+                check(
+                    at["line"] == 3 && cell["name"] == "t[2].b" && cell["line"] == 6,
+                    || format!("located at row 2's cell: {j}"),
+                )
             },
         },
         Case {

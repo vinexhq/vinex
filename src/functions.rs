@@ -17,6 +17,11 @@ pub const SHAPE_ONLY: &[&str] = &[
     "ROWS", "FIRST", "LAST", "ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT",
 ];
 
+/// Built-ins that take an error argument as a value (the lazy `IFERROR` and
+/// `IFNA` are handled where they are evaluated); every other one given an
+/// error returns the first (§12.2).
+pub const SEE_ERRORS: &[&str] = &["ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT"];
+
 /// The error for calling `written`, a function that is no built-in and not
 /// declared in `doc`: refused (§13.1) or unknown, named as written, with the
 /// closest function's name if `suggest`.
@@ -898,11 +903,12 @@ impl<'d> Evaluator<'d> {
                 "XLOOKUP needs two lists, e.g. XLOOKUP(\"pro\", t.plan, t.seats)",
             ));
         };
-        Ok(keys
-            .iter()
-            .zip(vals.iter())
-            .find(|(k, _)| ops::equal(key, k, &self.reg, excel).unwrap_or(false))
-            .map(|(_, v)| v.clone()))
+        for (k, v) in keys.iter().zip(vals.iter()) {
+            if ops::matches(key, k, &self.reg, excel)? {
+                return Ok(Some(v.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// A rate: plain per-period number, or percent per time (§13.2).

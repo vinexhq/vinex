@@ -77,7 +77,7 @@ user-visible deviations at the end.
 `src/functions.rs` (functions that handled errors themselves), `src/value.rs` (`&` with
 held errors), `tests/cli.rs`, `SPEC.md` (§12.2)
 **Acceptance criteria:**
-- [ ] `XLOOKUP(1/0, [1,2], [3,4])`, `SWITCH(1, 1/0, "x", "y")`, `TEXT(1/0, "0.00")`,
+- [x] `XLOOKUP(1/0, [1,2], [3,4])`, `SWITCH(1, 1/0, "x", "y")`, `TEXT(1/0, "0.00")`,
       `"a" & [1, 1/0]` → `div-zero`; `"a" & t` → `type`; `XLOOKUP(5, [1 USD, 5 USD], [3, 4])`
       → `unit-mismatch`; `t sort by b` with `b` = `1/0` in row 2 → `div-zero` located at that
       cell — case 60

@@ -471,6 +471,19 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
     }
 }
 
+/// Whether a lookup key (`XLOOKUP`'s, a `SWITCH` subject) matches `b`, a
+/// candidate: values of different kinds and error candidates never match,
+/// but quantities of different dimensions are a `unit-mismatch` (§12.2).
+pub fn matches(key: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, Value> {
+    if b.is_error() {
+        return Ok(false);
+    }
+    match equal(key, b, reg, excel) {
+        Err(Value::Error(e)) if e.code == "type" => Ok(false),
+        r => r,
+    }
+}
+
 pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Ordering, Value> {
     match (a, b) {
         (Value::Num(x), Value::Num(y)) => {
@@ -554,6 +567,10 @@ pub fn sort_keys(
     });
     let several = values.iter().filter(|v| !matches!(v, Value::Blank)).count() > 1;
     let mut keys = Vec::with_capacity(values.len());
+    // A key cell that is an error is the sort's error (§9.6).
+    if let Some(e) = values.iter().find(|v| v.is_error()) {
+        return Err((*e).clone());
+    }
     for &v in values {
         if matches!(v, Value::Blank) {
             keys.push(None);

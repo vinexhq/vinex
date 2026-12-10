@@ -2022,13 +2022,23 @@ impl<'d> Evaluator<'d> {
                     1
                 } else {
                     let case = m.pop();
-                    let subject = m.vals.last().expect("the SWITCH subject");
-                    if ops::equal(subject, &case, &self.reg, excel).unwrap_or(false) {
+                    if case.is_error() {
                         m.pop();
-                        m.tail(f, id, args[k + 1]);
-                        return None;
+                        return Some(case);
                     }
-                    k + 2
+                    let subject = m.vals.last().expect("the SWITCH subject");
+                    match ops::matches(subject, &case, &self.reg, excel) {
+                        Ok(true) => {
+                            m.pop();
+                            m.tail(f, id, args[k + 1]);
+                            return None;
+                        }
+                        Ok(false) => k + 2,
+                        Err(e) => {
+                            m.pop();
+                            return Some(e);
+                        }
+                    }
                 };
                 if next + 1 < args.len() {
                     m.then(f, id, next as u32, args[next]);
@@ -2062,6 +2072,9 @@ impl<'d> Evaluator<'d> {
             }
             "XLOOKUP" => {
                 let vals = m.vals.split_off(m.vals.len() - 3);
+                if let Some(e) = vals.iter().find(|v| v.is_error()) {
+                    return Some(e.clone());
+                }
                 if !crate::limits::step(work(&vals)) {
                     self.stop(m);
                     return None;
@@ -2084,6 +2097,13 @@ impl<'d> Evaluator<'d> {
             }
             upper => {
                 let vals = m.vals.split_off(m.vals.len() - args.len());
+                // An error given as an argument is the result, except to the
+                // functions that look at errors (§12.2).
+                if !crate::functions::SEE_ERRORS.contains(&upper) {
+                    if let Some(e) = vals.iter().find(|v| v.is_error()) {
+                        return Some(e.clone());
+                    }
+                }
                 let ctx = m.frames[f as usize].scope.ctx;
                 let key = self.range_call(upper, &vals, ctx.excel);
                 if let Some(v) = key
@@ -2225,6 +2245,13 @@ impl<'d> Evaluator<'d> {
                     "give it a default with `?? \"\"`",
                 );
             }
+        }
+        if [&a, &b].iter().any(|v| matches!(v, Value::Table(_))) {
+            return Value::err_hint(
+                "type",
+                "cannot join a table to text",
+                "join a column's values with `TEXTJOIN(\", \", true, t.column)`",
+            );
         }
         // The left side's text grows in place: a long `&` chain copies each
         // part once.

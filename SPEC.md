@@ -1354,7 +1354,9 @@ summary = customers where plan != "pro" select plan, mrr
   Rows are never dropped silently. Handle blanks explicitly:
   `where not ISBLANK(since) and since > d` (`and` short-circuits) or
   `where (since ?? 1900-01-01) > d`.
-- `t sort by col [asc|desc], …`: stable sort. Blanks sort last.
+- `t sort by col [asc|desc], …`: stable sort. Blanks sort last. A key
+  cell that is an error makes the whole expression that error (the first,
+  located where it started, with the cell in its cause).
 - `t select col, …`: keep only these columns, in this order. A column
   selected twice is a `duplicate-name` error at the second.
 - `t limit n`: first `n` rows.
@@ -1383,8 +1385,8 @@ condition uses, `sort by` its key columns, `t[i].col` and `.col` one column.
 `ISNUMBER` and `ISTEXT` read none (so `ISERROR(t)` is `false` even when some
 of `t`'s cells are errors: a table is not an error), nor do `IF`, `IFERROR`,
 `SWITCH` and the like, which pass a table through. Other functions that take
-a table (`SUM(t)`, `COUNT(t)`, `CONCAT(t)`, …), `&` and showing a table read
-all of its cells. So a computed column may filter or sort its own table, as
+a table (`SUM(t)`, `COUNT(t)`, `CONCAT(t)`, …) and showing a table read
+all of its cells (`&` with a table is a `type` error, [§12.2](#122-semantics)). So a computed column may filter or sort its own table, as
 long as it doesn't read its own value for the row being computed:
 
 ```vinex isolated
@@ -1678,7 +1680,8 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
   of an expression, [§4.5](#45-lines-and-continuation); only values that hold
   each other, such as `v2 = [v1]`, go deeper) show as `…`.
 - Text made from a value (`&`, `CONCAT`, `TEXTJOIN`) uses this display, `…`
-  and `row (…)` included.
+  and `row (…)` included, unless the value holds an error
+  ([§12.2](#122-semantics)).
 - `--precision N` and `--exact` override this on the CLI.
 
 ---
@@ -1776,6 +1779,30 @@ Warnings don't change the exit code:
   (`fn pick(c, a, b) = IF(c, a, b)`: `pick(true, 1, q)` reads `q`); an
   unknown or refused function evaluates none.
   A table read as a whole reads every cell.
+- A built-in given an error as an argument returns it (the first, in
+  argument order): `TEXT(1/0, "0.00")`, `COUNT(1, 1/0)` and
+  `XLOOKUP(1/0, keys, values)` are `div-zero`. The exceptions look at errors
+  (`ISERROR`, `ISBLANK`, `ISNUMBER`, `ISTEXT`) or see only what they
+  evaluate (`IF`, `IFS`, `SWITCH`, `IFERROR`, `IFNA`, above):
+  `SWITCH(1, 1/0, "x", "y")` is the `div-zero` of the case it tries. Errors
+  inside a list or column argument are each function's to handle: `SUM`
+  returns the first, `COUNT` doesn't count them.
+- `XLOOKUP` and `SWITCH` match their key as `==` does, except that values
+  of different kinds (a number and a text) and error cells never match; a
+  quantity of another dimension is a `unit-mismatch`
+  (`XLOOKUP(5, [1 USD, 5 USD], [3, 4])`).
+- Text made from a value that holds an error, at any depth
+  ([§11.2](#112-display-rules)), is that error: `"a" & [1, 1/0]` and
+  `CONCAT([[1, 1/0]])` are `div-zero`. `&` with a table is a `type` error
+  ("cannot join a table to text", hint `TEXTJOIN(", ", true, t.column)`).
+
+```vinex isolated
+# vinex 0.1
+a = IFERROR(TEXT(1/0, "0.00"), "n/a")       # => "n/a"
+b = ISERROR(SWITCH(1, 1/0, "x", "y"))       # => true
+c = XLOOKUP("b", [1, "b"], [3, 4])          # => 4
+d = IFERROR("total: " & [1, 1/0], "n/a")    # => "n/a"
+```
 
 ### 12.3 Message format
 

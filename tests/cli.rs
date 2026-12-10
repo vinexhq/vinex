@@ -3132,3 +3132,110 @@ fn a_formula_result_in_a_unit_column_is_checked_like_a_literal() {
     );
     assert!(!err.contains("cannot convert"), "{err}");
 }
+
+#[test]
+fn a_built_in_given_an_error_returns_the_first_one() {
+    for expr in [
+        "TEXT(1/0, \"0.00\")",
+        "COUNT(1, 1/0)",
+        "DATE(2020, 1/0, 1/0)",
+    ] {
+        assert_eq!(
+            eval_error(expr),
+            "error[div-zero]: division by zero",
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn switch_returns_an_error_in_a_case_it_tries() {
+    assert_eq!(
+        eval_error("SWITCH(1, 1/0, \"x\", \"y\")"),
+        "error[div-zero]: division by zero"
+    );
+    // A case after the one that matches isn't evaluated.
+    assert_eq!(eval("SWITCH(1, 1, \"x\", 1/0, \"y\")"), "\"x\"");
+    // Cases match as lookups do.
+    assert_eq!(
+        eval_error("SWITCH(5, 5 USD, \"x\", \"y\")"),
+        "error[unit-mismatch]: cannot compare a plain number with USD"
+    );
+    assert_eq!(
+        eval("SWITCH(\"a\", 1, \"x\", \"a\", \"y\", \"z\")"),
+        "\"y\""
+    );
+}
+
+#[test]
+fn xlookup_returns_an_error_key() {
+    assert_eq!(
+        eval_error("XLOOKUP(1/0, [1, 2], [3, 4])"),
+        "error[div-zero]: division by zero"
+    );
+}
+
+#[test]
+fn a_lookup_comparing_different_dimensions_is_a_unit_mismatch() {
+    assert_eq!(
+        eval_error("XLOOKUP(5, [1 USD, 5 USD], [3, 4])"),
+        "error[unit-mismatch]: cannot compare a plain number with USD"
+    );
+    // Values of other kinds never match; error cells in the list are skipped.
+    assert_eq!(eval("XLOOKUP(\"b\", [1, \"b\"], [3, 4])"), "4");
+    assert_eq!(eval("XLOOKUP(2, [1/0, 2], [3, 4])"), "4");
+}
+
+#[test]
+fn text_made_from_a_value_holding_an_error_is_that_error() {
+    for expr in [
+        "\"a\" & [1, 1/0]",
+        "[1, [2, 1/0]] & \"a\"",
+        "CONCAT([[1, 1/0]])",
+        "TEXTJOIN(\",\", true, [[1/0]])",
+    ] {
+        assert_eq!(
+            eval_error(expr),
+            "error[div-zero]: division by zero",
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn joining_a_table_to_text_is_a_type_error() {
+    let p = temp_copy(
+        "cat-table.vx",
+        "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n",
+    );
+    let (code, _, err) = vinex(&["eval", "\"a\" & t", "-f", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.starts_with("<expr>:1:1: error[type]: cannot join a table to text"),
+        "{err}"
+    );
+    assert!(
+        err.contains("hint: join a column's values with `TEXTJOIN(\", \", true, t.column)`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn sorting_by_a_column_with_an_error_cell_is_that_error() {
+    let p = temp_copy(
+        "sort-error.vx",
+        "# vinex 0.1\ntable t\n| a | b = 1 / a |\n| - | --------- |\n| 1 |   |\n| 0 |   |\n",
+    );
+    let (code, out, _) = vinex(&["eval", "t sort by b", "-f", p.to_str().unwrap(), "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    // Where it started (the column formula), through the cell it is in.
+    let e = &j["errors"][0];
+    assert_eq!(
+        (&e["code"], &e["line"], &e["col"]),
+        (&"div-zero".into(), &3.into(), &11.into()),
+        "{out}"
+    );
+    assert_eq!(e["cause"][0]["name"], "t[2].b", "{out}");
+    assert_eq!(e["cause"][0]["line"], 6, "{out}");
+}
