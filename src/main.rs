@@ -581,7 +581,7 @@ fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String)
     let mut first: Option<(usize, usize, String, (usize, usize))> = None;
     let mut note = |changes: Vec<report::Change>, d: &Doc| {
         let stale: Vec<_> = changes.into_iter().filter(|c| c.old.is_some()).collect();
-        json.extend(stale_json(&stale, d, &file.display));
+        json.extend(stale_json(&stale, d, file));
         lines.extend(stale.iter().map(|c| c.line + 1));
         if let Some(c) = stale.first() {
             if first.as_ref().is_none_or(|f| c.line + 1 < f.0) {
@@ -640,7 +640,7 @@ fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String)
         if lines.len() == 1 { "line" } else { "lines" },
         listed.join(", ")
     );
-    let hint = format!("run `vinex calc {}`", file.display);
+    let hint = report::stale_hint(&file.display, file.markdown);
     let at = report::Place {
         file: &file.display,
         line,
@@ -660,12 +660,14 @@ fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String)
 }
 
 /// A `stale-annotation` warning (§14.3) for each change, at its `# =>`.
-fn stale_json(stale: &[report::Change], doc: &Doc, file: &str) -> Vec<Json> {
+fn stale_json(stale: &[report::Change], doc: &Doc, file: &File) -> Vec<Json> {
+    let hint = report::stale_hint(&file.display, file.markdown);
+    let file = &file.display;
     stale
         .iter()
         .map(|c| {
             json!({"severity": "warning", "code": "stale-annotation",
-                   "message": esc(&c.stale_message()), "hint": report::STALE_HINT,
+                   "message": esc(&c.stale_message()), "hint": hint,
                    "file": file, "line": c.line + 1, "col": doc.file_col(c.line, c.col),
                    "names": [c.name], "cause": [], "cause_omitted": 0})
         })
@@ -1712,12 +1714,13 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                     changes.push(json!({"line": line + 1, "old": old, "new": esc(new)}));
                     // Stale annotations are warnings, unless calc fixes them.
                     if c.old.is_some() && calc != Some(false) {
-                        warnings.extend(stale_json(std::slice::from_ref(c), &doc, &file.display));
+                        warnings.extend(stale_json(std::slice::from_ref(c), &doc, &file));
                     }
                 }
                 if calc.is_none() && old.is_some() {
                     if !json {
-                        text_out.push_str(&report::render_stale(c, &file.display, &doc));
+                        let hint = report::stale_hint(&file.display, file.markdown);
+                        text_out.push_str(&report::render_stale(c, &file.display, &doc, &hint));
                     }
                     n_warnings += 1;
                 } else if calc == Some(true) {

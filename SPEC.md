@@ -1183,7 +1183,7 @@ big = customers where seats > 20   # => table (2 rows)
   included. `check` gives one per annotation, at its `# =>` (or the cell's
   text); the others one summary at the first, with the count and at most 20
   line numbers: `m.vx:5:22: warning[stale-annotation]: 3 stale annotations
-  (lines 5, 9, 12)`, hint `` run `vinex calc m.vx` ``. In JSON every command
+  (lines 5, 9, 12)`, hint `` run `vinex calc m.vx` `` ([§12.1](#121-codes)). In JSON every command
   lists one warning per stale annotation.
 - `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
   keep committed results up to date.
@@ -1273,8 +1273,8 @@ Warnings don't change the exit code:
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
-| `stale-annotation` | An annotation or computed cell output that differs from its value ([§11.1](#111-annotations)), at its `# =>` (or the cell's text), naming the value or cell. |
-| `annotations-unchecked` | `get` couldn't check the file's annotations: its check (which evaluates the whole file) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
+| `stale-annotation` | An annotation or computed cell output that differs from its value ([§11.1](#111-annotations)), at its `# =>` (or the cell's text), naming the value or cell (`affects:` in text). Its hint is one command to paste: `` run `vinex calc 'my model.vx'` `` (the path quoted when a shell needs it; `--markdown -` for Markdown read from stdin). |
+| `annotations-unchecked` | `get`, `eval -f`, `set` or `inputs` couldn't check the file's annotations: its check (which evaluates the whole file) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
 
 ### 12.2 Semantics
 

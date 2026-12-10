@@ -29,8 +29,23 @@ pub struct Change {
     pub new: String,
 }
 
-/// What a `stale-annotation` warning suggests.
-pub const STALE_HINT: &str = "run `vinex calc`";
+/// What a `stale-annotation` warning suggests, for `file` as given: one
+/// command to paste (the path quoted for a shell when it needs it, and
+/// `--markdown -` for Markdown read from stdin).
+pub fn stale_hint(file: &str, markdown: bool) -> String {
+    let arg = if file == "-" {
+        if markdown { "--markdown -" } else { "-" }.to_string()
+    } else if !file.is_empty()
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c))
+    {
+        file.to_string()
+    } else {
+        format!("'{}'", file.replace('\'', "'\\''"))
+    };
+    format!("run `vinex calc {arg}`")
+}
 
 impl Change {
     /// A stale annotation's message: `` `3` → `2` ``.
@@ -43,16 +58,17 @@ impl Change {
     }
 }
 
-/// A stale annotation (§11.1) as a `stale-annotation` warning, in text.
-pub fn render_stale(c: &Change, file: &str, doc: &Doc) -> String {
+/// A stale annotation (§11.1) as a `stale-annotation` warning, in text,
+/// naming its value or cell.
+pub fn render_stale(c: &Change, file: &str, doc: &Doc, hint: &str) -> String {
     let msg = c.stale_message();
     layout(
         Sev::Warning,
         "stale-annotation",
         &msg,
-        Some(STALE_HINT),
+        Some(hint),
         Some(c.place(file, doc)),
-        None,
+        Some(affects_line(&[&c.name])),
     )
 }
 

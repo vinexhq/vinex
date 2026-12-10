@@ -2044,7 +2044,8 @@ fn check_shows_a_stale_annotation_at_its_column_with_its_source_line() {
         err,
         format!(
             "{path}:2:12: warning[stale-annotation]: `3` → `2`\n \
-             2 | x = 1 + 1  # => 3\n   |            ^^^^^^\n  hint: run `vinex calc`\n\
+             2 | x = 1 + 1  # => 3\n   |            ^^^^^^\n  hint: run `vinex calc {path}`\n  \
+             affects: x\n\
              {path}: ok, 1 warning(s)\n"
         )
     );
@@ -2263,4 +2264,28 @@ fn affects_names_an_expression_by_its_label() {
         "{err}"
     );
     assert!(err.ends_with("  affects: <expr>\n"), "{err}");
+}
+
+#[test]
+fn the_stale_hint_is_one_command_to_paste() {
+    let dir = std::env::temp_dir().join(format!("vinex-test-{}-hint", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("my model.vx"), "# vinex 0.1\nx = 1 + 1  # => 3\n").unwrap();
+    let run = |args: &[&str]| common::vinex(args).dir(&dir).run();
+    let hint = "  hint: run `vinex calc 'my model.vx'`\n";
+    assert!(run(&["check", "my model.vx"]).stderr.contains(hint));
+    assert!(run(&["get", "my model.vx", "x"]).stderr.ends_with(hint));
+    let j: serde_json::Value =
+        serde_json::from_str(&run(&["check", "my model.vx", "--json"]).stdout).unwrap();
+    assert_eq!(j["warnings"][0]["hint"], "run `vinex calc 'my model.vx'`");
+    let md = "```vinex\nx = 1 + 1  # => 3\n```\n";
+    let out = common::vinex(["get", "-", "x", "--markdown"])
+        .stdin(md)
+        .run();
+    assert!(
+        out.stderr
+            .ends_with("  hint: run `vinex calc --markdown -`\n"),
+        "{}",
+        out.stderr
+    );
 }
