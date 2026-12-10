@@ -948,7 +948,9 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
    `1 h*month`, also in a cell or read by `VALUE`); `to`; aligning units for `+`, `-` and comparisons,
    including those made by `where`, `sort by` and `t[pred]`; the first unit
    winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments
-   (`PMT(0.5%/month, 52 weeks, 1000 USD)`); `SUM`, `MIN` and `MAX` over mixed
+   (`PMT(0.5%/month, 52 weeks, 1000 USD)`) and payments converted into the
+   rate's period (`FV(0.5%/month, 30 years, -100 USD/week)`,
+   [§13.2](#132-finance-functions-and-units)); `SUM`, `MIN` and `MAX` over mixed
    units; a data cell converted into its column's unit (`1 month` in a
    `d: days` column); a computed column's result converted into its header's
    unit (`d: days = m`). The warning is given once per formula (or column, for
@@ -2001,7 +2003,7 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 # vinex 0.1
 loan    = 300_000 USD
 payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
-saved   = FV(6%/year, 10 years, -100 USD/month)            # => 15,816.95 USD
+saved   = FV(6%/year, 10 years, -100 USD/month)    # => 15,816.95 USD
 ```
 
 ---
