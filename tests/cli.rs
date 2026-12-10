@@ -1895,3 +1895,25 @@ fn a_value_set_and_requested_twice_is_reported_once_in_json() {
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(j["errors"].as_array().unwrap().len(), 1, "{j}");
 }
+
+#[test]
+fn inputs_reports_the_static_errors_check_finds() {
+    let p = temp_copy(
+        "inputs-static.vx",
+        "# vinex 0.1\na = 1\nx = IF(false, nosuch, 1)\n",
+    );
+    let f = p.to_str().unwrap();
+    assert_eq!(vinex(&["check", f]).0, 1);
+    let (code, out, _) = vinex(&["inputs", f, "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["errors"][0]["code"], "unknown-name", "{j}");
+    assert_eq!(
+        (&j["errors"][0]["line"], &j["errors"][0]["col"]),
+        (&serde_json::json!(3), &serde_json::json!(15)),
+        "{j}"
+    );
+    let (code, _, err) = vinex(&["inputs", f]);
+    assert_eq!(code, 1);
+    assert!(err.contains("error[unknown-name]"), "{err}");
+}

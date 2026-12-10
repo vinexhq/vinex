@@ -291,3 +291,6 @@ invalid output, no `ok`/exit mismatch, and no error ref without a location in a 
 ### Verdict
 No blockers left. **APPROVE once R1 is resolved**, either fixed or with the SPEC wording
 narrowed and the change recorded. Everything else is verified.
+
+### Resolution of the fix re-review
+- **R1** fixed: `inputs` takes its static errors from `report::static_errors`, the document's errors plus those `check`'s name resolution finds (`unknown-name`, …), in text and JSON; `x = IF(false, nosuch, 1)` → `inputs` exit 1 with `unknown-name` at 3:15 (`inputs_reports_the_static_errors_check_finds`, seen failing first).

@@ -208,6 +208,29 @@ pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String)
     })
 }
 
+/// The static errors `check` reports (§12.1), without evaluating: the
+/// document's, and those found by resolving names (`unknown-name`, …), in
+/// file order, once per code and place.
+pub fn static_errors(doc: &Doc, ev: &Evaluator) -> Vec<Diag> {
+    let mut errors: Vec<Diag> = doc
+        .diags
+        .iter()
+        .filter(|d| d.sev == Sev::Error)
+        .cloned()
+        .collect();
+    let mut seen: HashSet<(usize, usize, String)> = errors
+        .iter()
+        .map(|d| (d.line, d.col, d.code.clone()))
+        .collect();
+    for d in crate::resolve::check_with(doc, ev.shadowed()) {
+        if d.sev == Sev::Error && seen.insert((d.line, d.col, d.code.clone())) {
+            errors.push(d);
+        }
+    }
+    errors.sort_by_key(|d| (d.line, d.col));
+    errors
+}
+
 pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
     let mut out = Analysis::default();
     let static_lines: HashSet<(usize, usize)> = doc

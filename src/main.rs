@@ -436,12 +436,6 @@ fn main_doc(file: &File, json: bool) -> Result<Doc, u8> {
     }
 }
 
-fn print_static_errors(doc: &Doc, file: &str) {
-    for d in doc.diags.iter().filter(|d| d.sev == Sev::Error) {
-        eprint!("{}", report::render(d, file, doc));
-    }
-}
-
 /// Renders an error from a command-line expression.
 fn render_expr_error(v: &Value, ev: &Evaluator, expr_src: Option<usize>) -> String {
     let Value::Error(e) = v else {
@@ -1610,24 +1604,25 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         Ok(d) => d,
         Err(c) => return c,
     };
-    if !json {
-        print_static_errors(&doc, &file.display);
-    }
     let ev = Evaluator::new(&doc);
+    // Every static error `check` finds (it reports on the whole file), then
+    // each input whose value is an error that started elsewhere.
+    let statics = report::static_errors(&doc, &ev);
+    if !json {
+        for d in &statics {
+            eprint!("{}", report::render(d, &file.display, &doc));
+        }
+    }
     let mut items = Vec::new();
-    // Every static error (it reports on the whole file), then each input
-    // whose value is an error that started elsewhere.
-    let mut errors: Vec<Json> = doc
-        .diags
+    let mut errors: Vec<Json> = statics
         .iter()
-        .filter(|d| d.sev == Sev::Error)
         .map(|d| report::diag_json(d, &file.display, &doc))
         .collect();
     // Reported once per code and place, in linear time.
     let place = |e: &Json| (e["code"].to_string(), e["line"].as_u64(), e["col"].as_u64());
     let mut seen: std::collections::HashSet<_> = errors.iter().map(place).collect();
     // Exit 1 on any error, as `check` would (§14.4).
-    let mut failed = doc.diags.iter().any(|d| d.sev == Sev::Error);
+    let mut failed = !statics.is_empty();
     let mut out = String::new();
     let mut section: Option<&String> = None;
     for (i, d) in doc.values.iter().enumerate() {
