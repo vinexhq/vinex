@@ -266,14 +266,27 @@ fn diagnostic(
            "cause_omitted": 0})
 }
 
+/// A JSON array of these values, as text (not copied into a tree).
+fn list_text(items: &[Json]) -> String {
+    let mut out = String::from("[");
+    for (i, j) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&j.to_string());
+    }
+    out.push(']');
+    out
+}
+
 /// The JSON envelope (§14.3) as text: `schema`, `ok` (no errors),
 /// `errors`, `warnings`, then each `(key, JSON text)` of `fields`.
 fn envelope(errors: &[Json], warnings: &[Json], fields: &[(&str, String)]) -> String {
     let mut out = format!(
         "{{\"schema\":1,\"ok\":{},\"errors\":{},\"warnings\":{}",
         errors.is_empty(),
-        Json::from(errors.to_vec()),
-        Json::from(warnings.to_vec())
+        list_text(errors),
+        list_text(warnings)
     );
     // A value's text may be gigabytes: copied once, into a string of the
     // right size.
