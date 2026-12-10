@@ -2500,7 +2500,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   | Rows in a table | 10,000,000 | static, at the first row beyond; the table holds no rows and is a `limit` error wherever it is read |
   | Items in a list, arguments in a call | 10,000,000 | static, at the first item beyond |
   | Cells in a grid range | 1,000,000 | the range is a `limit` error |
-  | Characters in a text | 10,000,000 | static for a literal; otherwise the value is a `limit` error: a data cell, or text made by `&`, `CONCAT`, `TEXTJOIN`, `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER` or from a value's display ([§11.2](#112-display-rules)), found before the text is built |
+  | Characters in a text | 10,000,000 | static for a literal; otherwise the value is a `limit` error: a data cell, or text made by `&`, `CONCAT`, `TEXTJOIN`, `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER`, `TEXT`, from a value's display ([§11.2](#112-display-rules)) or as the canonical text of a number a character function reads ([§13.3](#133-text-functions)), found before the text is built (`TEXT(1e9999, "0")` is 10,000 digits, within the limit) |
 
   A message that shows a value (`XLOOKUP`'s "… not found") cuts its display
   after about 1,000 characters with `…`.
@@ -2520,7 +2520,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
   A step is a node of an expression evaluated, a cell a column, range or table
   operator reads, or a value given to a built-in (`SUM` over 1,000 values
-  takes 1,000 steps). The default is roughly 15 minutes of work: it stops
+  takes 1,000 steps), with one more for every 100 bytes (UTF-8) of a text a
+  built-in is given or makes (`LEN` of a 1,000,000-character text takes about
+  10,000). The default is roughly 15 minutes of work: it stops
   runaway formulas, not real models; `--timeout` is the usual way to bound
   time. Once the time is up, every file not yet done fails. Memory is every byte vinex has
   allocated, reading and parsing included, checked at every step and while

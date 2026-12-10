@@ -2153,6 +2153,13 @@ impl<'d> Evaluator<'d> {
                     return None;
                 }
                 let v = self.builtin(upper, vals, ctx);
+                // And through the text it makes.
+                if let Value::Text(s) = &v {
+                    if !crate::limits::step((s.len() / TEXT_STEP) as u64) {
+                        self.stop(m);
+                        return None;
+                    }
+                }
                 if let Some(k) = key {
                     self.range_calls.borrow_mut().insert(k, v.clone());
                 }
@@ -3100,7 +3107,6 @@ fn settle(v: Value, taint: Option<Value>) -> Value {
     }
 }
 
-/// The steps a built-in takes over `args`: one per value in them.
 /// `span` of `text` widened over the parentheses it leaves out (a
 /// parenthesised operand's span doesn't cover them), so it is balanced.
 fn balanced(text: &str, (mut s, mut e): Span) -> Span {
@@ -3189,15 +3195,23 @@ fn one_line(text: &str) -> String {
     out
 }
 
+/// The steps a built-in takes over `args`: one per value in them, and one
+/// more per [`TEXT_STEP`] bytes of a text it reads (§14.6); the text it
+/// makes is counted once made.
 fn work(args: &[Value]) -> u64 {
     let size = |v: &Value| match v {
         Value::List(items) => items.len(),
         Value::Table(t) => t.rows.len() * t.cols.len(),
         Value::Row(r) => r.cols.len(),
+        Value::Text(s) => 1 + s.len() / TEXT_STEP,
         _ => 1,
     };
     args.iter().map(|v| size(v) as u64).sum()
 }
+
+/// The bytes of text a built-in reads or makes in one evaluation step: a
+/// step is roughly 100 ns, and scanning a byte under 1 ns.
+const TEXT_STEP: usize = 100;
 
 fn as_table(v: Value) -> Result<Rc<TableVal>, Value> {
     match v {
@@ -4156,6 +4170,28 @@ mod tests {
         assert!(!runs_out_of_steps(&decls, &["l"], 3_000));
         assert!(runs_out_of_steps(&decls, &[&sums], 3_000));
         assert!(!runs_out_of_steps(&decls, &[&sums], 20_000));
+    }
+
+    #[test]
+    fn text_given_to_a_built_in_counts_a_step_per_100_bytes() {
+        let decls = format!("big = \"{}\"\n", "a".repeat(100_000));
+        let lens = ["LEN(big)"; 10].join(" + ");
+        assert!(!runs_out_of_steps(&decls, &["big"], 3_000));
+        assert!(runs_out_of_steps(&decls, &[&lens], 3_000));
+        assert!(!runs_out_of_steps(&decls, &[&lens], 20_000));
+    }
+
+    #[test]
+    fn text_a_built_in_makes_counts_a_step_per_100_bytes() {
+        // 1,000 characters each made 100: 100,000 bytes.
+        let decls = format!(
+            "s = \"{}\"\nr = \"{}\"\n",
+            "a".repeat(1_000),
+            "b".repeat(100)
+        );
+        let made = vec!["SUBSTITUTE(s, \"a\", r)"; 10];
+        assert!(runs_out_of_steps(&decls, &made, 3_000));
+        assert!(!runs_out_of_steps(&decls, &made, 20_000));
     }
 
     #[test]

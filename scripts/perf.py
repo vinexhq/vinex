@@ -52,6 +52,9 @@ CEILINGS = {
     # M3a phase 7 review F8: each value holding a shared list with errors
     # is named once, not once per error (out of memory if it were).
     "holders.vx": 3.0,
+    # M3b phase 3: each FIND reads its text once, from its start (N x M:
+    # 10,000 cells over one 1,000,000-character text; 5.2 s on a laptop).
+    "findmany.vx": 15.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -260,6 +263,16 @@ def text_of_list(rows, items):
     return "\n".join(out) + "\n"
 
 
+def find_in_one_text(rows, chars):
+    """`rows` cells each looking, from its own start, for a number that a
+    `chars`-character text doesn't hold: every one reads it to the end."""
+    out = ["# vinex 0.1", 'big = "' + "x" * chars + '"', "table t",
+           "| k | at = IFNA(FIND(k, big, k), 0) |", "| - | - |"]
+    out += [f"| {i} | |" for i in range(1, rows + 1)]
+    out.append("n = COUNT(t.at)")
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -333,6 +346,10 @@ CASES = [
     ("300 values each holding a 100,000-error list, `check --json`", "holders.vx",
      lambda: list_holders(300, 100_000), ["check", "--json", "{file}"],
      '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    # M3b phase 3: text built-ins on many cells reading one large text.
+    ("10,000 cells each FIND in one 1,000,000-character text", "findmany.vx",
+     lambda: find_in_one_text(10_000, 1_000_000), ["get", "{file}", "n"], "10,000",
+     TIMEOUT_S),
 ]
 
 

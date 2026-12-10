@@ -238,8 +238,8 @@ a plain number (`unit` none; percent/per-mille hints allowed) as the canonical J
   the existing perf harness; otherwise Notes only)
 
 **Acceptance criteria:**
-- [ ] `vinex eval 'LEN(TEXT(1e9999, "0"))'` prints `10,000`, linear time
-- [ ] a `TEXT` result over 10,000,000 characters is a `limit` error, found before it is
+- [x] `vinex eval 'LEN(TEXT(1e9999, "0"))'` prints `10,000`, linear time
+- [x] a `TEXT` result over 10,000,000 characters is a `limit` error, found before it is
       built (a unit test with a format that would exceed it)
 
 ## Timings (release; Notes, not assertions)
@@ -348,3 +348,47 @@ unsupported `TEXT`, `CONCAT()`); `TEXT` values, and `arg` → `type` for kind mi
   (Excel 12200) is a `vinex-rule` `arg`.
 - The oracle's `TEXT` is written from the grammar (regular expressions, its own
   grouping and English names); `the_oracle_formats_numbers_and_dates`.
+
+### Task 4
+
+- **A panic task 3 introduced, fixed here:** `TEXT(1/3, f)` with a format of more than
+  65,535 placeholders panicked ("Formatting argument out of range": `format!` widths
+  are 16-bit). Test `text_with_a_long_format_gives_every_digit` (seen panicking).
+  `NumberFormat::format` now makes its digits by long division, 19 at a time
+  (`fixed_digits`): linear in the decimals, never `10^places` nor its `to_string`.
+- `NumberFormat::format` and `format_date` compute the result's exact length before
+  building it and return `limit` above 10,000,000 (test
+  `a_text_result_over_the_text_limit_is_a_limit_error`: 8,388,609 digits with
+  2,796,202 commas; 2^20 × `"dddd "`, 10 characters out for 5 in). The decimals are
+  made first (at most the format's own length) so that `#` decimals trimmed away don't
+  count.
+- The canonical text of a number is at most 42 characters (34 digits, sign, point,
+  `e-10000`), so it needs no check; §14.6 lists it as the plan asks.
+- **Steps (`--max-steps`), a SPEC §14.6 change:** a built-in takes one more step per
+  100 bytes of text it is given (`work`) or makes (counted once made), `TEXT_STEP` in
+  `src/eval.rs`. A step is about 90 ns of work (10^10 ≈ 15 minutes) and a byte scanned
+  under 1 ns, so one step per character would stop a 5-second computation; one per
+  100 bytes keeps the default near 15 minutes of text work. Tests
+  `text_given_to_a_built_in_counts_a_step_per_100_bytes`,
+  `text_a_built_in_makes_counts_a_step_per_100_bytes`. `&` (an operator) is
+  unchanged.
+- `scripts/perf.py` has one enforced case, `findmany.vx`: 10,000 cells each
+  `IFNA(FIND(k, big, k), 0)` over a 1,000,000-character text (ceiling 15 s).
+
+### Timings (release, aarch64-apple-darwin, 10-core laptop)
+
+- A 10,000,000-character text (a literal): `LEN`, `FIND` (no match), `SUBSTITUTE`
+  (all and the 4,000,000th instance), `PROPER`, `UPPER`, `TRIM`, `FIND` from
+  9,999,999: 0.76 s for the file, all of them.
+- **N × M**, 10,000 cells over one 1,000,000-character text: `IFNA(FIND(k, big), 0)`
+  5.2 s (0.52 ms a call: the text is copied, counted and scanned once each);
+  `FIND("y", big, k)` 2.0 s; 10^8 steps of the 10^10 allowed. `LEN(big)` and
+  `FIND("y", big)` in every row take 0.04 s: the evaluator computes a row-invariant
+  call once.
+- `LEN` of 50,000 numbers near 10^±9999 (scientific canonical text): 1.2 s.
+- `TEXT(1e9999, "0")`: 10,000 digits, instant. A 9,000,000-decimal format: 0.36 s for
+  `1/3`, 0.47 s for `1/3^2000 + 1` (a 955-digit denominator).
+- `TEXT` over 100,000 rows, a `#,##0.00` number and a `dddd d mmmm yyyy` date each:
+  0.87 s.
+- `scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every case
+  within its limit (53 s); `findmany.vx` 5.27 s.

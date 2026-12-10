@@ -6,6 +6,8 @@ use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
 use crate::units::{Registry, Unit};
 use crate::value::{text_limit_error, to_text_around, too_long, Hint, Num, Value, MAX_TEXT};
+use num_bigint::BigInt;
+use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -1697,8 +1699,8 @@ fn text_format(v: &Value, fmt: &str) -> Result<String, Value> {
         None => date_format(fmt),
     };
     match (v, number, date) {
-        (Value::Num(n), Some(f), _) => Ok(f.format(&n.v)),
-        (Value::Date(d), _, Some(parts)) => Ok(format_date(*d, &parts)),
+        (Value::Num(n), Some(f), _) => f.format(&n.v),
+        (Value::Date(d), _, Some(parts)) => format_date(*d, &parts),
         (Value::Num(_), None, Some(_)) => {
             mismatch("a number", "date", "use a number format such as `\"0.00\"`")
         }
@@ -1757,8 +1759,9 @@ fn date_format(fmt: &str) -> Option<Vec<DatePart>> {
         .then_some(parts)
 }
 
-/// Date `d` written with `parts`, in English.
-fn format_date(d: i64, parts: &[DatePart]) -> String {
+/// Date `d` written with `parts`, in English; a `limit` error, found
+/// before it is built, when longer than [`MAX_TEXT`].
+fn format_date(d: i64, parts: &[DatePart]) -> Result<String, Value> {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -1785,7 +1788,35 @@ fn format_date(d: i64, parts: &[DatePart]) -> String {
     let (y, m, day) = dates::civil_from_days(d);
     let month = MONTHS[(m - 1) as usize];
     let weekday = DAYS[(dates::weekday(d) - 1) as usize];
-    let mut s = String::new();
+    let len: usize = parts
+        .iter()
+        .map(|part| match *part {
+            DatePart::Year(n) => n,
+            DatePart::Month(1) => {
+                if m < 10 {
+                    1
+                } else {
+                    2
+                }
+            }
+            DatePart::Day(1) => {
+                if day < 10 {
+                    1
+                } else {
+                    2
+                }
+            }
+            DatePart::Month(2) | DatePart::Day(2) => 2,
+            DatePart::Month(3) | DatePart::Day(3) => 3,
+            DatePart::Month(_) => month.len(),
+            DatePart::Day(_) => weekday.len(),
+            DatePart::Sep(_) => 1,
+        })
+        .sum();
+    if len > MAX_TEXT {
+        return Err(text_limit_error());
+    }
+    let mut s = String::with_capacity(len);
     for part in parts {
         match *part {
             DatePart::Year(4) => s.push_str(&format!("{y:04}")),
@@ -1801,7 +1832,7 @@ fn format_date(d: i64, parts: &[DatePart]) -> String {
             DatePart::Sep(c) => s.push(c),
         }
     }
-    s
+    Ok(s)
 }
 
 /// A number format of `TEXT` (§13.3): `int [ "." frac ] [ "%" ]`, `int`
@@ -1855,39 +1886,95 @@ impl NumberFormat {
         })
     }
 
-    /// `v` written in this format, rounded half away from zero.
-    fn format(&self, v: &R) -> String {
+    /// `v` written in this format, rounded half away from zero; a `limit`
+    /// error, found before it is built, when longer than [`MAX_TEXT`].
+    fn format(&self, v: &R) -> Result<String, Value> {
         let v = if self.percent {
             v * int(100)
         } else {
             v.clone()
         };
-        let (neg, ip, fp) = num::fixed_parts(&v, self.frac_max as u32);
-        let fp = fp.trim_end_matches('0');
-        let fp = format!("{fp:0<width$}", width = self.frac_zeros);
+        let (ip, mut fp) = fixed_digits(&v, self.frac_max);
+        // Optional decimals: trailing zeros dropped down to the `0`s.
+        let keep = fp.iter().rposition(|&b| b != b'0').map_or(0, |i| i + 1);
+        fp.truncate(keep.max(self.frac_zeros));
+        // No sign when every digit printed is 0.
+        let neg = v.is_negative() && (!ip.is_zero() || keep > 0);
         // The integer digits: at least `int_zeros`, none for a 0 without them.
-        let ip = ip.trim_start_matches('0');
-        let ip = format!("{ip:0>width$}", width = self.int_zeros);
-        let ip = if self.grouped {
-            num::group_thousands(&ip)
+        let ip = if ip.is_zero() {
+            String::new()
         } else {
-            ip
+            ip.to_string()
         };
-        // No sign when every digit printed is 0 (`neg` is false then).
-        let mut s = String::new();
+        let int_len = ip.len().max(self.int_zeros);
+        let commas = if self.grouped {
+            int_len.saturating_sub(1) / 3
+        } else {
+            0
+        };
+        let len = [neg, self.point, self.percent]
+            .map(usize::from)
+            .iter()
+            .sum::<usize>()
+            + int_len
+            + commas
+            + fp.len();
+        if len > MAX_TEXT {
+            return Err(text_limit_error());
+        }
+        let mut digits = "0".repeat(int_len - ip.len());
+        digits.push_str(&ip);
+        let mut s = String::with_capacity(len);
         if neg {
             s.push('-');
         }
-        s.push_str(&ip);
+        if self.grouped {
+            s.push_str(&num::group_thousands(&digits));
+        } else {
+            s.push_str(&digits);
+        }
         if self.point {
             s.push('.');
-            s.push_str(&fp);
+            // ASCII digits.
+            s.extend(fp.iter().map(|&b| b as char));
         }
         if self.percent {
             s.push('%');
         }
-        s
+        Ok(s)
     }
+}
+
+/// `|v|`'s integer part and its first `places` decimals (ASCII digits),
+/// rounded half away from zero. Long division, 19 digits at a time, so the
+/// work is linear in `places`: `10^places` is never built.
+fn fixed_digits(v: &R, places: usize) -> (BigInt, Vec<u8>) {
+    let d = v.denom();
+    let (mut ip, mut r) = v.numer().abs().div_rem(d);
+    let mut digits = Vec::with_capacity(places);
+    while digits.len() < places {
+        let k = (places - digits.len()).min(19);
+        let (q, rem) = (r * BigInt::from(10u64.pow(k as u32))).div_rem(d);
+        r = rem;
+        // `q` < 10^k: its digits, with the leading zeros.
+        let q = q.to_string();
+        digits.extend(std::iter::repeat_n(b'0', k - q.len()));
+        digits.extend(q.bytes());
+    }
+    if r * 2 >= *d {
+        // Carry: …999 becomes …000 and one more on the left.
+        match digits.iter().rposition(|&b| b != b'9') {
+            Some(i) => {
+                digits[i] += 1;
+                digits[i + 1..].fill(b'0');
+            }
+            None => {
+                digits.fill(b'0');
+                ip += 1;
+            }
+        }
+    }
+    (ip, digits)
 }
 
 #[cfg(test)]
@@ -2781,5 +2868,34 @@ mod tests {
         ] {
             assert_eq!(eval(src), want, "{src}");
         }
+    }
+
+    #[test]
+    fn text_with_a_long_format_gives_every_digit() {
+        let zeros = "0".repeat(100_000);
+        let decls = format!("f = \"0.{zeros}\"\ng = \"{zeros}\"");
+        assert_eq!(eval_in(&decls, "LEN(TEXT(1/3, f))"), "100,002");
+        assert_eq!(eval_in(&decls, "RIGHT(TEXT(2/3, f), 3)"), "\"667\"");
+        assert_eq!(eval_in(&decls, "LEFT(TEXT(5, g), 3)"), "\"000\"");
+        assert_eq!(eval_in(&decls, "LEN(TEXT(5, g))"), "100,000");
+    }
+
+    #[test]
+    fn a_text_result_over_the_text_limit_is_a_limit_error() {
+        // `z19` is 2^23 zeros, `d20` 2^20 times `dddd `: 8,388,609 digits and
+        // 2,796,202 commas; 10 characters for every 5 of the format.
+        let mut decls = "z0 = \"0000000000000000\"\nd0 = \"dddd \"\n".to_string();
+        for i in 1..=20 {
+            let j = i - 1;
+            decls.push_str(&format!("z{i} = z{j} & z{j}\nd{i} = d{j} & d{j}\n"));
+        }
+        decls.push_str("g = \"#,##0\" & z19\nd = d20\n");
+        let limit = "!limit: text longer than 10,000,000 characters";
+        assert_eq!(eval_in(&decls, "TEXT(5, g)"), limit);
+        assert_eq!(eval_in(&decls, "TEXT(2026-03-04, d)"), limit);
+        assert_eq!(
+            eval_in(&decls, "LEN(TEXT(5, LEFT(g, 7000000)))"),
+            "9,333,327"
+        );
     }
 }
