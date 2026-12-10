@@ -1,0 +1,209 @@
+# Phase 5: Dates, text ordering and the rest of the library
+
+## Context
+
+Milestone M3b ("built-in semantics", roadmap `plans/roadmap-0.1.md`) gives every vinex
+built-in one written meaning and characterises each against an independent reference
+(signed-off design `plans/m3b-builtins.md`, draft 3; this file is self-contained).
+
+Phase 1 delivered the E2E test `tests/builtins.rs` (undelivered cases in `PENDING`), the
+characterisation harness over `tests/builtins/*.vx` (reference comments
+`# ref closed-form = <value>`, `# ref excel-doc <FUNCTION>: <value>`,
+`# vinex-rule §N: <text>`) and `scripts/oracle.py`. Phases 2–4 did finance, text, and
+numbers, lookups and counts (including the shared whole-number check: a fraction where a
+whole number is needed is `arg` with a `ROUNDDOWN` hint, decision D3).
+
+This phase:
+- writes the **`DATE` year rule** outside Excel mode (B3, B-S19): the year is the year
+  (proleptic Gregorian, as every vinex date), and the 0001–9999 range applies to the
+  **result** — today's values, now specified (`DATE(26, 1, 1)` is `0026-01-01`,
+  `DATE(0, 13, 1)` `0001-01-01`). Excel mode's rule (years 0–1899 add 1900) is phase 6;
+- adds **`WEEKDAY`'s type argument** (B-S8; today `WEEKDAY(d, 2)` is an arity error);
+- writes **text ordering** outside Excel mode (B-S17): Unicode code point, case-sensitive,
+  as §5's case-sensitive `==` implies (today's behaviour);
+- **characterises every built-in not yet covered** and turns on the **coverage guard**
+  (case 40), which requires a reference for every Excel-named built-in.
+
+**Depends on:** phases 1, 2 and 4 (the whole-number check is used by `WEEKDAY`'s type and
+`DATE`). Phase 3 only for the text built-ins the guard counts.
+
+## Rules
+
+- `CLAUDE.md` and `.claude/rules/` apply: strict TDD, one test at a time.
+- **Each TDD cycle**: `cargo nextest run <filter>`.
+- **Before every commit**, the full gate:
+
+  ```bash
+  cargo nextest run && cargo clippy --all-targets -- -D warnings \
+    && cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md \
+    && cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings \
+    && python3 scripts/oracle.py --check tests/builtins/
+  ```
+
+  Before review: `git rebase --exec '<the gate>' <phase base>`.
+- Commits `<type>(<scope>): …`, configured identity, trailer
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Don't push. No bare
+  `git stash`.
+- SPEC in the same phase; remove each delivered case from `PENDING` in its commit.
+- No panics on user input.
+- **N × M timing rule** (`policies.md`): code that walks a collection is timed on many
+  readers of one large value (10,000 cells reading a 1,000,000-item list or a whole
+  column); per-item work counts towards `--max-steps`. Timings are Notes, not assertions.
+- **"Seen failing"** for characterisation of code not changed:
+  `cargo mutants -f src/functions.rs --re 'dates|logic' --test-tool nextest`; survivors
+  are review findings.
+- List user-visible deviations at the end of the phase.
+
+## The rules this phase implements (SPEC text)
+
+### SPEC §8.4 — after the range paragraph, add
+
+> `DATE(year, month, day)` takes the year as written: `DATE(26, 1, 1)` is `0026-01-01`.
+> Months and days overflow into the next or previous year or month, as in Excel
+> (`DATE(2026, 13, 1)` is `2027-01-01`, `DATE(2026, 2, 29)` is `2026-03-01`,
+> `DATE(2026, 0, 0)` is `2025-11-30`), and the range applies to the result:
+> `DATE(0, 13, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is a `domain` error. In Excel mode a
+> year from 0 to 1899 adds 1900, as Excel does ([§10.2](#102-excel-mode)).
+
+### SPEC §5 — after the text comparison bullet, add
+
+> - Text orders by Unicode code point, case-sensitive like `==`, in `<`, `>`, `sort by`,
+>   `MIN` and `MAX`: `"Zebra" < "apple"` is `true`. A case-insensitive `<` would disagree
+>   with `==`, and collations depend on versioned tables. For another order, sort by a
+>   computed column (`key = LOWER(name)`). Excel mode compares the lowercase text
+>   ([§10.2](#102-excel-mode)).
+
+### SPEC §13.5 Dates (new section)
+
+> ### 13.5 Date functions
+>
+> - `DATE`: [§8.4](#84-dates). Its parts are whole numbers
+>   ([§13.4](#134-numbers-lookups-and-counts)).
+> - `WEEKDAY(date, [type])` with Excel's types: `1` (the default) Sunday = 1 … Saturday
+>   = 7; `2` Monday = 1 … Sunday = 7; `3` Monday = 0 … Sunday = 6; `11`–`17` Monday,
+>   Tuesday … Sunday = 1. Any other type is `domain` (Excel's `#NUM!`).
+> - `EDATE(date, months)` and `EOMONTH(date, months)` move by calendar months (the day is
+>   clamped to the month's last day; `EOMONTH` gives the last day); `months` is a whole
+>   number.
+> - `YEAR`, `MONTH`, `DAY` read a date's parts; `DAYS(end, start)` is `end − start`
+>   ([§13.1](#131-functions)).
+>
+> ```vinex isolated
+> # vinex 0.1
+> early  = DATE(26, 1, 1)               # => 0026-01-01
+> wrap   = DATE(2026, 13, 1)            # => 2027-01-01
+> monday = WEEKDAY(2026-12-10, 2)       # => 4
+> ```
+
+## E2E cases this phase delivers (`tests/builtins.rs`)
+
+| # | Input | Expected |
+|---|-------|----------|
+| 37 | `DATE(26, 1, 1)`; `DATE(0, 13, 1)`; `DATE(2026, 13, 1)`; `DATE(2026, 2, 29)`; `DATE(2026, 0, 0)`; `DATE(10000, 1, 1)`; `DATE(0, 1, 1)` | `0026-01-01`; `0001-01-01`; `2027-01-01`; `2026-03-01`; `2025-11-30`; `domain` ×2 |
+| 38 | `WEEKDAY(2026-12-10)`; `WEEKDAY(2026-12-10, 2)`; `WEEKDAY(2026-12-10, 3)`; `WEEKDAY(2026-12-10, 16)`; `WEEKDAY(2026-12-10, 4)` | `5`; `4`; `3`; `6`; `domain` (2026-12-10 is a Thursday) |
+| 39 | `"a" < "B"`; `"Zebra" < "apple"`; table `n` with column `name` rows `apple`, `Zebra`, `banana`; `get` of `(n sort by name).name` | `false`; `true`; `["Zebra", "apple", "banana"]` |
+| 40 | coverage guard over `tests/builtins/*.vx` | see task 4 |
+
+Cases 37 and 39 likely pass on the base build (phase 1 recorded which); if so they are
+guards and only the SPEC text is new.
+
+## Characterisation (`tests/builtins/dates.vx`, `tests/builtins/logic.vx`, `maths.vx`)
+
+Built-ins covered here: `IF IFS SWITCH IFERROR IFNA NOT ISBLANK ISERROR ISNUMBER ISTEXT`
+(`logic.vx`); `DATE YEAR MONTH DAY WEEKDAY EDATE EOMONTH DAYS` (`dates.vx`); `SIGN SQRT
+EXP LN LOG10 PI` (`maths.vx`); `ROWS FIRST LAST prev row` (`logic.vx` or a `tables.vx`).
+Each gets a value case and an error case.
+- `excel-doc` (cite the `support.microsoft.com` page in a `# docs` line; verify each value
+  on the page when writing the file): `DATE(2008, 1, 2)` → 2008-01-02,
+  `DATE(2008, 14, 2)` → 2009-02-02, `DATE(2008, 1, 35)` → 2008-02-04;
+  `WEEKDAY(2008-02-14)` → 5, `WEEKDAY(2008-02-14, 2)` → 4, `WEEKDAY(2008-02-14, 3)` → 3;
+  `EDATE(2011-01-15, 1)` → 2011-02-15, `EDATE(2011-01-15, -1)` → 2010-12-15;
+  `EOMONTH(2011-01-01, 1)` → 2011-02-28, `EOMONTH(2011-01-01, -3)` → 2010-10-31;
+  `DAYS(2021-03-15, 2021-02-01)` → 42 (vinex: `42 days`); `SIGN(10)` → 1,
+  `SIGN(4 - 4)` → 0, `SIGN(-0.00001)` → −1; `IFS`, `SWITCH`, `IFERROR`, `IFNA` page
+  examples.
+- `closed-form`: extend `scripts/oracle.py` with the date functions (Python `datetime`
+  for the proleptic Gregorian calendar, which covers 0001–9999) and `SIGN`; `SQRT`, `EXP`,
+  `LN`, `LOG10`, `PI` as `closed-form ~1e-12` (`decimal` at 50 digits).
+- `vinex-rule`: `§8.4` (year as written, range on the result), `§13.5`, `§5` (ordering);
+  for vinex's own built-ins `ROWS`, `FIRST`, `LAST`, `prev`, `row` the SPEC section that
+  defines each (look it up: §9.x for tables).
+
+## Tasks
+
+### Task 1: `DATE` written; `WEEKDAY` types
+**Files:**
+- `src/functions.rs` (modified: `WEEKDAY` with an optional type; `arity_of` 1–2)
+- `SPEC.md` (modified: §8.4 paragraph; §13.5 new)
+- `tests/builtins/dates.vx` (new)
+- `tests/builtins.rs` (modified: `PENDING`)
+- `scripts/oracle.py` (modified: dates)
+
+**Acceptance criteria:**
+- [ ] cases 37, 38 pass (38 leaves `PENDING`)
+- [ ] `vinex eval "WEEKDAY(2026-12-10, 1.5)"` → `arg` with the `ROUNDDOWN` hint
+
+### Task 2: Text ordering written
+**Files:**
+- `SPEC.md` (modified: §5 bullet)
+- `tests/builtins/logic.vx` (new: ordering cases citing `vinex-rule §5`)
+- `tests/builtins.rs` (modified: `PENDING` if 39 was pending)
+
+**Acceptance criteria:**
+- [ ] case 39 passes; `cargo run -q -- calc --check SPEC.md` passes
+
+### Task 3: Characterise the rest of the library
+**Files:**
+- `tests/builtins/logic.vx` (modified)
+- `tests/builtins/dates.vx` (modified)
+- `tests/builtins/maths.vx` (modified)
+- `scripts/oracle.py` (modified)
+
+**Acceptance criteria:**
+- [ ] every built-in listed above has a value case and an error case, with the
+      references listed; `cargo nextest run characterisation` and `oracle.py --check` pass
+- [ ] `cargo mutants -f src/functions.rs --re 'dates|logic'` run; survivors either killed
+      by a new case or listed in the review
+
+### Task 4: The coverage guard
+**Files:**
+- `tests/builtins.rs` (modified: case 40; `PENDING`)
+
+**What to implement:** for every `tests/builtins/*.vx`, collect for each built-in name the
+cases whose expression's outermost call is that built-in, split into value cases and
+error cases (annotation `!code`), and the references above them. Check:
+- every Excel-named built-in in `vinex::functions::BUILTINS` (all but `NUMBER`, `UNITOF`,
+  `ROWS`, `FIRST`, `LAST`, `PREV`, `ROW`) has ≥ 1 value case, ≥ 1 error case, and ≥ 1
+  `excel-doc` or `closed-form` reference;
+- `NUMBER`, `UNITOF`, `ROWS`, `FIRST`, `LAST`, `prev`, `row` have ≥ 1 value case, ≥ 1
+  error case and a `vinex-rule` citation;
+- every `vinex-rule §N` names a SPEC heading that exists.
+Failures list every missing item (not only the first).
+
+**Acceptance criteria:**
+- [ ] case 40 passes and leaves `PENDING`
+- [ ] removing the only reference of one built-in from a copy of the files fails the
+      guard naming that built-in
+
+## Timings (release; Notes, not assertions)
+
+- **N × M:** `WEEKDAY`, `EDATE`, `EOMONTH` over a 1,000,000-row date column, read by
+  10,000 cells (`SUM` of a computed column, or 10,000 cells each `COUNT(t.d)`); per-item
+  work counted towards `--max-steps`.
+- `sort by` a 1,000,000-row text column (unchanged behaviour; recorded as the baseline).
+
+## Differential check
+
+Pre-phase vs phase build over SPEC.md, README.md, `examples/`, `tests/builtins/` and the
+fuzz corpora. Expected class: `WEEKDAY` with a type (arity `arg` → value or `domain`).
+Nothing else (the year and ordering rules keep today's values).
+
+## Phase acceptance
+- [ ] cases 37–40 delivered
+- [ ] full gate green on every commit (`git rebase --exec`)
+- [ ] SPEC §5, §8.4, §13.5 updated; `calc --check SPEC.md` passes
+- [ ] per-group mutants run; survivors listed in the review
+- [ ] review in `reviews/m3b-builtins/phase-05-dates-ordering-rest.md`, blockers and
+      should-fix resolved; timings, differential and deviations reported
+
+## Notes (implementation)

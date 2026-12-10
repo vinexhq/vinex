@@ -1,0 +1,350 @@
+# Phase 6: Excel mode
+
+## Context
+
+Milestone M3b ("built-in semantics", roadmap `plans/roadmap-0.1.md`) gives every vinex
+built-in one written meaning and characterises each against an independent reference
+(signed-off design `plans/m3b-builtins.md`, draft 3; this file is self-contained).
+
+Phases 1–5 delivered the E2E test `tests/builtins.rs` (undelivered cases in `PENDING`),
+the characterisation harness over `tests/builtins/*.vx` (reference comments
+`# ref closed-form = <value>`, `# ref excel-doc <FUNCTION>: <value>`,
+`# vinex-rule §N: <text>`), `scripts/oracle.py`, the coverage guard, and every built-in's
+rules **outside** Excel mode: finance (§13.2), text (§13.3: character functions read a
+plain number's canonical text; quantities, dates, booleans are `type`), numbers, lookups
+and counts (§13.4: whole-number arguments `arg` with a `ROUNDDOWN` hint, `0^0` = 1, empty
+`AND`/`OR`/`XOR` `true`/`false`/`false`), dates (§13.5), text order by code point (§5).
+
+**Excel mode** (grids and `table … excel`, SPEC §10.2) promises Excel's results. This
+phase makes every built-in keep that promise for the coercions §10.2 lists, and adds what
+it doesn't list yet: `TRUE`/`FALSE` (roadmap §6), blanks as `0`/`""` in **every**
+built-in argument (today `ABS(A9)` of an empty cell is a `blank` error), booleans,
+numeric text and dates as serials, Excel's **reference rule** for aggregates, General
+format, the `DATE` year rule, truncation of fractions, `0^0` `domain`, and the rest.
+It also writes SPEC **§13.6 Differences from Excel**, the exhaustive list.
+
+Audit findings: B-S16 (every bullet), B-N9 (`IF("TRUE", 1, 2)` is `type` today), B3/B-S19
+Excel-mode year rule; the M3a carry-over `ABS(A3)` of a blank cell.
+
+Today, with the grid of case 41: `ABS(A9)` → `!blank`, `MAX(A4, 3)` → `!type`,
+`SUM(A1:A5)` → `!type`, `A5 > 40000` → `false` (dates compared as days since 1970),
+`IF("TRUE", 1, 2)` → `!type`, `"x" & 1/3` → `"x0.333333"`, `DATE(26, 1, 1)` →
+`0026-01-01`, `TRUE + 1` → `!unknown-name`, `A9 >= ""` → `false`, `SUM(A3)` → `1`,
+`SUM(TRUE, 1)` → `!unknown-name`, `"A" < "a"` → `false`, a cell `A6: TRUE` → `"TRUE"`
+(text). Excel mode is unstable in 0.1; its undocumented corners are verified by 0.2's
+importer against Excel's cached values (roadmap §2, amended §3).
+
+**Depends on:** phase 3 (the canonical-text path General format extends), phase 4
+(`FLOOR`, `CEILING`, the whole-number check, `0^0`, empty `AND`/`OR`/`XOR`), phase 5
+(`DATE`, `WEEKDAY`, the coverage guard).
+
+## Rules
+
+- `CLAUDE.md` and `.claude/rules/` apply: strict TDD, one test at a time.
+- **Each TDD cycle**: `cargo nextest run <filter>`.
+- **Before every commit**, the full gate:
+
+  ```bash
+  cargo nextest run && cargo clippy --all-targets -- -D warnings \
+    && cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md \
+    && cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings \
+    && python3 scripts/oracle.py --check tests/builtins/
+  ```
+
+  Before review: `git rebase --exec '<the gate>' <phase base>`.
+- Commits `<type>(<scope>): …`, configured identity, trailer
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Don't push. No bare
+  `git stash`.
+- SPEC in the same phase; remove each delivered case from `PENDING` in its commit. Each
+  exemption-list entry touched (`SEE_ERRORS`, `SEE_BLANKS`, `EXCEL_COUNTS`) gets its own
+  case, seen failing by removing the entry.
+- No panics on user input.
+- **N × M timing rule** (`policies.md`): code that walks a collection is timed on many
+  readers of one large value (10,000 cells reading a 1,000,000-item list or a whole
+  column); per-item work counts towards `--max-steps`. Timings are Notes, not assertions.
+- **"Seen failing"** for unchanged code: `cargo mutants -f src/ops.rs --in-diff <diff>`
+  and `cargo mutants -f src/functions.rs --in-diff <diff>` on the phase's changes;
+  survivors are review findings.
+- List user-visible deviations at the end of the phase.
+
+## The rules this phase implements (SPEC text)
+
+### SPEC §4.3 — add to the keywords
+
+> In Excel mode (grids and `excel` tables) `TRUE` and `FALSE`, in any letter case, are
+> the booleans in formulas; `$TRUE` reaches a top-level value of that name. Outside
+> Excel mode `TRUE` is an ordinary name (an undeclared `TRUE` is `unknown-name` with the
+> hint "did you mean `true`?").
+
+### SPEC §9.3 — Excel-mode data cells
+
+> In a grid or an `excel` table, a cell `TRUE` or `FALSE` (any letter case, unquoted) is
+> a boolean.
+
+### SPEC §10.2 — replace the bullet list with
+
+> - blanks are `0` in arithmetic and `""` in text, in operators and in every built-in
+>   argument (`ABS(A9)` of an empty cell is `0`)
+> - `TRUE` and `FALSE` (any case) are booleans ([§4.3](#43-identifiers-and-keywords)),
+>   `1`/`0` in arithmetic; numbers are true when non-zero in conditions, and the text
+>   `"TRUE"`/`"FALSE"` (any case) too (`IF("TRUE", 1, 2)` is `1`; other text is `type`)
+> - text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
+> - **dates are serial numbers**, counted in days from 1899-12-30 (`2026-01-01` is
+>   46023): in arithmetic (date ± number → date, date − date → plain number), in
+>   comparisons with numbers (`A5 > 40000`), and as function arguments; they display as
+>   dates. Excel counts a 29 February 1900 that never existed, so its serials 1–60 are
+>   one more than vinex's and its serial 0 is "1900-01-00" ([§13.6](#136-differences-from-excel))
+> - text comparison compares the lowercase text (`"A" < "a"` is `false`,
+>   `"a" == "A"` is `true`); `sort by` is stable, so equal keys keep their order
+> - **argument coercion**: each built-in argument converts by what the parameter takes
+>   (table below)
+> - **the reference rule**: `SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX` and
+>   `COUNT` skip text and booleans that come from a **reference** — a cell reference or
+>   range, or in an `excel` table a column read in its row — and convert them only when
+>   given directly, as a literal or a computed value: with `A3: true` and `A4: "5"`,
+>   `SUM(A3)` is `0`, `MAX(A4, 3)` is `3`, `SUM(TRUE, 1)` is `2`. `AND`, `OR` and `XOR`
+>   read booleans and numbers (non-zero is true) from references and skip only text and
+>   blanks there: `AND(A3)` is `true`. Ranges count dates as their serials
+> - `COUNT` skips error arguments, `COUNTA` counts them and `COUNTBLANK` doesn't, as Excel
+>   does (`COUNT(A1, A2)` with `A2` an error is `1`); `COUNTBLANK` counts cells holding
+>   `""` too; other functions return the first error ([§12.2](#122-semantics))
+> - lookups never match an empty cell *(unchanged text)*
+> - `&`, `CONCAT`, `TEXTJOIN` and the character functions format numbers with Excel's
+>   **General format**: at most 15 significant digits, rounded half away from zero, no
+>   trailing zeros or point, no grouping (`"x" & 1/3` is `"x0.333333333333333"`,
+>   `"x" & 1234567` is `"x1234567"`, `LEN(1/3)` is `17`); scientific
+>   (`1.23456789012346E+17`, `1E-10`) when the rounded magnitude is at least 10¹⁵ or
+>   below 10⁻⁹. Booleans are `"TRUE"`/`"FALSE"`, dates their serial. A quantity with a
+>   unit in a character function is `type`
+> - `TEXT` of a date with a number format is its serial (`TEXT(A5, "0")` is
+>   `"46023"`), of a number with a date format the date of that serial; numeric text is
+>   formatted, other text returned unchanged
+> - `DATE`'s year from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`); below 0 or
+>   above 9999 is `domain`
+> - a fraction where a whole number is needed is truncated toward zero
+>   (`LEFT("abc", 1.9)` is `"a"`, `EDATE(d, 1.5)` moves one month)
+> - `0^0` and `POWER(0, 0)` are `domain` (Excel's `#NUM!`); the finance `type` is `1`
+>   when non-zero; `ISNUMBER(date)` is `true`; `AND`, `OR`, `XOR` with no logical value
+>   are `arg`
+> - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` … *(unchanged text)*
+>
+> **Argument coercion in Excel mode:**
+>
+> | Parameter takes | blank | bool | text | date | number |
+> |-----------------|-------|------|------|------|--------|
+> | a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5), else `type` | its serial | — |
+> | text | `""` | `"TRUE"` / `"FALSE"` | — | its serial, General | General format |
+> | a date | serial 0 (`1899-12-30`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`), else `type` | — | the date with that serial |
+> | a condition | `false` | — | `"TRUE"`/`"FALSE"` in any case, else `type` | `true` | non-zero is `true` |
+
+### SPEC §13.6 Differences from Excel (new section)
+
+> ### 13.6 Differences from Excel
+>
+> Built-ins match Excel unless listed here. Characterisation files cite these entries.
+>
+> **Outside Excel mode:**
+> - exact arithmetic instead of 15-digit floating point ([§8.1](#81-exact-arithmetic));
+> - no implicit conversion ([§5](#5-values-and-types)) except a plain number's canonical
+>   text in character functions, so a bool, a date or a quantity there is `type` (Excel:
+>   `LEFT(TRUE, 1)` is `"T"`; `LEN` of a date counts its serial);
+> - blanks are errors where a value is needed ([§9.7](#97-blank-handling)); errors in
+>   arguments ([§12.2](#122-semantics));
+> - a fraction where a whole number is needed is `arg` (Excel truncates);
+> - `DATE` years 0–1899 are those years (Excel adds 1900);
+> - text compares and orders by code point, case-sensitive (Excel: case-insensitive);
+> - `0^0` is `1` (Excel `#NUM!`);
+> - `MOD` is exact within §8.1's range (Excel fails from a quotient of 2²⁷);
+> - `TEXT` of text is `type`; the finance `type` other than 0 or 1 is `arg`;
+>   `ISNUMBER(date)` is `false`;
+> - `&`, `CONCAT`, `TEXTJOIN` use display text (Excel: General format);
+> - `AND`, `OR`, `XOR` with no logical value are `true`, `false`, `false` (Excel
+>   `#VALUE!`);
+> - finance arguments carry units and periods ([§13.2](#132-finance-functions-and-units)).
+>
+> **In both modes:**
+> - character functions count code points (Excel: UTF-16 units; `LEN("👍🏽")` is 2, not 4);
+> - `FIND` with no match is `not-found` (Excel `#VALUE!`), so `IFNA` catches it;
+> - serials before 1900-03-01 differ by one (Excel's 29 February 1900); serial 0 is
+>   1899-12-30, so `YEAR(A9)` of an empty cell is 1899 (Excel 1900) and `DAY(A9)` 30
+>   (Excel 0); `YEAR(TRUE)` is 1899 (Excel 1900);
+> - text order may differ from Excel's collation for accented letters;
+> - month and day names are English.
+>
+> **Vinex rules where Excel's result is undocumented** (unverified until the 0.2
+> importer checks them against Excel's cached values):
+> - `FLOOR(x, 0)` is `div-zero`;
+> - `TEXT` of a negative value that rounds to zero prints no sign;
+> - General format switches to scientific at 10¹⁵ and below 10⁻⁹;
+> - the finance `type` in Excel mode: non-zero is `1` (as LibreOffice);
+> - `IF("TRUE", …)` accepts the text as a condition.
+
+## E2E cases this phase delivers (`tests/builtins.rs`)
+
+| # | Input | Expected |
+|---|-------|----------|
+| 41 | `x.vx` (below): `get x.vx g.B1 g.B2 g.B3 g.B4 g.B5 g.B6 g.B7 g.B8 g.B9 g.B10 g.B11 g.B12 g.A6` | exactly the output below, exit 0 |
+| 42 | grid `A1: 5`, `A3: true`, `A4: "5"`, `A5: 2026-01-01`, `A9` empty; formulas `= ROUND(A9, 0)`, `= MOD(A9, 2)`, `= LEN(A9)`, `= UPPER(A9)`, `= A5 * 1`, `= YEAR(45000)`, `= COUNT(A1:A5)`, `= MAX(A3, 0)`, `= YEAR(A9)`, `= AND(A3)`, `= OR(A1:A4)`, `= AND(A3, A4, A9)` | `0`, `0`, `0`, `""`, `46,023`, `2,023`, `2`, `0`, `1,899`, `true`, `true`, `true` |
+| 43 | grid (as 42): `= LEFT("abc", 1.9)`, `= EDATE(A5, 1.5)`, `= 0^0`, `= POWER(A9, 0)`, `= PMT(5%, 30, 100, 0, 2)`, `= IF("yes", 1, 2)`, `= LEN(1/3)`, `= "x" & 1234567`, `= TEXT(A5, "0")` | `"a"`, `2026-02-01`, `domain` ×2, `-6.1954`, `type`, `17`, `"x1234567"`, `"46023"` |
+| 44 | top level `y = TRUE`; `z = ISNUMBER(2026-01-01)`; grid `= ISNUMBER(A5)`; grid `= "a" == "A"` | `unknown-name`, hint contains "did you mean `true`?"; `false`; `true`; `true` |
+| 45 | `table t excel` with column `a` rows `TRUE`, `"5"`, empty, and computed `c = a + 1`, `s = SUM(a)`, `ok = AND(a)` | `c`: `2`, `6`, `1`; `s` in row 1 `0` (a column read in its row is a reference); `ok` in row 1 `true` |
+
+`x.vx` (use SPEC §10.1's exact grid syntax; keep the cells and formulas):
+
+```vinex skip
+# vinex 0.1
+grid g
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  A6: TRUE
+  B1: = ABS(A9)
+  B2: = MAX(A4, 3)
+  B3: = SUM(A1:A5)
+  B4: = A5 > 40000
+  B5: = IF("TRUE", 1, 2)
+  B6: = "x" & 1/3
+  B7: = DATE(26, 1, 1)
+  B8: = TRUE + 1
+  B9: = A9 >= ""
+  B10: = SUM(A3)
+  B11: = SUM(TRUE, 1)
+  B12: = "A" < "a"
+```
+
+```text
+g.B1 = 0
+g.B2 = 3
+g.B3 = 46,028
+g.B4 = true
+g.B5 = 1
+g.B6 = "x0.333333333333333"
+g.B7 = 1926-01-01
+g.B8 = 2
+g.B9 = true
+g.B10 = 0
+g.B11 = 2
+g.B12 = false
+g.A6 = true
+```
+
+(`B3`: 5 + 46,023; `A3` and `A4` are skipped in the range.)
+
+## Characterisation (`tests/builtins/excel.vx`) and oracle
+
+A grid (or several) exercising, per built-in group, the coercion table, the reference
+rule, serials, General format, the year rule, truncation, `0^0`, `type` non-zero,
+`COUNTBLANK("")`, `ISNUMBER(date)`, `IF("TRUE")`, `TRUE`/`FALSE`. References:
+- `excel-doc` where Microsoft documents it: `SUM`/`MAX`/`AVERAGE` pages ("If an argument
+  is an array or reference, only numbers in that array or reference are used"); `AND`/`OR`
+  pages ("If an array or reference argument contains text or empty cells, those values
+  are ignored"); `COUNTBLANK` (cells with `""` are counted); `DATE` (year 0–1899 adds
+  1900: `DATE(108, 1, 2)` → 2008-01-02); `CEILING.PRECISE`'s zero significance (for
+  `CEILING(x, 0)` → 0); `0^0`/`POWER(0, 0)` → `#NUM!` on the `POWER` page if stated,
+  otherwise `vinex-rule §13.6`. Cite each URL in a `# docs` line; verify each when
+  writing the file.
+- `closed-form`: serial arithmetic (`datetime` from 1899-12-30) and General format (a
+  Python implementation of the rule above) in `scripts/oracle.py`.
+- `vinex-rule §13.6` for the undocumented corners listed there.
+
+## Tasks
+
+### Task 1: `TRUE`/`FALSE` in Excel mode
+**Files:**
+- `src/eval.rs` (modified: in Excel mode an unresolved `TRUE`/`FALSE`, any case, is the
+  boolean; `$TRUE` reaches a top-level value)
+- `src/doc.rs` (modified: Excel-mode data cells `TRUE`/`FALSE` are booleans)
+- `SPEC.md` (modified: §4.3, §9.3)
+- `tests/builtins/excel.vx` (new)
+- `tests/builtins.rs` (modified)
+
+**Acceptance criteria:**
+- [ ] grid `= TRUE + 1` → `2`; cell `A6: TRUE` → `true`; top-level `y = TRUE` →
+      `unknown-name` with hint "did you mean `true`?"
+- [ ] a grid formula `= $TRUE` with a top-level `TRUE = 5` → `5`
+
+### Task 2: The coercion table (blanks, booleans, numeric text, dates)
+**Files:**
+- `src/functions.rs` (modified: per-parameter coercion in Excel mode)
+- `src/ops.rs` (modified: `excel_num`, serials)
+- `src/eval.rs` (modified: the generic blank-argument check in Excel mode)
+- `SPEC.md` (modified: §10.2 blanks, coercion table, serials)
+- `tests/builtins/excel.vx` (modified)
+
+**Acceptance criteria:**
+- [ ] grid `= ABS(A9)` → `0`, `= ROUND(A9, 0)` → `0`, `= LEN(A9)` → `0`, `= UPPER(A9)` →
+      `""`, `= A5 * 1` → `46,023`, `= YEAR(45000)` → `2,023`, `= YEAR(A9)` → `1,899`
+- [ ] grid `= A5 > 40000` → `true`
+
+### Task 3: The reference rule; `AND`/`OR`/`XOR`; `COUNTBLANK`
+**Files:**
+- `src/eval.rs` (modified: mark each argument as reference or direct, by its syntax: a
+  cell reference, a range, or in an `excel` table a column name read in its row)
+- `src/functions.rs` (modified: aggregates skip text/bool from references; `AND`/`OR`/
+  `XOR` skip only text and blanks from references; empty logical input `arg` in Excel
+  mode; `COUNTBLANK` counts `""`)
+- `SPEC.md` (modified: §10.2 reference rule, counts)
+- `tests/builtins/excel.vx` (modified)
+- `tests/builtins.rs` (modified: `PENDING`)
+
+**Acceptance criteria:**
+- [ ] cases 42 and 45 pass and leave `PENDING`
+- [ ] grid `= SUM(A3)` → `0`, `= SUM(TRUE, 1)` → `2`, `= MAX(A4, 3)` → `3`,
+      `= AND(A9)` (only a blank) → `arg`
+
+### Task 4: General format, serials in text, `TEXT` in Excel mode, comparisons
+**Files:**
+- `src/value.rs` (modified: General format)
+- `src/ops.rs` (modified: `&` in Excel mode; date vs number comparison by serial)
+- `src/functions.rs` (modified: `CONCAT`, `TEXTJOIN`, character functions, `TEXT`)
+- `SPEC.md` (modified: §10.2 General format, `TEXT`, comparison)
+- `tests/builtins/excel.vx` (modified)
+
+**Acceptance criteria:**
+- [ ] grid `= "x" & 1/3` → `"x0.333333333333333"`, `= "x" & 1234567` → `"x1234567"`,
+      `= LEN(1/3)` → `17`, `= "x" & 10^17 * 1.23456789012346` →
+      `"x1.23456789012346E+17"`, `= "x" & 10^-10` → `"x1E-10"`, `= TEXT(A5, "0")` →
+      `"46023"`, `= "A" < "a"` → `false`, `= "a" == "A"` → `true`
+
+### Task 5: Excel's numeric rules and §13.6
+**Files:**
+- `src/functions.rs` (modified: `DATE` +1900, truncation instead of `arg`, finance `type`
+  non-zero, `ISNUMBER(date)`, `IF` text conditions)
+- `src/ops.rs` (modified: `0^0` `domain` in Excel mode)
+- `SPEC.md` (modified: §10.2 remaining bullets; §13.6 new)
+- `tests/builtins/excel.vx` (modified; its undocumented corners cite `vinex-rule §13.6`)
+- `tests/builtins.rs` (modified: `PENDING`)
+
+Citations in the other files (`§13.2`–`§13.5`, `§5`, `§8.4`) stay valid and are not
+renamed.
+
+**Acceptance criteria:**
+- [ ] cases 41, 43, 44 pass and leave `PENDING`
+- [ ] `cargo run -q -- calc --check SPEC.md` passes; the coverage guard (case 40) passes
+
+## Timings (release; Notes, not assertions)
+
+- A 100,000-cell grid chain `= A{n-1} & ""` (General formatting, linear).
+- `SUM(A1:A1000000)` over 1,000,000 date cells (serials).
+- **N × M:** 10,000 cells each `MAX(A1:A100000)` over a column of text and booleans (the
+  reference rule skipping cells); 10,000 rows of an `excel` table each `AND(a)`; per-item
+  work counted towards `--max-steps`.
+
+## Differential check
+
+Pre-phase vs phase build over SPEC.md, README.md, `examples/`, `tests/builtins/` and the
+fuzz corpora. Expected classes, **Excel-mode cells only**: coercions (blanks, booleans,
+numeric text, dates), the reference rule, serial comparisons, General format, `TRUE`/
+`FALSE`, the year rule, truncation, `0^0`, finance `type`, `COUNTBLANK("")`,
+`ISNUMBER(date)`, `IF("TRUE")`. Nothing outside grids and `excel` tables changes.
+
+## Phase acceptance
+- [ ] cases 41–45 delivered
+- [ ] full gate green on every commit (`git rebase --exec`)
+- [ ] SPEC §4.3, §9.3, §10.2, §13.6 updated; `calc --check SPEC.md` passes
+- [ ] mutants on the phase diff run; survivors listed in the review
+- [ ] review in `reviews/m3b-builtins/phase-06-excel-mode.md`, blockers and should-fix
+      resolved; timings, differential and deviations reported
+
+## Notes (implementation)

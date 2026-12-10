@@ -1,0 +1,274 @@
+# Phase 4: Numbers, lookups and counts
+
+## Context
+
+Milestone M3b ("built-in semantics", roadmap `plans/roadmap-0.1.md`) gives every vinex
+built-in one written meaning and characterises each against an independent reference
+(signed-off design `plans/m3b-builtins.md`, draft 3; this file is self-contained).
+
+Phase 1 delivered the E2E test `tests/builtins.rs` (undelivered cases in `PENDING`), the
+characterisation harness over `tests/builtins/*.vx` (reference comments
+`# ref closed-form = <value>`, `# ref excel-doc <FUNCTION>: <value>`,
+`# vinex-rule §N: <text>`) and `scripts/oracle.py`. Phase 2 split
+`Evaluator::builtin_inner` into per-group methods and added `.cargo/mutants.toml`.
+Phase 3 did text.
+
+This phase covers maths, lookups and counts:
+- `MOD` with units (B-S11; today `MOD(10 USD, 3)` is `unit-mismatch`);
+- **`FLOOR` and `CEILING`**, listed in SPEC §13.1 but missing (today `unknown-name`);
+- fractional whole-number arguments, **decided D3 (a)**: `arg` with a `ROUNDDOWN` hint
+  outside Excel mode (B-S7; today `LEFT("abc", 1.9)` is `arg` without a hint, undocumented
+  outside dates);
+- `XLOOKUP` lists of different lengths (B-S6; today truncated: `XLOOKUP(1, [1, 2], [3])`
+  is `3`);
+- `COUNT` counts dates (B-S10); empty inputs (B-N3); `CONCAT()` was phase 3;
+- empty `AND`/`OR`/`XOR`, **decided D2 (b)**: `true`, `false`, `false` outside Excel mode
+  (today's values, now written), `arg` in Excel mode (phase 6);
+- `0^0` written: `1` outside Excel mode (unchanged), `domain` in Excel mode (phase 6)
+  (B-S20);
+- the percent hint per function (B-N1), messages with `%/month`, `UNITOF` of a percent
+  per time, the comparison hint (B-N2);
+- a test for every arity-table entry (N3: five entries can be deleted today without a
+  test failing).
+
+**Depends on:** phases 1–2 (harness, oracle, dispatch split, mutants config). Independent
+of phase 3.
+
+## Rules
+
+- `CLAUDE.md` and `.claude/rules/` apply: strict TDD, one test at a time.
+- **Each TDD cycle**: `cargo nextest run <filter>`.
+- **Before every commit**, the full gate:
+
+  ```bash
+  cargo nextest run && cargo clippy --all-targets -- -D warnings \
+    && cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md \
+    && cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings \
+    && python3 scripts/oracle.py --check tests/builtins/
+  ```
+
+  Before review: `git rebase --exec '<the gate>' <phase base>`.
+- Commits `<type>(<scope>): …`, configured identity, trailer
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Don't push. No bare
+  `git stash`.
+- SPEC in the same phase; remove each delivered case from `PENDING` in its commit. Each
+  entry of an exemption list (`SEE_ERRORS`, `SEE_BLANKS`, `EXCEL_COUNTS`, `SHAPE_ONLY`)
+  touched gets its own case, seen failing by removing the entry.
+- No panics on user input.
+- **N × M timing rule** (`policies.md`): code that walks a collection is timed on many
+  readers of one large value (10,000 cells reading a 1,000,000-item list or a whole
+  column); per-item work counts towards `--max-steps`. Timings are Notes, not assertions.
+- **"Seen failing"** for characterisation of code not changed:
+  `cargo mutants -f src/functions.rs --re 'maths|lookups|logic' --test-tool nextest`;
+  survivors are review findings.
+- List user-visible deviations at the end of the phase.
+
+## The rules this phase implements (SPEC text)
+
+### SPEC §8.4 — replace "Whole numbers of any size are accepted as years, months and days; only a fraction is an `arg` error."
+
+> Whole numbers of any size are accepted as years, months and days; a fraction is an
+> `arg` error. The same holds for every built-in argument that must be a whole number
+> ([§13.4](#134-numbers-lookups-and-counts)).
+
+### SPEC §8.3 unit algebra rule 5 — append
+
+> `MOD`, `FLOOR` and `CEILING` keep their first argument's unit; the second is in a
+> compatible unit (converted, first unit wins) or plain, taken in the first's unit
+> (`MOD(10 USD, 3)` is `1 USD`).
+
+### SPEC §8.2 — replace the sentence listing who keeps the hint
+
+> The hint is kept by `+`/`-` between two percent values, by `to %`; by `SUM`, `MIN`,
+> `MAX`, `AVERAGE` and `MEDIAN` when every number they read is a percent
+> (`MIN(5%, 1)` is `0.05`); by the functions that change or pick one value, which keep
+> that value's hint: `ABS`, `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK`, `INT`, `FLOOR`
+> and `CEILING` (the first argument's), `FIRST`, `LAST`, `XLOOKUP`, `IF`, `IFS`,
+> `SWITCH`, `IFERROR`, `IFNA`, `VALUE`; and by `MOD` when both arguments are percents.
+> Every other operation drops it (`PRODUCT(10%, 20%)` is `0.02`).
+
+### SPEC §13.4 Numbers, lookups and counts (new section)
+
+> ### 13.4 Numbers, lookups and counts
+>
+> - **Whole-number arguments.** `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK` digits,
+>   `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`'s
+>   parts, `EDATE`/`EOMONTH` months, `WEEKDAY`'s type and `prev(col, k)` must be whole
+>   numbers. Outside Excel mode a fraction is `arg`: "the length must be a whole number,
+>   found 1.9", hint "round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel does) or
+>   `ROUND(1.9)`". In Excel mode it is truncated toward zero, as Excel does.
+> - `MOD(a, b) = a − b·FLOOR(a/b)`: the result has the divisor's sign (`MOD(-3, 2)` is
+>   `1`, `MOD(3, -2)` is `-1`); `b = 0` is `div-zero`. Units: [§8.3](#83-units) rule 5; a
+>   plain `a` with a unit `b`, other dimensions and two currencies are `unit-mismatch`.
+>   Exact within [§8.1](#81-exact-arithmetic)'s range (Excel fails from a quotient of
+>   2²⁷); a quotient beyond 10^±10000 is `limit`.
+> - `FLOOR(x, s) = s·⌊x/s⌋` and `CEILING(x, s) = s·⌈x/s⌉`, both arguments required:
+>   `FLOOR(-2.5, -2)` is `-2`, `FLOOR(-2.5, 2)` `-4`, `CEILING(-2.5, -2)` `-4`,
+>   `CEILING(-2.5, 2)` `-2`. A positive `x` with a negative `s` is `domain`.
+>   `CEILING(x, 0)` is `0`, as Excel; `FLOOR(x, 0)` is `div-zero` (Excel's `#DIV/0!`).
+>   Units as `MOD`.
+> - `0^0` and `POWER(0, 0)` are `1` (Excel mode: `domain`, Excel's `#NUM!`);
+>   `POWER(0, -1)` is `div-zero`.
+> - **Counts.** `COUNT` counts numbers (any unit) and dates; `COUNTA` every value but
+>   blanks (an error inside a list too); `COUNTBLANK` blanks.
+> - `XLOOKUP`'s lookup and return lists must have the same length, else `arg` naming
+>   both lengths.
+> - **Empty inputs.** `SUM` is `0`, `PRODUCT` `1`, `MIN` and `MAX` `0` (as Excel);
+>   `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
+>   `div-zero` (Excel `#DIV/0!`). `AND`, `OR`, `XOR` with no `true`/`false` value are
+>   `true`, `false`, `false` outside Excel mode (a filter that matches nothing), and
+>   `arg` in Excel mode (Excel's `#VALUE!`).
+> - **Excel's error values** map to vinex codes: `#DIV/0!` → `div-zero`, `#N/A` →
+>   `not-found`, `#NUM!` → `domain`, `#VALUE!` → `type` or `arg`, `#REF!` → `ref`,
+>   `#NAME?` → `unknown-name`.
+>
+> ```vinex isolated
+> # vinex 0.1
+> change = MOD(10 USD, 3)            # => 1 USD
+> price  = FLOOR(12.34 USD, 0.05)    # => 12.30 USD
+> up     = CEILING(-2.5, 2)          # => -2
+> none   = AND([])                   # => true
+> ```
+
+### Messages (B-N2)
+
+- A percent per time is written `%/month` in every message: `4%/month + 1%` →
+  "cannot add %/month and a dimensionless percent", hint "to add percentage points per
+  month, write `4%/month + 1%/month`" (today "month^-1 …", hint `4%/month * (1 + 1%)`);
+  `6%/year to %` → "cannot convert %/year to %", hint "to a monthly rate: `to %/month`".
+- `UNITOF(6%/year)` is `"%/year"` (today `"year^-1"`), so `NUMBER(x, UNITOF(x))` is `6`.
+- Comparing different currencies hints `to` the left side's currency, as `+` does:
+  `25 EUR > 1 USD` → hint containing `to EUR`.
+
+## E2E cases this phase delivers (`tests/builtins.rs`)
+
+| # | Input | Expected |
+|---|-------|----------|
+| 24 | `MOD(10 USD, 3)`, `MOD(-3, 2)`, `MOD(3, -2)`, `MOD(25%, 10%)`, `MOD(1 h, 25 min)` | `1 USD`, `1`, `-1`, `5%`, `0.166667 h` |
+| 25 | `MOD(10, 3 USD)`; file `rate EUR = 1.1 USD` / `x = MOD(10 USD, 3 EUR)`; `MOD(5, 0)` | `unit-mismatch` ×2; `div-zero` |
+| 26 | `FLOOR(3.7, 2)`, `FLOOR(-2.5, -2)`, `FLOOR(-2.5, 2)`, `FLOOR(1.58, 0.1)`, `FLOOR(0.234, 0.01)`, `CEILING(2.5, 1)`, `CEILING(-2.5, -2)`, `CEILING(-2.5, 2)`, `CEILING(1.5, 0.1)`, `CEILING(0.234, 0.01)` (Microsoft's documented examples) | `2`, `-2`, `-4`, `1.5`, `0.23`, `3`, `-4`, `-2`, `1.5`, `0.24` |
+| 27 | `FLOOR(2.5, -2)`; `CEILING(2.5, -2)`; `FLOOR(5, 0)`; `CEILING(5, 0)`; `FLOOR(12.34 USD, 0.05)`; `CEILING(12.34 USD, 0.05 USD)`; `FLOOR(12.5%, 1%)`; `FLOOR(5 USD, 1 m)`; `FLOOR(5)` | `domain` ×2; `div-zero`; `0`; `12.30 USD`; `12.35 USD`; `12%`; `unit-mismatch`; `arg` |
+| 28 | file `fn floor(x, s) = x - MOD(x, s)` / `y = floor(7, 2)`; `check` | exit 1, `duplicate-name` at the function's name |
+| 29 | `0^0`; `POWER(0, 0)`; `POWER(0, -1)` | `1`; `1`; `div-zero` (passes today: a guard, not pending) |
+| 30 | `LEFT("abc", 1.9)`; `ROUND(1.5, 1.5)`; `EDATE(2026-01-31, 1.5)`; `DATE(2026, 1.5, 1)` | `arg` ×4, each message "… must be a whole number, found …", hint contains `ROUNDDOWN` |
+| 31 | `XLOOKUP(1, [1, 2], [3])`; `XLOOKUP(2, [1, 2], [3, 4])` | `arg`, message names both lengths (2 and 1); `4` |
+| 32 | `COUNT([2026-01-01, 1])`; `COUNT(["a", true, 1, 2 USD])`; `COUNTA([1, 1/0])`; `COUNTBLANK(["", blank])` | `2`; `2`; `2`; `1` |
+| 33 | `MEDIAN([])`; `LOG(8, 1)`; `AVERAGE([])`; `MIN([])`; `AND([])`; `OR([])`; `XOR([])` | `domain`; `div-zero`; `div-zero`; `0`; `true`; `false`; `false` |
+| 34 | `INT(15.5%)`, `ROUND(15%, 1)`, `CEILING(12.5%, 1%)`, `AVERAGE(5%, 10%)`, `MEDIAN(1, 5%, 10%)`, `PRODUCT(10%, 20%)`, `SQRT(4%)`, `FIRST([5%, 1])` | `0%`, `20%`, `13%`, `7.5%`, `0.1`, `0.02`, `0.2`, `5%` |
+| 35 | `4%/month + 1%`; `6%/year to %`; `UNITOF(6%/year)`; `NUMBER(6%/year, UNITOF(6%/year))`; `25 EUR > 1 USD` (no rate declared) | `unit-mismatch`, message contains `%/month`, hint contains `4%/month + 1%/month`; `unit-mismatch`, message contains `%/year`, hint contains `to %/month`; `"%/year"`; `6`; exit 1, hint contains `to EUR` |
+| 36 | every entry of `functions::arity_of`, generated: a call with min − 1 arguments, and, when the maximum is finite, with max + 1 | `arg` "… takes …, got …" each (N3) |
+
+## Characterisation (`tests/builtins/maths.vx`, `tests/builtins/lookup.vx`) and oracle
+
+`maths.vx`: `SUM PRODUCT MIN MAX ABS ROUND ROUNDUP ROUNDDOWN ROUNDBANK INT MOD POWER FLOOR
+CEILING LOG COUNT COUNTA COUNTBLANK AVERAGE MEDIAN AND OR XOR NUMBER UNITOF`; `lookup.vx`:
+`XLOOKUP`. Each gets value and error cases.
+- `excel-doc` from Microsoft's pages (cite URLs in `# docs` lines): case 26's ten
+  `FLOOR`/`CEILING` examples; `FLOOR(2.5, -2)` → `#NUM!` (`!domain`); `MOD(3, 2)` → 1,
+  `MOD(-3, 2)` → 1, `MOD(3, -2)` → −1, `MOD(-3, -2)` → −1; `ROUND(2.15, 1)` → 2.2,
+  `ROUND(-1.475, 2)` → −1.48, `ROUND(21.5, -1)` → 20; `ROUNDUP(3.2, 0)` → 4;
+  `ROUNDDOWN(3.14159, 3)` → 3.141; `INT(-8.9)` → −9; `MEDIAN(1, 2, 3, 4, 5, 6)` → 3.5;
+  `COUNTBLANK` counting a cell holding `""` (the page says so; used in phase 6). Verify
+  each against its page when writing the file.
+- `closed-form`: extend `scripts/oracle.py` with the maths functions on literals
+  (`fractions`; `ROUNDBANK` with Python's half-even `round`; `MOD`/`FLOOR`/`CEILING` with
+  units as rule 5), so unit cases (`MOD(10 USD, 3)`, `FLOOR(12.34 USD, 0.05)`) are
+  recomputed. `SQRT`, `LN`, `EXP`, `LOG` use `closed-form ~1e-12` with `decimal` at 50
+  digits.
+- `vinex-rule §13.4` for the whole-number `arg`, `CEILING`/`FLOOR` with 0 (a §13.6 entry
+  from phase 6; Excel's page doesn't document significance 0 for `FLOOR`), empty
+  `AND`/`OR`/`XOR`; `vinex-rule §13.1` for `NUMBER`, `UNITOF`.
+
+## Tasks
+
+### Task 1: The shared whole-number check (D3)
+**Files:**
+- `src/functions.rs` (modified: `whole(v, what)` returns the `arg` with message and hint;
+  every whole-number argument uses it)
+- `src/eval.rs` (modified: `prev(col, k)`)
+- `SPEC.md` (modified: §8.4 sentence; §13.4 "Whole-number arguments")
+- `tests/builtins/maths.vx` (new)
+- `tests/builtins.rs` (modified: `PENDING`)
+
+**Acceptance criteria:**
+- [ ] case 30 passes and leaves `PENDING`
+- [ ] `vinex eval 'LEFT("abc", 1.9)'` → `arg` "the length must be a whole number, found
+      1.9", hint "round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel does) or
+      `ROUND(1.9)`"
+
+### Task 2: `MOD` units, `FLOOR`, `CEILING`
+**Files:**
+- `src/functions.rs` (modified: `MOD`; new `FLOOR`, `CEILING` in `BUILTINS`, `arity_of`
+  (2, 2) and the maths group)
+- `SPEC.md` (modified: §8.3 rule 5; §13.4 `MOD`, `FLOOR`/`CEILING` bullets)
+- `tests/builtins/maths.vx` (modified)
+- `tests/builtins.rs` (modified: `PENDING`)
+- `scripts/oracle.py` (modified: `MOD`, `FLOOR`, `CEILING`)
+
+**Acceptance criteria:**
+- [ ] cases 24, 25, 26, 27, 28 pass and leave `PENDING`
+- [ ] `vinex eval "MOD(1e9999, 1e-9999)"` returns a value or `limit` within 1 s (release)
+
+### Task 3: Counts, `XLOOKUP` length, empty inputs
+**Files:**
+- `src/functions.rs` (modified: `COUNT` dates, `MEDIAN([])`, `LOG(x, 1)`)
+- `src/eval.rs` (modified: `XLOOKUP` length check before reading items)
+- `SPEC.md` (modified: §13.4 counts, `XLOOKUP`, empty inputs, error mapping, `0^0`, the
+  isolated example)
+- `tests/builtins/lookup.vx` (new)
+- `tests/builtins.rs` (modified: `PENDING`)
+
+**Acceptance criteria:**
+- [ ] cases 31, 32, 33 pass and leave `PENDING`; case 29 still passes
+- [ ] `XLOOKUP` with mismatched 1,000,000-item lists fails without reading an item
+      (unit test counting steps)
+
+### Task 4: Percent hints and messages
+**Files:**
+- `src/functions.rs` (modified: hint per function; `UNITOF`)
+- `src/units.rs` (modified: `%/month` in unit text of messages)
+- `src/ops.rs` (modified: the `+` and comparison hints)
+- `SPEC.md` (modified: §8.2)
+- `tests/builtins.rs` (modified: `PENDING`)
+
+**Acceptance criteria:**
+- [ ] cases 34, 35 pass and leave `PENDING`
+- [ ] `cargo run -q -- calc --check SPEC.md` passes (the §8.2 example unchanged)
+
+### Task 5: Every arity entry tested; per-group mutants
+**Files:**
+- `tests/builtins.rs` (modified: case 36 generated from `vinex::functions::arity_of` and
+  `BUILTINS`)
+- `tests/builtins/maths.vx`, `tests/builtins/lookup.vx` (modified: cases for survivors)
+
+**Acceptance criteria:**
+- [ ] case 36 passes and leaves `PENDING` (or is not pending, if it passed on the base);
+      deleting any one `arity_of` entry makes it fail naming that function
+- [ ] `cargo mutants -f src/functions.rs --re 'maths|lookups|logic'` run; result in Notes
+
+## Timings (release; Notes, not assertions)
+
+- `MOD`, `FLOOR`, `CEILING` with quotients near 10^±20000 (`MOD(1e9999, 1e-9999)`): a
+  value or `limit` within 1 s.
+- **N × M:** 10,000 cells each `COUNT` of a 1,000,000-row date column; 10,000 cells each
+  `XLOOKUP(k, col, col2)` over 1,000,000-row columns (one with mismatched lengths: no
+  item read); per-item work counted towards `--max-steps`.
+
+## Differential check
+
+Pre-phase vs phase build over SPEC.md, README.md, `examples/`, `tests/builtins/` and the
+fuzz corpora. Expected classes: `MOD` with a plain divisor; `FLOOR`/`CEILING`
+(`unknown-name` → values; `fn floor`/`fn ceiling` → `duplicate-name`); `COUNT` with
+dates; `XLOOKUP` length `arg`; `MEDIAN([])` `arg` → `domain`; `LOG(x, 1)` `domain` →
+`div-zero`; whole-number `arg` messages and hints; percent hints; message text. Arity
+errors unchanged. Everything else identical.
+
+## Phase acceptance
+- [ ] cases 24–36 delivered (29 a guard)
+- [ ] full gate green on every commit (`git rebase --exec`)
+- [ ] SPEC §8.2, §8.3, §8.4, §13.4 updated; `calc --check SPEC.md` passes
+- [ ] per-group mutants run; survivors listed in the review
+- [ ] review in `reviews/m3b-builtins/phase-04-numbers-lookups-counts.md`, blockers and
+      should-fix resolved; timings, differential and deviations reported
+
+## Notes (implementation)
