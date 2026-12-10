@@ -899,13 +899,15 @@ impl<'d> Evaluator<'d> {
                     None => None,
                 };
                 // Its length is known before the text is built.
-                if to.len() > from.len() {
+                // The limit counts characters, not bytes; each occurrence
+                // replaced adds `grow` of them.
+                let grow = to.chars().count().saturating_sub(from.chars().count());
+                if grow != 0 {
                     let k = match one {
                         Some(_) => 1,
                         None => t.matches(from.as_str()).count(),
                     };
-                    let (n, a, b) = (t.chars().count(), from.chars().count(), to.chars().count());
-                    if (n - k * a).saturating_add(k.saturating_mul(b)) > MAX_TEXT {
+                    if t.chars().count().saturating_add(k.saturating_mul(grow)) > MAX_TEXT {
                         return Err(text_limit_error());
                     }
                 }
@@ -2896,6 +2898,50 @@ mod tests {
         assert_eq!(
             eval_in(&decls, "LEN(TEXT(5, LEFT(g, 7000000)))"),
             "9,333,327"
+        );
+    }
+
+    /// Declarations of `name`: `piece` repeated `times` times, made by
+    /// doubling (no long literal to parse).
+    fn repeated(name: &str, piece: &str, times: usize) -> String {
+        let mut decls = format!("{name}_0 = \"{piece}\"\n");
+        let bits = usize::BITS - times.leading_zeros();
+        for i in 1..bits {
+            decls.push_str(&format!(
+                "{name}_{i} = {name}_{j} & {name}_{j}\n",
+                j = i - 1
+            ));
+        }
+        let parts: Vec<String> = (0..bits)
+            .filter(|i| times >> i & 1 == 1)
+            .map(|i| format!("{name}_{i}"))
+            .collect();
+        decls.push_str(&format!("{name} = {}\n", parts.join(" & ")));
+        decls
+    }
+
+    #[test]
+    fn substitute_counts_characters_against_the_text_limit() {
+        // 2 bytes each way, 1 character made 2: 16,777,216 characters.
+        let decls = repeated("t", "é", 8_388_608);
+        assert_eq!(
+            eval_in(&decls, "SUBSTITUTE(t, \"é\", \"ab\")"),
+            "!limit: text longer than 10,000,000 characters"
+        );
+    }
+
+    #[test]
+    fn substitute_may_make_a_text_of_exactly_the_limit() {
+        // 2,500,000 "ab" made "abcd": 10,000,000 characters.
+        let decls = repeated("t", "ab", 2_500_000);
+        assert_eq!(
+            eval_in(&decls, "LEN(SUBSTITUTE(t, \"ab\", \"abcd\"))"),
+            "10,000,000"
+        );
+        let decls = repeated("t", "ab", 2_500_001);
+        assert_eq!(
+            eval_in(&decls, "SUBSTITUTE(t, \"ab\", \"abcd\")"),
+            "!limit: text longer than 10,000,000 characters"
         );
     }
 }
