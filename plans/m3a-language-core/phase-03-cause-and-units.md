@@ -61,10 +61,10 @@ chosen and the numbers in Notes before going on.
 - `SPEC.md` §12.2 (`cause`), §12.3, §14.3
 
 **Acceptance criteria:**
-- [ ] 100,000-row table `t` with `a` (0 in row 1, 1 elsewhere) and
+- [x] 100,000-row table `t` with `a` (0 in row 1, 1 elsewhere) and
       `run = prev(run) ?? 0 + 1 / a`: `vinex get f.vx 't[-1].run' --json` → 20 frames of
       kind `cell`, the last `t[1].run`, `cause_omitted` 99,979 — case 13
-- [ ] `fn f(x) = 1 / x` / `y = f(0)`: `get y --json` → diagnostic at 2:11, `cause`
+- [x] `fn f(x) = 1 / x` / `y = f(0)`: `get y --json` → diagnostic at 2:11, `cause`
       `[{"kind": "call", "name": "f", "file": …, "line": 3, "col": 5}]`; `vinex get c.vx
       total` → last line `  affects: total (through ltv)` — case 14 (and the `cause` part of
       case 3, the `affects` part of case 6)
@@ -78,9 +78,9 @@ chosen and the numbers in Notes before going on.
 - `SPEC.md` §11.2, §14.3
 
 **Acceptance criteria:**
-- [ ] `vinex eval "5 / 1 s"` → `5 s^-1`; `vinex eval "4%/month" --json` → `"unit":
+- [x] `vinex eval "5 / 1 s"` → `5 s^-1`; `vinex eval "4%/month" --json` → `"unit":
       "month^-1"`, `"display_hint": "percent"`, `"display": "4%/month"`
-- [ ] a data cell `5 s^-1` reads back as the number 5 s^-1 — case 15
+- [x] a data cell `5 s^-1` reads back as the number 5 s^-1 — case 15
 
 ## Adversarial inputs to time (release; Notes, not assertions)
 - Case 13 at 1,000,000 rows (`get --json` of the last cell, and of the whole column).
@@ -95,9 +95,9 @@ their text, `/s`-style units now `s^-1` in display, annotations and JSON. Any ot
 is a regression.
 
 ## Phase acceptance
-- [ ] cases 13–15 delivered; 3 and 6 fully delivered
-- [ ] gates green; SPEC §11.2, §12.2, §12.3, §14.3 updated
-- [ ] POC, timings and differential run reported; user-visible deviations listed
+- [x] cases 13–15 delivered; 3 and 6 fully delivered
+- [x] gates green; SPEC §11.2, §12.2, §12.3, §14.3 updated
+- [x] POC, timings and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
 
@@ -128,3 +128,82 @@ is a regression.
 | 50,000 values `vN = e + N` reading `e = 1 / 0`: `get` of all, `--json` | 0.40 s / 188–189 MB | 0.40 s / 192 MB |
 
   All within 1.1× (worst: memory at 1,000,000 rows, 1.04×: one link per erroring cell).
+
+### Task 2: `cause` in JSON and text
+- `get`, `eval`, `set` (and `inputs`, which shares the code; an input reads nothing, so
+  its `cause` is `[]`) fill `cause`/`cause_omitted` from the reported value's chain;
+  `check`/`calc` keep `[]`. A table's or row's cell is reported without itself as head.
+- Frames: `value` at the first byte of its formula (an override from `set` is in its
+  `<value of x>` text: `file` null); `cell` at the cell's text, one space into an empty
+  cell; a **grid** cell is kind `cell`, named `g.A1`, located at its formula (a literal
+  grid cell: the `grid` line) — the design locates table cells only; `call` at the call.
+- Text: each name in `affects` is followed by ` (through …)`, the **same frames as JSON**:
+  up to 20, with `… 99,979 more …` between the 10 nearest the value and the 10 nearest the
+  origin (the design's `(through t[9].run → … 99,979 more … → t[1].run)` shows one frame
+  each side). A call is `f() at 3:5`; a call in a command-line expression
+  `f() at <expr 2>:1:1`.
+- A request that is a read of one value or cell (`ltv`, `t[-1].run`, `g.A1`) is reported
+  as that value or cell (case 13's 99,979 needs it); `t[-1].run * 2` lists `t[100000].run`.
+- Not followed: places an error passes inside a list (`x = [1, 1/0]`, `y = SUM(x)`: `y`'s
+  `cause` is `[]`; a list item isn't a frame). Columns (`t.b` as a list) aren't frames
+  either, but their cells are (`SUM(t.b)` → `[t[2].b]`). SPEC §14.3 says so.
+- Schema: `Frame.line`/`col` are integers (never null); `cause` has `maxItems: 20`.
+- `errors_json` writes each diagnostic as JSON text, and each frame's text once (frames
+  are shared by up to 20 diagnostics in a chain): `get t --json` on a 100,000-row chain of
+  errors went from 3.6 s / 2.4 GB (first version, `serde_json` trees) to 1.3 s / 0.7 GB,
+  byte-identical (`21b66fa`). `inputs` dedups by the error's code and place, read from the
+  value instead of its JSON.
+- Existing tests updated for the new text: `affects: ltv (through churn)`,
+  `affects: x, <expr 2> (through x)`, `affects: <expr> (through x)` (`tests/cli.rs`).
+
+### Task 3: reciprocal units
+- `Registry::display` writes a unit with only negative exponents as `s^-1`,
+  `s^-1*m^-2` (factors in order); everything with a positive factor is unchanged
+  (`km/h`). A number shows it after a space like any unit (`5 s^-1`, never plural). A
+  percent keeps its per-form through `Registry::display_per` (`4%/month`, `4%/s/m^2`), its
+  JSON `unit` `"month^-1"`. Messages that name such units change with them (`cannot
+  convert month^-1 to %`).
+- SPEC §11.2 gains the units bullet and an isolated example (`5 / 1 s  # => 5 s^-1`, a data
+  cell `5 s^-1` equal to it); §14.3 says `unit` is a unit expression.
+
+### Differential check (pre-phase `3d91668` vs phase end, release)
+3,603 inputs: SPEC.md, README.md, `examples/`, and 600 files from each fuzz corpus (seeded
+sample; `markdown` as `.md`). For each: `check --json`, `check`, `calc --check`, `calc -`,
+and `get` of the first 10 top-level names, text and `--json` (18,624 runs). 239 runs
+differ, every one in an expected class once normalised (new output with `cause` emptied
+and ` (through …)` removed; old output with `/s`-style units rewritten as `s^-1`): `get`
+text `cause` 88, `get --json` `cause` 51, `get --json` units 63, both 37 — and SPEC.md's
+`check`/`calc`, where the pre-phase build disagrees with the new §11.2 example
+(`5 s^-1` → `5/s`). No corpus file's `check`, `calc` or annotations changed. Not compared
+mechanically: `eval`/`set` text (no corpus of command lines).
+
+### Timings (release, Apple M-series, 2 runs each; pre-phase `3d91668` → phase end)
+
+| Shape | before | after |
+|---|---|---|
+| case 13 at 1,000,000 rows: `get 't[-1].run' --json` | 2.72 s / 1,689 MB / 379 B | 2.79–2.83 s / 1,751 MB / 1,833 B |
+| same file, `get 't.run' --json` (the whole column, a list: no diagnostics) | 3.72–3.89 s / 1,507 MB / 142 MB | 3.83 s / 1,568 MB / 142 MB |
+| 50,000 values each reading one error, `get` of all `--json` | 0.40–0.42 s / 188–191 MB / 15.6 MB | 0.44–0.46 s / 155 MB / 18.7 MB |
+| `get t --json`, 100,000 rows, an error in every cell (each its own origin) | 0.66 s / 372 MB / 42.0 MB | 0.64–0.65 s / 288–290 MB / 42.0 MB |
+| `get t --json`, case 13's table at 100,000 rows (99,999 diagnostics of 20 frames) | 0.69–0.70 s / 360 MB / 42.2 MB | 1.33–1.73 s / 701 MB / 188.8 MB |
+
+The last row's output is 4.5× larger by design (20 frames per diagnostic); its time
+follows the output. `scripts/perf.py` gains the first and third shapes (report-only):
+`python3 scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin` → every case
+within its limit (1,000,000-row error chain 2.82 s; 50,000 readers 0.51 s).
+
+### Deviations
+User-visible (beyond the design's text):
+- **`(through …)` shows the same frames as JSON** (up to 20, `… N more …` between), not
+  one frame each side of the gap as the design's example.
+- **Calls in a command-line expression** are `f() at <expr 2>:1:1` in text.
+- **Grid cells** are `cell` frames located at their formula.
+- **A request that is a read of a value or cell is reported as it** (its own frame left
+  out), in text and JSON.
+- **Errors passing through lists are not followed** (`cause` `[]` there).
+- `cause` in `inputs` too (always `[]` in practice: inputs read nothing).
+
+Internal / process:
+- Task 1's chain and the evaluator hooks were written before their tests ran red (it was
+  the POC); each test of tasks 1–2 was then seen failing by breaking the code it covers.
+- `scripts/perf.py` (not in a task's file list) gains two report-only cases.

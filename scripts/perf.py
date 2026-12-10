@@ -123,6 +123,20 @@ def erroring_inputs(count):
     return "\n".join(out) + "\n"
 
 
+def error_chain(rows):
+    """A `rows`-row prev() chain whose row 1 is an error (M3a case 13)."""
+    out = ["# vinex 0.1", "table t", "| a | run = (prev(run) ?? 0) + 1 / a |",
+           "| - | - |", "| 0 | |"]
+    out += ["| 1 | |"] * (rows - 1)
+    return "\n".join(out) + "\n"
+
+
+def values_reading_one_error(count):
+    """`count` values each reading the error `e` (M3a phase 3)."""
+    out = ["# vinex 0.1", "e = 1 / 0"] + [f"v{i} = e + {i}" for i in range(count)]
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -158,6 +172,14 @@ CASES = [
     # M3a: one JSON error per erroring input, in linear time (review B1).
     ("100,000 erroring inputs, `inputs --json`", "inputs.vx",
      lambda: erroring_inputs(100_000), ["inputs", "--json", "{file}"],
+     '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    # M3a: `cause` costs O(1) per cell an error passes, O(20) to show.
+    ("1,000,000-row prev() chain of an error, `get --json 't[-1].run'`", "errchain.vx",
+     lambda: error_chain(1_000_000), ["get", "--json", "{file}", "t[-1].run"],
+     '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    ("50,000 values reading one error, `get --json` of all", "readers.vx",
+     lambda: values_reading_one_error(50_000),
+     ["get", "--json", "{file}"] + [f"v{i}" for i in range(50_000)],
      '{"schema":1,"ok":false,', TIMEOUT_S, 1),
 ]
 
