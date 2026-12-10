@@ -1633,7 +1633,7 @@ impl<'d> Evaluator<'d> {
             },
             (Node::Sort(_, keys, _), 0) => match as_table(m.pop()) {
                 // Reads the key columns, then sorts.
-                Ok(t) => match self.columns_of(&t, keys.iter().map(|(k, _)| k)) {
+                Ok(t) => match self.columns_of(&t, keys.iter().map(|(k, _, _)| k)) {
                     Ok(cols) => {
                         let n = t.rows.len() * cols.len();
                         let cols = cols.iter().map(|&i| t.col_idx[i]).collect();
@@ -1656,10 +1656,10 @@ impl<'d> Evaluator<'d> {
                 self.sort(&t, &cells, keys, ctx.excel)
             }
             (Node::Select(_, cols, _), _) => match as_table(m.pop()) {
-                Ok(t) => match self.columns_of(&t, cols.iter()) {
+                Ok(t) => match self.columns_of(&t, cols.iter().map(|(c, _)| c)) {
                     Ok(idx) => Value::Table(Rc::new(TableVal {
                         table: t.table,
-                        cols: Rc::new(cols.to_vec()),
+                        cols: Rc::new(cols.iter().map(|(c, _)| c.clone()).collect()),
                         col_idx: Rc::new(idx.iter().map(|&i| t.col_idx[i]).collect()),
                         rows: t.rows.clone(),
                         cells: OnceCell::new(),
@@ -1997,7 +1997,13 @@ impl<'d> Evaluator<'d> {
     }
 
     /// `t` sorted by `keys`, given the key columns' cells row by row.
-    fn sort(&self, t: &TableVal, cells: &[Value], keys: &[(String, bool)], excel: bool) -> Value {
+    fn sort(
+        &self,
+        t: &TableVal,
+        cells: &[Value],
+        keys: &[(String, bool, crate::ast::Sp)],
+        excel: bool,
+    ) -> Value {
         let k = keys.len();
         // Keys are built and checked up front, so the sort itself never
         // meets a failing or inconsistent comparison.
@@ -2015,7 +2021,7 @@ impl<'d> Evaluator<'d> {
         }
         let mut order: Vec<usize> = (0..t.rows.len()).collect();
         order.sort_by(|&x, &y| {
-            for (j, (_, desc)) in keys.iter().enumerate() {
+            for (j, (_, desc, _)) in keys.iter().enumerate() {
                 // Blanks sort last either way.
                 let o = match (&sk[x][j], &sk[y][j]) {
                     (None, None) => std::cmp::Ordering::Equal,
@@ -3058,7 +3064,7 @@ mod tests {
         let decls = "table t\n| a | r = t[1] | l = [t[2]] |\n| - | - | - |\n| 1 | | |\n| 2 | | |\n";
         let got = results_in_small_stack(
             decls.into(),
-            ["t[2]", "[t[1]]", "CONCAT(t select r, l)", "t.r"]
+            ["t[2]", "[t[1]]", "CONCAT((t select r, l))", "t.r"]
                 .map(String::from)
                 .to_vec(),
         );

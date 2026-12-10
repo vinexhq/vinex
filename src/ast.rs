@@ -117,8 +117,10 @@ pub enum Node {
     Range(Box<Range>, Sp),
     Index(NodeId, NodeId, Sp),
     Where(NodeId, NodeId, Sp),
-    Sort(NodeId, Box<Vec<(String, bool)>>, Sp),
-    Select(NodeId, Box<Vec<String>>, Sp),
+    /// `t sort by a desc, b`: each key column, descending, and its span.
+    Sort(NodeId, Box<Vec<(String, bool, Sp)>>, Sp),
+    /// `t select a, b`: each column and its span.
+    Select(NodeId, Box<Vec<(String, Sp)>>, Sp),
     Limit(NodeId, NodeId, Sp),
 }
 

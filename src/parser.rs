@@ -34,6 +34,9 @@ pub struct Parser<'a> {
     end: usize,
     /// Brackets, calls and unary operators currently open (§4.5).
     depth: usize,
+    /// Inside call arguments or a `[ … ]` list (not within a `( … )` or an
+    /// index there): `,` ends a `sort by` or `select` list (§9.6).
+    in_args: bool,
     /// Most items in a list or arguments in a call ([`MAX_ITEMS`]).
     max_items: usize,
     b: Builder,
@@ -190,6 +193,7 @@ impl<'a> Parser<'a> {
             reg,
             end: src.len(),
             depth: 0,
+            in_args: false,
             max_items: MAX_ITEMS,
             b: Builder::default(),
         };
@@ -292,6 +296,27 @@ impl<'a> Parser<'a> {
         r
     }
 
+    /// Runs `f` with `in_args` set to `on`, then restores it.
+    fn with_args<T>(&mut self, on: bool, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let was = std::mem::replace(&mut self.in_args, on);
+        let r = f(self);
+        self.in_args = was;
+        r
+    }
+
+    /// A `,` followed by a name continues a `sort by` or `select` list.
+    fn list_continues(&self) -> bool {
+        !self.in_args
+            && self.is_sym(",")
+            && matches!(
+                self.peek_at(1),
+                Some(Token {
+                    tok: Tok::Ident(_),
+                    ..
+                })
+            )
+    }
+
     /// [`Self::nested`] inside a `(` or `[` at `at`: running out of input
     /// before it closes is "unclosed `(`" at the bracket (§4.5).
     fn bracket<T>(
@@ -336,6 +361,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let mut keys = Vec::new();
                 loop {
+                    let at = self.here();
                     let col = self.expect_ident("a column name")?;
                     let mut desc = false;
                     if self.is_kw("desc") {
@@ -344,16 +370,8 @@ impl<'a> Parser<'a> {
                     } else if self.is_kw("asc") {
                         self.bump();
                     }
-                    keys.push((col, desc));
-                    if self.is_sym(",")
-                        && matches!(
-                            self.peek_at(1),
-                            Some(Token {
-                                tok: Tok::Ident(_),
-                                ..
-                            })
-                        )
-                    {
+                    keys.push((col, desc, at.into()));
+                    if self.list_continues() {
                         self.bump();
                     } else {
                         break;
@@ -366,18 +384,23 @@ impl<'a> Parser<'a> {
                 ));
             } else if self.is_kw("select") {
                 self.bump();
-                let mut cols = vec![self.expect_ident("a column name")?];
-                while self.is_sym(",")
-                    && matches!(
-                        self.peek_at(1),
-                        Some(Token {
-                            tok: Tok::Ident(_),
-                            ..
-                        })
-                    )
-                {
+                let at = self.here();
+                let mut cols: Vec<(String, crate::ast::Sp)> =
+                    vec![(self.expect_ident("a column name")?, at.into())];
+                while self.list_continues() {
                     self.bump();
-                    cols.push(self.expect_ident("a column name")?);
+                    let at = self.here();
+                    let col = self.expect_ident("a column name")?;
+                    // A column selected twice (§9.6).
+                    if cols.iter().any(|(c, _)| *c == col) {
+                        return Err(ParseError {
+                            code: "duplicate-name",
+                            msg: format!("column `{col}` is selected twice"),
+                            hint: None,
+                            span: at,
+                        });
+                    }
+                    cols.push((col, at.into()));
                 }
                 e = self.b.add(Node::Select(
                     e,
@@ -729,7 +752,7 @@ impl<'a> Parser<'a> {
                 let at = self.here();
                 self.bump();
                 let idx = self.bracket(at, '[', |p| {
-                    let idx = p.parse_expr()?;
+                    let idx = p.with_args(false, Self::parse_expr)?;
                     p.expect_sym("]")?;
                     Ok(idx)
                 })?;
@@ -804,7 +827,8 @@ impl<'a> Parser<'a> {
                 if self.is_sym("(") {
                     let at = self.here();
                     self.bump();
-                    let args = self.bracket(at, '(', |p| p.parse_args(")"))?;
+                    let args =
+                        self.bracket(at, '(', |p| p.with_args(true, |p| p.parse_args(")")))?;
                     return Ok(self.b.add(Node::Call(
                         Box::new(Call { name, args }),
                         (span.0, self.prev_end()).into(),
@@ -828,12 +852,13 @@ impl<'a> Parser<'a> {
                 Ok(self.b.add(Node::Name(Box::new(name), span.into())))
             }
             Tok::Sym("(") => self.bracket(span, '(', |p| {
-                let e = p.parse_expr()?;
+                let e = p.with_args(false, Self::parse_expr)?;
                 p.expect_sym(")")?;
                 Ok(e)
             }),
             Tok::Sym("[") => {
-                let items = self.bracket(span, '[', |p| p.parse_args("]"))?;
+                let items =
+                    self.bracket(span, '[', |p| p.with_args(true, |p| p.parse_args("]")))?;
                 Ok(self.b.add(Node::List(
                     Box::new(items),
                     (span.0, self.prev_end()).into(),
@@ -1020,6 +1045,35 @@ mod tests {
         }
         assert_eq!(perr_of("(1 + -").msg, "unclosed `(`");
         assert_eq!(perr_of("SUM(1 2)").msg, "expected `)`, found number `2`");
+    }
+
+    #[test]
+    fn a_comma_in_arguments_ends_a_sort_or_select_list() {
+        let args = |s: &str| match p(s) {
+            Node::Call(c, _) => c.args.len(),
+            Node::List(items, _) => items.len(),
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(args("ROWS(t sort by a desc, n)"), 2);
+        assert_eq!(args("IF(c, t select a, b)"), 3);
+        assert_eq!(args("[t select a, b]"), 2);
+        assert_eq!(args("ROWS((t select a, b))"), 1);
+        assert_eq!(args("ROWS(x[t select a, b])"), 1);
+        assert!(matches!(p("t select a, b"), Node::Select(..)));
+        assert!(matches!(p("t sort by a, b desc"), Node::Sort(..)));
+    }
+
+    #[test]
+    fn selecting_a_column_twice_is_a_duplicate_name() {
+        let e = perr_of("t select plan, plan");
+        assert_eq!(
+            (e.code, e.msg.as_str(), e.span),
+            (
+                "duplicate-name",
+                "column `plan` is selected twice",
+                (15, 19)
+            )
+        );
     }
 
     #[test]

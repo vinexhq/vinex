@@ -1129,8 +1129,15 @@ summary = customers where plan != "pro" select plan, mrr
   `where not ISBLANK(since) and since > d` (`and` short-circuits) or
   `where (since ?? 1900-01-01) > d`.
 - `t sort by col [asc|desc], …`: stable sort. Blanks sort last.
-- `t select col, …`: keep only these columns, in this order.
+- `t select col, …`: keep only these columns, in this order. A column
+  selected twice is a `duplicate-name` error at the second.
 - `t limit n`: first `n` rows.
+
+Inside call arguments and `[ … ]` lists, `,` ends a `sort by` or `select`
+list: it separates the arguments. `IF(c, t select a, b)` is
+`IF(c, (t select a), b)`, and `ROWS(t sort by a desc, n)` is `ROWS` with two
+arguments (an `arg` error). To select or sort by several columns in an
+argument, parenthesise: `ROWS((t select a, b))`.
 
 Aggregates take columns: `SUM(customers.mrr)`,
 `AVERAGE((customers where plan == "team").seats)`.
@@ -2279,7 +2286,7 @@ power       = coalesce [ "^" unary ] ;
 coalesce    = postfix { "??" [ "-" | "+" ] postfix } ;
 postfix     = primary { "." IDENT [ ":" IDENT ]
                       | "[" expr "]" | "(" [ args ] ")" } ;
-args        = expr { "," expr } ;
+args        = expr { "," expr } ;   (* in args, "," ends a sort/select list: §9.6 *)
 primary     = literal | IDENT | "$" IDENT | "@" IDENT
             | "(" expr ")" | "[" [ args ] "]" ;
 

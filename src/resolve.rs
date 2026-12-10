@@ -713,7 +713,9 @@ impl<'d> Resolver<'d> {
                     chain.push(at);
                     at = *a;
                 }
-                Node::Select(_, cols, _) => break Shape::Known(Rc::new((**cols).clone())),
+                Node::Select(_, cols, _) => {
+                    break Shape::Known(Rc::new(cols.iter().map(|(c, _)| c.clone()).collect()))
+                }
                 Node::Name(n, _) if self.resolve(n, scope, tested, place) == Res::Top => {
                     break self.top_shape(n)
                 }
@@ -786,7 +788,8 @@ impl<'d> Resolver<'d> {
             match &e[at] {
                 Node::Where(a, ..) | Node::Sort(a, ..) | Node::Limit(a, ..) => at = *a,
                 Node::Select(_, cols, _) => {
-                    return End::Shape(Shape::Known(Rc::new((**cols).clone())))
+                    let cols = cols.iter().map(|(c, _)| c.clone()).collect();
+                    return End::Shape(Shape::Known(Rc::new(cols)));
                 }
                 Node::Name(n, _) | Node::Top(n, _) => {
                     if let Some(&w) = self.doc.value_idx.get(&**n) {
