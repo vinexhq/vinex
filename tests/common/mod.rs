@@ -128,6 +128,12 @@ impl Vinex {
     }
 
     pub fn run(self) -> Out {
+        // On macOS the child is `/usr/bin/time`: killing it at the limit
+        // would leave vinex running.
+        assert!(
+            !(self.memory && self.limit.is_some()),
+            "peak_memory() can't be combined with limit()"
+        );
         let out = self.spawn_and_wait();
         if let Err(e) = validate(&self.args, &out) {
             panic!(

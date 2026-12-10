@@ -1654,3 +1654,13 @@ fn an_output_without_its_command_fields_passes_only_as_a_request_error() {
     assert!(check("check", &bare(diag("path", json!([])))).is_err());
     assert!(check("calc", &bare(diag("path", json!([])))).is_err());
 }
+
+/// Under `/usr/bin/time` (macOS) a time limit would kill `time`, not vinex.
+#[test]
+#[should_panic(expected = "peak_memory() can't be combined with limit()")]
+fn tests_common_refuses_a_time_limit_with_peak_memory() {
+    common::vinex(["eval", "1"])
+        .peak_memory()
+        .limit(Duration::from_secs(5))
+        .run();
+}
