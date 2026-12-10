@@ -45,3 +45,48 @@ pv_monthly = PV(6%/year, 10 years, -100 USD/month)  # => 8,832.10 USD
 
 # ref closed-form = !arg
 start = FV(6%/year, 10 years, -100 USD/month, 0 USD, 1)  # => !arg
+
+# Amounts: the result is in the money unit, never per time (B-S1).
+# ref closed-form = 25743740121837683/19531250000000
+fv_plain_years = FV(6%/year, 10 years, -100)  # => 1,318.0795
+
+# ref closed-form = 252632317396990233762642401/204800000000000000000000 USD
+fv_amount = FV(0.5%/month, 12 months, -100 USD)  # => 1,233.56 USD
+
+# ref closed-form = 6439880978201/5120000000 kg
+fv_kg = FV(5%, 10, -100 kg)  # => 1,257.7893 kg
+
+# ref closed-form = -83399404891005/6439880978201
+pmt_plain = PMT(5%, 10, 100)  # => -12.9505
+
+# PMT is the money unit per period: `month^-1` for plain money.
+# ref closed-form = -1798.6515754582572 month^-1
+pmt_plain_period = PMT(0.5%/month, 360, 300000)  # => -1,798.6516 month^-1
+
+# A plain 0 goes with any unit (B-S2).
+# ref closed-form = -1789.7030601574698 USD/month
+pmt_start_zero = PMT(0.5%/month, 360 months, 300000 USD, 0, 1)  # => -1,789.70 USD/month
+
+# ref closed-form = -22098334710081733812000244445552555498100/3566908465117164100520051333566036654601
+pmt_type_one = PMT(5%, 30, 100, 0, 1)  # => -6.1954
+
+# vinex-rule §13.2: the payment timing is 0 (end of period) or 1 (start of period)
+type_two = PMT(5%, 30, 100, 0, 2)  # => !arg
+
+# ref closed-form = !arg
+pv_per_time = PMT(0.5%/month, 360, 300000 USD/month)  # => !arg
+
+# ref closed-form = !arg
+pmt_per_time_plain_rate = FV(5%, 10, -100 USD/month)  # => !arg
+
+# ref closed-form = !arg
+pmt_time_exponent = FV(0.5%/month, 10, -100 years)  # => !arg
+
+# Declared so that the currency rule below is tested with a rate vinex could use.
+rate EUR = 1.1 USD
+
+# vinex-rule §13.2: currencies never convert in a finance call, even with a declared rate
+mixed_currencies = PMT(5%, 10, 100 USD, 10 EUR)  # => !unit-mismatch
+
+# vinex-rule §13.2: a plain number other than 0 beside a quantity is a mismatch
+plain_beside = PMT(5%, 10, 100 USD, 10)  # => !unit-mismatch

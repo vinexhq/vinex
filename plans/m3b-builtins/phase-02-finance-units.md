@@ -228,8 +228,8 @@ beside a quantity → `unit-mismatch` with the `write \`10 USD\`` hint. `type` �
 `arg`. Result units as specified.
 
 **Acceptance criteria:**
-- [ ] cases 6, 7, 8, 9, 10 pass and leave `PENDING`
-- [ ] `vinex eval "PMT(5%, 10, 100 USD, 10 EUR)"` with a declared `rate EUR = 1.1 USD`
+- [x] cases 6, 7, 8, 9, 10 pass and leave `PENDING`
+- [x] `vinex eval "PMT(5%, 10, 100 USD, 10 EUR)"` with a declared `rate EUR = 1.1 USD`
       is `unit-mismatch` (not `-13.83 USD`)
 
 ### Task 3: The longer payment period, zero rates, timing with a shorter period
@@ -310,3 +310,30 @@ each class and list it in Notes.
 - `cargo mutants --list -f src/functions.rs --re 'finance'`: 53 mutants, every one in
   `finance`, `finance_annuity`, `finance_payment`, `finance_periods`, `finance_rate` or
   `finance_div_zero`.
+
+### Task 2
+
+- Unit tests in `functions::tests` (`eval_in` evaluates an expression in a document and
+  shows an error as `!code: message (hint: …)`, then any `convention` warning).
+- Messages, from the design's surface (§1.1): "the present value must be an amount, found
+  USD/month" (hint "an amount has no period: write `300000 USD`"); "a payment per time
+  needs a rate with a period" (hint "give the rate a period: `5%/month`", the rate shown
+  as a percent whatever it was written as); "the payment must be an amount or an amount
+  per time, found USD/month^2"; "the future value is a plain number, the present value is
+  in USD" (hint "write `10 USD`"); "PMT cannot mix USD and EUR" (hint "convert one of them
+  with `to USD` first", only when both units hold a currency; `kg` and `USD` have no
+  hint). Arguments are named the payment, the present value, the future value.
+- *Time exponent* is read from the unit's time units (a unit whose dimension is time:
+  `month`, `week`, a declared `quarter`), not from dimensions, so `kWh` is an amount. A
+  unit with two time units is neither an amount nor per time (`arg`).
+- Two units of the same dimensions convert (`ops::value_in`); different dimensions are a
+  mismatch without converting, so a declared rate is never used (each currency is its own
+  dimension).
+- `type` is read as a number: dimensionless and equal to 0 or 1, else `arg` ("found
+  1 USD" for a quantity, which was `unit-mismatch`). Excel mode reads it the same way
+  until phase 6 writes §13.6.
+- `finance.vx` gained the task's rows (amount results, `month^-1`, the plain `0`,
+  `type` 1 and 2, the `!arg` rules, the two `unit-mismatch` rules). `rate EUR = 1.1 USD`
+  sits near the end, so the harness tests' line numbers are unchanged. The `USD/seat`
+  and `USD/month^2` rows wait for task 3's oracle (it reads neither yet); the time
+  exponent rule is tested with `-100 years` meanwhile.

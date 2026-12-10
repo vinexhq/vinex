@@ -332,6 +332,22 @@ fn float_result(f: f64) -> Value {
     }
 }
 
+/// The money of one finance call (§13.2): the first unit given, with the
+/// argument that gave it and its value as written.
+struct Money<'a> {
+    name: &'a str,
+    first: Option<(Unit, &'static str, Num)>,
+}
+
+impl Money<'_> {
+    /// The call's money unit; plain when no argument gave one.
+    fn unit(&self) -> Unit {
+        self.first
+            .as_ref()
+            .map_or_else(Unit::none, |(u, _, _)| u.clone())
+    }
+}
+
 /// A group of built-ins: the value of `name` when it is one of the group's.
 type Group<'d> = fn(&Evaluator<'d>, &str, &[Value], Ctx) -> Result<Option<Value>, Value>;
 
@@ -1049,19 +1065,31 @@ impl<'d> Evaluator<'d> {
         typ: &R,
         rate: &Value,
     ) -> Result<Num, Value> {
+        let i = match self.finance_time(&pmt.unit) {
+            Ok(None) => return Ok(pmt),
+            Ok(Some(i)) if pmt.unit.0[i].1 == -1 => i,
+            _ => {
+                return Err(arg_err(format!(
+                    "the payment must be an amount or an amount per time, found {}",
+                    self.reg.display(&pmt.unit)
+                )))
+            }
+        };
+        let q = &pmt.unit.0[i].0;
         let Some(p) = period else {
-            return Ok(pmt);
+            let r = num_arg(rate, "the rate")?.v * int(100);
+            return Err(Value::err_hint(
+                "arg",
+                "a payment per time needs a rate with a period",
+                format!(
+                    "give the rate a period: `{}%/{}`",
+                    num::to_decimal_string(&r),
+                    self.reg.display(&Unit::single(q))
+                ),
+            ));
         };
-        let time = self.reg.dims(&Unit::single("s"));
-        let times: Vec<usize> = (0..pmt.unit.0.len())
-            .filter(|&i| self.reg.dims(&Unit::single(&pmt.unit.0[i].0)) == time)
-            .collect();
-        let [i] = times[..] else {
-            return Ok(pmt);
-        };
-        let (q, e) = &pmt.unit.0[i];
         let p_name = &p.0[0].0;
-        if *e != -1 || q == p_name {
+        if q == p_name {
             return Ok(pmt);
         }
         // size(Q) / size(P): no more than 1 for a period no longer.
@@ -1099,6 +1127,132 @@ impl<'d> Evaluator<'d> {
         })
     }
 
+    /// `type`, the payment timing: 0 (end of period) or 1 (start), §13.2.
+    fn finance_timing(&self, v: &Value) -> Result<R, Value> {
+        let n = num_arg(v, "the payment timing")?;
+        if self.reg.dims(&n.unit).is_empty() {
+            let t = ops::value_in(&n, &Unit::none(), &self.reg)?.0;
+            if t.is_zero() || t.is_one() {
+                return Ok(t);
+            }
+        }
+        Err(arg_err(format!(
+            "the payment timing must be 0 (end of period) or 1 (start of period), found {}",
+            crate::value::display(v, &self.reg)
+        )))
+    }
+
+    /// Where time is in `unit`: the index of its one time unit, or `None`
+    /// when it has none. More than one is `Err(())`.
+    fn finance_time(&self, unit: &Unit) -> Result<Option<usize>, ()> {
+        let time = self.reg.dims(&Unit::single("s"));
+        let mut found = None;
+        for (i, (u, _)) in unit.0.iter().enumerate() {
+            if self.reg.dims(&Unit::single(u)) == time {
+                if found.is_some() {
+                    return Err(());
+                }
+                found = Some(i);
+            }
+        }
+        Ok(found)
+    }
+
+    /// `n` without its time unit.
+    fn finance_untimed(&self, n: &Num) -> Unit {
+        let mut unit = n.unit.clone();
+        if let Ok(Some(i)) = self.finance_time(&n.unit) {
+            unit.0.remove(i);
+        }
+        unit
+    }
+
+    /// A present or future value: an amount, with no time in its unit (§13.2).
+    fn finance_amount(&self, n: Num, role: &str) -> Result<Num, Value> {
+        if self.finance_time(&n.unit) == Ok(None) {
+            return Ok(n);
+        }
+        // The number as written, with its unit but not its time.
+        let unit = self.finance_untimed(&n);
+        let mut written = num::to_decimal_string(&n.v);
+        if !unit.is_none() {
+            written = format!("{written} {}", self.reg.display(&unit));
+        }
+        Err(Value::err_hint(
+            "arg",
+            format!(
+                "{role} must be an amount, found {}",
+                self.reg.display(&n.unit)
+            ),
+            format!("an amount has no period: write `{written}`"),
+        ))
+    }
+
+    /// `v`, the value of the argument `given` (`role`) with `unit` its unit
+    /// without its period, in the call's one money unit (§13.2): the first
+    /// unit given sets it and compatible units convert to it; currencies
+    /// never convert (§8.5), even with a declared rate; a plain 0 goes with
+    /// any unit, and another plain number beside a quantity is a mismatch.
+    fn finance_money(
+        &self,
+        money: &mut Money,
+        given: &Num,
+        v: R,
+        unit: Unit,
+        role: &'static str,
+    ) -> Result<R, Value> {
+        if unit.is_none() && v.is_zero() {
+            return Ok(v);
+        }
+        let reg = &self.reg;
+        let Some((first, first_role, first_given)) = &money.first else {
+            money.first = Some((unit, role, given.clone()));
+            return Ok(v);
+        };
+        if *first == unit {
+            return Ok(v);
+        }
+        if reg.dims(first) == reg.dims(&unit) {
+            let n = Num {
+                v,
+                unit,
+                ..given.clone()
+            };
+            return Ok(ops::value_in(&n, first, reg)?.0);
+        }
+        if first.is_none() || unit.is_none() {
+            let (plain, plain_role, quantity, quantity_role) = if unit.is_none() {
+                (given, role, first, *first_role)
+            } else {
+                (first_given, *first_role, &unit, role)
+            };
+            // The plain number as written, with the money unit.
+            let written = reg.mul(quantity, &plain.unit, 1).map_err(ops::range_of)?.2;
+            return Err(Value::err_hint(
+                "unit-mismatch",
+                format!(
+                    "{plain_role} is a plain number, {quantity_role} is in {}",
+                    reg.display(quantity)
+                ),
+                format!(
+                    "write `{} {}`",
+                    num::to_decimal_string(&plain.v),
+                    reg.display(&written)
+                ),
+            ));
+        }
+        let (a, b) = (reg.display(first), reg.display(&unit));
+        let msg = format!("{} cannot mix {a} and {b}", money.name);
+        if reg.currencies(first).is_empty() || reg.currencies(&unit).is_empty() {
+            return Err(Value::err("unit-mismatch", msg));
+        }
+        Err(Value::err_hint(
+            "unit-mismatch",
+            msg,
+            format!("convert one of them with `to {a}` first"),
+        ))
+    }
+
     fn finance_annuity(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
         let reg = &self.reg;
         let ev = |i: usize| args[i].clone();
@@ -1111,7 +1265,7 @@ impl<'d> Evaluator<'d> {
             Ok(Some(num_arg(&ev(i), "an amount")?))
         };
         let typ = if args.len() >= 5 {
-            plain_arg(&ev(4), "the payment timing", self)?
+            self.finance_timing(&ev(4))?
         } else {
             R::zero()
         };
@@ -1147,9 +1301,11 @@ impl<'d> Evaluator<'d> {
                 exact,
             })?))
         };
-        // Bring an amount to a reference unit.
-        let to_unit = |m: &Num, u: &Unit| -> Result<R, Value> {
-            Ok(ops::convert(m, u, crate::value::Hint::None, reg)?.v)
+        let mut money = Money { name, first: None };
+        // An amount (`role`) in the call's money unit.
+        let amount = |money: &mut Money, n: Num, role: &'static str| -> Result<R, Value> {
+            let n = self.finance_amount(n, role)?;
+            self.finance_money(money, &n, n.v.clone(), n.unit.clone(), role)
         };
         let one = R::one();
         let timing = add(&one, &mul(&r, &typ)?)?;
@@ -1167,29 +1323,41 @@ impl<'d> Evaluator<'d> {
                         "PMT divides by zero (1 + rate × type = 0)",
                     ));
                 }
-                let pv = money_arg(2)?.unwrap();
+                let pv = amount(&mut money, money_arg(2)?.unwrap(), "the present value")?;
                 let fv = match money_arg(3)? {
-                    Some(f) => to_unit(&f, &pv.unit)?,
+                    Some(f) => amount(&mut money, f, "the future value")?,
                     None => R::zero(),
                 };
                 let v = if r.is_zero() {
-                    -div(&add(&pv.v, &fv)?, &n)?
+                    -div(&add(&pv, &fv)?, &n)?
                 } else if q.is_one() {
                     return Err(Value::err(
                         "div-zero",
                         "PMT divides by zero ((1 + rate)^periods = 1)",
                     ));
                 } else {
-                    let owed = mul(&r, &add(&mul(&pv.v, &q)?, &fv)?)?;
+                    let owed = mul(&r, &add(&mul(&pv, &q)?, &fv)?)?;
                     -div(&owed, &mul(&timing, &add(&q, &-one.clone())?)?)?
                 };
-                finish(v, per(&pv.unit, -1)?)
+                finish(v, per(&money.unit(), -1)?)
             }
             "FV" | "PV" => {
-                let pmt = self.finance_payment(money_arg(2)?.unwrap(), &period, &typ, &args[0])?;
-                let money = per(&pmt.unit, 1)?;
+                let given = money_arg(2)?.unwrap();
+                let pmt = self.finance_payment(given.clone(), &period, &typ, &args[0])?;
+                let pmt = self.finance_money(
+                    &mut money,
+                    &given,
+                    pmt.v.clone(),
+                    self.finance_untimed(&pmt),
+                    "the payment",
+                )?;
+                let role = if name == "FV" {
+                    "the present value"
+                } else {
+                    "the future value"
+                };
                 let other = match money_arg(3)? {
-                    Some(x) => to_unit(&x, &money)?,
+                    Some(x) => amount(&mut money, x, role)?,
                     None => R::zero(),
                 };
                 let growth = if r.is_zero() {
@@ -1197,7 +1365,7 @@ impl<'d> Evaluator<'d> {
                 } else {
                     div(&add(&q, &-one.clone())?, &r)?
                 };
-                let annuity = mul(&mul(&pmt.v, &timing)?, &growth)?;
+                let annuity = mul(&mul(&pmt, &timing)?, &growth)?;
                 let v = if name == "FV" {
                     -add(&mul(&other, &q)?, &annuity)?
                 } else if q.is_zero() {
@@ -1205,7 +1373,7 @@ impl<'d> Evaluator<'d> {
                 } else {
                     -div(&add(&other, &annuity)?, &q)?
                 };
-                finish(v, money)
+                finish(v, money.unit())
             }
             _ => unreachable!(),
         }
@@ -1245,5 +1413,173 @@ fn text_format(v: &Value, fmt: &str) -> Option<String> {
             Some(if pct { format!("{s}%") } else { s })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::doc::{parse_doc, Source, SrcLine};
+    use crate::eval::{Ctx, Evaluator};
+    use crate::parser::parse_expression;
+    use crate::value::Value;
+
+    /// `src` evaluated in a document holding `decls`: its display, or
+    /// `!code: message` with `(hint: …)` when it has one; then each
+    /// `convention` warning it raised, `[from → to]`.
+    fn eval_in(decls: &str, src: &str) -> String {
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine::new(no, text))
+            .collect();
+        let doc = parse_doc(&lines);
+        let mut ev = Evaluator::new(&doc);
+        let id = ev.add_source(Source {
+            text: src.into(),
+            map: vec![(0, usize::MAX, 0)],
+        });
+        let e = parse_expression(src, &ev.reg).unwrap();
+        let mut out = match ev.eval(&e, Ctx::top(id)) {
+            Value::Error(e) => match &e.hint {
+                Some(h) => format!("!{}: {} (hint: {h})", e.code, e.msg),
+                None => format!("!{}: {}", e.code, e.msg),
+            },
+            v => crate::value::display(&v, &ev.reg),
+        };
+        for (from, to) in ev.reg.take_notes() {
+            out.push_str(&format!(" [{from} → {to}]"));
+        }
+        out
+    }
+
+    fn eval(src: &str) -> String {
+        eval_in("", src)
+    }
+
+    #[test]
+    fn the_payment_timing_is_0_or_1() {
+        assert_eq!(
+            eval("PMT(5%, 30, 100, 0, 2)"),
+            "!arg: the payment timing must be 0 (end of period) or 1 (start of period), found 2"
+        );
+    }
+
+    #[test]
+    fn a_present_or_future_value_is_an_amount() {
+        assert_eq!(
+            eval("PMT(0.5%/month, 360, 300000 USD/month)"),
+            "!arg: the present value must be an amount, found USD/month \
+             (hint: an amount has no period: write `300000 USD`)"
+        );
+    }
+
+    #[test]
+    fn each_present_and_future_value_is_named() {
+        let hint = "(hint: an amount has no period: write `10 USD`)";
+        for (src, role) in [
+            (
+                "PMT(0.5%/month, 360, 1 USD, 10 USD/month)",
+                "the future value",
+            ),
+            (
+                "FV(0.5%/month, 360, 1 USD, 10 USD/month)",
+                "the present value",
+            ),
+            (
+                "PV(0.5%/month, 360, 1 USD, 10 USD/month)",
+                "the future value",
+            ),
+        ] {
+            assert_eq!(
+                eval(src),
+                format!("!arg: {role} must be an amount, found USD/month {hint}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_payment_per_time_needs_a_rate_with_a_period() {
+        assert_eq!(
+            eval("FV(5%, 10, -100 USD/month)"),
+            "!arg: a payment per time needs a rate with a period \
+             (hint: give the rate a period: `5%/month`)"
+        );
+        assert_eq!(
+            eval("PV(0.05, 10, -100 USD/week)"),
+            "!arg: a payment per time needs a rate with a period \
+             (hint: give the rate a period: `5%/week`)"
+        );
+    }
+
+    #[test]
+    fn a_payment_is_an_amount_or_per_time() {
+        for (src, unit) in [
+            ("FV(5%, 10, -100 USD/month^2)", "USD/month^2"),
+            ("FV(0.5%/month, 10, -100 USD*month)", "USD*month"),
+            ("PV(0.5%/month, 10, -100 years)", "year"),
+        ] {
+            assert_eq!(
+                eval(src),
+                format!("!arg: the payment must be an amount or an amount per time, found {unit}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_future_or_present_value_is_an_amount_in_the_money_unit() {
+        assert_eq!(eval("FV(6%/year, 10 years, -100)"), "1,318.0795");
+        assert_eq!(eval("FV(0.5%/month, 12 months, -100 USD)"), "1,233.56 USD");
+        assert_eq!(eval("PV(0.5%/month, 12, -100 kg)"), "1,161.8932 kg");
+    }
+
+    #[test]
+    fn a_plain_zero_goes_with_any_unit() {
+        assert_eq!(
+            eval("PMT(0.5%/month, 360 months, 300000 USD, 0, 1)"),
+            "-1,789.70 USD/month"
+        );
+        assert_eq!(eval("FV(5%, 10, 0, -100 kg)"), "162.8895 kg");
+        assert_eq!(eval("PV(5%, 10, 0, 0)"), "0");
+    }
+
+    #[test]
+    fn a_plain_number_beside_a_quantity_is_a_mismatch() {
+        assert_eq!(
+            eval("PMT(5%, 10, 100 USD, 10)"),
+            "!unit-mismatch: the future value is a plain number, the present value is in USD \
+             (hint: write `10 USD`)"
+        );
+        assert_eq!(
+            eval("FV(5%, 10, -100, 1000 USD)"),
+            "!unit-mismatch: the payment is a plain number, the present value is in USD \
+             (hint: write `-100 USD`)"
+        );
+        assert_eq!(
+            eval("FV(0.5%/month, 10, -100 month^-1, 1000 USD)"),
+            "!unit-mismatch: the payment is a plain number, the present value is in USD \
+             (hint: write `-100 USD/month`)"
+        );
+    }
+
+    #[test]
+    fn currencies_never_convert_even_with_a_declared_rate() {
+        assert_eq!(
+            eval_in("rate EUR = 1.1 USD", "PMT(5%, 10, 100 USD, 10 EUR)"),
+            "!unit-mismatch: PMT cannot mix USD and EUR \
+             (hint: convert one of them with `to USD` first)"
+        );
+        assert_eq!(
+            eval_in("rate EUR = 1.1 USD", "FV(5%, 10, -1 EUR, (10 USD to EUR))"),
+            "-2.23 EUR"
+        );
+    }
+
+    #[test]
+    fn compatible_units_convert_to_the_first_given() {
+        assert_eq!(eval("FV(5%, 10, -1 km, -1000 m)"), "14.2068 km");
+        assert_eq!(
+            eval("FV(5%, 10, -1 kg, -1 USD)"),
+            "!unit-mismatch: FV cannot mix kg and USD"
+        );
     }
 }

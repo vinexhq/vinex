@@ -1755,7 +1755,7 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
-| `arg`            | runtime | Wrong number or kind of function arguments. |
+| `arg`            | runtime | Wrong number or kind of function arguments. For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
 | `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a request-level `limit` error (exit 2) in a CLI value ([§14.1](#141-commands)). |
 
@@ -1967,17 +1967,28 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 
 ### 13.2 Finance functions and units
 
-- **Rate arguments** are either dimensionless (a rate per period, Excel style)
-  or a percent per time (`6%/year`, `0.5%/month`).
-- When the rate has a time unit, a **period-count argument** (`nper`) may be a
-  time quantity. It is converted to the rate's period (`30 years` with a
-  `%/month` rate becomes `360`). A plain number is taken as a count of periods.
-  A time quantity with a dimensionless rate (`PMT(0.5%, 30 years, loan)`) is an
-  `arg` error with the hint "give the rate a period: `0.5%/month`".
-- **Results** carry the currency of the money arguments. Per-period results
-  (`PMT`, `IPMT`, `PPMT`) are `currency/period` when the rate has a period,
-  and plain currency otherwise. Excel's sign convention is kept (payments are
-  negative).
+- **Rate arguments** are either dimensionless (a rate per period, Excel style) or a
+  percent per time (`6%/year`, `0.5%/month`). The rate's time unit is **the period**:
+  interest is added at the end of each period.
+- When the rate has a period, a **period-count argument** (`nper`) may be a time
+  quantity, converted to the rate's period (`30 years` with a `%/month` rate is `360`).
+  A plain number is a count of periods. A time quantity with a dimensionless rate
+  (`PMT(0.5%, 30 years, loan)`) is an `arg` error with the hint "give the rate a
+  period: `0.5%/month`".
+- **Amounts and values per time.** Let *time exponent* be the exponent of time in a
+  unit. An **amount** has time exponent 0 (a currency, a plain number, `kg`,
+  `USD/seat`); a value **per time** has −1 (`USD/month`). `pv` and `fv` are amounts
+  (`PMT(0.5%/month, 360, 300000 USD/month)` is `arg`, hint "an amount has no period:
+  write `300000 USD`"). `pmt` and the values of `NPV` are amounts (one per period) or
+  per time; any other time exponent is `arg`. A value per time with a dimensionless rate
+  is `arg` ("give the rate a period: `5%/month`").
+- **One unit of money.** The money of one call (`pv`, `fv`, `pmt` without its period,
+  every `NPV` value) has one unit, of any dimension: compatible units convert to the
+  first one given; currencies never convert ([§8.5](#85-currencies)), so
+  `PMT(5%, 10, 100 USD, 10 EUR)` is `unit-mismatch` even with a declared rate (hint
+  "convert one of them with `to USD` first"). A plain `0` goes with any unit; another
+  plain number beside a quantity is `unit-mismatch` (`PMT(5%, 10, 100 USD, 10)`: hint
+  "write `10 USD`").
 - **A payment per time** (`pmt` of `FV` and `PV`) whose period is shorter than the
   rate's is converted into the rate's period: the payments made during a period are
   summed and earn interest from the period's end. `FV(6%/year, 10 years,
@@ -1987,6 +1998,13 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   would be ignored. It is an `arg` error, "payments at the start of each month need a
   monthly rate", with the hint "give the rate the payment's period:
   `6%/year to %/month`".
+- **`type`** (the payment timing) is `0` (end of period) or `1` (start); anything else
+  is `arg` "the payment timing must be 0 (end of period) or 1 (start of period),
+  found 2".
+- **Results.** `FV`, `PV` and `NPV` are amounts in the money unit (`USD`, `USD/seat`,
+  `kg`, plain). `PMT` (and `IPMT`, `PPMT`) is the money unit per period when the rate
+  has one (`USD/month`; `month^-1` for plain money) and the unit alone otherwise. Excel's
+  sign convention is kept (payments are negative).
 - `IRR` returns a dimensionless per-period rate; `XIRR` returns `%/year`.
 - **Zero periods and zero divisors.** `PMT` with zero periods is a `domain`
   error ("PMT needs a non-zero number of periods"); `FV` and `PV` with zero
