@@ -141,9 +141,9 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
 `B-S14` index/condition. Everything else unchanged.
 
 ## Phase acceptance
-- [ ] cases 31–45 delivered
-- [ ] gates green; SPEC §7.4, §8.2, §9.1–9.4, §10.1, §11.1, §14.1, Appendix A updated
-- [ ] timings, noise check and differential run reported; user-visible deviations listed
+- [x] cases 31–45 delivered (33 stays PENDING for phase 7's blank-argument rule, see Notes)
+- [x] gates green; SPEC §7.4, §8.2, §9.1–9.4, §10.1, §11.1, §14.1, Appendix A updated
+- [x] timings, noise check and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
 
@@ -184,3 +184,29 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
   1,048,576". `A:C` and `1:3` parse anywhere (as `B1:B3` does) and are a `ref` error outside
   a grid; from outside, `g.A:A` works, a whole row only inside its grid (`g.1:1` would read
   `.1` as a number). An empty grid's `A:A` is the empty list.
+- **Fuzz finding (fixed).** The `calc` target found that removing a stale annotation was
+  not idempotent: `x = 1 +  # a  # => 2  # => 9` lost only `# => 9`, so `# => 2` became
+  the annotation and a second `calc` removed it too. Removal now cuts at the first `# =>`
+  the marker rule could pick (SPEC §11.1). A 60 s run of `document` and `calc` is clean
+  after the fix.
+- **Timings** (release, aarch64 laptop). `check` on 100,000 typed rows with an error in
+  every cell (500,000 diagnostics): 3.5 s / 1.2 GB, 200,000 rows 7.0 s / 2.3 GB (linear;
+  pre-phase 3.7 s). `check --overrides` with 100,000 overrides: 0.38 s text, 0.88 s JSON.
+  `calc` removing 100,000 stale annotations on multi-line declarations: 0.67 s.
+  `SUM(A:A)` over a 1,000,000-cell column: 1.3 s / 0.86 GB (pre-phase: unsupported).
+  `perf.py --enforce`: every case within its limit; `gridcol` and `overrides` added
+  report-only.
+- **Noise check.** 0 hits in SPEC.md, README.md and `examples/` (`calc --check` clean).
+  Corpus (65,385 inputs): annotated literals or non-last lines removed in 29, a header with
+  no column in 56, refused grid lines in 786, `(N)` cells in typed columns and `: percent`
+  in none.
+- **Differential** (`calc - --json`, pre-phase 7b047e1 vs this phase, 65,385 inputs): 2,998
+  differ, none crash or time out on either side, and none is error-free on both sides.
+  Classes: trailing text after the last `|` is now a cell (column-name and formula errors
+  in headers, separators with trailing text becoming data rows, cell counts, cascades when
+  the table no longer declares), grid lines refused (786), unknown functions named as
+  written (424), header errors located at the unit (≈330, which also removes a duplicate
+  control-character report), typed-column message wording, the marker rule (62 changes
+  with a different `old`), annotation removals (29), indented rows, headers without
+  columns, `expected a name after `rate``, and index vs condition. SPEC.md fails on the
+  pre-phase build (new examples) and passes on this one.
