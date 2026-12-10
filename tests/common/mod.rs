@@ -249,17 +249,27 @@ fn vm_hwm_kb(status: &str) -> Option<u64> {
 /// converted to schema v1).
 pub const VALIDATED: &[&str] = &["eval", "get", "set", "check", "calc", "inputs"];
 
-/// The subcommand of these arguments.
-fn subcommand(args: &[OsString]) -> Option<&str> {
-    args.iter()
-        .filter_map(|a| a.to_str())
-        .find(|a| !a.starts_with('-'))
+/// The options before the subcommand that take a value (`--max-steps 1`).
+const GLOBAL_VALUES: &[&str] = &["--max-steps", "--max-memory", "--timeout"];
+
+/// The subcommand of these arguments: the first one that isn't an option
+/// or the value of a global option.
+pub fn subcommand(args: &[OsString]) -> Option<&str> {
+    let mut args = args.iter().filter_map(|a| a.to_str());
+    while let Some(a) = args.next() {
+        if GLOBAL_VALUES.contains(&a) {
+            args.next();
+        } else if !a.starts_with('-') {
+            return Some(a);
+        }
+    }
+    None
 }
 
 /// Validates stdout of a `--json` run against the schema, when it applies:
 /// a finished run (no crash, no timeout) of a converted command, other than
 /// `--help` and `--version`.
-fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
+pub fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
     let has = |f: &str| args.iter().any(|a| a == f);
     if !has("--json") || has("--help") || has("-h") || has("--version") || has("-V") {
         return Ok(());
@@ -267,10 +277,10 @@ fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
     if out.timed_out || out.crashed() {
         return Ok(());
     }
-    let Some(cmd) = subcommand(args).filter(|c| VALIDATED.contains(c)) else {
-        return Ok(());
-    };
-    schema::check_output(cmd, &out.stdout)
+    match subcommand(args) {
+        Some(cmd) if VALIDATED.contains(&cmd) => schema::check_output(cmd, &out.stdout),
+        cmd => Err(format!("no schema for the command {cmd:?}")),
+    }
 }
 
 /// `schema/v1.json`, the published (open) schema, and the tests' closed

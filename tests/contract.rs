@@ -1548,3 +1548,44 @@ fn schema_codes_are_the_codes_spec_lists() {
     known.sort();
     assert_eq!(known, listed);
 }
+
+#[test]
+fn tests_common_finds_the_subcommand_after_global_options() {
+    let sub = |args: &[&str]| {
+        let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        common::subcommand(&args).map(str::to_string)
+    };
+    assert_eq!(
+        sub(&["--max-steps", "1", "check", "f.vx", "--json"]).as_deref(),
+        Some("check")
+    );
+    assert_eq!(
+        sub(&[
+            "--timeout",
+            "5s",
+            "--max-memory",
+            "1G",
+            "get",
+            "--json",
+            "f.vx",
+            "x"
+        ])
+        .as_deref(),
+        Some("get")
+    );
+    assert_eq!(
+        sub(&["--max-steps=1", "eval", "1"]).as_deref(),
+        Some("eval")
+    );
+    // A `--json` run of no command vinex has can't skip validation.
+    let out = common::Out {
+        code: Some(0),
+        stdout: "{}".into(),
+        ..Default::default()
+    };
+    let args: Vec<std::ffi::OsString> = ["--max-steps", "1", "--json"]
+        .iter()
+        .map(Into::into)
+        .collect();
+    assert!(common::validate(&args, &out).is_err());
+}
