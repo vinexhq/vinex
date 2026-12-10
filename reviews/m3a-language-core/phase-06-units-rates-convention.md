@@ -292,3 +292,63 @@ look before CI relies on it.
 **Verdict: CHANGES REQUESTED** (1 blocker, 8 should-fix, 7 nits).
 
 ## Resolution
+- **B1** — fixed in 70078bb. The parser records the calendar/fixed pair a literal's
+  combined unit converts between; evaluation notes it, so `20 days/month`, `160 h/month`,
+  `1 h*month`, `2 USD/h*month` warn once per formula and pair, at the literal. Literal data
+  and grid cells (`| 20 days/month |`, `A1: 160 h/month`) and text read as a number
+  (`VALUE`, Excel coercion) warn too. SPEC §8.3 rule 6 lists literals. Tests:
+  `unit_literals_mixing_calendar_and_fixed_time_warn_convention`,
+  `data_and_grid_cells_mixing_calendar_and_fixed_time_warn_convention`,
+  `excel_text_read_as_a_number_mixing_calendar_and_fixed_time_warns_convention`.
+- **S1** — fixed in e1ac980. Rule chosen: rates agree **exactly** around every loop (no
+  tolerance). Each rate off the spanning tree is compared exactly with the tree's sizes, or,
+  past the number bounds, with the tree path; exact agreement composes, so the verdict
+  depends on neither names, tree nor order. A loop whose product passes the number limits
+  counts as disagreeing. SPEC §8.5 states it; `tol_AUD.vx` and its `ZAR` rename are both
+  `rate-conflict` (`rates_around_a_loop_must_agree_exactly_whatever_the_currency_names`).
+  perf.py's rate case now uses exact rates. User-visible deviation from the signed-off
+  1-in-10⁹ rule.
+- **S2** — fixed in bbb3b56 (key includes the table); since 288f3b2 the warning is raised
+  per `WarnScope::Column(t, c)`. Test `data_cell_convention_warnings_are_once_per_column_of_each_table`.
+- **S3** — fixed in 1f60ae0. Without `--write` the warning is at the cell's text (5:4, 6:13
+  in `pad.vx`) on the line as it would read with the new text; with `--write`, where the
+  written text is (after one blank), on the written line. Test
+  `set_places_a_cells_convention_warning_at_its_text_and_shows_the_new_text`.
+- **S4** — fixed in 288f3b2. Literal-cell conversions are recorded by the builder and raised
+  when the evaluator reads the cell, so `get`/`eval -f` report those their request reads;
+  `check`/`calc` read every cell and report each once. SPEC §12.1. Test
+  `get_and_eval_report_the_data_cell_conversions_their_request_reads`.
+- **S5** — fixed in f004336 (calendar flag, not unit names): `+ 1 quarter`, `+ 1 cycle` are
+  the EDATE `type` error and note nothing. SPEC §8.4.
+- **S6** — fixed in 3cb0d11: the reverse-pair message quotes the first rate as written
+  (`rate GBP = 150.4 JPY`).
+- **S7** — fixed in 403dd7b: each pair listed and located once, at its first declaration.
+- **S8** — fixed in b387832. Decision: `2 USD*A1` stays an `unknown-unit` error, per SPEC
+  §8.3 / C9 (every name in a literal's unit must be a unit, values included); its hint is
+  now "to multiply by the cell `A1`, write `2 USD * A1`". Grid formulas and `set` values
+  and cell formulas get the value hint; `set` prints the parser's hint; function bodies
+  name parameters ("the parameter `x`"). SPEC §8.3.
+- **N1** — not fixed. Checking the loop along the tree path (done since e1ac980 when sizes
+  leave the bounds) still multiplies through 10^-12000 in the scenario, so a loop that
+  agrees exactly but only through values beyond 10^±10000 stays a `rate-conflict`; SPEC
+  §8.5 now says so. Fixing it needs unbounded intermediate arithmetic.
+- **N2** — fixed in ece9494 (`write `100 USD / users^2``).
+- **N3** — fixed in 881e7fd ("dates move by whole days" alone for a quantity in days).
+- **N4** — fixed in 0e58d84 (`XTS`/`XXX` say they are ISO's testing/no-currency codes, left
+  out; `rate eur` hints `EUR`). SPEC §8.3.
+- **N5** — fixed in c4910d9: a formula result of another dimension in a unit column is the
+  literal's `type` error ("column `p` holds % values, found USD"); different currencies keep
+  `unit-mismatch` with the `to` hint.
+- **N6** — fixed in cddfce6: "years to days uses 1 year = 365.2425 days", hint "for calendar
+  years, use EDATE(date, 12 * n)"; years to other units keep "(a 365.2425-day year)".
+- **N7** — not reproduced: 40 runs of the test alone and 4 full `cargo test --test cli` runs
+  all passed. Nothing in the test or the write engine is shared with other tests (a
+  per-pid directory, emptied first; the ACL is copied with `fcopyfile` after the rename).
+  No obvious cause; left as is, to watch in CI.
+
+Gates after the fixes (at cddfce6): `cargo test` 452 passed; clippy, fmt, Windows clippy
+clean; `calc --check SPEC.md` ok; `perf.py --enforce aarch64-apple-darwin` every case within
+its limit (`rates.vx` 0.07 s, `convention.vx` 0.49 s). Fuzz 60 s: `calc` 15,014 runs,
+`document` 20,048 runs, no crash. A 100,000-row `days` column of `1 month` cells: `check`
+0.51 s, `get` of its `SUM` 0.50 s, one warning.
+

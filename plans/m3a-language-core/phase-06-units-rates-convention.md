@@ -183,10 +183,10 @@ messages. Everything else unchanged.
   notes in `Registry::mul`. A literal whose unit combines calendar and fixed time
   (`20 days/month`) warns where it is read: the parser records the pair with the literal
   (review B1).
-- A data cell converted into its column's unit is a static warning made while the file is
-  read (the builder drains the notes per cell; once per column and unit pair, at the
-  first such cell), so `check`/`calc` show it. `set` writing such a cell reports it as part
-  of its request, at the cell.
+- A literal cell that converts (a data cell into its column's unit, `20 days/month` in a
+  data or grid cell) is recorded by the builder and warned when the evaluator reads it
+  (review S4): once per column (or grid cell) and unit pair, at the first such cell read;
+  `check`/`calc` read every cell. `set` writing such a cell reports it at the cell.
 - A computed result converted into its header's unit (`d: days = m`) is raised in
   `post_process`, at the formula as written, once per formula and unit pair.
 - `XLOOKUP`, `MATCH` and the conditional aggregates don't exist yet (M3b): they will
@@ -238,3 +238,14 @@ expression corpora)
   warnings, 1 new ISO code (`USN`) no longer unknown.
 - SPEC.md: the old binary fails on the new spec examples (plurals, combined literals);
   README and `examples/` identical.
+
+### Review fixes (reviews/m3a-language-core/phase-06-units-rates-convention.md)
+- **Deviation (S1, user-visible):** rates must agree **exactly** around every loop (the
+  signed-off rule said within one part in 10⁹). The tolerance was checked against a tree
+  picked by currency code, so renaming a currency could change the verdict; exact agreement
+  composes, so it can't. A loop whose product passes the number limits counts as
+  disagreeing (SPEC §8.5).
+- **Decision (S8):** `2 USD*A1` in a grid stays an `unknown-unit` error (C9), with the hint
+  "to multiply by the cell `A1`, write `2 USD * A1`".
+- B1: unit literals mixing calendar and fixed time warn `convention` (no exemption).
+
