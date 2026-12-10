@@ -2189,7 +2189,7 @@ impl<'d> Evaluator<'d> {
                 return self.done(m, f, id, Value::Error(Rc::new(err)));
             }
             Err(Value::Error(err)) => {
-                let v = self.row_error(ast, pred, err, rows.i, src);
+                let v = self.row_error(ast, id, err, &rows, src);
                 return self.done(m, f, id, v);
             }
             Err(other) => return self.done(m, f, id, other),
@@ -2380,7 +2380,19 @@ impl<'d> Evaluator<'d> {
     /// Names the row when row condition `pred` itself fails; errors that
     /// started elsewhere (in a table cell, say, or in a nested condition,
     /// which names its own row) pass through unchanged.
-    fn row_error(&self, ast: &Expr, pred: NodeId, err: Rc<VxError>, i: usize, src: usize) -> Value {
+    /// A comparison with a blank cell also names its column and hints both
+    /// ways out (§9.6).
+    fn row_error(
+        &self,
+        ast: &Expr,
+        id: NodeId,
+        err: Rc<VxError>,
+        rows: &RowLoop,
+        src: usize,
+    ) -> Value {
+        let (Node::Where(_, pred, _) | Node::Index(_, pred, _)) = ast[id] else {
+            unreachable!("rows are tested for `where` and `t[pred]` only")
+        };
         let inside = |(a, b): Span, (x, y): Span| a <= x && y <= b;
         match err.origin {
             // A static error reads the same everywhere (§12.1).
@@ -2392,11 +2404,76 @@ impl<'d> Evaluator<'d> {
                         .any(|p| inside(ast[p].span(), at)) =>
             {
                 let mut err = (*err).clone();
-                err.msg = format!("row {}: {}", i + 1, err.msg);
+                let blank = (err.code == "blank")
+                    .then(|| self.blank_in_condition(ast, id, at, &rows.t.cols, src))
+                    .flatten();
+                err.msg = match &blank {
+                    Some((col, _)) => format!("row {}: `{col}` is blank: {}", rows.i + 1, err.msg),
+                    None => format!("row {}: {}", rows.i + 1, err.msg),
+                };
+                if let Some((_, hint)) = blank {
+                    err.hint = Some(hint);
+                }
                 Value::Error(Rc::new(err))
             }
             _ => Value::Error(err),
         }
+    }
+
+    /// For a `blank` error of the comparison at `at` in the condition of
+    /// `where` or `t[…]` node `id`, when one side is a column of the rows
+    /// tested: that column, and a hint giving both ways out, `not
+    /// ISBLANK(r) and …` and `(r ?? "") == …`.
+    fn blank_in_condition(
+        &self,
+        ast: &Expr,
+        id: NodeId,
+        at: Span,
+        cols: &[String],
+        src: usize,
+    ) -> Option<(String, String)> {
+        let (Node::Where(_, pred, _) | Node::Index(_, pred, _)) = ast[id] else {
+            return None;
+        };
+        let (a, b) = ast.comparison_at(pred, at)?;
+        let column = |x: NodeId| match &ast[x] {
+            Node::Name(n, _) if cols.iter().any(|c| c == n.as_str()) => Some(n.to_string()),
+            _ => None,
+        };
+        let (col, side, other) = match (column(a), column(b)) {
+            (Some(c), _) => (c, a, b),
+            (None, Some(c)) => (c, b, a),
+            (None, None) => return None,
+        };
+        let default = match &ast[other] {
+            Node::Str(..) => "\"\"",
+            Node::Num(k, _) if ast.num(*k).unit.is_none() => "0",
+            Node::Bool(..) => "false",
+            _ => "…",
+        };
+        let text = self.source(src);
+        let (p0, p1) = ast[pred].span();
+        let (s0, s1) = ast[side].span();
+        let written = match ast[pred].span() == at {
+            true => text.slice((p0, p1)).trim().to_string(),
+            false => format!("({})", text.slice((p0, p1)).trim()),
+        };
+        let defaulted = format!(
+            "{}({col} ?? {default}){}",
+            text.slice((p0, s0)),
+            text.slice((s1, p1))
+        );
+        let defaulted = defaulted.trim();
+        let way = |cond: &str| match ast[id] {
+            Node::Where(..) => format!("`where {cond}`"),
+            _ => format!("`[{cond}]`"),
+        };
+        let hint = format!(
+            "skip blank rows with {}, or give a default with {}",
+            way(&format!("not ISBLANK({col}) and {written}")),
+            way(defaulted)
+        );
+        Some((col, hint))
     }
 
     /// The static `ref` error of node `id` of `ast` (source `src`), if its

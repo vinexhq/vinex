@@ -1353,7 +1353,15 @@ summary = customers where plan != "pro" select plan, mrr
   (the innermost condition's row, when conditions nest).
   Rows are never dropped silently. Handle blanks explicitly:
   `where not ISBLANK(since) and since > d` (`and` short-circuits) or
-  `where (since ?? 1900-01-01) > d`.
+  `where (since ?? 1900-01-01) > d`. A comparison with a blank cell of the
+  rows tested names its column and hints both ways out:
+
+  ```
+  t.vx:8:14: error[blank]: row 2: `r` is blank: comparison with a blank value
+   8 | eu = t where r == "EU"
+     |              ^^^^^^^^^
+    hint: skip blank rows with `where not ISBLANK(r) and r == "EU"`, or give a default with `where (r ?? "") == "EU"`
+  ```
 - `t sort by col [asc|desc], …`: stable sort. Blanks sort last. A key
   cell that is an error makes the whole expression that error (the first,
   located where it started, with the cell in its cause).

@@ -3300,3 +3300,24 @@ fn blank_cells_in_a_lookup_list_never_match_and_a_blank_key_is_an_error() {
         );
     }
 }
+
+#[test]
+fn a_condition_meeting_a_blank_cell_names_the_row_and_column_and_both_ways_out() {
+    let p = temp_copy(
+        "where-blank.vx",
+        "# vinex 0.1\ntable t\n| r |\n| - |\n| EU |\n|  |\n| US |\neu = t where r == \"EU\"\n",
+    );
+    let (code, _, err) = vinex(&["get", p.to_str().unwrap(), "eu"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("error[blank]: row 2: `r` is blank: comparison with a blank value"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "hint: skip blank rows with `where not ISBLANK(r) and r == \"EU\"`, \
+             or give a default with `where (r ?? \"\") == \"EU\"`"
+        ),
+        "{err}"
+    );
+}

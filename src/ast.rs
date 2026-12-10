@@ -407,6 +407,14 @@ impl Expr {
         (out, fns)
     }
 
+    /// The operands of the comparison inside node `id` written at `at`.
+    pub fn comparison_at(&self, id: NodeId, at: Span) -> Option<(NodeId, NodeId)> {
+        self.reachable(id).find_map(|n| match n {
+            Node::Bin(op, a, b, s) if op.is_compare() && s.get() == at => Some((*a, *b)),
+            _ => None,
+        })
+    }
+
     /// The row conditions (of `where` and `t[pred]`) inside node `id`.
     pub fn inner_predicates(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.reachable(id).filter_map(|n| match n {
