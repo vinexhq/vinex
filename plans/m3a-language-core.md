@@ -838,3 +838,19 @@ Shapes: displaying 50,000 values near 10^±10000 (no 10,000-digit formatting, al
   `fraction` only within 1,000 digits, nested error values without `cause`.
 - The `convention` warning exactly as roadmap §6 and roadmap D5 define it, with the
   triggers of §1.3.
+
+## 10. Deviations during implementation
+
+Each phase file's notes record its deviations in full (`plans/m3a-language-core/`). Phase 7's
+user-visible ones:
+
+- `ISERROR`, `ISNUMBER` and `ISTEXT` take a blank like `ISBLANK` (`ISNUMBER(x)` is
+  `false`); aggregates take a blank given directly as well as in lists (`SUM(x, 1)` is 1).
+- `XLOOKUP` and `SWITCH` match as `==` does, except that other kinds and error cells never
+  match; a quantity of another dimension is `unit-mismatch` for both.
+- `t sort by b` with an error cell is located where the error started (D1), the cell in its
+  `cause`; case 60 asserted the cell's line and was corrected.
+- A list holding an error is named once, from the first value holding it; another
+  top-level value's own list is reported under that value's name.
+- `&` with a table is a `type` error and reads no cell; the small-value rule's three digits
+  carry into scientific form (`1.23e-7 USD`); `AVERAGE` keeps the percent hint.

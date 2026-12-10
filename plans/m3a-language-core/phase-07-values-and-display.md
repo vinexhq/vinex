@@ -100,8 +100,8 @@ diagnostics), `SPEC.md` (§8.2 hint rule, §9.6, §9.7, §14.4)
 `plans/m3a-language-core.md` (deviations, if any), `SPEC.md` (any example annotations that
 changed)
 **Acceptance criteria:**
-- [ ] `PENDING` is empty; every case 1–64 passes
-- [ ] `vinex calc --check SPEC.md README.md examples/*.vx` exit 0; no diagnostic other than
+- [x] `PENDING` is empty; every case 1–64 passes
+- [x] `vinex calc --check SPEC.md README.md examples/*.vx` exit 0; no diagnostic other than
       the phases' listed ones — case 64
 
 ## Adversarial inputs to time (release; Notes, not assertions)
@@ -124,8 +124,82 @@ milestone-wide differential (pre-M3a `c4db55c` vs the final commit) goes in the 
 description.
 
 ## Phase acceptance
-- [ ] cases 58–64 delivered; `PENDING` empty
-- [ ] gates green; SPEC §8.2, §9.6, §9.7, §11.2, §12.2, §14.4 updated
-- [ ] timings, noise check and differential run reported; user-visible deviations listed
+- [x] cases 58–64 delivered; `PENDING` empty
+- [x] gates green; SPEC §8.2, §9.6, §9.7, §11.2, §12.2, §14.4 updated
+- [x] timings, noise check and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+### Deviations
+1. **ISERROR, ISNUMBER and ISTEXT take a blank too** (user-visible; the design lists only
+   `ISBLANK` among the blank exceptions). They look at their argument's kind, so
+   `ISNUMBER(x)` of a blank is `false`, not a `blank` error, as in Excel.
+2. **Aggregates take a blank given directly** (reading of the design's "and aggregates,
+   which skip blanks inside lists and columns"): `SUM(x, 1)` with a blank `x` is `1`, and
+   `COUNTBLANK(x)` counts it. The aggregates are `SUM`, `PRODUCT`, `MIN`, `MAX`,
+   `AVERAGE`, `MEDIAN`, `COUNT`, `COUNTA`, `COUNTBLANK`.
+3. **How lookups match** (user-visible; the design gives only the `unit-mismatch` case):
+   `XLOOKUP` and `SWITCH` match as `==` does, except that values of different kinds
+   (`XLOOKUP("b", [1, "b"], …)`) and error cells never match, as before; a quantity of
+   another dimension is `unit-mismatch` (case 60), for `SWITCH` cases too.
+4. **Case 60's last check corrected to D1** (test-only): `t sort by b` is the cell's
+   `div-zero`, located where it started (`b`'s formula, line 3), with `t[2].b` at line 6
+   as its cause, as every read of a computed cell's error is. The case asserted
+   `line == 6`, which no read of a computed cell gives.
+5. **List errors are named once** (user-visible; the design is silent on sharing): each
+   list is looked through once, from the first value holding it, and another top-level
+   value's own list is reported under that value's name, so `ok = IFERROR(x, 0)` adds no
+   `ok[2]` and `y = [x]` no `y[1][2]`. This bounds the work to the lists' sizes (300,000
+   values holding each other stay linear).
+6. **`&` with a table no longer reads its cells**: it is a `type` error (SPEC §9.6 says
+   so). Text made from a list or row holding an error looks through every item, not only
+   the 10 shown.
+7. **The small-value rule's three digits carry into scientific form**: `1.23e-7 USD` (the
+   design: "the small-value rule applies first"). A value that rounds up to `10^(1-d)` at
+   three digits isn't small: `0.09996 USD` is `0.10 USD`.
+8. **AVERAGE keeps the percent hint** (per-function work assigned to M3b's B-N1): SPEC
+   §8.2 now states the rule and `AVERAGE` was the one listed function breaking it.
+9. **An error argument wins over a wrong argument count** for built-ins whose count is
+   checked inside the function: `LEN("a", 1/0)` is `div-zero`, not `arg`.
+
+### Timings (release, aarch64-apple-darwin)
+- 50,000 values near 10^±9900 (61 digits), `get t`: 22.5 s before, 1.1 s after (text);
+  23.1 s → 2.0 s (JSON). Enforced in `scripts/perf.py` (`magnitudes.vx`, ceiling 5 s;
+  `magnitudes_json.vx`, 6 s).
+- 5,000 values of 1,000 digits near 10^±9000: 0.65 s → 0.22 s (text), 0.33 s (JSON).
+- `"a" & x` with `x` a 10,000,000-item list ending in `1/0`: 7.1 s (6.96 s before, when it
+  gave text); parsing the 20 MB literal dominates.
+- `SUM` and `COUNTBLANK` over a 1,000,000-row column of blanks: 0.90 s (0.88 s before).
+- `check --json` of a 100,000-item list of `1/0` and a 1,000,000-item list of one error:
+  1.6 s, 29 MB of JSON (each item named, as table cells are).
+
+### Commits
+- Task 4 was split into four commits (blanks; condition hint; lists; the percent hint) to
+  keep each within the file limit. The split staged one line of `src/functions.rs`
+  (`ops::lookup_key` in `xlookup`) in the wrong place in 81e9639, a9ac9e2 and 35badb5:
+  those three commits fail clippy (unreachable statement) and one test
+  (`XLOOKUP(blank, [], [])`); 11deb06 puts the line where it belongs and is green. The
+  commits were left as they are (no history rewriting on this branch).
+
+### Differential (2060b1a vs this phase, `calc --json` on copies)
+35,506 inputs (SPEC.md, README.md, `examples/`, the `calc`, `document` and `markdown` fuzz
+corpora); 473 differ, every one in a listed class:
+- scientific display of huge and tiny values: 190 files;
+- `sort by` a key column with an error cell (B-S4): about 270 files: the old `type`
+  "cannot compare error with error" / "number with error" goes away and the sorted value is
+  the cell's own error (`type`, `blank`, `unknown-unit`, `parse`); a one-row sort that used
+  to give a table now gives that error;
+- a condition's blank error naming its column (D6): 6 files;
+- small amounts with 3 significant digits (`0.09 USD` → `0.0876 USD`): 2 files;
+- SPEC.md: only the examples this phase added (the old build computes them the old way).
+README.md and `examples/` don't differ. No exit code changed in the corpora: no corpus file
+has a top-level list holding an error.
+
+### Noise check
+`blank == blank`: no file in the corpora or README (SPEC uses it once, in the new §9.7
+example, as `ISERROR(x == blank)`). Annotations whose display changes: none in SPEC,
+README or `examples/` besides this phase's new examples.
+
+### Fuzz
+`cargo +nightly fuzz run calc` and `document`, 60 s each at 11deb06: 15,714 and 21,368 runs,
+no crash, no timeout.
