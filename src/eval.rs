@@ -2117,14 +2117,17 @@ impl<'d> Evaluator<'d> {
             }
             upper => {
                 let vals = m.vals.split_off(m.vals.len() - args.len());
+                let ctx = m.frames[f as usize].scope.ctx;
                 // An error given as an argument is the result, except to the
-                // functions that look at errors (§12.2).
-                if !crate::functions::SEE_ERRORS.contains(&upper) {
+                // functions that look at errors (§12.2), and, in Excel mode,
+                // to the counts, which count them as Excel does (§10.2).
+                if !crate::functions::SEE_ERRORS.contains(&upper)
+                    && !(ctx.excel && crate::functions::EXCEL_COUNTS.contains(&upper))
+                {
                     if let Some(e) = vals.iter().find(|v| v.is_error()) {
                         return Some(e.clone());
                     }
                 }
-                let ctx = m.frames[f as usize].scope.ctx;
                 // So is a blank, outside Excel mode, except to the functions
                 // that look at it and the aggregates, which skip blanks (§9.7).
                 if !ctx.excel

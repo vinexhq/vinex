@@ -22,6 +22,10 @@ pub const SHAPE_ONLY: &[&str] = &[
 /// error returns the first (§12.2).
 pub const SEE_ERRORS: &[&str] = &["ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT"];
 
+/// Built-ins that, in Excel mode, take an error argument as Excel does:
+/// `COUNT` skips it, `COUNTA` counts it, `COUNTBLANK` doesn't (§10.2).
+pub const EXCEL_COUNTS: &[&str] = &["COUNT", "COUNTA", "COUNTBLANK"];
+
 /// Built-ins that take a blank argument outside Excel mode: the ones that
 /// look at it and the aggregates, which skip blanks (§9.7). Every other one
 /// given a blank is a `blank` error.

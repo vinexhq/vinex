@@ -3432,3 +3432,21 @@ fn a_blank_condition_hint_pastes_back_as_a_condition_that_holds() {
         }
     }
 }
+
+#[test]
+fn excel_mode_counts_error_cells_as_excel_does() {
+    let p = temp_copy(
+        "excel-count.vx",
+        "# vinex 0.1\ngrid g\n  A1: 5\n  A2: = 1/0\n  B1: = COUNT(A1, A2)\n  B2: = COUNTA(A1, A2)\n  \
+         B3: = COUNTBLANK(A2)\n  B4: = IFERROR(COUNT(A1, A2), \"e\")\n  B5: = SUM(A1, A2)\n",
+    );
+    let f = p.to_str().unwrap();
+    for (cell, shown) in [("g.B1", "1"), ("g.B2", "2"), ("g.B3", "0"), ("g.B4", "1")] {
+        let (code, out, err) = vinex(&["get", f, cell]);
+        assert_eq!((code, out.trim()), (0, shown), "{cell}: {err}");
+    }
+    // Other functions still return the error.
+    let (code, _, err) = vinex(&["get", f, "g.B5"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error[div-zero]"), "{err}");
+}

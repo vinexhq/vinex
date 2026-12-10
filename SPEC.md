@@ -1525,6 +1525,9 @@ formulas give Excel's results:
 - text comparison is case-insensitive
 - `SUM`, `AVERAGE` and the like skip text and booleans inside ranges but
   convert direct arguments, as Excel does
+- `COUNT` skips error arguments, `COUNTA` counts them and `COUNTBLANK`
+  doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); other
+  functions return the first error ([§12.2](#122-semantics))
 - `&` formats numbers with Excel's General format
 - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
   are available
@@ -1815,7 +1818,8 @@ Warnings don't change the exit code:
   A table read as a whole reads every cell.
 - A built-in given an error as an argument returns it (the first, in
   argument order): `TEXT(1/0, "0.00")`, `COUNT(1, 1/0)` and
-  `XLOOKUP(1/0, keys, values)` are `div-zero`. The exceptions look at errors
+  `XLOOKUP(1/0, keys, values)` are `div-zero` (in Excel mode, the counts
+  take errors as Excel does, [§10.2](#102-excel-mode)). The exceptions look at errors
   (`ISERROR`, `ISBLANK`, `ISNUMBER`, `ISTEXT`) or see only what they
   evaluate (`IF`, `IFS`, `SWITCH`, `IFERROR`, `IFNA`, above):
   `SWITCH(1, 1/0, "x", "y")` is the `div-zero` of the case it tries. Errors
