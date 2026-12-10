@@ -357,14 +357,17 @@ fn print_json_text(s: &str) {
 }
 
 /// The namespace commands like `get` operate on.
-fn main_doc(file: &File) -> Result<Doc, u8> {
+fn main_doc(file: &File, json: bool) -> Result<Doc, u8> {
     match file.units.iter().find(|u| u.mode == Mode::Shared) {
         Some(u) => Ok(parse_doc(&u.lines)),
         None if file.markdown => {
-            eprintln!(
-                "error: {} has no shared ```vinex blocks",
-                esc(&file.display)
-            );
+            let msg = format!("{} has no shared ```vinex blocks", file.display);
+            if json {
+                let j = diagnostic("path", &msg, None, Some(&file.display), None, None);
+                print_json_text(&envelope(&[j], &[], &[]));
+            } else {
+                eprintln!("error: {}", esc(&msg));
+            }
             Err(2)
         }
         None => Ok(parse_doc(&[])),
@@ -570,7 +573,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
         Err(c) => return c,
     };
     let doc = match &loaded {
-        Some(f) => match main_doc(f) {
+        Some(f) => match main_doc(f, json) {
             Ok(d) => d,
             Err(c) => return c,
         },
@@ -615,7 +618,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         Ok(f) => f,
         Err(c) => return c,
     };
-    let doc = match main_doc(&file) {
+    let doc = match main_doc(&file, json) {
         Ok(d) => d,
         Err(c) => return c,
     };
@@ -746,7 +749,7 @@ fn cmd_set(
             return load_failed(path, e, json);
         }
     }
-    let doc = match main_doc(&file) {
+    let doc = match main_doc(&file, json) {
         Ok(d) => d,
         Err(c) => return c,
     };
@@ -1085,7 +1088,7 @@ fn cmd_set(
         };
         // The file must read back as what was set.
         let new_file = files::from_text(&file.path, &text, file.markdown);
-        let new_doc = match main_doc(&new_file) {
+        let new_doc = match main_doc(&new_file, json) {
             Ok(d) => d,
             Err(c) => return c,
         };
@@ -1532,7 +1535,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         Ok(f) => f,
         Err(c) => return c,
     };
-    let doc = match main_doc(&file) {
+    let doc = match main_doc(&file, json) {
         Ok(d) => d,
         Err(c) => return c,
     };

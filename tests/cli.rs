@@ -1732,3 +1732,25 @@ fn spec_md_holds_no_raw_dangerous_or_invisible_characters() {
         assert!(found.is_none(), "SPEC.md:{}: {found:?}", no + 1);
     }
 }
+
+#[test]
+fn markdown_with_no_shared_block_is_a_json_error_under_json() {
+    let p = temp_copy("iso.md", "# Doc\n\n```vinex isolated\nx = 1\n```\n");
+    let f = p.to_str().unwrap();
+    for args in [
+        vec!["get", f, "x", "--json"],
+        vec!["set", f, "x=2", "--json"],
+        vec!["inputs", f, "--json"],
+        vec!["eval", "1", "-f", f, "--json"],
+    ] {
+        let (code, out, err) = vinex(&args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        let j: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out:?}"));
+        assert_eq!(j["errors"][0]["code"], "path", "{j}");
+        assert_eq!(j["errors"][0]["file"], f, "{j}");
+    }
+    let (code, _, err) = vinex(&["get", f, "x"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("has no shared ```vinex blocks"), "{err}");
+}
