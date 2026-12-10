@@ -1042,6 +1042,25 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// A period's name in words, its plural and its adjective (`yearly`):
+    /// `second`, `seconds` for `s`; a unit of the file's own by its name.
+    fn finance_period_name(&self, unit: &str) -> (String, String, Option<&'static str>) {
+        const WORDS: [(&str, &str, Option<&str>); 8] = [
+            ("ms", "millisecond", None),
+            ("s", "second", None),
+            ("min", "minute", None),
+            ("h", "hour", Some("hourly")),
+            ("day", "day", Some("daily")),
+            ("week", "week", Some("weekly")),
+            ("month", "month", Some("monthly")),
+            ("year", "year", Some("yearly")),
+        ];
+        match WORDS.iter().find(|(u, ..)| *u == unit) {
+            Some((_, word, adjective)) => (word.to_string(), format!("{word}s"), *adjective),
+            None => (unit.to_string(), self.reg.def(unit).plural.clone(), None),
+        }
+    }
+
     /// The hint giving the rate `r` the period `per`: `5%/month`.
     fn finance_give_period(&self, r: &R, per: &str) -> String {
         let rate = Num {
@@ -1123,32 +1142,23 @@ impl<'d> Evaluator<'d> {
             let Some((n, nper)) = count else {
                 return Err(arg_err(format!(
                     "{the} is one {}'s cash flow, found {}",
-                    self.reg.display(p),
+                    self.finance_period_name(p_name).0,
                     self.reg.display(&pmt.unit)
                 )));
             };
             if !num::is_integer(&ratio) {
-                let q = self.reg.display(&Unit::single(q));
-                let article = if q.starts_with(['a', 'e', 'i', 'o', 'u']) {
-                    "an"
-                } else {
-                    "a"
-                };
+                let q = self.finance_period_name(q).0;
                 return Err(arg_err(format!(
-                    "{article} {q} is not a whole number of {}",
-                    self.reg.display_plural(p, false)
+                    "{} {q} is not a whole number of {}",
+                    article(&q),
+                    self.finance_period_name(p_name).1
                 )));
             }
             // N = n / k payments.
             if !num::is_integer(&(n / &ratio)) {
-                let q = self.reg.display(&Unit::single(q));
-                let payments = match q.as_str() {
-                    "year" => "yearly payments".to_string(),
-                    "month" => "monthly payments".to_string(),
-                    "week" => "weekly payments".to_string(),
-                    "day" => "daily payments".to_string(),
-                    "h" => "hourly payments".to_string(),
-                    _ => format!("payments per {q}"),
+                let payments = match self.finance_period_name(q) {
+                    (_, _, Some(adjective)) => format!("{adjective} payments"),
+                    (q, _, None) => format!("payments per {q}"),
                 };
                 let nper = match nper {
                     Value::Num(x) if !x.unit.is_none() => crate::value::display(nper, &self.reg),
@@ -1168,18 +1178,15 @@ impl<'d> Evaluator<'d> {
             return Ok((pmt, ratio));
         }
         if !typ.is_zero() {
+            let (name, _, adjective) = self.finance_period_name(q);
             let q = self.reg.display(&Unit::single(q));
-            let adjective = match q.as_str() {
-                "year" => "a yearly rate".to_string(),
-                "month" => "a monthly rate".to_string(),
-                "week" => "a weekly rate".to_string(),
-                "day" => "a daily rate".to_string(),
-                "h" => "an hourly rate".to_string(),
-                _ => format!("a rate per {q}"),
+            let adjective = match adjective {
+                Some(adjective) => format!("{} {adjective} rate", article(adjective)),
+                None => format!("a rate per {name}"),
             };
             return Err(Value::err_hint(
                 "arg",
-                format!("payments at the start of each {q} need {adjective}"),
+                format!("payments at the start of each {name} need {adjective}"),
                 format!(
                     "give the rate the payment's period: `{} to %/{q}`",
                     crate::value::display(rate, &self.reg)
@@ -1523,6 +1530,15 @@ impl<'d> Evaluator<'d> {
             -div(&add(&other, &annuity)?, &q)?
         };
         finish(v, money.unit())
+    }
+}
+
+/// `a` or `an` before `word`.
+fn article(word: &str) -> &'static str {
+    if word.starts_with(['a', 'e', 'i', 'o', 'u']) || word.starts_with("hour") {
+        "an"
+    } else {
+        "a"
     }
 }
 
@@ -2013,6 +2029,80 @@ mod tests {
         assert_eq!(
             hint("PMT(0.5%/month, 360, 411522.3333 USD/month)"),
             "an amount has no period: write `411522.33 USD`)"
+        );
+    }
+
+    #[test]
+    fn finance_messages_name_time_units_in_words() {
+        let decls = "unit decade = 10 years";
+        let msg = |src: &str| {
+            let out = eval_in(decls, src);
+            out.split(" (hint").next().unwrap().to_string()
+        };
+        assert_eq!(
+            msg("NPV(5%/s, 100 USD/min)"),
+            "!arg: an NPV value is one second's cash flow, found USD/min"
+        );
+        assert_eq!(
+            msg("FV(1%/h, 12, -100 USD/month)"),
+            "!arg: a month is not a whole number of hours"
+        );
+        assert_eq!(
+            eval("FV(1%/min, 10, -100 USD/s, 0, 1)"),
+            "!arg: payments at the start of each second need a rate per second \
+             (hint: give the rate the payment's period: `1%/min to %/s`)"
+        );
+        for (src, start) in [
+            (
+                "FV(1%/decade, 1, -1 USD/year, 0, 1)",
+                "each year need a yearly rate",
+            ),
+            (
+                "FV(1%/year, 1, -1 USD/month, 0, 1)",
+                "each month need a monthly rate",
+            ),
+            (
+                "FV(1%/month, 1, -1 USD/week, 0, 1)",
+                "each week need a weekly rate",
+            ),
+            (
+                "FV(1%/week, 1, -1 USD/day, 0, 1)",
+                "each day need a daily rate",
+            ),
+            (
+                "FV(1%/day, 1, -1 USD/h, 0, 1)",
+                "each hour need an hourly rate",
+            ),
+        ] {
+            assert_eq!(msg(src), format!("!arg: payments at the start of {start}"));
+        }
+        for (src, whole) in [
+            (
+                "FV(1%/month, 18, -1 USD/year)",
+                "18 months is not a whole number of yearly",
+            ),
+            (
+                "FV(1%/day, 45, -1 USD/week)",
+                "45 days is not a whole number of weekly",
+            ),
+            (
+                "FV(1%/h, 36, -1 USD/day)",
+                "36 h is not a whole number of daily",
+            ),
+            (
+                "FV(1%/min, 90, -1 USD/h)",
+                "90 min is not a whole number of hourly",
+            ),
+        ] {
+            assert_eq!(msg(src), format!("!arg: {whole} payments"));
+        }
+        assert_eq!(
+            msg("FV(1%/s, 90, -1 USD/min)"),
+            "!arg: 90 s is not a whole number of payments per minute"
+        );
+        assert_eq!(
+            msg("FV(1%/s, 1, -1 USD/month)"),
+            "!arg: 1 s is not a whole number of monthly payments"
         );
     }
 }
