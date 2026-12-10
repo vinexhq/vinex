@@ -809,7 +809,10 @@ c = ROUND(1234.5678, -2)                   # => 1,200
 ### 8.2 Percent
 
 `7%` is the number `0.07` with a percent **display hint**. The hint is kept by
-`+`/`-` between two percent values and by `to %`; any other operation drops it.
+`+`/`-` between two percent values, by `to %`, and by functions that return
+one of their arguments or a mean of them (`SUM`, `MIN`, `MAX`, `AVERAGE`,
+`MEDIAN`, `ABS`, `ROUND` and its kin, `FIRST`, `LAST`, `XLOOKUP`, `IF`) when
+every numeric argument is a percent; any other operation drops it.
 
 Per mille works the same way: `5‰` is `0.005` shown as per mille, `to ‰`
 converts, and a `‰` column scales bare numbers by 1/1000 ([§9.2](#92-header-cells)).

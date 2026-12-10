@@ -3364,3 +3364,9 @@ fn getting_a_list_holding_an_error_exits_1_naming_where_it_is() {
         "{out}"
     );
 }
+
+#[test]
+fn the_mean_of_percents_is_a_percent() {
+    assert_eq!(eval("AVERAGE(5%, 2%)"), "3.5%");
+    assert_eq!(eval("AVERAGE(5%, 2)"), "1.025");
+}

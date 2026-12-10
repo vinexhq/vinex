@@ -431,12 +431,11 @@ impl<'d> Evaluator<'d> {
                     return Err(Value::err("div-zero", "AVERAGE of no values"));
                 }
                 let s = self.sum(&nums)?;
-                Value::from(ops::mul(
-                    &s,
-                    &Num::plain(int(nums.len() as i64)),
-                    reg,
-                    true,
-                )?)
+                let mut mean = ops::mul(&s, &Num::plain(int(nums.len() as i64)), reg, true)?;
+                // The mean of percents is a percent (§8.2): the sum kept
+                // the hint only if every value had it.
+                mean.hint = s.hint;
+                Value::from(mean)
             }
             "MEDIAN" => {
                 ar(1, usize::MAX)?;

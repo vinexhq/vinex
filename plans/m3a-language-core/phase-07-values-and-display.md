@@ -87,12 +87,12 @@ held errors), `tests/cli.rs`, `SPEC.md` (§12.2)
 `src/eval.rs` (condition error hint), `src/report.rs` (lists in exit codes and
 diagnostics), `SPEC.md` (§8.2 hint rule, §9.6, §9.7, §14.4)
 **Acceptance criteria:**
-- [ ] with a blank `x`: `CONCAT("a", x)`, `LEN(x)`, `x to km`, `SWITCH(x, 1, "a", "b")`,
+- [x] with a blank `x`: `CONCAT("a", x)`, `LEN(x)`, `x to km`, `SWITCH(x, 1, "a", "b")`,
       `XLOOKUP(x, t.a, t.b)`, `YEAR(x)`, `x == blank` → `blank` each, the last with hint
       `ISBLANK(x)` — case 61
-- [ ] `t` with `r` = `EU`, blank, `US`; `eu = t where r == "EU"` → `blank` naming row 2 and
+- [x] `t` with `r` = `EU`, blank, `US`; `eu = t where r == "EU"` → `blank` naming row 2 and
       `r`, hint with `not ISBLANK(r) and …` and `(r ?? "") == …` — case 62
-- [ ] `x = [1, 1/0]`, `l = [1, [2, 1/0]]` → `check --json` exit 1, `div-zero` with `names`
+- [x] `x = [1, 1/0]`, `l = [1, [2, 1/0]]` → `check --json` exit 1, `div-zero` with `names`
       `["x[2]"]` and `["l[2][2]"]`; `IFERROR(x, 0)` is the list — case 63
 
 ### Task 5: milestone close
