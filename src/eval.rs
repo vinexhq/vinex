@@ -3196,11 +3196,20 @@ fn one_line(text: &str) -> String {
 }
 
 /// The steps a built-in takes over `args`: one per value in them, and one
-/// more per [`TEXT_STEP`] bytes of a text it reads (§14.6); the text it
-/// makes is counted once made.
+/// more per [`TEXT_STEP`] bytes of a text it reads, given or in a list
+/// (§14.6); the text it makes is counted once made.
 fn work(args: &[Value]) -> u64 {
+    let bytes = |items: &[Value]| -> usize {
+        items
+            .iter()
+            .map(|v| match v {
+                Value::Text(s) => s.len(),
+                _ => 0,
+            })
+            .sum()
+    };
     let size = |v: &Value| match v {
-        Value::List(items) => items.len(),
+        Value::List(items) => items.len() + bytes(items) / TEXT_STEP,
         Value::Table(t) => t.rows.len() * t.cols.len(),
         Value::Row(r) => r.cols.len(),
         Value::Text(s) => 1 + s.len() / TEXT_STEP,
@@ -4179,6 +4188,19 @@ mod tests {
         assert!(!runs_out_of_steps(&decls, &["big"], 3_000));
         assert!(runs_out_of_steps(&decls, &[&lens], 3_000));
         assert!(!runs_out_of_steps(&decls, &[&lens], 20_000));
+    }
+
+    #[test]
+    fn text_in_a_list_given_to_a_built_in_counts_a_step_per_100_bytes() {
+        // 10 texts of 10,000 bytes in a list: 1,000 steps each time.
+        let decls = format!(
+            "big = \"{}\"\nL = [{}]\n",
+            "a".repeat(10_000),
+            ["big"; 10].join(", ")
+        );
+        let counts = vec!["COUNTA(L)"; 10];
+        assert!(runs_out_of_steps(&decls, &counts, 3_000));
+        assert!(!runs_out_of_steps(&decls, &counts, 20_000));
     }
 
     #[test]

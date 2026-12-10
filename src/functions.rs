@@ -802,10 +802,12 @@ impl<'d> Evaluator<'d> {
         Ok(Some(match name {
             // ---- text --------------------------------------------------
             "CONCAT" => {
-                let mut s = String::new();
+                // Each part's characters are counted once (§14.6).
+                let (mut s, mut chars) = (String::new(), 0);
                 for (v, around) in flatten_text(args) {
                     let part = text_arg_around(&v, self, &around)?;
-                    if too_long(&[&s, &part]) {
+                    chars += part.chars().count();
+                    if chars > MAX_TEXT {
                         return Err(text_limit_error());
                     }
                     s.push_str(&part);
@@ -2969,5 +2971,16 @@ mod tests {
         assert_eq!(eval_in(&decls, "TEXT(2026-03-10, f)"), limit);
         let zeros = repeated("z", "0", 10_000_000);
         assert_eq!(eval_in(&zeros, "LEN(TEXT(5, z))"), "10,000,000");
+    }
+
+    #[test]
+    fn concat_counts_characters_against_the_text_limit() {
+        // 5,000,000 two-byte characters twice: 10,000,000 characters.
+        let decls = repeated("t", "é", 5_000_000);
+        assert_eq!(eval_in(&decls, "LEN(CONCAT(t, t))"), "10,000,000");
+        assert_eq!(
+            eval_in(&decls, "CONCAT(t, t, \"é\")"),
+            "!limit: text longer than 10,000,000 characters"
+        );
     }
 }
