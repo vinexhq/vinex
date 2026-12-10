@@ -551,25 +551,93 @@ fn show_value(v: &Value, ev: &Evaluator, label: Option<&str>) -> String {
     }
 }
 
-/// The file's stale annotations (§11.1).
-fn stale(doc: &Doc, ev: &Evaluator, file: &File) -> Vec<report::Change> {
-    let mut changes = analyze(doc, ev, file.markdown).changes;
-    changes.retain(|c| c.old.is_some());
-    changes
-}
-
-/// The stale annotations as one line of text.
-fn stale_text(stale: &[report::Change], file: &File) -> Option<String> {
-    if stale.is_empty() {
-        return None;
+/// The stale annotations (§11.1) of every `vinex` block of `file` (the
+/// shared namespace `doc`, evaluated by `ev`, and each isolated block) as
+/// warnings: one per annotation in JSON, one summary at the first in text.
+/// If checking them runs out of a resource, the values already computed
+/// are still right: `annotations-unchecked` says what wasn't checked.
+fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String) {
+    let mut json = Vec::new();
+    let mut lines = Vec::new();
+    // The first stale annotation's line and column, and its source line.
+    let mut first: Option<(usize, usize, String, (usize, usize))> = None;
+    let mut note = |changes: Vec<report::Change>, d: &Doc| {
+        let stale: Vec<_> = changes.into_iter().filter(|c| c.old.is_some()).collect();
+        json.extend(stale_json(&stale, d, &file.display));
+        lines.extend(stale.iter().map(|c| c.line + 1));
+        if let Some(c) = stale.first() {
+            if first.as_ref().is_none_or(|f| c.line + 1 < f.0) {
+                let p = c.place("", d);
+                first = Some((p.line, p.col, p.text.to_string(), p.span));
+            }
+        }
+    };
+    note(analyze(doc, ev, file.markdown).changes, doc);
+    for unit in file.units.iter().filter(|u| u.mode == Mode::Isolated) {
+        let d = parse_doc(&unit.lines);
+        let e = Evaluator::new(&d);
+        note(analyze(&d, &e, file.markdown).changes, &d);
     }
-    let lines: Vec<String> = stale.iter().map(|c| (c.line + 1).to_string()).collect();
-    Some(format!(
-        "{} stale annotation(s) in {} (line {}); run `vinex calc`",
-        lines.len(),
-        esc(&file.display),
-        lines.join(", ")
-    ))
+    if let Some(x) = vinex::limits::forgive() {
+        let msg = format!(
+            "annotations not checked: {}",
+            x.message(&format!("`{}`", file.display))
+        );
+        let mut j = diagnostic(
+            "annotations-unchecked",
+            &msg,
+            None,
+            Some(&file.display),
+            None,
+            None,
+        );
+        j["severity"] = json!("warning");
+        let text = report::layout(
+            Sev::Warning,
+            "annotations-unchecked",
+            &msg,
+            None,
+            None,
+            None,
+        );
+        return (vec![j], text);
+    }
+    let Some((line, col, text, span)) = first else {
+        return (json, String::new());
+    };
+    let count = lines.len();
+    lines.sort_unstable();
+    lines.dedup();
+    const SHOWN: usize = 20;
+    let mut listed: Vec<String> = lines.iter().take(SHOWN).map(usize::to_string).collect();
+    if lines.len() > SHOWN {
+        let more = vinex::num::group_thousands(&(lines.len() - SHOWN).to_string());
+        let last = listed.pop().unwrap_or_default();
+        listed.push(format!("{last} and {more} more"));
+    }
+    let msg = format!(
+        "{count} stale annotation{} ({} {})",
+        if count == 1 { "" } else { "s" },
+        if lines.len() == 1 { "line" } else { "lines" },
+        listed.join(", ")
+    );
+    let hint = format!("run `vinex calc {}`", file.display);
+    let at = report::Place {
+        file: &file.display,
+        line,
+        col,
+        text: &text,
+        span,
+    };
+    let text = report::layout(
+        Sev::Warning,
+        "stale-annotation",
+        &msg,
+        Some(&hint),
+        Some(at),
+        None,
+    );
+    (json, text)
 }
 
 /// A `stale-annotation` warning (§14.3) for each change, at its `# =>`.
@@ -577,12 +645,10 @@ fn stale_json(stale: &[report::Change], doc: &Doc, file: &str) -> Vec<Json> {
     stale
         .iter()
         .map(|c| {
-            let old = c.old.as_deref().unwrap_or_default();
             json!({"severity": "warning", "code": "stale-annotation",
-                   "message": format!("`{}` → `{}`", esc(old), esc(&c.new)),
-                   "hint": "run `vinex calc`", "file": file, "line": c.line + 1,
-                   "col": doc.file_col(c.line, c.col), "names": [c.name], "cause": [],
-                   "cause_omitted": 0})
+                   "message": esc(&c.stale_message()), "hint": report::STALE_HINT,
+                   "file": file, "line": c.line + 1, "col": doc.file_col(c.line, c.col),
+                   "names": [c.name], "cause": [], "cause_omitted": 0})
         })
         .collect()
 }
@@ -727,11 +793,7 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     let report = if json {
         let file = loaded.as_ref().map(|f| f.display.as_str());
         let errors = errors_json(&errors, &ev, file);
-        Some(envelope(
-            &errors,
-            &[],
-            &[("value", value_json_text(&ev, &v, file))],
-        ))
+        Some((errors, value_json_text(&ev, &v, file)))
     } else {
         if !v.is_error() {
             out = show_value(&v, &ev, None);
@@ -744,11 +806,17 @@ fn cmd_eval(expr: &str, file: Option<&Path>, json: bool) -> u8 {
     if let Some(code) = ran_out(loaded.as_ref().map(|f| f.display.as_str()), json) {
         return code;
     }
+    let (warnings, warning) = match &loaded {
+        Some(f) => stale_warnings(f, &doc, &ev),
+        None => Default::default(),
+    };
     match report {
-        Some(r) => print_json_text(&r),
+        Some((errors, value)) => {
+            print_json_text(&envelope(&errors, &warnings, &[("value", value)]))
+        }
         None => {
             print!("{out}");
-            eprint!("{err}");
+            eprint!("{err}{warning}");
         }
     }
     u8::from(!errors.is_empty())
@@ -817,29 +885,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
     // Checking the file's annotations evaluates all of it: if that runs out
     // of a resource, the values asked for are still right; say what wasn't
     // checked instead.
-    let stale = stale(&doc, &ev, &file);
-    let (warning, warnings) = match vinex::limits::forgive() {
-        Some(x) => {
-            let msg = format!(
-                "annotations not checked: {}",
-                x.message(&format!("`{}`", file.display))
-            );
-            let mut j = diagnostic(
-                "annotations-unchecked",
-                &msg,
-                None,
-                Some(&file.display),
-                None,
-                None,
-            );
-            j["severity"] = json!("warning");
-            (Some(esc(&msg).into_owned()), vec![j])
-        }
-        None => (
-            stale_text(&stale, &file),
-            stale_json(&stale, &doc, &file.display),
-        ),
-    };
+    let (warnings, warning) = stale_warnings(&file, &doc, &ev);
     if json {
         let mut out = String::from("{");
         for (i, (name, v)) in std::mem::take(&mut values).into_iter().enumerate() {
@@ -861,9 +907,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
             eprint!("{text}");
         }
     }
-    if let Some(w) = warning {
-        eprintln!("warning: {w}");
-    }
+    eprint!("{warning}");
     code
 }
 
@@ -1324,6 +1368,9 @@ fn cmd_set(
     if let Some(code) = ran_out(Some(&file.display), json) {
         return code;
     }
+    // The file's own annotations, as it is.
+    let (warnings, warning) = stale_warnings(&file, &doc, &base);
+    printed.push((false, warning));
     for (to_stdout, text) in printed {
         if to_stdout {
             print!("{text}");
@@ -1355,7 +1402,7 @@ fn cmd_set(
         }
     }
     if json {
-        print_json_text(&envelope(&errors, &[], &fields));
+        print_json_text(&envelope(&errors, &warnings, &fields));
     }
     code
 }
@@ -1558,24 +1605,19 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                         warnings.extend(stale_json(std::slice::from_ref(c), &doc, &file.display));
                     }
                 }
-                if calc == Some(true) || (calc.is_none() && old.is_some()) {
+                if calc.is_none() && old.is_some() {
+                    text_out.push_str(&report::render_stale(c, &file.display, &doc));
+                    n_warnings += 1;
+                } else if calc == Some(true) {
                     let what = match old {
                         Some(o) => format!("`{}` → `{}`", esc(o), esc(new)),
                         None => format!("missing → `{}`", esc(new)),
                     };
-                    let label = if calc.is_none() {
-                        "warning[stale-annotation]"
-                    } else {
-                        "would change"
-                    };
                     text_out.push_str(&format!(
-                        "{}:{}: {label}: {what}\n",
+                        "{}:{}: would change: {what}\n",
                         esc(&file.display),
                         line + 1
                     ));
-                    if calc.is_none() {
-                        n_warnings += 1;
-                    }
                 }
             }
             edits.extend(a.edits.into_iter().filter(|e| !unmapped(e.line)));
@@ -1769,15 +1811,17 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     if let Some(code) = ran_out(Some(&file.display), json) {
         return code;
     }
+    let (warnings, warning) = stale_warnings(&file, &doc, &ev);
     if json {
         let inputs = Json::from(items).to_string();
-        print_json_text(&envelope(&errors, &[], &[("inputs", inputs)]));
+        print_json_text(&envelope(&errors, &warnings, &[("inputs", inputs)]));
     } else {
         err.push_str(&errors_text(
             &new_errors,
             &Locator::new(&ev, Some(&file.display)),
             None,
         ));
+        err.push_str(&warning);
         print!("{out}");
         eprint!("{err}");
     }

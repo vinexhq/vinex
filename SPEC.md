@@ -1176,10 +1176,15 @@ big = customers where seats > 20   # => table (2 rows)
   annotation's column if one exists, otherwise placing it two spaces after the
   code. It never realigns other lines.
 - Annotations are **never parsed as input**. Deleting them all changes nothing.
-- Every command that reads a file (`get`, `query`, `explain`, `inputs`,
-  `check`, and their MCP equivalents) reports a `stale-annotation` warning
-  with the count and line numbers if any annotation differs from the current
-  value (in JSON, one per stale annotation, at its `# =>`).
+- Every command that reads a file (`get`, `eval -f`, `set`, `inputs`,
+  `query`, `explain`, `check`, and their MCP equivalents) reports an
+  annotation that differs from the current value as a `stale-annotation`
+  warning, counting every `vinex` block of a Markdown file, `isolated` ones
+  included. `check` gives one per annotation, at its `# =>` (or the cell's
+  text); the others one summary at the first, with the count and at most 20
+  line numbers: `m.vx:5:22: warning[stale-annotation]: 3 stale annotations
+  (lines 5, 9, 12)`, hint `` run `vinex calc m.vx` ``. In JSON every command
+  lists one warning per stale annotation.
 - `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
   keep committed results up to date.
 - Inputs are not annotated (the value is already visible), unless the input

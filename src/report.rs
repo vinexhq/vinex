@@ -17,15 +17,56 @@ pub struct Analysis {
 }
 
 /// An annotation or computed cell `calc` writes: the value or cell `name`,
-/// at 0-based `line`, byte `col` (its `# =>`, or the cell's text), `old`
-/// text (`None` when missing).
+/// at 0-based `line`, byte `col` (its `# =>`, or the cell's text) for `len`
+/// bytes, `old` text (`None` when missing).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     pub name: String,
     pub line: usize,
     pub col: usize,
+    pub len: usize,
     pub old: Option<String>,
     pub new: String,
+}
+
+/// What a `stale-annotation` warning suggests.
+pub const STALE_HINT: &str = "run `vinex calc`";
+
+impl Change {
+    /// A stale annotation's message: `` `3` → `2` ``.
+    pub fn stale_message(&self) -> String {
+        format!(
+            "`{}` → `{}`",
+            self.old.as_deref().unwrap_or_default(),
+            self.new
+        )
+    }
+}
+
+/// A stale annotation (§11.1) as a `stale-annotation` warning, in text.
+pub fn render_stale(c: &Change, file: &str, doc: &Doc) -> String {
+    let msg = c.stale_message();
+    layout(
+        Sev::Warning,
+        "stale-annotation",
+        &msg,
+        Some(STALE_HINT),
+        Some(c.place(file, doc)),
+        None,
+    )
+}
+
+impl Change {
+    /// Where the annotation (or cell text) is, for text.
+    pub fn place<'a>(&self, file: &'a str, doc: &'a Doc) -> Place<'a> {
+        Place {
+            file,
+            line: self.line + 1,
+            col: doc.file_col(self.line, self.col),
+            text: doc.line_text.get(&self.line).map_or("", String::as_str),
+            span: (self.col, self.col + self.len),
+        }
+    }
 }
 
 impl Analysis {
@@ -126,6 +167,9 @@ fn annotate(name: &str, a: &Annot, new: &str, line_text: &str, out: &mut Analysi
         name: name.to_string(),
         line: a.line,
         col: a.at.unwrap_or(a.code_end),
+        len: a
+            .at
+            .map_or(1, |k| line_text.get(k..).map_or(1, |t| t.trim_end().len())),
         old: a.existing.clone(),
         new: new.to_string(),
     });
@@ -287,6 +331,7 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                         name: name(),
                         line: cell.line,
                         col,
+                        len: raw.trim().len(),
                         old,
                         new: new.clone(),
                     };

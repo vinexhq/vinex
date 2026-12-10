@@ -101,9 +101,9 @@ In this phase `affects` for `get`/`eval`/`set` names the requested value only
 - `SPEC.md` §11.1 (code `stale-annotation`), §12.1 (warnings table)
 
 **Acceptance criteria:**
-- [ ] `x = 1 + 1  # => 3`; `check --json` → `warnings[0]`: code `stale-annotation`, line 2,
+- [x] `x = 1 + 1  # => 3`; `check --json` → `warnings[0]`: code `stale-annotation`, line 2,
       col 12; `files[0].changes == [{"line": 2, "old": "3", "new": "2"}]` — case 10
-- [ ] an `.md` with a stale annotation in a `vinex isolated` block: `vinex get st.md a` →
+- [x] an `.md` with a stale annotation in a `vinex isolated` block: `vinex get st.md a` →
       stderr `warning[stale-annotation]` naming that line, exit 0 — case 11
 
 ## Adversarial inputs to time (release; Notes, not assertions)
@@ -167,4 +167,19 @@ codes. `calc` documents byte-identical.
   as an input shown as its error, and prints the inputs' own errors in text (after the
   static ones, once per place: `a = 1 / 0` → `in.vx:2:5: error[div-zero]` … `affects: a`).
   All text goes to stderr after the resource check, so running out prints only that.
+
+### Task 4: stale annotations as warnings everywhere
+- `report::Change` gained `len` (the `# => …` text, or the cell's text) for the caret.
+  `check` prints each stale annotation in the layout: `f.vx:2:12:
+  warning[stale-annotation]: \`3\` → \`2\``, source line, caret, hint
+  ``run `vinex calc` `` (the JSON hint).
+- `main::stale_warnings` serves `get`, `eval -f`, `set` (the file as it is, before the
+  assignments) and `inputs`: every block of a Markdown file (the shared namespace, then
+  each `isolated` block, evaluated on its own); JSON one warning per annotation; text one
+  summary at the first: `N stale annotation(s) (line/lines …)`, at most 20 distinct line
+  numbers, the 20th followed by `and N more`; hint ``run `vinex calc <file>` ``. If the
+  check runs out of a resource: `warning[annotations-unchecked]: annotations not checked:
+  …` (JSON as before).
+- `eval -f` and `set` now evaluate the whole file to check its annotations (as `get` did).
+- Case 10 was delivered in phase 1 (JSON); case 11 leaves `PENDING` here.
 

@@ -1633,7 +1633,7 @@ fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
         "{err}"
     );
     assert!(
-        err.starts_with("warning: annotations not checked: "),
+        err.starts_with("warning[annotations-unchecked]: annotations not checked: "),
         "{err}"
     );
     assert!(err.contains("needs more than 64M of memory"), "{err}");
@@ -2009,5 +2009,82 @@ fn inputs_prints_each_error_once_in_the_layout() {
              {path}:2:5: error[div-zero]: division by zero\n 2 | a = 1 / 0\n   |     ^^^^^\n  \
              affects: a\n"
         )
+    );
+}
+
+#[test]
+fn check_shows_a_stale_annotation_at_its_column_with_its_source_line() {
+    let p = temp_copy("stale-col.vx", "# vinex 0.1\nx = 1 + 1  # => 3\n");
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["check", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        err,
+        format!(
+            "{path}:2:12: warning[stale-annotation]: `3` → `2`\n \
+             2 | x = 1 + 1  # => 3\n   |            ^^^^^^\n  hint: run `vinex calc`\n\
+             {path}: ok, 1 warning(s)\n"
+        )
+    );
+}
+
+#[test]
+fn get_sums_up_stale_annotations_in_one_warning_at_the_first() {
+    let p = temp_copy(
+        "stale-sum.vx",
+        "# vinex 0.1\na = 1\nx = a + 1  # => 3\ny = a + 2  # => 4\n",
+    );
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["get", path, "a"]);
+    assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
+    assert_eq!(
+        err,
+        format!(
+            "{path}:3:12: warning[stale-annotation]: 2 stale annotations (lines 3, 4)\n \
+             3 | x = a + 1  # => 3\n   |            ^^^^^^\n  hint: run `vinex calc {path}`\n"
+        )
+    );
+}
+
+#[test]
+fn eval_set_and_inputs_report_stale_annotations_too() {
+    let p = temp_copy("stale-all.vx", "# vinex 0.1\na = 1\nx = a + 1  # => 3\n");
+    let path = p.to_str().unwrap();
+    let warning = format!("{path}:3:12: warning[stale-annotation]: 1 stale annotation (line 3)\n");
+    for args in [
+        &["eval", "a", "-f", path][..],
+        &["set", path, "a=2"],
+        &["inputs", path],
+    ] {
+        let (code, _, err) = vinex(args);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        assert!(err.starts_with(&warning), "{args:?}: {err}");
+        let mut json = args.to_vec();
+        json.push("--json");
+        let (_, out, _) = vinex(&json);
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            j["warnings"][0]["code"], "stale-annotation",
+            "{args:?}: {out}"
+        );
+    }
+}
+
+#[test]
+fn the_stale_summary_lists_at_most_20_lines() {
+    let body: String = (1..=25)
+        .map(|k| format!("x{k} = {k} + 0  # => 0\n"))
+        .collect();
+    let p = temp_copy("stale-many.vx", &format!("# vinex 0.1\n{body}"));
+    let path = p.to_str().unwrap();
+    let (code, _, err) = vinex(&["get", path, "x1"]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<String> = (2..=21).map(|l| l.to_string()).collect();
+    assert!(
+        err.starts_with(&format!(
+            "{path}:2:13: warning[stale-annotation]: 25 stale annotations (lines {} and 5 more)\n",
+            lines.join(", ")
+        )),
+        "{err}"
     );
 }
