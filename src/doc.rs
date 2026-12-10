@@ -1478,13 +1478,19 @@ impl<'a> Builder<'a> {
                 .reg
                 .add_rate(&name, v, &target)
                 .map_err(|e| match &reverse {
-                    Some((line, _)) if e.0 == "duplicate-name" => DeclError {
+                    // Quoted as written (`150.4 JPY`, not rounded to yen).
+                    Some((line, was)) if e.0 == "duplicate-name" => DeclError {
                         hint: Some(format!(
                             "first declared on line {}; one rate converts both ways",
                             line + 1
                         )),
                         at: Some((toks[1].start, toks[1].end)),
-                        ..DeclError::new(e.0, e.1)
+                        ..DeclError::new(
+                            e.0,
+                            format!(
+                                "the rate between {name} and {target} is already declared as rate {target} = {was}"
+                            ),
+                        )
                     },
                     _ => duplicate(e),
                 })?;

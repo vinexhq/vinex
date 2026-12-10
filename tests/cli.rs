@@ -3024,3 +3024,19 @@ fn a_date_moved_by_a_unit_declared_from_months_or_years_needs_edate() {
     );
     assert!(!err.contains("convention"), "{err}");
 }
+
+#[test]
+fn a_reverse_rate_pair_quotes_the_first_rate_as_written() {
+    let src = "# vinex 0.1\nrate GBP = 150.4 JPY\nrate JPY = 0.0066 GBP\nrate USD = 1234.567 BRL\nrate BRL = 0.00081 USD\n";
+    let p = temp_copy("reverse-quote.vx", src);
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("already declared as rate GBP = 150.4 JPY"),
+        "{err}"
+    );
+    assert!(
+        err.contains("already declared as rate USD = 1234.567 BRL"),
+        "{err}"
+    );
+}
