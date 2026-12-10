@@ -1,8 +1,8 @@
 # M3b — Built-in semantics
 
-- **Status:** draft 3, answering design review round 1 (2 blockers, 12 should-fix, 14
-  nits) and its re-review (R1–R7) in `reviews/m3b-builtins/design.md`; every finding is
-  answered in its Resolution sections
+- **Status:** signed off 2026-12-10 (draft 3) with D1 (b), D2 (b), D3 (a) as recommended;
+  roadmap §3 amended per D1. Design review round 1 (2 blockers, 12 should-fix, 14 nits)
+  and its re-review (R1–R7) are answered in `reviews/m3b-builtins/design.md`
 - **Date:** 2026-12-10
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M3b (release criteria "every built-in has
   characterisation tests" and "mutation testing"; §6 row for §10.2 / §4.3 `TRUE`/`FALSE`).

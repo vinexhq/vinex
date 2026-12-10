@@ -67,8 +67,12 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
 
 **Correctness**
 - [ ] Every built-in in SPEC §13 has characterisation tests: reference values checked
-      against LibreOffice (pinned version) or hand-verified Excel results, error cases, and
-      unit flow
+      against LibreOffice (pinned version), hand-verified Excel results, the Excel results
+      printed in Microsoft's documentation of the function (cited by URL), or exact closed
+      forms recomputed in CI by an independent script (`scripts/oracle.py`); error cases;
+      and unit flow. Behaviour no reference covers is a vinex rule written in SPEC (§13.6);
+      Excel-mode results Excel doesn't document stay unverified until 0.2's importer checks
+      them against Excel's cached values *(amended 2026-12-10, M3b design D1)*
 - [ ] Irrational functions and solvers meet the SPEC §8.1 contract (§6), verified against
       a checked-in mpmath vector file, with identical output on every CI OS
 - [ ] Mutation testing (`cargo-mutants`) on `src/functions.rs`, `src/ops.rs`,
@@ -311,7 +315,7 @@ column → `0.25%`; `100 USD/users` with a value named `users` → `unknown-unit
 `PMT` example carries none.
 
 **M3b — Built-in semantics.** Characterisation tests for every existing built-in against
-reference values (LibreOffice at a pinned version, or hand-verified Excel results), with
+reference values (as §3), with
 error cases and unit flow: finance units and Excel conventions (`FV`/`PV` with a payment
 period, `type` as a 0/1 flag, `fv = 0` with a currency), text functions on raw values
 rather than display text, lookups, counts, `MOD`, `TEXT`, `VALUE`, the date range and the
