@@ -573,10 +573,12 @@ def raw_text(x):
     raise VxError("type", "a character function takes text or a plain number")
 
 
-def count(x):
-    """A whole number of characters or a position."""
+def count(x, least):
+    """A whole number of characters or a position, at least `least`."""
     if not (isinstance(x, Q) and x.plain() and x.v.denominator == 1):
         raise Unsupported("a count that isn't a plain whole number")
+    if x.v < least:
+        raise VxError("arg", f"must be {least} or more")
     return int(x.v)
 
 
@@ -586,33 +588,50 @@ def text_len(args):
 
 def left(args):
     t = raw_text(args[0])
-    n = count(args[1]) if len(args) > 1 else 1
+    n = count(args[1], 0) if len(args) > 1 else 1
     return t[:n]
 
 
 def right(args):
     t = raw_text(args[0])
-    n = count(args[1]) if len(args) > 1 else 1
+    n = count(args[1], 0) if len(args) > 1 else 1
     return t[len(t) - min(n, len(t)) :]
 
 
 def mid(args):
     t = raw_text(args[0])
-    start, n = count(args[1]), count(args[2])
+    start, n = count(args[1], 1), count(args[2], 0)
     return t[start - 1 : start - 1 + n]
 
 
 def find(args):
+    """Case-sensitive; `start` from 1 to the length + 1; an empty needle is
+    found at `start`; no match is `not-found`."""
     needle, hay = raw_text(args[0]), raw_text(args[1])
-    i = hay.find(needle)
+    start = count(args[2], 1) if len(args) > 2 else 1
+    if start > len(hay) + 1:
+        raise VxError("arg", "the start is beyond the text")
+    i = hay.find(needle, start - 1)
     if i < 0:
         raise VxError("not-found", "no match")
     return Q(i + 1)
 
 
 def substitute(args):
+    """Every occurrence of `old`, or only the `instance`th (counted left to
+    right, not overlapping); an empty `old` changes nothing."""
     t, old, new = (raw_text(a) for a in args[:3])
-    return t.replace(old, new)
+    instance = count(args[3], 1) if len(args) > 3 else None
+    if old == "":
+        return t
+    if instance is None:
+        return t.replace(old, new)
+    i = -len(old)
+    for _ in range(instance):
+        i = t.find(old, i + len(old))
+        if i < 0:
+            return t
+    return t[:i] + new + t[i + len(old) :]
 
 
 def upper(args):
@@ -621,6 +640,33 @@ def upper(args):
 
 def lower(args):
     return raw_text(args[0]).lower()
+
+
+def proper(args):
+    """A letter after a non-letter (or first) is capitalised, the others
+    lowercased."""
+    out = []
+    after_letter = False
+    for c in raw_text(args[0]):
+        if c.isalpha():
+            out.append(c.lower() if after_letter else c.upper())
+        else:
+            out.append(c)
+        after_letter = c.isalpha()
+    return "".join(out)
+
+
+def trim(args):
+    """Leading and trailing U+0020 removed, inner runs of it made one."""
+    return " ".join(w for w in raw_text(args[0]).split(" ") if w)
+
+
+def concat(args):
+    """Display text joined: the oracle joins only text, whose display is
+    itself (SPEC §11.2 shows the rest)."""
+    if not all(isinstance(a, str) for a in args):
+        raise Unsupported("CONCAT of a value other than text")
+    return "".join(args)
 
 
 TEXT_FUNCTIONS = {
@@ -632,6 +678,9 @@ TEXT_FUNCTIONS = {
     "SUBSTITUTE": substitute,
     "UPPER": upper,
     "LOWER": lower,
+    "PROPER": proper,
+    "TRIM": trim,
+    "CONCAT": concat,
 }
 
 ARITY = {
@@ -643,10 +692,13 @@ ARITY = {
     "LEFT": (1, 2),
     "RIGHT": (1, 2),
     "MID": (3, 3),
-    "FIND": (2, 2),
-    "SUBSTITUTE": (3, 3),
+    "FIND": (2, 3),
+    "SUBSTITUTE": (3, 4),
     "UPPER": (1, 1),
     "LOWER": (1, 1),
+    "PROPER": (1, 1),
+    "TRIM": (1, 1),
+    "CONCAT": (1, None),
 }
 FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv, **TEXT_FUNCTIONS}
 

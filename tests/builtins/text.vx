@@ -1,5 +1,18 @@
 # vinex 0.1
 # Characterisation: text (SPEC §5, §13.1, §13.3).
+# Each excel-doc value was checked against its page on 2026-12-10. FIND's page is
+# retired; its rules are SPEC's and its cases closed-form.
+# docs CONCAT https://support.microsoft.com/office/concat-function-9b1a9a3f-94ff-41af-9736-694cbd6b4ca2
+# docs TEXTJOIN https://support.microsoft.com/office/textjoin-function-357b449a-ec91-49d0-80c3-0e8fc845691c
+# docs LEN https://support.microsoft.com/office/29236f94-cedc-429d-affd-b5e33d2c67cb
+# docs LEFT https://support.microsoft.com/office/9203d2d2-7960-479b-84c6-1ea52b99640c
+# docs RIGHT https://support.microsoft.com/office/240267ee-9afa-4639-a02b-f19e1786cf2f
+# docs MID https://support.microsoft.com/office/mid-midb-functions-d5f9e25c-d7d6-472e-b568-4ecb12433028
+# docs UPPER https://support.microsoft.com/office/c11f29b3-d1a3-4537-8df6-04d0049963d6
+# docs LOWER https://support.microsoft.com/office/3f21df02-a80c-44b2-afaf-81358f9fdeb4
+# docs PROPER https://support.microsoft.com/office/proper-function-52a5a283-e8b2-49be-8506-b2887b889f94
+# docs TRIM https://support.microsoft.com/office/trim-function-410388fa-c5df-49c6-b16c-9e5630b479f9
+# docs SUBSTITUTE https://support.microsoft.com/office/6434944e-a904-4336-a9b0-1e58df3bc332
 
 # Character functions read a plain number's canonical text (§13.3, §14.3).
 # ref closed-form = 7
@@ -95,3 +108,190 @@ value_parenthesised = VALUE("(5)")  # => !type
 
 # vinex-rule §13.1: VALUE of a bool is a `type` error
 value_bool = VALUE(true)  # => !type
+
+# Microsoft's documented examples, the cells written in.
+# ref excel-doc LEN: 11
+# ref closed-form = 11
+len_doc = LEN("Phoenix, AZ")  # => 11
+
+# ref excel-doc LEN: 0
+# ref closed-form = 0
+len_doc_empty = LEN("")  # => 0
+
+# ref excel-doc LEFT: "Sale"
+# ref closed-form = "Sale"
+left_doc = LEFT("Sale Price", 4)  # => "Sale"
+
+# ref excel-doc LEFT: "S"
+# ref closed-form = "S"
+left_doc_default = LEFT("Sweden")  # => "S"
+
+# ref excel-doc RIGHT: "Price"
+# ref closed-form = "Price"
+right_doc = RIGHT("Sale Price", 5)  # => "Price"
+
+# ref excel-doc RIGHT: "r"
+# ref closed-form = "r"
+right_doc_default = RIGHT("Stock Number")  # => "r"
+
+# ref excel-doc MID: "Fluid"
+# ref closed-form = "Fluid"
+mid_doc = MID("Fluid Flow", 1, 5)  # => "Fluid"
+
+# ref excel-doc MID: "Flow"
+# ref closed-form = "Flow"
+mid_doc_rest = MID("Fluid Flow", 7, 20)  # => "Flow"
+
+# ref excel-doc MID: ""
+# ref closed-form = ""
+mid_doc_beyond = MID("Fluid Flow", 20, 5)  # => ""
+
+# ref excel-doc UPPER: "TOTAL"
+# ref closed-form = "TOTAL"
+upper_doc = UPPER("total")  # => "TOTAL"
+
+# ref excel-doc UPPER: "YIELD"
+# ref closed-form = "YIELD"
+upper_doc_capital = UPPER("Yield")  # => "YIELD"
+
+# ref excel-doc LOWER: "e. e. cummings"
+# ref closed-form = "e. e. cummings"
+lower_doc = LOWER("E. E. Cummings")  # => "e. e. cummings"
+
+# ref excel-doc LOWER: "apt. 2b"
+# ref closed-form = "apt. 2b"
+lower_doc_digit = LOWER("Apt. 2B")  # => "apt. 2b"
+
+# ref excel-doc PROPER: "This Is A Title"
+# ref closed-form = "This Is A Title"
+proper_doc = PROPER("this is a TITLE")  # => "This Is A Title"
+
+# ref excel-doc PROPER: "2-Way Street"
+# ref closed-form = "2-Way Street"
+proper_doc_digit = PROPER("2-way street")  # => "2-Way Street"
+
+# ref excel-doc PROPER: "76Budget"
+# ref closed-form = "76Budget"
+proper_doc_after_digits = PROPER("76BudGet")  # => "76Budget"
+
+# ref excel-doc TRIM: "First Quarter Earnings"
+# ref closed-form = "First Quarter Earnings"
+trim_doc = TRIM(" First Quarter Earnings ")  # => "First Quarter Earnings"
+
+# ref excel-doc SUBSTITUTE: "Cost Data"
+# ref closed-form = "Cost Data"
+substitute_doc = SUBSTITUTE("Sales Data", "Sales", "Cost")  # => "Cost Data"
+
+# ref excel-doc SUBSTITUTE: "Quarter 2, 2008"
+# ref closed-form = "Quarter 2, 2008"
+substitute_doc_first = SUBSTITUTE("Quarter 1, 2008", "1", "2", 1)  # => "Quarter 2, 2008"
+
+# ref excel-doc SUBSTITUTE: "Quarter 1, 2012"
+# ref closed-form = "Quarter 1, 2012"
+substitute_doc_third = SUBSTITUTE("Quarter 1, 2011", "1", "2", 3)  # => "Quarter 1, 2012"
+
+# ref excel-doc CONCAT: "The sun will come up tomorrow."
+# ref closed-form = "The sun will come up tomorrow."
+concat_doc = CONCAT("The", " ", "sun", " ", "will", " ", "come", " ", "up", " ", "tomorrow.")  # => "The sun will come up tomorrow."
+
+# ref excel-doc CONCAT: "Stream population for brook trout species is 32/mile."
+concat_doc_number = CONCAT("Stream population for ", "brook trout", " ", "species", " is ", 32, "/mile.")  # => "Stream population for brook trout species is 32/mile."
+
+# ref excel-doc CONCAT: "Hauser, Andreas"
+# ref closed-form = "Hauser, Andreas"
+concat_doc_comma = CONCAT("Hauser", ", ", "Andreas")  # => "Hauser, Andreas"
+
+# ref excel-doc CONCAT: "Fourth & Pine"
+concat_doc_ampersand = "Fourth" & " & " & "Pine"  # => "Fourth & Pine"
+
+# ref excel-doc TEXTJOIN: "US Dollar, Australian Dollar, Chinese Yuan, Hong Kong Dollar, Israeli Shekel, South Korean Won, Russian Ruble"
+textjoin_doc = TEXTJOIN(", ", true, ["US Dollar", "Australian Dollar", "Chinese Yuan", "Hong Kong Dollar", "Israeli Shekel", "South Korean Won", "Russian Ruble"])  # => "US Dollar, Australian Dollar, Chinese Yuan, Hong Kong Dollar, Israeli Shekel, South Korean Won, Russian Ruble"
+
+# ref excel-doc TEXTJOIN: "a1, b1, a2, b2, a4, b4, a5, b5, a6, b6, a7, b7"
+textjoin_doc_skip = TEXTJOIN(", ", true, ["a1", "b1", "a2", "b2", "", "", "a4", "b4", "a5", "b5", "a6", "b6", "a7", "b7"])  # => "a1, b1, a2, b2, a4, b4, a5, b5, a6, b6, a7, b7"
+
+# ref excel-doc TEXTJOIN: "a1, b1, a2, b2, , , a4, b4, a5, b5, a6, b6, a7, b7"
+textjoin_doc_keep = TEXTJOIN(", ", false, ["a1", "b1", "a2", "b2", "", "", "a4", "b4", "a5", "b5", "a6", "b6", "a7", "b7"])  # => "a1, b1, a2, b2, , , a4, b4, a5, b5, a6, b6, a7, b7"
+
+# Excel's text rules (§13.3).
+# ref closed-form = "Hello-World O'Neil 2-Way"
+proper_after_non_letters = PROPER("hello-world o'neil 2-way")  # => "Hello-World O'Neil 2-Way"
+
+# ref closed-form = "École  Über"
+proper_accented = PROPER("éCOLE  ÜBER")  # => "École  Über"
+
+# ref closed-form = "a \t b"
+trim_spaces_only = TRIM("  a \t b  ")  # => "a \t b"
+
+# ref closed-form = ""
+trim_all_spaces = TRIM("   ")  # => ""
+
+# ref closed-form = ""
+left_zero = LEFT("abc", 0)  # => ""
+
+# ref closed-form = !arg
+left_negative = LEFT("abc", -1)  # => !arg
+
+# ref closed-form = !arg
+right_negative = RIGHT("abc", -1)  # => !arg
+
+# ref closed-form = !arg
+mid_start_zero = MID("abcdef", 0, 2)  # => !arg
+
+# ref closed-form = !arg
+mid_negative = MID("abcdef", 2, -1)  # => !arg
+
+# ref closed-form = "abc"
+substitute_empty = SUBSTITUTE("abc", "", "x")  # => "abc"
+
+# ref closed-form = "a-b+c"
+substitute_second = SUBSTITUTE("a-b-c", "-", "+", 2)  # => "a-b+c"
+
+# ref closed-form = "a-b-c"
+substitute_missing_instance = SUBSTITUTE("a-b-c", "-", "+", 3)  # => "a-b-c"
+
+# ref closed-form = "aab"
+substitute_no_overlap = SUBSTITUTE("aaaa", "aa", "b", 2)  # => "aab"
+
+# ref closed-form = !arg
+substitute_instance_zero = SUBSTITUTE("a-b", "-", "+", 0)  # => !arg
+
+# ref closed-form = 1
+find_doc = FIND("M", "Miriam McGovern")  # => 1
+
+# ref closed-form = 8
+find_doc_start = FIND("M", "Miriam McGovern", 3)  # => 8
+
+# ref closed-form = 4
+find_from = FIND("b", "abcb", 3)  # => 4
+
+# ref closed-form = 1
+find_empty = FIND("", "abc")  # => 1
+
+# ref closed-form = 4
+find_empty_at_end = FIND("", "abc", 4)  # => 4
+
+# ref closed-form = !arg
+find_beyond = FIND("b", "abc", 5)  # => !arg
+
+# ref closed-form = !arg
+find_start_zero = FIND("b", "abc", 0)  # => !arg
+
+# vinex-rule §13.3: no match is `not-found` (Excel gives #VALUE!), so IFNA catches it
+# ref closed-form = !not-found
+find_none = FIND("a", "b")  # => !not-found
+
+# vinex-rule §13.3: FIND is case-sensitive
+# ref closed-form = !not-found
+find_case = FIND("gloves", "Gloves (Youth)", 1)  # => !not-found
+
+# vinex-rule §13.3: CONCAT takes at least one argument
+# ref closed-form = !arg
+concat_none = CONCAT()  # => !arg
+
+# vinex-rule §13.3: characters are Unicode code points
+# ref closed-form = 2
+len_code_points = LEN("👍🏽")  # => 2
+
+# vinex-rule §13.3: TEXTJOIN's ignore_empty is a bool
+textjoin_not_bool = TEXTJOIN(", ", "yes", "a")  # => !type

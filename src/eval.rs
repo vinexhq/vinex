@@ -4066,7 +4066,7 @@ mod tests {
             "LEN(TEXTJOIN(t19, true, \"a\", \"b\", \"c\"))",
             "LEN(SUBSTITUTE(t19, \"a\", \"aa\"))",
             "LEN(UPPER(s19))",
-            "LEN(SUBSTITUTE(t19, \"\", \"a\"))",
+            "LEN(SUBSTITUTE(t19, \"a\", t19, 1))",
         ];
         let got = results_in_small_stack(decls, srcs.iter().map(|s| s.to_string()).collect());
         for (src, g) in srcs.iter().zip(&got) {

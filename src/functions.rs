@@ -4,7 +4,7 @@ use crate::dates;
 use crate::eval::{Ctx, Evaluator};
 use crate::num::{self, int, RoundMode, R};
 use crate::ops::{self, as_bool, as_int};
-use crate::units::Unit;
+use crate::units::{Registry, Unit};
 use crate::value::{text_limit_error, to_text_around, too_long, Hint, Num, Value, MAX_TEXT};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -55,11 +55,13 @@ pub fn arity_of(name: &str) -> Option<(usize, usize)> {
         | "EXP" | "LN" | "LOG10" | "LEN" | "UPPER" | "LOWER" | "TRIM" | "PROPER" | "VALUE"
         | "YEAR" | "MONTH" | "DAY" | "WEEKDAY" | "ROWS" | "FIRST" | "LAST" | "UNITOF" => (1, 1),
         "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" | "LOG" | "LEFT" | "RIGHT" => (1, 2),
-        "MOD" | "POWER" | "FIND" | "TEXT" | "EDATE" | "EOMONTH" | "DAYS" | "NUMBER" => (2, 2),
-        "MID" | "SUBSTITUTE" | "DATE" => (3, 3),
+        "MOD" | "POWER" | "TEXT" | "EDATE" | "EOMONTH" | "DAYS" | "NUMBER" => (2, 2),
+        "FIND" => (2, 3),
+        "MID" | "DATE" => (3, 3),
+        "SUBSTITUTE" => (3, 4),
         "PMT" | "PV" | "FV" => (3, 5),
         "AND" | "OR" | "XOR" | "SUM" | "PRODUCT" | "AVERAGE" | "MEDIAN" | "MIN" | "MAX"
-        | "COUNT" | "COUNTA" | "COUNTBLANK" => (1, ANY),
+        | "COUNT" | "COUNTA" | "COUNTBLANK" | "CONCAT" => (1, ANY),
         "NPV" => (2, ANY),
         "TEXTJOIN" => (3, ANY),
         _ => return None,
@@ -341,6 +343,20 @@ fn whole(v: &Value, what: &str) -> Result<i64, Value> {
         }
         _ => as_int(v, what),
     }
+}
+
+/// A whole-number argument of a character function that must be at least
+/// `min` (§13.3): a length (0) or a position (1). Beyond `usize` it
+/// saturates, as [`whole`] does.
+fn at_least(v: &Value, what: &str, min: i64, reg: &Registry) -> Result<usize, Value> {
+    let n = whole(v, what)?;
+    if n < min {
+        return Err(arg_err(format!(
+            "{what} must be {min} or more, found {}",
+            crate::value::display(v, reg)
+        )));
+    }
+    Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
 fn round_mode(name: &str) -> RoundMode {
@@ -823,21 +839,12 @@ impl<'d> Evaluator<'d> {
                 let t = match name {
                     "UPPER" => t.to_uppercase(),
                     "LOWER" => t.to_lowercase(),
-                    "TRIM" => t.split_whitespace().collect::<Vec<_>>().join(" "),
-                    _ => t
+                    "TRIM" => t
                         .split(' ')
-                        .map(|w| {
-                            let mut c = w.chars();
-                            match c.next() {
-                                Some(f) => {
-                                    f.to_uppercase().collect::<String>()
-                                        + &c.as_str().to_lowercase()
-                                }
-                                None => String::new(),
-                            }
-                        })
+                        .filter(|w| !w.is_empty())
                         .collect::<Vec<_>>()
                         .join(" "),
+                    _ => proper(&t),
                 };
                 if too_long(&[&t]) {
                     return Err(text_limit_error());
@@ -849,7 +856,7 @@ impl<'d> Evaluator<'d> {
                     .chars()
                     .collect();
                 let n = if args.len() == 2 {
-                    as_int(&ev(1), "the length")?.max(0) as usize
+                    at_least(&ev(1), "the length", 0, reg)?
                 } else {
                     1
                 };
@@ -864,8 +871,8 @@ impl<'d> Evaluator<'d> {
                 let t: Vec<char> = raw_text_arg(name, &ev(0), self, ctx.excel)?
                     .chars()
                     .collect();
-                let start = (as_int(&ev(1), "the start")?.max(1) - 1) as usize;
-                let n = as_int(&ev(2), "the length")?.max(0) as usize;
+                let start = at_least(&ev(1), "the start", 1, reg)? - 1;
+                let n = at_least(&ev(2), "the length", 0, reg)?;
                 Value::Text(t.iter().skip(start).take(n).collect())
             }
             "SUBSTITUTE" => {
@@ -874,21 +881,63 @@ impl<'d> Evaluator<'d> {
                     raw_text_arg(name, &ev(1), self, ctx.excel)?,
                     raw_text_arg(name, &ev(2), self, ctx.excel)?,
                 );
+                let instance = match args.get(3) {
+                    Some(v) => Some(at_least(v, "the instance", 1, reg)?),
+                    None => None,
+                };
+                if from.is_empty() {
+                    return Ok(Some(Value::Text(t)));
+                }
+                // The one occurrence replaced, if any; else every one.
+                let one = match instance {
+                    Some(k) => match t.match_indices(&from).nth(k - 1) {
+                        Some((i, _)) => Some(i),
+                        None => return Ok(Some(Value::Text(t))),
+                    },
+                    None => None,
+                };
                 // Its length is known before the text is built.
                 if to.len() > from.len() {
-                    let k = t.matches(from.as_str()).count();
+                    let k = match one {
+                        Some(_) => 1,
+                        None => t.matches(from.as_str()).count(),
+                    };
                     let (n, a, b) = (t.chars().count(), from.chars().count(), to.chars().count());
                     if (n - k * a).saturating_add(k.saturating_mul(b)) > MAX_TEXT {
                         return Err(text_limit_error());
                     }
                 }
-                Value::Text(t.replace(&from, &to))
+                Value::Text(match one {
+                    Some(i) => [&t[..i], &to, &t[i + from.len()..]].concat(),
+                    None => t.replace(&from, &to),
+                })
             }
             "FIND" => {
                 let needle = raw_text_arg(name, &ev(0), self, ctx.excel)?;
                 let hay = raw_text_arg(name, &ev(1), self, ctx.excel)?;
-                match hay.find(&needle) {
-                    Some(i) => Value::num(int(hay[..i].chars().count() as i64 + 1)),
+                let len = hay.chars().count();
+                let start = match args.get(2) {
+                    Some(v) => match whole(v, "the start")? {
+                        s @ 1.. if s as u64 <= len as u64 + 1 => s as usize,
+                        _ => {
+                            return Err(arg_err(format!(
+                                "the start must be from 1 to {}, found {}",
+                                len + 1,
+                                crate::value::display(v, reg)
+                            )))
+                        }
+                    },
+                    None => 1,
+                };
+                // The byte where the search starts: `start - 1` characters in.
+                let from = hay
+                    .char_indices()
+                    .nth(start - 1)
+                    .map_or(hay.len(), |(i, _)| i);
+                match hay[from..].find(&needle) {
+                    Some(i) => {
+                        Value::num(int((start + hay[from..from + i].chars().count()) as i64))
+                    }
                     None => Value::err(
                         "not-found",
                         format!("{} not found", crate::value::quote(&needle)),
@@ -1587,6 +1636,26 @@ impl<'d> Evaluator<'d> {
     }
 }
 
+/// `PROPER` (§13.3): a letter that follows a non-letter (or starts the
+/// text) is capitalised, every other letter lowercased.
+fn proper(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut after_letter = false;
+    for c in t.chars() {
+        if c.is_alphabetic() {
+            if after_letter {
+                out.extend(c.to_lowercase());
+            } else {
+                out.extend(c.to_uppercase());
+            }
+        } else {
+            out.push(c);
+        }
+        after_letter = c.is_alphabetic();
+    }
+    out
+}
+
 /// `a` or `an` before `word`.
 fn article(word: &str) -> &'static str {
     if word.starts_with(['a', 'e', 'i', 'o', 'u']) || word.starts_with("hour") {
@@ -2271,6 +2340,119 @@ mod tests {
                 let got = eval_in(decls, &fixed);
                 assert!(!got.starts_with('!'), "{src} -> {fixed}: {got}");
             }
+        }
+    }
+
+    #[test]
+    fn proper_capitalises_a_letter_after_a_non_letter() {
+        assert_eq!(
+            eval("PROPER(\"hello-world o'neil 2-way\")"),
+            "\"Hello-World O'Neil 2-Way\""
+        );
+        assert_eq!(eval("PROPER(\"76BudGet\")"), "\"76Budget\"");
+        assert_eq!(eval("PROPER(\"éCOLE  ÜBER\")"), "\"École  Über\"");
+    }
+
+    #[test]
+    fn trim_removes_only_spaces() {
+        assert_eq!(eval("TRIM(\"  a \t b  \")"), "\"a \\t b\"");
+        assert_eq!(
+            eval("TRIM(\" First   Quarter\\nEarnings \")"),
+            "\"First Quarter\\nEarnings\""
+        );
+        assert_eq!(eval("TRIM(\"\u{a0}a\u{a0}\")"), "\"\u{a0}a\u{a0}\"");
+        assert_eq!(eval("TRIM(\"   \")"), "\"\"");
+    }
+
+    #[test]
+    fn a_length_below_0_or_a_start_below_1_is_an_arg_error() {
+        for (src, want) in [
+            (
+                "LEFT(\"abc\", -1)",
+                "!arg: the length must be 0 or more, found -1",
+            ),
+            (
+                "RIGHT(\"abc\", -2)",
+                "!arg: the length must be 0 or more, found -2",
+            ),
+            (
+                "MID(\"abcdef\", 2, -1)",
+                "!arg: the length must be 0 or more, found -1",
+            ),
+            (
+                "MID(\"abcdef\", 0, 2)",
+                "!arg: the start must be 1 or more, found 0",
+            ),
+            ("LEFT(\"abc\", 0)", "\"\""),
+            ("MID(\"abc\", 4, 1)", "\"\""),
+            ("MID(\"Fluid Flow\", 7, 20)", "\"Flow\""),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn substitute_replaces_one_instance_or_all() {
+        for (src, want) in [
+            ("SUBSTITUTE(\"abc\", \"\", \"x\")", "\"abc\""),
+            ("SUBSTITUTE(\"abc\", \"\", \"x\", 1)", "\"abc\""),
+            ("SUBSTITUTE(\"a-b-c\", \"-\", \"+\", 2)", "\"a-b+c\""),
+            ("SUBSTITUTE(\"a-b-c\", \"-\", \"+\", 3)", "\"a-b-c\""),
+            ("SUBSTITUTE(\"aaaa\", \"aa\", \"b\", 2)", "\"aab\""),
+            (
+                "SUBSTITUTE(\"Quarter 1, 2011\", \"1\", \"2\", 3)",
+                "\"Quarter 1, 2012\"",
+            ),
+            (
+                "SUBSTITUTE(\"a-b\", \"-\", \"+\", 0)",
+                "!arg: the instance must be 1 or more, found 0",
+            ),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn find_searches_from_a_start() {
+        for (src, want) in [
+            ("FIND(\"b\", \"abcb\", 3)", "4"),
+            ("FIND(\"M\", \"Miriam McGovern\", 3)", "8"),
+            ("FIND(\"\", \"abc\")", "1"),
+            ("FIND(\"\", \"abc\", 4)", "4"),
+            ("FIND(\"c\", \"👍🏽c\", 2)", "3"),
+            (
+                "FIND(\"b\", \"abc\", 5)",
+                "!arg: the start must be from 1 to 4, found 5",
+            ),
+            (
+                "FIND(\"b\", \"abc\", 0)",
+                "!arg: the start must be from 1 to 4, found 0",
+            ),
+            ("FIND(\"a\", \"abc\", 2)", "!not-found: \"a\" not found"),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn concat_takes_at_least_one_argument() {
+        assert_eq!(
+            eval("CONCAT()"),
+            "!arg: CONCAT takes at least 1 argument(s), got 0"
+        );
+        assert_eq!(eval("CONCAT([])"), "\"\"");
+    }
+
+    #[test]
+    fn characters_are_code_points() {
+        for (src, want) in [
+            ("LEN(\"👍🏽\")", "2"),
+            ("LEFT(\"👍🏽x\", 1)", "\"👍\""),
+            ("RIGHT(\"x👍🏽\", 1)", "\"🏽\""),
+            ("MID(\"é👍🏽x\", 3, 2)", "\"🏽x\""),
+            ("FIND(\"x\", \"👍🏽x\")", "3"),
+        ] {
+            assert_eq!(eval(src), want, "{src}");
         }
     }
 }

@@ -20,8 +20,8 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "16", "17", "18", "19", "20", "21", "23", "24", "26", "27", "28", "30", "31", "32", "33", "34",
-    "35", "38", "40", "41", "42", "43", "44", "45", "46",
+    "19", "20", "21", "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38", "40", "41",
+    "42", "43", "44", "45", "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -2198,5 +2198,32 @@ fn the_oracle_checks_a_text_reference() {
             "{}",
             out.describe()
         );
+    }
+}
+
+#[test]
+fn the_oracle_follows_excels_text_rules() {
+    for (expr, first) in [
+        (
+            "PROPER(\"hello-world o'neil 2-way\")",
+            "\"Hello-World O'Neil 2-Way\"",
+        ),
+        ("TRIM(\"  a \\t b  \")", "\"a \\t b\""),
+        ("LEFT(\"abc\", -1)", "!arg"),
+        ("MID(\"abcdef\", 0, 2)", "!arg"),
+        ("MID(\"abcdef\", 2, -1)", "!arg"),
+        ("MID(\"Fluid Flow\", 20, 5)", "\"\""),
+        ("SUBSTITUTE(\"abc\", \"\", \"x\")", "\"abc\""),
+        ("SUBSTITUTE(\"a-b-c\", \"-\", \"+\", 2)", "\"a-b+c\""),
+        ("SUBSTITUTE(\"a-b\", \"-\", \"+\", 0)", "!arg"),
+        ("FIND(\"\", \"abc\")", "1/1"),
+        ("FIND(\"b\", \"abcb\", 3)", "4/1"),
+        ("FIND(\"b\", \"abc\", 5)", "!arg"),
+        ("FIND(\"b\", \"abc\", 0)", "!arg"),
+        ("CONCAT(\"a\", \"b\")", "\"ab\""),
+        ("CONCAT()", "!arg"),
+        ("LEN(\"👍🏽\")", "2/1"),
+    ] {
+        assert_eq!(oracle_lines(expr)[0], first, "{expr}");
     }
 }

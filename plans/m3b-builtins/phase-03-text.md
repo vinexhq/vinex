@@ -213,8 +213,8 @@ a plain number (`unit` none; percent/per-mille hints allowed) as the canonical J
 - `tests/builtins.rs` (modified: `PENDING`)
 
 **Acceptance criteria:**
-- [ ] cases 16, 17, 18, 23 pass and leave `PENDING`
-- [ ] `vinex eval 'CONCAT()'` → exit 1, `arg` "CONCAT takes at least 1 argument(s),
+- [x] cases 16, 17, 18, 23 pass and leave `PENDING`
+- [x] `vinex eval 'CONCAT()'` → exit 1, `arg` "CONCAT takes at least 1 argument(s),
       got 0"
 
 ### Task 3: The `TEXT` grammar
@@ -292,3 +292,33 @@ unsupported `TEXT`, `CONCAT()`); `TEXT` values, and `arg` → `type` for kind mi
   computes `LEN LEFT RIGHT MID FIND SUBSTITUTE UPPER LOWER` with §14.3's canonical text
   (34 digits, half to even); it was planned for task 3 only, so task 1 changes five
   files. `the_oracle_refuses_an_expression_outside_its_subset` now uses `SQRT(4)`.
+
+### Task 2
+
+- Lengths, starts and the instance are read with `whole` (saturating beyond `i64`, so
+  `LEFT("abc", 1e30)` is `"abc"`) and checked by `at_least`: "the length must be 0 or
+  more, found -1", "the start must be 1 or more, found 0", "the instance must be 1 or
+  more, found 0"; `FIND`: "the start must be from 1 to 4, found 5". A fraction is still
+  "… must be a whole number" without a hint until phase 4's D3 check.
+- `PROPER`'s letters are Unicode alphabetic (`char::is_alphabetic`): `PROPER("éCOLE")`
+  is `"École"`. `SUBSTITUTE`'s instance counts occurrences from the left without
+  overlaps (`SUBSTITUTE("aaaa", "aa", "b", 2)` is `"aab"`); the replace-all path
+  counts before building, as before, and builds no index list.
+- `src/eval.rs`'s text-limit test listed `SUBSTITUTE(t19, "", "a")`, which now returns
+  its text; it is now `SUBSTITUTE(t19, "a", t19, 1)` (the instance path's limit check,
+  seen failing by dropping it). So task 2 changes six files (also `scripts/oracle.py`,
+  which gained `PROPER`, `TRIM`, `CONCAT` of text, the bounds, `FIND`'s start and the
+  instance).
+- **Microsoft's pages** (fetched 2026-12-10; every GUID URL now redirects to
+  `support.microsoft.com/en-us/excel/functions/<name>-function`). Verified and used as
+  `excel-doc`: `LEN`, `LEFT`, `RIGHT`, `MID`, `UPPER`, `LOWER`, `PROPER`, `TRIM`,
+  `SUBSTITUTE`, `CONCAT`, `TEXTJOIN`. The plan's `TRIM(" First Quarter Earnings ")`,
+  `SUBSTITUTE("Quarter 1, 2008", "1", "2", 1)`, `MID("Fluid Flow", 7, 20)` and
+  `PROPER("this is a TITLE")` are on their pages as written. **`FIND`'s page is
+  retired** (every locale redirects to "This article has been retired"), so
+  `FIND("M", "Miriam McGovern")` → 1 and `…, 3)` → 8 are closed-form only. Microsoft's
+  "#VALUE! in FIND" page confirms case sensitivity, start 0 and a start past the end
+  (`#VALUE!`). `LEN`'s page has a malformed third example (the spaces of `"  One   "`
+  are missing), so only `"Phoenix, AZ"` and `""` are used. `VALUE("$1,000")` is 1000
+  in Excel and `type` in vinex (a data cell doesn't read `$`): a §13.6 entry for
+  phase 6.

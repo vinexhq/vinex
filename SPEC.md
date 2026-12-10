@@ -1763,7 +1763,7 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
 | `div-zero`       | runtime | Division by zero. |
 | `blank`          | runtime | Using a blank outside Excel mode: arithmetic, comparison, `to`, a built-in's argument or a lookup key ([§9.7](#97-blank-handling)). |
-| `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
+| `not-found`      | runtime | Lookup, `FIND` or `t[pred]` matched nothing (Excel `#N/A`; `#VALUE!` for `FIND`). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
 | `arg`            | runtime | Wrong number or kind of function arguments. For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period; an `NPV` value per a longer period than the rate's; a payment per a longer period than the rate's that isn't a whole number of periods, or a period count that isn't a whole number of such payments; `type` 1 with a payment per a shorter period. |
@@ -1956,6 +1956,8 @@ as described in [§8.3](#83-units).
 
 Notes:
 
+- Optional arguments: `LEFT(t, [n])`, `RIGHT(t, [n])`, `FIND(needle, text, [start])`,
+  `SUBSTITUTE(text, old, new, [instance])` ([§13.3](#133-text-functions)).
 - `TEXT(x, format)` accepts a subset of Excel format codes: `0`, `0.00`,
   `#,##0`, `#,##0.00`, `0%`, `0.0%`, `yyyy-mm-dd`, `dd/mm/yyyy`, `mmm yyyy`.
   This is a function for building text; it does not change how annotations
@@ -2073,13 +2075,31 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
   are read as they are shown ([§10.2](#102-excel-mode)).
 - `&`, `CONCAT` and `TEXTJOIN` build labels from display text
   ([§11.2](#112-display-rules)): `"a" & 1234567` is `"a1,234,567"`, so
-  `LEN("" & 1234567)` is `9` while `LEN(1234567)` is `7`.
+  `LEN("" & 1234567)` is `9` while `LEN(1234567)` is `7`. `CONCAT` takes at least one
+  argument.
+- **Characters** are Unicode code points, in every mode: `LEN("👍🏽")` is `2` (Excel
+  counts UTF-16 units: 4).
+- `PROPER` capitalises a letter that follows a non-letter and lowercases the others:
+  `PROPER("hello-world o'neil 2-way")` is `"Hello-World O'Neil 2-Way"`.
+- `TRIM` removes leading and trailing spaces (U+0020) and collapses inner runs of spaces
+  to one; tabs and other whitespace stay: `TRIM("  a \t b  ")` is `"a \t b"`.
+- `LEFT(t, [n])`, `RIGHT(t, [n])`: `n` ≥ 0 (default 1); `MID(t, start, n)`: `start` ≥ 1,
+  `n` ≥ 0; otherwise `arg` ("the start must be 1 or more, found 0"). A length beyond
+  the text takes the rest of it, and a start beyond it gives `""`.
+- `SUBSTITUTE(t, old, new, [instance])`: an empty `old` returns `t`; `instance` ≥ 1
+  replaces only that occurrence, counted from the left without overlaps
+  (`SUBSTITUTE("a-b-c", "-", "+", 2)` is `"a-b+c"`); `instance` < 1 is `arg`.
+- `FIND(needle, text, [start])`: case-sensitive; `start` from 1 to `LEN(text) + 1`, else
+  `arg`; an empty needle gives `start`; no match is `not-found` (so `IFNA` catches it;
+  Excel gives `#VALUE!`).
 
 ```vinex isolated
 # vinex 0.1
 digits = LEN(1234567)               # => 7
 label  = LEN("" & 1234567)          # => 9
 third  = VALUE(1/3) * 3             # => 1
+name   = PROPER("o'neil 2-way")     # => "O'Neil 2-Way"
+second = SUBSTITUTE("a-b-c", "-", "+", 2)  # => "a-b+c"
 ```
 
 ---
