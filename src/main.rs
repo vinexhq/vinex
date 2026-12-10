@@ -320,14 +320,31 @@ fn diagnostic(
            "cause_omitted": 0})
 }
 
+/// Something written in a JSON array: a value, or its text.
+trait JsonItem {
+    fn write_to(&self, out: &mut String);
+}
+
+impl JsonItem for Json {
+    fn write_to(&self, out: &mut String) {
+        out.push_str(&self.to_string());
+    }
+}
+
+impl JsonItem for std::rc::Rc<str> {
+    fn write_to(&self, out: &mut String) {
+        out.push_str(self);
+    }
+}
+
 /// A JSON array of these values, as text (not copied into a tree).
-fn list_text(items: &[Json]) -> String {
+fn list_text(items: &[impl JsonItem]) -> String {
     let mut out = String::from("[");
     for (i, j) in items.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&j.to_string());
+        j.write_to(&mut out);
     }
     out.push(']');
     out
@@ -335,7 +352,7 @@ fn list_text(items: &[Json]) -> String {
 
 /// The JSON envelope (§14.3) as text: `schema`, `ok` (no errors),
 /// `errors`, `warnings`, then each `(key, JSON text)` of `fields`.
-fn envelope(errors: &[Json], warnings: &[Json], fields: &[(&str, String)]) -> String {
+fn envelope(errors: &[impl JsonItem], warnings: &[Json], fields: &[(&str, String)]) -> String {
     let mut out = format!(
         "{{\"schema\":1,\"ok\":{},\"errors\":{},\"warnings\":{}",
         errors.is_empty(),
@@ -764,24 +781,39 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
     }
 }
 
-/// The errors as diagnostics (§14.3), each located where it started.
-fn errors_json(errors: &[(String, Value)], ev: &Evaluator, file: Option<&str>) -> Vec<Json> {
+/// The errors as diagnostics (§14.3), each located where it started, as
+/// JSON texts. Each frame of their causes is written once, however many
+/// errors passed it (a chain of cells passes each up to 20 times).
+fn errors_json(
+    errors: &[(String, Value)],
+    ev: &Evaluator,
+    file: Option<&str>,
+) -> Vec<std::rc::Rc<str>> {
     let at = Locator::new(ev, file);
+    let mut frames: std::collections::HashMap<&Frame, String> = Default::default();
     errors
         .iter()
-        .filter_map(|(name, v)| match v {
-            Value::Error(e) => {
-                let (file, line, col) = at.at(&e.origin);
-                let (frames, omitted) = e.cause();
-                let cause: Vec<Json> = frames.iter().map(|f| at.frame_json(f)).collect();
-                Some(
-                    json!({"severity": "error", "code": e.code, "message": esc(&e.msg),
-                            "hint": e.hint.as_deref().map(esc), "file": file, "line": line,
-                            "col": col, "names": [name], "cause": cause,
-                            "cause_omitted": omitted}),
-                )
+        .filter_map(|(name, v)| {
+            let Value::Error(e) = v else { return None };
+            let (file, line, col) = at.at(&e.origin);
+            let (shown, omitted) = e.cause();
+            let mut cause = String::from("[");
+            for (i, f) in shown.into_iter().enumerate() {
+                if i > 0 {
+                    cause.push(',');
+                }
+                let text = frames
+                    .entry(f)
+                    .or_insert_with(|| at.frame_json(f).to_string());
+                cause.push_str(text);
             }
-            _ => None,
+            cause.push(']');
+            let rest = json!({"severity": "error", "code": e.code, "message": esc(&e.msg),
+                              "hint": e.hint.as_deref().map(esc), "file": file, "line": line,
+                              "col": col, "names": [name], "cause_omitted": omitted})
+            .to_string();
+            // Keys in order, as everywhere: `cause` first.
+            Some(format!("{{\"cause\":{cause},{}", &rest[1..]).into())
         })
         .collect()
 }
@@ -966,7 +998,7 @@ fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
         if json {
             // Once per place and name, however many requests reach it.
             for e in errors_json(&shown, &ev, Some(&file.display)) {
-                if seen.insert(e.to_string()) {
+                if seen.insert(e.clone()) {
                     errors.push(e);
                 }
             }
@@ -1936,13 +1968,21 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     // The inputs' errors not reported yet, for text.
     let mut new_errors = Vec::new();
     let mut items = Vec::new();
-    let mut errors: Vec<Json> = statics
+    let mut errors: Vec<std::rc::Rc<str>> = statics
         .iter()
-        .map(|d| report::diag_json(d, &file.display, &doc))
+        .map(|d| report::diag_json(d, &file.display, &doc).to_string().into())
         .collect();
     // Reported once per code and place, in linear time.
-    let place = |e: &Json| (e["code"].to_string(), e["line"].as_u64(), e["col"].as_u64());
-    let mut seen: std::collections::HashSet<_> = errors.iter().map(place).collect();
+    let place =
+        |code: &str, line: &Json, col: &Json| (code.to_string(), line.as_u64(), col.as_u64());
+    let mut seen: std::collections::HashSet<_> = statics
+        .iter()
+        .map(|d| {
+            let j = report::diag_json(d, &file.display, &doc);
+            place(d.code.as_str(), &j["line"], &j["col"])
+        })
+        .collect();
+    let locator = Locator::new(&ev, Some(&file.display));
     // Exit 1 on any error, as `check` would (§14.4).
     let mut failed = !statics.is_empty();
     let mut out = String::new();
@@ -1957,7 +1997,9 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         failed |= !shown.is_empty();
         let at = Some(file.display.as_str());
         for (e, error) in errors_json(&shown, &ev, at).into_iter().zip(shown) {
-            if seen.insert(place(&e)) {
+            let Value::Error(x) = &error.1 else { continue };
+            let (_, line, col) = locator.at(&x.origin);
+            if seen.insert(place(x.code, &line, &col)) {
                 errors.push(e);
                 new_errors.push(error);
             }

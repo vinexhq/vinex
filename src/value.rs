@@ -59,7 +59,7 @@ pub struct ErrInfo {
 }
 
 /// A place an error passed through on its way to a value (§12.2 `cause`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Frame {
     /// A top-level value, by index.
     Value(u32),
@@ -73,7 +73,7 @@ pub enum Frame {
 
 /// Where a user function was called: its name, and the call's source and
 /// byte offset.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CallSite {
     pub name: String,
     pub src: usize,
