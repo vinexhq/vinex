@@ -274,26 +274,53 @@ fn check_file(path: &Path) -> Outcome {
         let changes: Vec<String> = stale.iter().map(|f| f["changes"].to_string()).collect();
         format!("{file}: stale annotations, changes {}", changes.join(" "))
     })?;
+    // A line that doesn't parse is no case at all.
+    let mut failures: Vec<String> = diags(&j, "errors", "parse")
+        .iter()
+        .map(|d| format!("{file}:{}: parse error: {}", d["line"], d["message"]))
+        .collect();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
     let refs = references(&text).map_err(|e| format!("{file}:{e}"))?;
-    let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
+    let cases = annotated(&text);
+    let mut names: Vec<&str> = cases.iter().map(|(_, n, _)| n.as_str()).collect();
+    names.extend(refs.iter().map(|r| r.name.as_str()));
+    names.sort_unstable();
     names.dedup();
     if names.is_empty() {
-        return Ok(());
+        return check(failures.is_empty(), || failures.join("\n"));
     }
     let mut args = vec!["get", file.as_str()];
     args.extend(&names);
     args.push("--json");
     let j = run_json(&args)?;
-    let failures: Vec<String> = refs
-        .iter()
-        .filter_map(|r| {
-            r.check(&j["values"][&r.name])
-                .err()
-                .map(|e| format!("{file}:{}: {}: {e}", r.line, r.name))
-        })
-        .collect();
+    // Every annotated case is read: its value shows as annotated.
+    failures.extend(cases.iter().filter_map(|(line, name, shown)| {
+        let display = j["values"][name]["display"].as_str().unwrap_or("none");
+        (display != shown)
+            .then(|| format!("{file}:{line}: {name}: annotated {shown}, vinex {display}"))
+    }));
+    failures.extend(refs.iter().filter_map(|r| {
+        r.check(&j["values"][&r.name])
+            .err()
+            .map(|e| format!("{file}:{}: {}: {e}", r.line, r.name))
+    }));
     check(failures.is_empty(), || failures.join("\n"))
+}
+
+/// The top-level declarations with a `# =>` annotation: line, name and
+/// annotated display.
+fn annotated(text: &str) -> Vec<(usize, String, String)> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let (name, rest) = line.split_once(" = ")?;
+            let name = name.trim_end();
+            let ident = name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && name.chars().next().is_some_and(|c| !c.is_ascii_digit());
+            let (_, shown) = rest.rsplit_once("# => ")?;
+            ident.then(|| (i + 1, name.to_string(), shown.trim_end().to_string()))
+        })
+        .collect()
 }
 
 /// A reference comment, and the declaration it describes.
@@ -1793,5 +1820,23 @@ fn the_oracle_refuses_a_huge_number_of_periods() {
         out.stderr.contains("unsupported expression"),
         "{}",
         out.describe()
+    );
+}
+
+/// A case that doesn't parse is no case: the harness fails rather than
+/// skip it (review F1).
+#[test]
+fn the_harness_fails_on_an_unparsable_case() {
+    let text = finance_with("", "")
+        + "\nb = FV(5%, 10, -1  # => 12.5779\nc = FV(5%, 10, -1) +* 2  # => 99\n";
+    let f = fixture("unparsable", "finance.vx", &text);
+    let e = check_file(&f).unwrap_err();
+    assert!(
+        e.contains("finance.vx:46: b: annotated 12.5779, vinex !parse"),
+        "{e}"
+    );
+    assert!(
+        e.contains("finance.vx:47: c: annotated 99, vinex !parse"),
+        "{e}"
     );
 }
