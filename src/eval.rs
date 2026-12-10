@@ -607,7 +607,19 @@ impl<'d> Evaluator<'d> {
             }
             _ => v,
         };
-        self.apply_col_spec(v, &col.spec)
+        match self.apply_col_spec(v, &col.spec) {
+            // Taking the column's unit failed: it starts in the formula
+            // (the cell's, or the column's).
+            Value::Error(e) if e.origin.is_none() => match self.key_expr(key) {
+                Some((_, src)) => {
+                    let mut e = (*e).clone();
+                    e.origin = Some((src, (0, self.source(src).text.len())));
+                    Value::Error(Rc::new(e))
+                }
+                None => Value::Error(e),
+            },
+            v => v,
+        }
     }
 
     /// Runs the machine until its work stack is empty: the root's value,

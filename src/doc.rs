@@ -1575,7 +1575,24 @@ impl<'a> Builder<'a> {
         if col.formula.is_some() {
             return CellContent::Output(t.to_string());
         }
-        literal_cell(t, col, &self.doc.reg)
+        match literal_cell(t, col, &self.doc.reg) {
+            CellContent::Lit(v) => CellContent::Lit(self.located(v, t, line, start + lead)),
+            c => c,
+        }
+    }
+
+    /// A literal cell's value; an error starts at the cell (§14.3), in a
+    /// source of its own, so each cell's error is its own diagnostic.
+    fn located(&mut self, v: Value, text: &str, line: usize, col: usize) -> Value {
+        match v {
+            Value::Error(e) if e.origin.is_none() => {
+                let src = self.add_source(Source::single(text, line, col));
+                let mut e = (*e).clone();
+                e.origin = Some((src, (0, text.len())));
+                Value::Error(std::rc::Rc::new(e))
+            }
+            v => v,
+        }
     }
 
     fn grid(&mut self, i: usize) -> usize {
@@ -1680,7 +1697,7 @@ impl<'a> Builder<'a> {
                         },
                     )
                 });
-                (CellContent::Lit(v), None)
+                (CellContent::Lit(self.located(v, value, l.no, vstart)), None)
             };
             if cells
                 .insert((pos.1, pos.0), (r.to_string(), GridCell { content, annot }))

@@ -1771,3 +1771,77 @@ fn json_locates_an_error_within_a_long_multi_line_expression() {
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(j["errors"][0]["col"], 1201, "{j}");
 }
+
+#[test]
+fn data_cell_errors_are_located_at_their_cell() {
+    let p = temp_copy(
+        "cell-errors.vx",
+        "# vinex 0.1\ntable t\n| k: text | v: number | w: date |\n| - | - | - |\n| a | 1 | 2026-01-01 |\n| b | x | nodate |\n",
+    );
+    let f = p.to_str().unwrap();
+    let (code, out, _) = vinex(&["get", f, "t", "--json"]);
+    assert_eq!(code, 1);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let at: Vec<(serde_json::Value, serde_json::Value, serde_json::Value)> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["file"].clone(), e["line"].clone(), e["col"].clone()))
+        .collect();
+    let want = |col: u64| {
+        (
+            serde_json::json!(f),
+            serde_json::json!(6),
+            serde_json::json!(col),
+        )
+    };
+    assert_eq!(at, [want(7), want(11)], "{j}");
+    assert_eq!(j["values"]["t"]["rows"][1][1]["error"]["col"], 7, "{j}");
+    // check: one diagnostic per cell, each with its own message.
+    let (_, out, _) = vinex(&["check", f, "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let errs: Vec<(String, serde_json::Value)> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["message"].as_str().unwrap().to_string(),
+                e["names"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(errs.len(), 2, "{j}");
+    assert!(
+        errs[0].0.contains("`v`") && errs[0].1 == serde_json::json!(["t[2].v"]),
+        "{j}"
+    );
+    assert!(
+        errs[1].0.contains("`w`") && errs[1].1 == serde_json::json!(["t[2].w"]),
+        "{j}"
+    );
+}
+
+#[test]
+fn grid_literal_and_column_unit_errors_are_located_where_they_start() {
+    let p = temp_copy(
+        "unit-errors.vx",
+        "# vinex 0.1\ntable t\n| a | b: USD = a * 1 EUR |\n| - | - |\n| 1 | |\ngrid g\n  A1: 1e99999\n  A2: = A1 * 2\n",
+    );
+    let f = p.to_str().unwrap();
+    let (_, out, _) = vinex(&["get", f, "t[1].b", "g.A2", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let at = |n: &str| {
+        let e = &j["values"][n]["error"];
+        (e["file"].clone(), e["line"].clone(), e["col"].clone())
+    };
+    let json = |l: u64, c: u64| {
+        (
+            serde_json::json!(f),
+            serde_json::json!(l),
+            serde_json::json!(c),
+        )
+    };
+    assert_eq!(at("t[1].b"), json(3, 15), "{j}");
+    assert_eq!(at("g.A2"), json(7, 7), "{j}");
+}
