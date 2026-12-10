@@ -117,14 +117,21 @@ def distinct_names(count):
     return "\n".join(out) + "\n"
 
 
+def erroring_inputs(count):
+    """`count` inputs whose values are errors (M3a review B1)."""
+    out = ["# vinex 0.1"] + [f"x{i} = 1/0" for i in range(count)]
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
 
 
-# (name, file, generate, command after the file, expected stdout, timeout).
-# Every case must exit 0: these files have no errors and fit within the
-# default resource limits.
+# (name, file, generate, command after the file, expected stdout, timeout,
+# and optionally the exit code expected). Every case exits 0 unless it says
+# otherwise: these files fit within the default resource limits, and have
+# no errors unless the case is about them.
 CASES = [
     ("100,000-row table, prev() balance + share of total", "share.vx",
      lambda: table_with_share(100_000), ["check"], None, TIMEOUT_S),
@@ -148,10 +155,14 @@ CASES = [
     ("1,000,000-row balance, `get --json t`", "balance_json.vx",
      lambda: running_balance(1_000_000), ["get", "--json", "{file}", "t"],
      '{"schema":1,"ok":true,"errors":[],', TIMEOUT_S),
+    # M3a: one JSON error per erroring input, in linear time (review B1).
+    ("100,000 erroring inputs, `inputs --json`", "inputs.vx",
+     lambda: erroring_inputs(100_000), ["inputs", "--json", "{file}"],
+     '{"schema":1,"ok":false,', TIMEOUT_S, 1),
 ]
 
 
-def run_case(vinex, path, command, expected, timeout):
+def run_case(vinex, path, command, expected, timeout, exit_code=0):
     """(seconds or None, note): None when it didn't finish normally."""
     args = [a.replace("{file}", path) for a in command]
     if "{file}" not in command:
@@ -167,8 +178,8 @@ def run_case(vinex, path, command, expected, timeout):
     except subprocess.TimeoutExpired:
         return None, "timeout"
     elapsed = time.monotonic() - start
-    # 1 would mean errors appeared, 2 a resource limit (or an abort).
-    if proc.returncode != 0:
+    # Otherwise 1 would mean errors appeared, 2 a resource limit (or an abort).
+    if proc.returncode != exit_code:
         return None, f"exit {proc.returncode}"
     if expected is not None:
         got = proc.stdout.decode("utf-8", "replace").strip()
@@ -196,13 +207,13 @@ def main():
     failed = []
     measured = {}
     with tempfile.TemporaryDirectory(prefix="vinex-perf-") as tmp:
-        for name, filename, generate, command, expected, timeout in CASES:
+        for name, filename, generate, command, expected, timeout, *exit_code in CASES:
             path = os.path.join(tmp, filename)
             try:
                 with open(path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(generate())
                 size = f"{os.path.getsize(path) / 1_000_000:.1f} MB"
-                seconds, note = run_case(vinex, path, command, expected, timeout)
+                seconds, note = run_case(vinex, path, command, expected, timeout, *exit_code)
                 if seconds is not None and filename in CEILINGS:
                     measured[filename] = round(seconds, 2)
             except Exception as e:  # reported, and a failure when enforcing
