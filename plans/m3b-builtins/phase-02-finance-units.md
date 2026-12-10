@@ -323,9 +323,11 @@ each class and list it in Notes.
   in USD" (hint "write `10 USD`"); "PMT cannot mix USD and EUR" (hint "convert one of them
   with `to USD` first", only when both units hold a currency; `kg` and `USD` have no
   hint). Arguments are named the payment, the present value, the future value.
-- *Time exponent* is read from the unit's time units (a unit whose dimension is time:
-  `month`, `week`, a declared `quarter`), not from dimensions, so `kWh` is an amount. A
-  unit with two time units is neither an amount nor per time (`arg`).
+- *Time exponent* is read from the unit's dimensions, as the design says (review S2;
+  first written from the unit's time units, which made `kWh` an amount and `kW*h` an
+  `arg`). Energy has −2, so both are `arg`. A value per time names its period, the one
+  time unit it is written per; `W/kJ`, per time but per no time unit, is `arg` "… is per
+  time but names no period".
 - Two units of the same dimensions convert (`ops::value_in`); different dimensions are a
   mismatch without converting, so a declared rate is never used (each currency is its own
   dimension).

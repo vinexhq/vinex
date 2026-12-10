@@ -1979,8 +1979,11 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   (`PMT(0.5%, 30 years, loan)`) is an `arg` error with the hint "give the rate a
   period: `0.5%/month`".
 - **Amounts and values per time.** Let *time exponent* be the exponent of time in a
-  unit. An **amount** has time exponent 0 (a currency, a plain number, `kg`,
-  `USD/seat`); a value **per time** has −1 (`USD/month`). `pv` and `fv` are amounts
+  unit's dimensions, however the unit is written. An **amount** has time exponent 0 (a
+  currency, a plain number, `kg`, `USD/seat`); a value **per time** has −1 (`USD/month`,
+  `km/h`), and its period is the one time unit it is written per (`W/kJ`, per time but
+  per no time unit, is `arg` "… is per time but names no period"). Energy (`kWh`,
+  `kW*h`) has time exponent −2, so it is neither. `pv` and `fv` are amounts
   (`PMT(0.5%/month, 360, 300000 USD/month)` is `arg`, hint "an amount has no period:
   write `300000 USD`"). `pmt` and the values of `NPV` are amounts (one per period) or
   per time; any other time exponent is `arg`. A value per time with a dimensionless rate
@@ -1992,9 +1995,8 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
   "convert one of them with `to USD` first"). A plain `0` goes with any unit; another
   plain number beside a quantity is `unit-mismatch` (`PMT(5%, 10, 100 USD, 10)`: hint
   "write `10 USD`").
-- **A payment per time** whose period `Q` differs from the rate's period `P` (periods
-  are compared by size). A payment
-  earns interest from the first period end at or after it is paid:
+- **A payment per time** whose period `Q` differs in size from the rate's period `P`. A
+  payment earns interest from the first period end at or after it is paid:
   - `Q` shorter than `P` (monthly payments, yearly rate): the payments made during a
     period are summed and earn from the period's end, which is converting the payment's
     unit: `FV(6%/year, 10 years, -100 USD/month)` is Excel's `FV(6%, 10, -1200)`,

@@ -171,3 +171,9 @@ unit quarter = 3 months
 
 # ref closed-form = 83685272684360901/100000000000000 USD
 same_size_period = FV(1%/qtr, 8, -100 USD/quarter, 0, 1)  # => 836.85 USD
+
+# vinex-rule §13.2: time is read by dimension: energy has time exponent -2
+energy_payment = FV(5%, 10, -100 kW*h)  # => !arg
+
+# vinex-rule §13.2: time is read by dimension, however the unit is written
+energy_amount = FV(5%, 10, -100 kWh)  # => !arg

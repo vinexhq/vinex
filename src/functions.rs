@@ -333,6 +333,19 @@ fn float_result(f: f64) -> Value {
 
 /// The money of one finance call (§13.2): the first unit given, with the
 /// argument that gave it and its value as written.
+/// How time is in a unit, by its dimensions (§13.2).
+#[derive(PartialEq)]
+enum Timed {
+    /// Time exponent 0.
+    Amount,
+    /// Time exponent -1, per the time unit at this index.
+    Per(usize),
+    /// Time exponent -1, written per no time unit (`W/kJ`).
+    NoPeriod,
+    /// Any other time exponent.
+    Other,
+}
+
 struct Money<'a> {
     name: &'a str,
     first: Option<(Unit, String, Num)>,
@@ -1053,9 +1066,15 @@ impl<'d> Evaluator<'d> {
             None => ("an NPV value", "an NPV value"),
         };
         let i = match self.finance_time(&pmt.unit) {
-            Ok(None) => return Ok((pmt, R::one())),
-            Ok(Some(i)) if pmt.unit.0[i].1 == -1 => i,
-            _ => {
+            Timed::Amount => return Ok((pmt, R::one())),
+            Timed::Per(i) => i,
+            Timed::NoPeriod => {
+                return Err(arg_err(format!(
+                    "{the} is per time but names no period, found {}",
+                    self.reg.display(&pmt.unit)
+                )))
+            }
+            Timed::Other => {
                 return Err(arg_err(format!(
                     "{the} must be an amount or an amount per time, found {}",
                     self.reg.display(&pmt.unit)
@@ -1179,29 +1198,32 @@ impl<'d> Evaluator<'d> {
         )))
     }
 
-    /// Where time is in `unit`: the index of its one time unit, or `None`
-    /// when it has none. More than one is `Err(())`.
-    fn finance_time(&self, unit: &Unit) -> Result<Option<usize>, ()> {
-        if unit.is_none() {
-            return Ok(None);
-        }
-        let time = self.reg.dims(&Unit::single("s"));
-        let mut found = None;
-        for (i, (u, _)) in unit.0.iter().enumerate() {
-            if self.reg.dims(&Unit::single(u)) == time {
-                if found.is_some() {
-                    return Err(());
+    /// How time is in `unit`, by its dimensions (§13.2).
+    fn finance_time(&self, unit: &Unit) -> Timed {
+        let exponent = self.reg.dims(unit).get("time").copied().unwrap_or(0);
+        match exponent {
+            0 => Timed::Amount,
+            -1 => {
+                // Its period: the one time unit it is written per.
+                let time = self.reg.dims(&Unit::single("s"));
+                let mut found = unit
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (u, _))| self.reg.dims(&Unit::single(u)) == time);
+                match (found.next(), found.next()) {
+                    (Some((i, (_, -1))), None) => Timed::Per(i),
+                    _ => Timed::NoPeriod,
                 }
-                found = Some(i);
             }
+            _ => Timed::Other,
         }
-        Ok(found)
     }
 
-    /// `n` without its time unit.
+    /// `n`'s unit without its period.
     fn finance_untimed(&self, n: &Num) -> Unit {
         let mut unit = n.unit.clone();
-        if let Ok(Some(i)) = self.finance_time(&n.unit) {
+        if let Timed::Per(i) = self.finance_time(&n.unit) {
             unit.0.remove(i);
         }
         unit
@@ -1209,7 +1231,7 @@ impl<'d> Evaluator<'d> {
 
     /// A present or future value: an amount, with no time in its unit (§13.2).
     fn finance_amount(&self, n: Num, role: &str) -> Result<Num, Value> {
-        if self.finance_time(&n.unit) == Ok(None) {
+        if self.finance_time(&n.unit) == Timed::Amount {
             return Ok(n);
         }
         // The number as written, with its unit but not its time.
@@ -1819,6 +1841,33 @@ mod tests {
         assert_eq!(
             eval_in(decls, "FV(1%/fortnight, 10, -100 USD/biweek, 0, 1)"),
             "1,056.68 USD"
+        );
+    }
+
+    #[test]
+    fn time_in_a_unit_is_read_by_dimension() {
+        // Energy has time exponent -2, however it is written.
+        for unit in ["kWh", "kW*h"] {
+            assert_eq!(
+                eval(&format!("FV(5%, 10, -100 {unit})")),
+                format!("!arg: the payment must be an amount or an amount per time, found {unit}")
+            );
+            assert_eq!(
+                eval(&format!("NPV(5%, 100 {unit})")),
+                format!("!arg: an NPV value must be an amount or an amount per time, found {unit}")
+            );
+            assert!(
+                eval(&format!("PV(5%, 10, 0, 100 {unit})")).starts_with(&format!(
+                    "!arg: the future value must be an amount, found {unit}"
+                ))
+            );
+        }
+        // Per time, with its period named.
+        assert_eq!(eval("FV(1%/h, 2, -10 km/h)"), "20.1 km");
+        // Per time, with no period named.
+        assert_eq!(
+            eval("FV(5%/month, 10, -100 W/kJ)"),
+            "!arg: the payment is per time but names no period, found W/kJ"
         );
     }
 }
