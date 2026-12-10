@@ -83,12 +83,12 @@ user-visible deviations at the end.
 error per component, reverse pairs, self-rates), `src/report.rs`, `tests/cli.rs`, `SPEC.md`
 (§6.3, §8.5, §12.1)
 **Acceptance criteria:**
-- [ ] `r4.vx` (audit C4: EUR=1.08 USD, USD=5 BRL, EUR=0.85 GBP, GBP=150 JPY, JPY=0.1 BRL,
+- [x] `r4.vx` (audit C4: EUR=1.08 USD, USD=5 BRL, EUR=0.85 GBP, GBP=150 JPY, JPY=0.1 BRL,
       `a = 1 EUR to BRL`) plus `b = 1 EUR to USD` and a separate `rate CHF = 11 SEK` with
       `c = 1 CHF to SEK` → `check` exit 1, one static `rate-conflict` at line 6 listing the
       loop; `a`, `b` `!rate-conflict`; `c` = `11 SEK`; same results with the rate lines in
       reverse order — case 46
-- [ ] `rate EUR = 1.08 USD` / `rate USD = 0.5 EUR` → `duplicate-name` at 3:6;
+- [x] `rate EUR = 1.08 USD` / `rate USD = 0.5 EUR` → `duplicate-name` at 3:6;
       `rate EUR = 1.08 EUR` → `parse` — case 47
 
 ### Task 2: unit literals, built-in names, aliases, plurals

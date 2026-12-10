@@ -9,7 +9,7 @@ use crate::units::{Registry, Unit};
 use crate::util::{bracket_depth, split_comment};
 use crate::value::{Hint, Value};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub struct SrcLine {
@@ -224,6 +224,10 @@ pub struct RateDecl {
     pub to: String,
     pub line: usize,
     pub end: usize,
+    /// Where `from` is written on the line.
+    pub at: usize,
+    /// It declares a rate (it isn't a differing duplicate).
+    pub accepted: bool,
 }
 
 #[derive(Debug)]
@@ -889,6 +893,8 @@ struct Builder<'a> {
     /// The first line declaring each unit, and each rate's pair.
     /// and the value as written.
     decl_lines: HashMap<(String, String), (usize, String)>,
+    /// Each rate declaration's index in `doc.rates`, by line.
+    rate_at: HashMap<usize, usize>,
     /// Most rows a table may have ([`MAX_ROWS`]).
     max_rows: usize,
 }
@@ -931,6 +937,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         lines,
         doc,
         decl_lines: HashMap::new(),
+        rate_at: HashMap::new(),
         max_rows,
     };
     if b.version() {
@@ -1207,6 +1214,50 @@ impl<'a> Builder<'a> {
                 self.decl_error(no, &text, e);
             }
         }
+        self.rate_conflicts();
+    }
+
+    /// One `rate-conflict` per component whose rates disagree around a
+    /// loop (§8.5), at the last rate on a loop in file order; conversions
+    /// in the component are errors located there.
+    fn rate_conflicts(&mut self) {
+        for c in self.doc.reg.rate_conflicts() {
+            let on_loop: HashSet<(&str, &str)> = c
+                .rates
+                .iter()
+                .map(|(f, t)| (f.as_str(), t.as_str()))
+                .collect();
+            let mut decls: Vec<&RateDecl> = self
+                .doc
+                .rates
+                .iter()
+                .filter(|r| r.accepted && on_loop.contains(&(r.from.as_str(), r.to.as_str())))
+                .collect();
+            decls.sort_by_key(|r| r.line);
+            let Some(last) = decls.last() else { continue };
+            const SHOWN: usize = 20;
+            let mut listed: Vec<String> = decls
+                .iter()
+                .take(SHOWN)
+                .map(|r| format!("{} → {} (line {})", r.from, r.to, r.line + 1))
+                .collect();
+            if decls.len() > SHOWN {
+                let more = crate::num::group_thousands(&(decls.len() - SHOWN).to_string());
+                listed.push(format!("and {more} more"));
+            }
+            let msg = format!("rates disagree around a loop: {}", listed.join(", "));
+            let (line, at, len) = (last.line, last.at, last.from.len());
+            let src = self.add_source(Source::single(&last.from.clone(), line, at));
+            self.doc.reg.locate_conflict(&c.currencies, (src, (0, len)));
+            self.error(
+                line,
+                at,
+                len,
+                "rate-conflict",
+                msg,
+                Some(crate::units::CONFLICT_HINT.into()),
+            );
+        }
     }
 
     /// The line after the block starting at line `i`: the lines after it
@@ -1327,18 +1378,42 @@ impl<'a> Builder<'a> {
                     ))
                 }
             };
-            if !self.doc.rates.iter().any(|r| r.line == no) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.rate_at.entry(no) {
+                e.insert(self.doc.rates.len());
                 self.doc.rates.push(RateDecl {
                     from: name.clone(),
                     to: target.clone(),
                     line: no,
                     end: first_line_len(text),
+                    at: toks[1].start,
+                    accepted: false,
                 });
             }
+            if target == name {
+                let other = if name == "USD" { "EUR" } else { "USD" };
+                return Err(DeclError::parse(
+                    format!("a rate converts one currency to another, e.g. `rate {name} = 1.27 {other}`"),
+                    None,
+                ));
+            }
+            // The rate declared the other way, if it is.
+            let reverse = format!("{target} {:?}", Unit::single(&name));
+            let reverse = self.decl_lines.get(&("rate".to_string(), reverse)).cloned();
             self.doc
                 .reg
                 .add_rate(&name, v, &target)
-                .map_err(duplicate)?;
+                .map_err(|e| match &reverse {
+                    Some((line, _)) if e.0 == "duplicate-name" => DeclError {
+                        hint: Some(format!(
+                            "first declared on line {}; one rate converts both ways",
+                            line + 1
+                        )),
+                        at: Some((toks[1].start, toks[1].end)),
+                        ..DeclError::new(e.0, e.1)
+                    },
+                    _ => duplicate(e),
+                })?;
+            self.doc.rates[self.rate_at[&no]].accepted = true;
             self.decl_lines.entry((kw, key)).or_insert((no, written));
             Ok(())
         }
@@ -2781,6 +2856,74 @@ mod tests {
             .map(|r| (r.from.as_str(), r.to.as_str(), r.line, r.end))
             .collect();
         assert_eq!(rates, [("EUR", "USD", 1, 19), ("GBP", "USD", 2, 16)]);
+    }
+
+    #[test]
+    fn rates_that_disagree_around_a_loop_are_one_error_at_the_last_rate_on_it() {
+        let rates = [
+            "rate EUR = 1.08 USD",
+            "rate USD = 5 BRL",
+            "rate EUR = 0.85 GBP",
+            "rate GBP = 150 JPY",
+            "rate JPY = 0.1 BRL",
+            "rate BRL = 0.2 CHF",
+        ];
+        for reversed in [false, true] {
+            let mut lines = rates.to_vec();
+            if reversed {
+                lines.reverse();
+            }
+            let doc = doc_of(&lines.join("\n"));
+            let errs: Vec<(usize, usize, &str)> = doc
+                .diags
+                .iter()
+                .map(|d| (d.line, d.col, d.code.as_str()))
+                .collect();
+            // Line 6 (`BRL`–`CHF`) is a bridge: not on the loop.
+            let last = if reversed { 5 } else { 4 };
+            assert_eq!(errs, [(last, 5, "rate-conflict")], "reversed: {reversed}");
+            let d = &doc.diags[0];
+            assert!(d.msg.contains("GBP → JPY (line"), "{}", d.msg);
+            assert!(!d.msg.contains("CHF"), "{}", d.msg);
+            assert_eq!(d.hint.as_deref(), Some(crate::units::CONFLICT_HINT));
+        }
+    }
+
+    #[test]
+    fn a_rate_declared_both_ways_or_to_itself_is_refused() {
+        let doc = doc_of("rate EUR = 1.08 USD\nrate USD = 0.5 EUR\nrate GBP = 1.2 GBP");
+        let errs: Vec<(usize, usize, &str, &str, Option<&str>)> = doc
+            .diags
+            .iter()
+            .map(|d| {
+                (
+                    d.line,
+                    d.col,
+                    d.code.as_str(),
+                    d.msg.as_str(),
+                    d.hint.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            errs,
+            [
+                (
+                    1,
+                    5,
+                    "duplicate-name",
+                    "the rate between USD and EUR is already declared as rate EUR = 1.08 USD",
+                    Some("first declared on line 1; one rate converts both ways"),
+                ),
+                (
+                    2,
+                    0,
+                    "parse",
+                    "a rate converts one currency to another, e.g. `rate GBP = 1.27 USD`",
+                    None,
+                ),
+            ]
+        );
     }
 
     /// Lines in Markdown blocks: each `(block, text)` on its own file line.

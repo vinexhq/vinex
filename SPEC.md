@@ -523,6 +523,13 @@ rates.vx:3:6: error[duplicate-name]: rate EUR is already declared as 1.08 USD
   hint: first declared on line 2
 ```
 
+One rate converts both ways, so a pair declared in both directions
+(`rate EUR = 1.08 USD`, then `rate USD = 0.93 EUR`) is a `duplicate-name`
+error at the later name ("the rate between USD and EUR is already declared
+as rate EUR = 1.08 USD", hint "first declared on line 2; one rate converts
+both ways"), and a rate from a currency to itself (`rate EUR = 1.08 EUR`) is a
+`parse` error.
+
 ```vinex isolated
 # vinex 0.1
 unit planck        = 1.616255e-35 m
@@ -903,10 +910,25 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 
 - `rate X = n Y` declares that 1 X = n Y. Rates work in both directions
   (`to EUR` from USD divides by 1.08).
-- Conversions may chain through declared rates (EUR → USD → BRL). If two
-  paths give results that differ by more than one part in 10⁹, it is a
-  `rate-conflict` error unless a direct rate between the two currencies is
-  declared; a direct rate always wins.
+- Conversions may chain through declared rates (EUR → USD → BRL).
+- Declared rates must agree: around every loop of rates (EUR → USD → BRL →
+  EUR) the rates multiply to 1 within one part in 10⁹. Currencies connected
+  by rates form a **component**; in a component with a loop that doesn't
+  agree, **every** conversion between two of its currencies is a
+  `rate-conflict` error, whatever path it would take, while conversions in
+  other components work. So results never depend on the order rates are
+  declared in. The conflict is reported once per component, without
+  evaluating, at the last rate in file order that lies on a loop, listing
+  the rates on loops; conversions in the component are errors located there.
+  In practice rates form a tree: quotes rounded to 4 decimals never close a
+  loop exactly, so declare one path between two currencies:
+
+  ```
+  rates.vx:4:6: error[rate-conflict]: rates disagree around a loop: EUR → USD (line 2), USD → BRL (line 3), EUR → BRL (line 4)
+   4 | rate EUR = 5.5 BRL
+     |      ^^^
+    hint: vinex converts through a tree of rates; keep one path between two currencies by deleting one of the rates on the loop
+  ```
 - No rates are built in. Live rates are a tooling concern: `vinex fx update`
   ([§14](#14-cli)) writes `rate` lines with a dated comment, so the file stays
   self-contained and reproducible.
@@ -1522,10 +1544,10 @@ same = t[1].f == freq  # => true
 |------------------|---------|------|
 | `parse`          | static  | Syntax error, a file that isn't UTF-8 text ([§4.1](#41-files)), or a character that changes how text displays ([§4.2](#42-comments-headings-and-descriptions)). |
 | `unknown-name`   | static  | Name or function not defined, or a function vinex doesn't provide (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, [§13.1](#131-functions)). Hint lists the closest names. `check` finds an unknown name or function without evaluating, wherever it is written (`IF(false, nosuch, 1)`, a function that is never called), resolving names as in [§9.5](#95-name-resolution-inside-a-row). The rows a condition tests are known when its table is a declared table, or a value, `where`, `sort by`, `limit` or `select` of one; in a condition over any other table (a function's parameter), a name that is a column of some declared table is checked when evaluated. Wins at the point of reading ([§12.2](#122-semantics)). |
-| `duplicate-name` | static  | Name defined twice, a unit or rate declared twice with differing definitions (identical ones are allowed, [§6.3](#63-units-and-rates)), or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
+| `duplicate-name` | static  | Name defined twice, a unit or rate declared twice with differing definitions (identical ones are allowed, [§6.3](#63-units-and-rates)), a rate between two currencies declared in both directions, or a function parameter named twice (`fn f(ｘ, x)`: one name, [§4.3](#43-identifiers-and-keywords)). |
 | `cycle`          | runtime | A value, cell or column that reads itself while being evaluated, or a function that calls itself within one value's evaluation; the path is reported ([§6.6](#66-dependency-graph)). Wins at the point of reading ([§12.2](#122-semantics)). |
 | `unknown-unit`   | static  | Unit not defined. Hint lists similar units. |
-| `rate-conflict`  | static  | Two conversion paths between currencies disagree ([§8.5](#85-currencies)). |
+| `rate-conflict`  | static  | Declared rates disagree around a loop ([§8.5](#85-currencies)): one error per component of currencies connected by rates, at the last rate on a loop in file order, listing the rates on loops; hint "vinex converts through a tree of rates; keep one path between two currencies by deleting one of the rates on the loop". Every conversion between two currencies of that component is this error. |
 | `import`         | static  | Missing file, path outside the project root, or import cycle. |
 | `fence-attribute` | static | A ```` ```vinex ```` fence with an attribute other than `isolated` or `skip` (e.g. ```` ```vinex isolate ````), or a lone carriage return on its fence line; the block is not evaluated ([§14.5](#145-markdown-files)). |
 | `type`           | runtime | Wrong value type for the operation. |

@@ -206,7 +206,11 @@ pub fn convert(n: &Num, target: &Unit, hint: Hint, reg: &Registry) -> Result<Num
         let (from, e) = sc[0].clone();
         let to = tc[0].0.clone();
         match reg.find_rate(&from, &to) {
-            Err((code, m)) => return Err(Value::err(code, m)),
+            Err(e) => {
+                return Err(Value::Error(std::rc::Rc::new(crate::value::VxError::new(
+                    e.code, e.msg, e.hint, e.origin,
+                ))))
+            }
             Ok(None) => {
                 return Err(Value::err_hint(
                     "unit-mismatch",
