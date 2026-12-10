@@ -219,8 +219,8 @@ CEILING LOG COUNT COUNTA COUNTBLANK AVERAGE MEDIAN AND OR XOR NUMBER UNITOF`; `l
 - `tests/builtins.rs` (modified: `PENDING`)
 
 **Acceptance criteria:**
-- [ ] cases 31, 32, 33 pass and leave `PENDING`; case 29 still passes
-- [ ] `XLOOKUP` with mismatched 1,000,000-item lists fails without reading an item
+- [x] cases 31, 32, 33 pass and leave `PENDING`; case 29 still passes
+- [x] `XLOOKUP` with mismatched 1,000,000-item lists fails without reading an item
       (unit test counting steps)
 
 ### Task 4: Percent hints and messages
@@ -348,4 +348,30 @@ before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedl
   instant.
 - Files: six (also the harness test file's oracle test, already listed, and
   `src/functions.rs`'s finance helper extraction) — over the cap by the harness change.
+
+### Task 3
+
+- `COUNT` counts dates (`Value::Date`), in both modes. `MEDIAN` of no values is
+  `domain`; `LOG(x, 1)` is `div-zero` "LOG to base 1 divides by zero (LN(1) is 0)"; a
+  base of 0 or less keeps "LOG needs a positive base other than 1" (`domain`).
+- `XLOOKUP`'s length check is `functions::xlookup_lengths`, called in `src/eval.rs`
+  before the call's work is counted (so no item is read or counted): "XLOOKUP's lookup
+  list has 2 items and its return list 1" ("1 item" in the singular). Test
+  `xlookup_lists_of_different_lengths_fail_before_any_item_is_read`: two 50,000-item
+  lists fit a 150,000-step budget, an `XLOOKUP` over equal lists runs out of it, one
+  over lists of 50,000 and 49,999 doesn't (red before the check moved). The fallback is
+  never used for lists of different lengths.
+- Empty `AND`/`OR`/`XOR` (`true`, `false`, `false`) were already today's values: SPEC
+  writes them, `maths.vx` pins them. SPEC §13.4 says "Excel gives `#VALUE!`" and leaves
+  the Excel-mode rule (`arg`) to phase 6, as for the other Excel-mode clauses.
+  `COUNTBLANK("")` in Excel mode is phase 6 too.
+- `tests/evaluator.rs` M1b case 9c looked up `[1]` in `[1, v40]` (lists of 1 and 2
+  items, now `arg`); it is `[1, 2]` now, keeping what it tests (the shared list read
+  once). So task 3 touched seven files (also `tests/builtins/maths.vx`).
+- `lookup.vx`: 10 `vinex-rule` cases (Microsoft's `XLOOKUP` page shows results as
+  images and doesn't cover sizes). `maths.vx` gains the documented `COUNT`, `COUNTA`
+  and `COUNTBLANK` examples (ranges written as lists, a date cell as a date: `COUNT`
+  3 and 4, `COUNTA` 5, `COUNTBLANK` 2), `MIN`/`MAX` of nothing (the pages say "If the
+  arguments contain no numbers, MIN returns 0"), the empty inputs and `XOR`'s page
+  examples (bools: annotation only, the harness has no bool reference).
 

@@ -1,0 +1,35 @@
+# vinex 0.1
+# Characterisation: XLOOKUP (SPEC §5, §12.1, §13.4).
+# Microsoft's XLOOKUP page (checked 2026-12-10) shows its examples' results as images
+# and says nothing of lists of different sizes, so every case here is a vinex rule.
+# docs XLOOKUP https://support.microsoft.com/en-us/excel/functions/xlookup-function
+
+# vinex-rule §13.4: the return list's value at the first match
+xlookup_first = XLOOKUP(2, [1, 2, 2], [10, 20, 30])  # => 20
+
+# vinex-rule §13.4: the value keeps its percent
+xlookup_percent = XLOOKUP("b", ["a", "b"], [5%, 10%])  # => 10%
+
+# vinex-rule §5: text keys compare case-sensitively
+xlookup_case = XLOOKUP("B", ["a", "b"], [1, 2], 0)  # => 0
+
+# vinex-rule §5: a key in another unit of the same dimension matches
+xlookup_units = XLOOKUP(100 cm, [1 m, 2 m], ["a", "b"])  # => "a"
+
+# vinex-rule §12.1: no match is `not-found`
+xlookup_missing = XLOOKUP(3, [1, 2], [3, 4])  # => !not-found
+
+# vinex-rule §12.1: no match in empty lists is `not-found`
+xlookup_empty = XLOOKUP(1, [], [])  # => !not-found
+
+# vinex-rule §13.4: the fallback is the value when nothing matches
+xlookup_fallback = XLOOKUP(3, [1, 2], [3, 4], 0)  # => 0
+
+# vinex-rule §13.4: lookup and return lists of different lengths are `arg`
+xlookup_shorter_return = XLOOKUP(1, [1, 2], [3])  # => !arg
+
+# vinex-rule §13.4: lists of different lengths are `arg` even when the key matches in both
+xlookup_longer_return = XLOOKUP(2, [1, 2], [3, 4, 5])  # => !arg
+
+# vinex-rule §13.4: lists of different lengths are `arg`, never the fallback
+xlookup_lengths_fallback = XLOOKUP(9, [1, 2], [3], 0)  # => !arg

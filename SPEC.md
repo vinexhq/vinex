@@ -2161,6 +2161,28 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
   `CEILING(-2.5, 2)` `-2`. A positive `x` with a negative `s` is `domain`.
   `CEILING(x, 0)` is `0`, as Excel; `FLOOR(x, 0)` is `div-zero` (Excel's `#DIV/0!`).
   Units as `MOD`; the result keeps `x`'s percent (`FLOOR(12.5%, 1%)` is `12%`).
+- `0^0` and `POWER(0, 0)` are `1`, the mathematical convention; `POWER(0, -1)` is
+  `div-zero`.
+- **Counts.** `COUNT` counts numbers (any unit) and dates; `COUNTA` every value but
+  blanks (an error inside a list too); `COUNTBLANK` blanks (`""` is text, not blank).
+- `XLOOKUP`'s lookup and return lists must have the same length, else `arg`, found
+  before any item is read: "XLOOKUP's lookup list has 2 items and its return list 1".
+- **Empty inputs.** `SUM` is `0`, `PRODUCT` `1`, `MIN` and `MAX` `0` (as Excel);
+  `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
+  `div-zero` (Excel `#DIV/0!`). `AND`, `OR`, `XOR` with no `true`/`false` value are
+  `true`, `false`, `false` (a filter that matches nothing; Excel gives `#VALUE!`).
+- **Excel's error values** map to vinex codes: `#DIV/0!` → `div-zero`, `#N/A` →
+  `not-found`, `#NUM!` → `domain`, `#VALUE!` → `type` or `arg`, `#REF!` → `ref`,
+  `#NAME?` → `unknown-name`.
+
+```vinex isolated
+# vinex 0.1
+change = MOD(10 USD, 3)            # => 1 USD
+price  = FLOOR(12.34 USD, 0.05)    # => 12.30 USD
+up     = CEILING(-2.5, 2)          # => -2
+dated  = COUNT([2026-01-01, 1])    # => 2
+none   = AND([])                   # => true
+```
 
 ---
 

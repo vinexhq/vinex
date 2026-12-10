@@ -391,6 +391,27 @@ fn at_least(v: &Value, what: &str, min: i64, reg: &Registry) -> Result<usize, Va
     Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
+/// `XLOOKUP`'s lookup and return lists have the same length (§13.4):
+/// checked before any item is read.
+pub(crate) fn xlookup_lengths(keys: &Value, vals: &Value) -> Result<(), Value> {
+    match (keys, vals) {
+        (Value::List(keys), Value::List(vals)) => same_lengths(keys, vals),
+        _ => Ok(()),
+    }
+}
+
+fn same_lengths(keys: &[Value], vals: &[Value]) -> Result<(), Value> {
+    if keys.len() == vals.len() {
+        return Ok(());
+    }
+    let items = if keys.len() == 1 { "item" } else { "items" };
+    Err(arg_err(format!(
+        "XLOOKUP's lookup list has {} {items} and its return list {}",
+        keys.len(),
+        vals.len()
+    )))
+}
+
 /// ⌊a/b⌋, or ⌈a/b⌉ when `up` (b ≠ 0). A quotient above 10^10000 in size is
 /// `limit` (§13.4); one below 10^-10000 rounds to 0 or ±1 by its sign.
 fn rounded_quotient(a: &R, b: &R, exact: bool, up: bool) -> Result<R, Value> {
@@ -657,7 +678,7 @@ impl<'d> Evaluator<'d> {
             "MEDIAN" => {
                 let nums = self.numbers(args, ctx, name)?;
                 if nums.is_empty() {
-                    return Err(Value::err("arg", "MEDIAN of no values"));
+                    return Err(Value::err("domain", "MEDIAN of no values"));
                 }
                 // Keys are checked up front: mixed units are an error, never
                 // an inconsistent sort.
@@ -726,7 +747,7 @@ impl<'d> Evaluator<'d> {
                 let n = vals
                     .iter()
                     .filter(|(v, _)| match name {
-                        "COUNT" => matches!(v, Value::Num(_)),
+                        "COUNT" => matches!(v, Value::Num(_) | Value::Date(_)),
                         "COUNTA" => !matches!(v, Value::Blank),
                         _ => matches!(v, Value::Blank),
                     })
@@ -880,7 +901,14 @@ impl<'d> Evaluator<'d> {
                         } else {
                             int(10)
                         };
-                        if !base.is_positive() || base.is_one() {
+                        // As Excel: LN(x) / LN(1) divides by zero.
+                        if base.is_one() {
+                            return Err(Value::err(
+                                "div-zero",
+                                "LOG to base 1 divides by zero (LN(1) is 0)",
+                            ));
+                        }
+                        if !base.is_positive() {
                             return Err(Value::err(
                                 "domain",
                                 "LOG needs a positive base other than 1",
@@ -1266,6 +1294,7 @@ impl<'d> Evaluator<'d> {
                 "XLOOKUP needs two lists, e.g. XLOOKUP(\"pro\", t.plan, t.seats)",
             ));
         };
+        same_lengths(keys, vals)?;
         ops::lookup_key(key, excel)?;
         for (k, v) in keys.iter().zip(vals.iter()) {
             if ops::matches(key, k, &self.reg, excel)? {
@@ -3402,6 +3431,42 @@ mod tests {
     fn ceiling_with_a_significance_of_0_is_0() {
         assert_eq!(eval("CEILING(5, 0)"), "0");
         assert_eq!(eval("CEILING(5 USD, 0)"), "0 USD");
+    }
+
+    #[test]
+    fn count_counts_numbers_and_dates() {
+        assert_eq!(eval("COUNT([2026-01-01, 1])"), "2");
+        assert_eq!(eval("COUNT(2026-01-01, \"a\", true, 2 USD, [blank])"), "2");
+    }
+
+    #[test]
+    fn xlookup_lists_of_different_lengths_are_an_arg_error() {
+        assert_eq!(
+            eval("XLOOKUP(1, [1, 2], [3])"),
+            "!arg: XLOOKUP's lookup list has 2 items and its return list 1"
+        );
+        assert_eq!(
+            eval("XLOOKUP(9, [1], [3, 4], 0)"),
+            "!arg: XLOOKUP's lookup list has 1 item and its return list 2"
+        );
+        assert_eq!(eval("XLOOKUP(2, [1, 2], [3, 4])"), "4");
+    }
+
+    #[test]
+    fn the_median_of_no_values_is_a_domain_error() {
+        assert_eq!(eval("MEDIAN([])"), "!domain: MEDIAN of no values");
+    }
+
+    #[test]
+    fn log_to_base_1_is_div_zero() {
+        assert_eq!(
+            eval("LOG(8, 1)"),
+            "!div-zero: LOG to base 1 divides by zero (LN(1) is 0)"
+        );
+        assert_eq!(
+            eval("LOG(8, 0)"),
+            "!domain: LOG needs a positive base other than 1"
+        );
     }
 
     #[test]

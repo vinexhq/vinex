@@ -476,7 +476,7 @@ fn cases() -> Vec<Case> {
                 for (expr, shown) in [
                     ("COUNT(v40)", "0"),
                     ("ROWS(v40)", "2"),
-                    ("XLOOKUP(1, [1], [1, v40])", "1"),
+                    ("XLOOKUP(1, [1, 2], [1, v40])", "1"),
                     ("LEN(\"\" & ROWS(v40))", "1"),
                 ] {
                     cx.vinex(&["eval", "-f", "dag.vx", expr])

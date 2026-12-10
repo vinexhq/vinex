@@ -2099,6 +2099,10 @@ impl<'d> Evaluator<'d> {
                 if let Some(e) = vals.iter().find(|v| v.is_error()) {
                     return Some(e.clone());
                 }
+                // Lists of different lengths fail before any item is read.
+                if let Err(e) = crate::functions::xlookup_lengths(&vals[1], &vals[2]) {
+                    return Some(e);
+                }
                 if !crate::limits::step(work(&vals)) {
                     self.stop(m);
                     return None;
@@ -4196,6 +4200,22 @@ mod tests {
         assert!(!runs_out_of_steps(&decls, &["l"], 3_000));
         assert!(runs_out_of_steps(&decls, &[&sums], 3_000));
         assert!(!runs_out_of_steps(&decls, &[&sums], 20_000));
+    }
+
+    #[test]
+    fn xlookup_lists_of_different_lengths_fail_before_any_item_is_read() {
+        let list = |n: usize| format!("[{}]", vec!["1"; n].join(", "));
+        let decls = format!(
+            "L = {}\nM = {}\nN = {}\n",
+            list(50_000),
+            list(49_999),
+            list(50_000)
+        );
+        // Building two lists fits the budget; reading both again doesn't.
+        let budget = 150_000;
+        assert!(!runs_out_of_steps(&decls, &["L", "N"], budget));
+        assert!(runs_out_of_steps(&decls, &["XLOOKUP(1, L, N)"], budget));
+        assert!(!runs_out_of_steps(&decls, &["XLOOKUP(1, L, M)"], budget));
     }
 
     #[test]

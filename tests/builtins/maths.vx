@@ -20,6 +20,10 @@
 # docs MAX https://support.microsoft.com/en-us/excel/functions/max-function
 # docs AVERAGE https://support.microsoft.com/en-us/excel/functions/average-function
 # docs MEDIAN https://support.microsoft.com/en-us/excel/functions/median-function
+# docs COUNT https://support.microsoft.com/en-us/excel/functions/count-function
+# docs COUNTA https://support.microsoft.com/en-us/excel/functions/counta-function
+# docs COUNTBLANK https://support.microsoft.com/en-us/excel/functions/countblank-function
+# docs XOR https://support.microsoft.com/en-us/excel/functions/xor-function
 
 # Whole-number arguments (§13.4, decision D3).
 # vinex-rule §13.4: outside Excel mode a fractional length is `arg`
@@ -390,3 +394,68 @@ median_mixed = MEDIAN(1, 5%, 10%)  # => 0.1
 
 # ref closed-form = 6 USD
 sum_money = SUM(1 USD, 2 USD, 3 USD)  # => 6 USD
+
+# Counts (§13.4). The pages' ranges are written as lists; a date cell is a date.
+# ref excel-doc COUNT: 3
+count_doc = COUNT([2008-12-08, 19, 22.24, true, 1/0])  # => 3
+
+# ref excel-doc COUNT: 4
+count_doc_more = COUNT([2008-12-08, 19, 22.24, true, 1/0], 2)  # => 4
+
+# vinex-rule §13.4: COUNT counts numbers in any unit and dates, not text or bools
+count_kinds = COUNT(["a", true, 1, 2 USD, 2026-01-01])  # => 3
+
+# ref excel-doc COUNTA: 5
+counta_doc = COUNTA([2008-12-08, 19, 22.24, true, 1/0])  # => 5
+
+# vinex-rule §13.4: COUNTA counts every value but blanks
+counta_blank = COUNTA([1, blank, ""])  # => 2
+
+# ref excel-doc COUNTBLANK: 2
+countblank_doc = COUNTBLANK([6, blank, blank, 27, 4, 34])  # => 2
+
+# vinex-rule §13.4: outside Excel mode "" is text, not blank (Excel counts it; §13.6 in phase 6)
+countblank_empty_text = COUNTBLANK(["", blank])  # => 1
+
+# Empty inputs (§13.4).
+# vinex-rule §13.4: the sum of no values is 0
+sum_empty = SUM([])  # => 0
+
+# vinex-rule §13.4: the product of no values is 1
+product_empty = PRODUCT([])  # => 1
+
+# ref excel-doc MIN: 0
+min_empty = MIN([])  # => 0
+
+# ref excel-doc MAX: 0
+max_empty = MAX([])  # => 0
+
+# vinex-rule §13.4: the average of no values is `div-zero`
+average_empty = AVERAGE([])  # => !div-zero
+
+# vinex-rule §13.4: the median of no values is `domain` (Excel #NUM!)
+median_empty = MEDIAN([])  # => !domain
+
+# vinex-rule §13.4: LOG to base 1 is `div-zero` (Excel #DIV/0!)
+# ref closed-form = !div-zero
+log_base_one = LOG(8, 1)  # => !div-zero
+
+# vinex-rule §13.4: outside Excel mode AND of no true/false value is true (Excel #VALUE!)
+and_empty = AND([])  # => true
+
+# vinex-rule §13.4: outside Excel mode OR of no true/false value is false (Excel #VALUE!)
+or_empty = OR([])  # => false
+
+# vinex-rule §13.4: outside Excel mode XOR of no true/false value is false (Excel #VALUE!)
+xor_empty = XOR([])  # => false
+
+# XOR's page: XOR(3>0, 2<9) and XOR(3>12, 4>6) are FALSE (a bool has no reference form).
+xor_doc = XOR(3 > 0, 2 < 9)  # => false
+
+xor_doc_none = XOR(3 > 12, 4 > 6)  # => false
+
+# vinex-rule §13.1: XOR is true when an odd number of values are true
+xor_odd = XOR([true, true, true])  # => true
+
+# ref excel-doc ABS: 2
+abs_doc_positive = ABS(2)  # => 2
