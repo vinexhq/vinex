@@ -106,12 +106,12 @@ per cell, located), `tests/cli.rs`, `SPEC.md` (§9.1, Appendix A rows)
 `src/resolve.rs` / `src/eval.rs` (condition when a column is named), `tests/cli.rs`,
 `SPEC.md` (§7.4, §9.4, §14.1)
 **Acceptance criteria:**
-- [ ] `vinex check examples/pricing.vx --overrides` → line
+- [x] `vinex check examples/pricing.vx --overrides` → line
       `examples/pricing.vx:25:50: override: customers[3].mrr = 3000 USD/month (the column
       formula gives 3,600 USD/month)`, exit 0
-- [ ] `t` with `b = a * 2`, row 1 `= 5` → one override `t[1].b`, `formula` `5`,
+- [x] `t` with `b = a * 2`, row 1 `= 5` → one override `t[1].b`, `formula` `5`,
       `column_value` `2` (text and `--json`) — case 43
-- [ ] `t[ISBLANK(since)].plan` → the row with a blank `since`; `t[n].plan` with top-level
+- [x] `t[ISBLANK(since)].plan` → the row with a blank `since`; `t[n].plan` with top-level
       `n = 2` → row 2 — case 44
 
 ### Task 5: grids
@@ -169,3 +169,11 @@ A38), per-cell errors, annotation removals and stale warnings, grid line errors,
   `calc --check` prints "would change: `4` → removed". Annotations on other lines are
   looked for in value declarations whose expression parses (not in `fn`, `unit`, `rate`
   lines, nor grid literal cells).
+- **Task 4.** `check --overrides` lines go to stderr with the rest of `check`'s report,
+  after the file's diagnostics and before its summary; the summary always counts them
+  with the flag (`ok, 0 override(s)` too). `column_value` evaluates the column's formula in
+  that row against the file as it is (other overrides included). JSON `overrides` is in
+  the envelope (schema `check.overrides`), present only with the flag. Index or condition:
+  decided when the table is known; the parser (`@name` depth) and `inner_predicates` count
+  a bracket that names anything as a possible condition, and the resolver decides with the
+  known shape's columns, or, for an unknown shape, any declared table's.

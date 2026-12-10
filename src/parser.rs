@@ -124,7 +124,7 @@ fn misplaced_at(e: &Expr, in_row: bool) -> Option<ParseError> {
     while let Some((id, depth)) = stack.pop() {
         let inner = |c: NodeId| match &e[id] {
             Node::Where(_, p, _) if *p == c => depth + 1,
-            Node::Index(_, p, _) if *p == c && e.is_predicate(c) => depth + 1,
+            Node::Index(_, p, _) if *p == c && e.may_be_condition(c) => depth + 1,
             _ => depth,
         };
         if let Node::At(name, span) = &e[id] {

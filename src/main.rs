@@ -82,6 +82,9 @@ enum Cmd {
     Check {
         #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// Also list every per-row override of a computed column
+        #[arg(long)]
+        overrides: bool,
     },
     /// Recompute and write `# =>` annotations and computed cells
     Calc {
@@ -174,8 +177,8 @@ fn run() -> u8 {
             write,
             force,
         } => cmd_set(&file, &assignments, &get, &rates, write, force, json),
-        Cmd::Check { files } => cmd_check(&files, json, None),
-        Cmd::Calc { files, check } => cmd_check(&files, json, Some(check)),
+        Cmd::Check { files, overrides } => cmd_check(&files, json, None, overrides),
+        Cmd::Calc { files, check } => cmd_check(&files, json, Some(check), false),
         Cmd::Inputs { file } => cmd_inputs(&file, json),
     };
     code
@@ -1858,8 +1861,10 @@ fn display_err(v: &Value) -> String {
     }
 }
 
-fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
+fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>, list_overrides: bool) -> u8 {
     let mut code = 0u8;
+    // `check --overrides`: every file's overrides, as JSON.
+    let mut all_overrides: Vec<Json> = Vec::new();
     let mut reports = Vec::new();
     // Every file's diagnostics, each with its `file` (§14.3).
     let mut all_errors: Vec<Json> = Vec::new();
@@ -1906,6 +1911,9 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
         let mut text_out = String::new();
         let mut n_errors = 0;
         let mut n_warnings = 0;
+        let mut n_overrides = 0;
+        let mut overrides = Vec::new();
+        let mut overrides_text = String::new();
         for d in &file.diags {
             let line = file.lines.get(d.line).map_or("", String::as_str);
             let col = report::char_col(line, d.col);
@@ -1977,6 +1985,33 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 }
             }
             edits.extend(a.edits.into_iter().filter(|e| !unmapped(e.line)));
+            if list_overrides {
+                let at = Locator::new(&ev, Some(&file.display));
+                for o in report::overrides(&doc, &ev) {
+                    n_overrides += 1;
+                    let col = doc.file_col(o.line, o.col);
+                    if json {
+                        let value = |v: &Value| {
+                            ev.load_cells(v);
+                            vinex::value::to_json_at(v, &ev.reg, &|x| at.at(x))
+                        };
+                        overrides.push(json!({
+                            "name": esc(&o.name), "file": file.display, "line": o.line + 1,
+                            "col": col, "formula": esc(&o.formula), "value": value(&o.value),
+                            "column_value": value(&o.column_value),
+                        }));
+                    } else {
+                        overrides_text.push_str(&format!(
+                            "{}:{}:{col}: override: {} = {} (the column formula gives {})\n",
+                            esc(&file.display),
+                            o.line + 1,
+                            esc(&o.name),
+                            esc(&o.formula),
+                            esc(&display(&o.column_value, &ev.reg)),
+                        ));
+                    }
+                }
+            }
         }
         // Out of a resource: the file fails with that one error, unwritten.
         // Memory and time are checked once more for work that took no step.
@@ -2046,6 +2081,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             });
             all_errors.append(&mut errors);
             all_warnings.append(&mut warnings);
+            all_overrides.append(&mut overrides);
             if let Some(d) = document {
                 report["content"] = json!(d);
                 report["stdout"] = json!(true);
@@ -2055,7 +2091,7 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
             if let Some(d) = document {
                 print!("{d}");
             }
-            eprint!("{text_out}");
+            eprint!("{text_out}{overrides_text}");
             let mut summary = vec![];
             if n_errors > 0 {
                 summary.push(format!("{n_errors} error(s)"));
@@ -2078,6 +2114,9 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
                 None if stale > 0 => {}
                 _ => {}
             }
+            if list_overrides {
+                summary.push(format!("{n_overrides} override(s)"));
+            }
             let mark = if file_code == 0 { "ok" } else { "failed" };
             if summary.is_empty() {
                 eprintln!("{}: {mark}", esc(&file.display));
@@ -2088,7 +2127,12 @@ fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>) -> u8 {
     }
     if json {
         let files = Json::from(reports).to_string();
-        print_envelope(&all_errors, &all_warnings, &[("files", vec![&files])]);
+        let overrides = Json::from(all_overrides).to_string();
+        let mut fields = vec![("files", vec![files.as_str()])];
+        if list_overrides {
+            fields.push(("overrides", vec![overrides.as_str()]));
+        }
+        print_envelope(&all_errors, &all_warnings, &fields);
     }
     code
 }

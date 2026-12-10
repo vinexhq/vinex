@@ -221,6 +221,54 @@ fn annotate(name: &str, a: &Annot, new: &str, line_text: &str, out: &mut Analysi
     }
 }
 
+/// A per-row override of a computed column (§9.4): cell `name`, its `=` at
+/// 0-based `line`, byte `col`, the formula as written, the cell's value and
+/// what the column's formula gives in that row.
+pub struct Override {
+    pub name: String,
+    pub line: usize,
+    pub col: usize,
+    pub formula: String,
+    pub value: Value,
+    pub column_value: Value,
+}
+
+/// Every per-row override in `doc`, in file order (`check --overrides`).
+pub fn overrides(doc: &Doc, ev: &Evaluator) -> Vec<Override> {
+    let mut out = Vec::new();
+    for (t, table) in doc.tables.iter().enumerate() {
+        for (c, col) in table.cols.iter().enumerate() {
+            if col.formula.is_none() {
+                continue;
+            }
+            for (r, row) in table.rows.iter().enumerate() {
+                let cell = &row[c];
+                let CellContent::Formula(_, src) = &cell.content else {
+                    continue;
+                };
+                if crate::limits::exceeded().is_some() {
+                    return out;
+                }
+                let Some(column_value) = ev.column_formula_value(t, r, c) else {
+                    continue;
+                };
+                let raw = doc.line_text.get(&cell.line).map_or("", String::as_str);
+                let raw = raw.get(cell.start..cell.end).unwrap_or("");
+                out.push(Override {
+                    name: format!("{}[{}].{}", table.name, r + 1, col.name),
+                    line: cell.line,
+                    col: cell.start + raw.len() - raw.trim_start().len(),
+                    formula: doc.sources[*src].text.trim().to_string(),
+                    value: ev.cell(t, r, c),
+                    column_value,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|o| (o.line, o.col));
+    out
+}
+
 /// Removes the annotation `a` (`calc`), with the spaces before it: it is
 /// in a place no annotation goes (§11.1), as `why` says.
 fn unannotate(name: &str, a: &Annot, why: &'static str, line_text: &str, out: &mut Analysis) {

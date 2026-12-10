@@ -385,6 +385,24 @@ impl<'d> Evaluator<'d> {
         self.demand(Key::Cell(t, r, c))
     }
 
+    /// What computed column `c`'s formula gives in row `r`, whatever the
+    /// cell holds (a per-row override, `check --overrides`). `None` when the
+    /// column has no formula that parses.
+    pub fn column_formula_value(&self, t: usize, r: usize, c: usize) -> Option<Value> {
+        let table = &self.doc.tables[t];
+        let col = &table.cols[c];
+        let (Ok(e), src) = col.formula.as_ref()? else {
+            return None;
+        };
+        let ctx = Ctx {
+            src: *src,
+            row: Some((t, r)),
+            grid: None,
+            excel: table.excel,
+        };
+        Some(self.apply_col_spec(self.eval(e, ctx), &col.spec))
+    }
+
     pub fn column(&self, t: usize, c: usize) -> Value {
         self.demand(Key::Col(t, c))
     }
@@ -1617,7 +1635,7 @@ impl<'d> Evaluator<'d> {
                 ),
             },
             (Node::Index(_, idx, _), 0) => match m.pop() {
-                Value::Table(t) if ast.is_predicate(*idx) => {
+                Value::Table(t) if ast.is_condition(*idx, &t.cols) => {
                     let rows = RowLoop {
                         t,
                         i: 0,
@@ -1632,13 +1650,25 @@ impl<'d> Evaluator<'d> {
                 b @ Value::Error(_) => b,
                 other => Value::err("type", format!("cannot index {}", other.type_name())),
             },
-            (Node::Index(..), _) => {
+            (Node::Index(_, idx, _), _) => {
                 let iv = m.pop();
                 match m.pop() {
                     Value::Table(t) => match ops::as_int(&iv, "a row index")
                         .and_then(|i| resolve_index(i, t.rows.len() as i64))
                     {
                         Ok(r) => Value::Row(Rc::new(t.row(r))),
+                        // Not a number: say why it was read as an index (§7.4).
+                        Err(Value::Error(e)) if !matches!(iv, Value::Num(_) | Value::Error(_)) => {
+                            let written = self.source(ctx.src).slice(ast[*idx].span()).trim();
+                            let col = t.cols.first().map_or("col", String::as_str);
+                            let mut e = (*e).clone();
+                            e.hint = Some(format!(
+                                "`[{}]` names no column of the table, so it is a row index; \
+                                 a row condition names one, as in `[{col} == …]`",
+                                crate::text::brief(written)
+                            ));
+                            Value::Error(Rc::new(e))
+                        }
                         Err(e) => e,
                     },
                     Value::List(items) => match ops::as_int(&iv, "a list index")
@@ -2652,10 +2682,10 @@ impl<'d> Evaluator<'d> {
         src: usize,
     ) -> Result<usize, Value> {
         let ctx = Ctx::top(src);
-        if !ast.is_predicate(sel) {
+        let view = Rc::new(self.view(t));
+        if !ast.is_condition(sel, &view.cols) {
             return self.row_of(t, &self.eval_at(ast, sel, ctx));
         }
-        let view = Rc::new(self.view(t));
         let mut found = Vec::new();
         for i in 0..view.rows.len() {
             let scope = Scope {
@@ -3719,5 +3749,25 @@ table t
             shown(decls, &["t[1].pm", "t[1].pm == 0.005", "t[2].pm"]),
             ["5‰", "true", "5‰"]
         );
+    }
+
+    #[test]
+    fn a_bracket_naming_a_column_is_a_condition_otherwise_an_index() {
+        let decls = "table t\n| plan | since: date |\n| - | - |\n| a | 2026-01-01 |\n\
+                     | b | 2026-02-01 |\n| c | |\nn = 2\nflag = true\n";
+        assert_eq!(
+            shown(
+                decls,
+                &["t[ISBLANK(since)].plan", "t[n].plan", "t[ROWS(t) - 1].plan"]
+            ),
+            ["\"c\"", "\"b\"", "\"b\""]
+        );
+        let got = shown(decls, &["t[flag]", "t[plan]", "t[n > 1]"]);
+        assert!(got[0].starts_with("!arg: a row index must be a whole number, found bool"));
+        assert!(
+            got[1].starts_with("!type: the row condition must be true or false, found text"),
+            "{got:?}"
+        );
+        assert!(got[2].starts_with("!arg: a row index must be a whole number, found bool"));
     }
 }

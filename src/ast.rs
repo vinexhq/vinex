@@ -379,18 +379,37 @@ impl Expr {
     pub fn inner_predicates(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.reachable(id).filter_map(|n| match n {
             Node::Where(_, p, _) => Some(*p),
-            Node::Index(_, p, _) if self.is_predicate(*p) => Some(*p),
+            Node::Index(_, p, _) if self.may_be_condition(*p) => Some(*p),
             _ => None,
         })
     }
 
-    /// Predicate-shaped index expressions select rows (`t[plan == "pro"]`).
-    pub fn is_predicate(&self, id: NodeId) -> bool {
-        match &self[id] {
-            Node::Bin(op, ..) => op.is_compare(),
-            Node::And(..) | Node::Or(..) | Node::Not(..) | Node::Bool(..) => true,
-            _ => false,
-        }
+    /// The bare names in the bracket `id` of `t[…]`, outside the row
+    /// conditions nested in it: the bracket is a row condition when one of
+    /// them is a column of `t` (§7.4), otherwise a row index.
+    pub fn bracket_names(&self, id: NodeId) -> impl Iterator<Item = &str> + '_ {
+        let mut stack = vec![id];
+        std::iter::from_fn(move || loop {
+            let n = stack.pop()?;
+            match &self[n] {
+                Node::Name(name, _) => return Some(name.as_str()),
+                // A nested condition's names are its own rows' first.
+                Node::Where(a, ..) | Node::Index(a, ..) => stack.push(*a),
+                node => stack.extend(node.children()),
+            }
+        })
+    }
+
+    /// Whether `t[id]` is a row condition, `t` having columns `cols`.
+    pub fn is_condition<S: AsRef<str>>(&self, id: NodeId, cols: &[S]) -> bool {
+        self.bracket_names(id)
+            .any(|n| cols.iter().any(|c| c.as_ref() == n))
+    }
+
+    /// Whether `t[id]` may be a row condition: it names something that a
+    /// table could have as a column. Decided when `t` is known.
+    pub fn may_be_condition(&self, id: NodeId) -> bool {
+        self.bracket_names(id).next().is_some()
     }
 }
 

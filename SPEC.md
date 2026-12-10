@@ -671,6 +671,26 @@ tier     = IFS(seats >= 100, "enterprise", seats >= 20, "team", true, "pro")
 - `table[3]`: 3rd row (**1-based**, like Excel); `table[-1]` is the last row
 - `table[plan == "pro"]`: the **single** row matching the predicate.
   No match → `not-found`; more than one → `ambiguous`.
+- **Index or condition.** `t[…]` is a row condition when it names a column
+  of `t` (a bare name read as [§9.5](#95-name-resolution-inside-a-row) step
+  1, outside conditions nested in it), and otherwise a row index:
+  `t[ISBLANK(since)]` is a condition, `t[n]` with a top-level `n` an index.
+  A condition must be `true` or `false` for each row ("the row condition
+  must be true or false"), an index a whole number ("a row index must be a
+  whole number", with a hint saying the bracket names no column of the
+  table).
+
+```vinex isolated
+# vinex 0.1
+table subs
+| plan | since: date |
+| ---- | ----------- |
+| a    | 2026-01-01  |
+| b    |             |
+n       = 1
+first   = subs[n].plan                 # => "a"
+undated = subs[ISBLANK(since)].plan    # => "b"
+```
 - `row.col`: field of a row
 - `list[i]`: element (1-based)
 - `grid.B2`, `grid.B1:B12`: grid cell or range ([§10](#10-grids))
@@ -1069,7 +1089,9 @@ holds %/month values, found EUR".
   below).
 - A cell **with** a leading `=` is a **per-row override** for that row only:
   `= 3000 USD/month` or `= seats * seat_price * 0.8`. `vinex check --overrides`
-  lists them. This is the vinex equivalent of "the one row someone edited by
+  lists them, each with what the column's formula would give in that row
+  ([§14.1](#141-commands)). An unquoted `=…` cell is an override, whoever
+  wrote it; computed text starting with `=` is written quoted (`"=100"`). This is the vinex equivalent of "the one row someone edited by
   hand in Excel", made visible.
 
 ```vinex isolated
@@ -1704,7 +1726,7 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex get <file> <name\|expr>…` | Print values. |
 | `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name]… [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). `--get` takes one name or expression, as `get` accepts them (`customers[1].mrr`, `ltv * 2`), and may be repeated (`--get ltv --get payback`). |
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
-| `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. |
+| `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. `--overrides` also lists every per-row override ([§9.4](#94-computed-columns-and-overrides)), one line each, `pricing.vx:25:50: override: customers[3].mrr = 3000 USD/month (the column formula gives 3,600 USD/month)`, and counts them in the summary (`pricing.vx: ok, 1 override(s)`); it doesn't change the exit code. |
 | `vinex inputs <file>` | List inputs with their values, sections and descriptions. Every input declaration is listed, one with a static error as that error (`b = !parse`); the file's static errors, the inputs' errors and its stale annotations are reported as `get` reports them. |
 | `vinex explain <file> <name>` | Show how a value is computed, step by step. |
 | `vinex add <file> <table> col=value…` | Append a row. |
@@ -1832,6 +1854,7 @@ $ vinex eval "1 + 1" --json
 | `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
 | `written` | `set` | whether a file was written |
 | `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes ([§11.1](#111-annotations)) |
+| `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
 

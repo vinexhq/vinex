@@ -72,7 +72,12 @@
         "ok": { "$ref": "#/$defs/Ok" },
         "errors": { "$ref": "#/$defs/Diagnostics" },
         "warnings": { "$ref": "#/$defs/Diagnostics" },
-        "files": { "type": "array", "items": { "$ref": "#/$defs/FileReport" } }
+        "files": { "type": "array", "items": { "$ref": "#/$defs/FileReport" } },
+        "overrides": {
+          "description": "check --overrides: every per-row override, in file order",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Override" }
+        }
       },
       "required": ["schema", "ok", "errors", "warnings", "files"]
     },

@@ -2557,3 +2557,46 @@ fn calc_check_says_which_annotations_it_would_remove() {
         "{out}{err}"
     );
 }
+
+#[test]
+fn check_overrides_lists_every_per_row_override() {
+    let p = root().join("examples/pricing.vx");
+    let (code, out, err) = vinex(&["check", p.to_str().unwrap(), "--overrides"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let shown = p.display().to_string();
+    assert!(
+        err.contains(&format!(
+            "{shown}:25:50: override: customers[3].mrr = 3000 USD/month \
+             (the column formula gives 3,600 USD/month)\n"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.ends_with(&format!("{shown}: ok, 1 override(s)\n")),
+        "{err}"
+    );
+    // Without the flag, overrides aren't listed.
+    let (_, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert!(!err.contains("override"), "{err}");
+}
+
+#[test]
+fn a_bracket_read_as_an_index_says_why() {
+    let p = temp_copy(
+        "index.vx",
+        "# vinex 0.1\ntable t\n| plan |\n| - |\n| a |\nflag = true\n",
+    );
+    let (code, _, err) = vinex(&["get", p.to_str().unwrap(), "t[flag]"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("error[arg]: a row index must be a whole number, found bool"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "hint: `[flag]` names no column of the table, so it is a row index; \
+             a row condition names one, as in `[plan == …]`"
+        ),
+        "{err}"
+    );
+}

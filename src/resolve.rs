@@ -506,7 +506,16 @@ impl<'d> Resolver<'d> {
                     stack.push((*a, scope));
                     stack.push((*p, Some(tested.len() - 1)));
                 }
-                Node::Index(a, i, _) if e.is_predicate(*i) => {
+                // A row condition when it names a column of the table (§7.4):
+                // of the known shape, or, unknown, of any declared table.
+                Node::Index(a, i, _)
+                    if e.may_be_condition(*i) && {
+                        match self.shape(e, *a, scope, &tested, place, &mut shapes) {
+                            Shape::Known(cols, _) => e.is_condition(*i, &cols),
+                            Shape::Unknown => e.bracket_names(*i).any(|n| self.columns.contains(n)),
+                        }
+                    } =>
+                {
                     let shape = self.shape(e, *a, scope, &tested, place, &mut shapes);
                     tested.push(Tested {
                         shape,
@@ -1388,6 +1397,17 @@ mod tests {
                 "2:25 unknown-name: TODAY() is not available: vinex files are deterministic",
                 "2:51 unknown-name: RAND() is not available: vinex files are deterministic",
             ]
+        );
+    }
+
+    #[test]
+    fn a_bracket_naming_a_column_resolves_as_a_condition() {
+        let t = "table t\n| plan | since |\n| - | - |\n| a | 1 |\nn = 1\n";
+        assert!(found(&format!("{t}x = t[ISBLANK(since)].plan")).is_empty());
+        assert!(found(&format!("{t}fn f(u) = u[ISBLANK(since)]\ny = f(t)")).is_empty());
+        assert_eq!(
+            found(&format!("{t}x = t[n + nosuch]")),
+            ["6:11 unknown-name: unknown name `nosuch`"]
         );
     }
 
