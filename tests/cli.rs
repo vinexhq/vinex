@@ -2309,11 +2309,11 @@ fn a_crlf_markdown_file_is_evaluated() {
 }
 
 #[test]
-fn cause_names_cells_at_the_cell_and_grid_cells_at_their_formula() {
+fn cause_names_cells_and_grid_cells_at_the_cell() {
     let p = temp_copy(
         "cause-cells.vx",
         "# vinex 0.1\ntable t\n| a | b = a * 2 |\n| - | - |\n| = 1 / 0 |   |\n\
-         x = t[1].b\ngrid g\n  A1: = x + 1\ny = g.A1\n",
+         x = t[1].b\ngrid g\n  A1: = x + 1\n  A2: 1e99999\ny = g.A1\nz = g.A2 * 2\n",
     );
     let path = p.to_str().unwrap();
     let (code, out, _) = vinex(&["get", path, "y", "t", "--json"]);
@@ -2323,12 +2323,19 @@ fn cause_names_cells_at_the_cell_and_grid_cells_at_their_formula() {
     assert_eq!(
         j["errors"][0]["cause"],
         serde_json::json!([
-            frame("cell", "g.A1", 8, 9),
+            frame("cell", "g.A1", 8, 7),
             frame("value", "x", 6, 5),
             frame("cell", "t[1].b", 5, 13),
             frame("cell", "t[1].a", 5, 3),
         ]),
         "{out}"
+    );
+    let (_, out_z, _) = vinex(&["get", path, "z", "--json"]);
+    let z: serde_json::Value = serde_json::from_str(&out_z).unwrap();
+    assert_eq!(
+        z["errors"][0]["cause"],
+        serde_json::json!([frame("cell", "g.A2", 9, 7)]),
+        "{out_z}"
     );
     // A table's cells are reported as themselves.
     let cells: Vec<_> = j["errors"].as_array().unwrap()[1..]

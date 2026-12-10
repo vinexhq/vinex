@@ -1665,23 +1665,32 @@ the file are not reported by `get` (only `check` sees the whole file).
   through on its way to `names[0]`, nearest `names[0]` first, as
   `{"kind", "name", "file", "line", "col"}` frames:
   - `"value"`: a value, located where its formula starts;
-  - `"cell"`: a table cell (`t[2].b`), located at the cell (its row's line,
-    the cell's column), or a grid cell (`g.A1`), located at its formula;
+  - `"cell"`: a table cell (`t[2].b`) or a grid cell (`g.A1`), located at
+    the cell (its line, and the column where its text or formula starts);
   - `"call"`: a call to a user function the error came back from, named by
     the function and located at the call.
 
   With `fn f(x) = 1 / x` / `y = f(0)` on lines 2 and 3, `get y` reports the
   error at `1 / x` (2:11), with
-  `cause` `[{"kind": "call", "name": "f", …, "line": 3, "col": 5}]`. `cause`
-  is `[]` when the error started in `names[0]`'s own formula outside any
-  call, and always `[]` in `check` and `calc` (one diagnostic per origin,
-  every affected name in `names`). What a request is, it is reported as: `get
-  f.vx 't[-1].run'` is that cell, so its own cell isn't in its `cause`. At
-  most 20 frames: every frame of up to 20, else the 10 nearest `names[0]` and
-  the 10 nearest the origin, with `cause_omitted` counting those left out
-  between them (`0` otherwise). An error value inside `values` has no
-  `cause`. The places an error passes through inside a list (`x = [1, 1/0]`,
-  `y = SUM(x)`) aren't followed: `y`'s `cause` is `[]`.
+  `cause` `[{"kind": "call", "name": "f", …, "line": 3, "col": 5}]`.
+
+  **Which reads are followed.** A frame is recorded when an error is read
+  from a value or cell whose value **is** that error, and when a user
+  function returns one. Not followed: values and cells whose value **holds**
+  the error in a list, row or table, and the other members of a cycle. So
+  with `t` a table whose `t[2].b` is an error, `c = t.b`, `r = t[2]` and
+  `x = [1, 1 / 0]`: `SUM(c)` and `r.b + 1` give `[t[2].b]` (neither `c` nor
+  `r`), `SUM(x)` gives `[]`, and a member of a cycle gives `[]` (the error is
+  located at the formula of the cycle's first member), its readers the
+  member they read. `[]` therefore means **no followed read**: the error
+  started in `names[0]`'s own formula, or reached it only in ways not
+  followed; `file`, `line` and `col` always say where it started. `cause` is
+  always `[]` in `check` and `calc` (one diagnostic per origin, every
+  affected name in `names`). What a request is, it is reported as: `get f.vx
+  't[-1].run'` is that cell, so its own cell isn't in its `cause`. At most 20
+  frames: every frame of up to 20, else the 10 nearest `names[0]` and the 10
+  nearest the origin, with `cause_omitted` counting those left out between
+  them (`0` otherwise). An error value inside `values` has no `cause`.
 
 **Value**: every value has `type` and `display`:
 

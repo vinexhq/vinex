@@ -200,6 +200,9 @@ impl TableDecl {
 pub struct GridCell {
     pub content: CellContent,
     pub annot: Option<Annot>,
+    /// Where its value is written: line, and byte column in it.
+    pub line: usize,
+    pub col: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1700,7 +1703,18 @@ impl<'a> Builder<'a> {
                 (CellContent::Lit(self.located(v, value, l.no, vstart)), None)
             };
             if cells
-                .insert((pos.1, pos.0), (r.to_string(), GridCell { content, annot }))
+                .insert(
+                    (pos.1, pos.0),
+                    (
+                        r.to_string(),
+                        GridCell {
+                            content,
+                            annot,
+                            line: l.no,
+                            col: vstart,
+                        },
+                    ),
+                )
                 .is_some()
             {
                 self.error(

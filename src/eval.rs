@@ -260,8 +260,8 @@ impl<'d> Evaluator<'d> {
     }
 
     /// Where a place in an error's `cause` is: a value where its formula
-    /// starts, a table cell at the cell, a grid cell at its formula (or its
-    /// grid), a call at the call.
+    /// starts, a table or grid cell at the cell, a call at the call. (A grid
+    /// cell that isn't written is blank: never an error, never a place.)
     pub fn frame_at(&self, p: &Place) -> PlaceAt {
         let u = |i: u32| i as usize;
         let formula = |key: Key| {
@@ -295,8 +295,13 @@ impl<'d> Evaluator<'d> {
                 };
                 PlaceAt::Line(cell.line, cell.start + lead)
             }
-            Place::GridCell(g, r, c) => formula(Key::GCell(u(*g), u(*r), u(*c)))
-                .unwrap_or(PlaceAt::Line(self.doc.grids[u(*g)].line, 0)),
+            Place::GridCell(g, r, c) => {
+                let grid = &self.doc.grids[u(*g)];
+                match grid.cells.get(&(u(*r), u(*c))) {
+                    Some((_, cell)) => PlaceAt::Line(cell.line, cell.col),
+                    None => PlaceAt::Line(grid.line, 0),
+                }
+            }
             Place::Call(site) => PlaceAt::Src(site.src, site.at),
         }
     }
@@ -2704,6 +2709,17 @@ mod tests {
         assert_eq!(cause_of(&decls, "t[-1].run"), (shown, 9));
         assert_eq!(cause_of(&decls, "t[3].run"), (vec![run(2), run(1)], 0));
         assert_eq!(cause_of(&decls, "t[3].run * 2").0[0], run(3));
+    }
+
+    #[test]
+    fn values_holding_an_error_in_a_list_row_or_table_are_not_places_it_passed() {
+        let decls = "table t\n| a | b = 1 / a |\n| - | - |\n| 1 | |\n| 0 | |\n\
+                     c = t.b\nr = t[2]\nx = [1, 1 / 0]\ny = SUM(x)\n";
+        let cell = || (vec!["t[2].b".to_string()], 0);
+        assert_eq!(cause_of(decls, "SUM(c)"), cell());
+        assert_eq!(cause_of(decls, "r.b + 1"), cell());
+        assert_eq!(cause_of(decls, "SUM(x)"), (vec![], 0));
+        assert_eq!(cause_of(decls, "y + 1"), (vec!["y".into()], 0));
     }
 
     #[test]
