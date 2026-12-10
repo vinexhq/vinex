@@ -180,3 +180,62 @@
 
 ## Resolution
 
+
+Every fix started from a reproducing test seen failing, except where noted. Each fix is
+its own commit. After the round: `git rebase --exec` ran the full gate (nextest,
+clippy, fmt, `calc --check SPEC.md`, Windows clippy, oracle `--check`) on all 18 commits
+`c1dfdab..04e3161`: green, 598 tests at the end. `scripts/perf.py --enforce
+aarch64-apple-darwin`: every case within its limit (55 s). As the coordinator asked, no
+mutation run this round.
+
+- **F1 (blocker), fixed in 3370c72.** `CONCAT` counts each part's characters once and
+  compares the running sum with the limit. Texts in a list given to a built-in now
+  count a step per 100 bytes, like a text given alone (SPEC §14.6). Test
+  `text_in_a_list_given_to_a_built_in_counts_a_step_per_100_bytes`, red first.
+  `concat_counts_characters_against_the_text_limit` covers both sides of the limit and
+  fails when the check is `>=`. The 600,000-row case (`LEN(CONCAT(t.s))`, 10 `é` a
+  row), in release: **48.1 s before, 1.7 s after**. It is now enforced in perf.py as
+  `concatmany.vx` (1.65 s, ceiling 10 s). A unit test can't show the quadratic path,
+  so perf.py is its reproducer (48 s against the ceiling). `&` chains are unchanged:
+  each `&` copies its text anyway, so the count costs no more than the copy (recorded
+  as an internal deviation).
+- **F2, fixed in 05dcbb0.** `quote_brief` cuts a quoted text the way `display_brief`
+  cuts a value's display, after about 1,000 bytes with `…`. It is used in `FIND`'s
+  `not-found`, `VALUE`'s "is not a number" and Excel mode's "cannot use text … as a
+  number" (`excel_num`, found by the sweep). One red test for each. The sweep ran every
+  built-in with a 5,000-character text, ASCII and `é`, in each of up to 3 argument
+  positions, plus every operator, in normal and Excel mode. Afterwards no message
+  quoting user text was longer than 500 bytes.
+- **F3, fixed in fb408ec.** In a character function, a list is `type` "LEFT takes
+  text, found list" (hint `TEXTJOIN(", ", true, x)`). A row is `type` with a hint to
+  read one of its cells, `x.<first column>`. `VALUE` of a list or a row is `type`. This
+  matches `TEXT`, and a table was already `type` everywhere. Three red tests, and the
+  hints are in `a_text_hint_pasted_gives_a_value`. SPEC §13.3 "What they read" and the
+  `VALUE` note in §13.1 are updated.
+- **F4, fixed in fdaa2d9.** A format that isn't text is `type` "TEXT's format is text,
+  found number" (or bool, date, list), with the hint "write the format in quotes, such
+  as `"0.00"`", in every mode. Excel mode follows the rest of `TEXT`'s mismatches
+  until phase 6. Red test, a hint-paste case, and the SPEC §13.3 mismatch bullet.
+- **F5, fixed in 04e3161.** The phase file has a `### Deviations` section covering
+  (a)–(c) and every other user-visible change. The `TEXT(blank)` note now says
+  `blank` outside Excel mode and `type` "found blank" for an empty cell in Excel mode.
+- **F6 and F9, fixed in 68b5bc0** (tags and SPEC text, no behaviour change, so no red
+  test). Microsoft's SUBSTITUTE and UPPER pages (and LOWER's) were fetched on
+  2026-12-10. Neither documents overlapping instances or `ß`. `TEXT(-0.4, "0")`,
+  `SUBSTITUTE("aaaa", "aa", "b", 2)` and `UPPER("Straße")` carry `# vinex-rule §13.3`
+  tags, and §13.3 states each rule and that Excel doesn't document it. They cite §13.3
+  until phase 6 writes §13.6, as phase 2 cited §13.2.
+- **F7, fixed in 36c7bfe.** If a text is over a third of the limit, `UPPER`, `LOWER`
+  and `PROPER` count the mapped length (`case_mapped_len`, a test that was red first)
+  and give `limit` before building. `PROPER` is now one iterator, used both to count
+  and to build. The memory limit can't see the transient allocation, so the red test
+  is on the counting helper. `case_mapping_past_the_text_limit_is_a_limit_error` pins
+  the boundary for all three functions and fails when the check is `>=`.
+- **F8, fixed in 910ed4c.** In `PROPER`, a combining mark (General Category M) is kept
+  and doesn't end the word: `PROPER("e\u{301}cole")` is `"E\u{301}cole"`. Red test.
+  SPEC §13.3 defines a letter, and `oracle.py` follows.
+- **F10, fixed in 5ae4cd2.** The `findmany.vx` ceiling is 30 s, against about 12 s
+  expected on Windows; `concatmany.vx` is 10 s. Both still catch a quadratic path by
+  orders of magnitude. The comment in perf.py records that the CI baselines for both
+  are pending. The cheaper `&str` reading the reviewer suggested isn't done: 5.27 s on
+  the laptop fits the ceiling.
