@@ -415,6 +415,29 @@ impl Expr {
         })
     }
 
+    /// Where the bare name `name` is written inside node `id`, except as the
+    /// left side of `??` (already given a default).
+    pub fn name_spans(&self, id: NodeId, name: &str) -> Vec<Span> {
+        let defaulted: Vec<Span> = self
+            .reachable(id)
+            .filter_map(|n| match n {
+                Node::Coalesce(a, _, _) => Some(self[*a].span()),
+                _ => None,
+            })
+            .collect();
+        let mut spans: Vec<Span> = self
+            .reachable(id)
+            .filter_map(|n| match n {
+                Node::Name(n, sp) if n.as_str() == name && !defaulted.contains(&sp.get()) => {
+                    Some(sp.get())
+                }
+                _ => None,
+            })
+            .collect();
+        spans.sort_unstable();
+        spans
+    }
+
     /// The row conditions (of `where` and `t[pred]`) inside node `id`.
     pub fn inner_predicates(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.reachable(id).filter_map(|n| match n {

@@ -2460,9 +2460,9 @@ impl<'d> Evaluator<'d> {
             }
             _ => None,
         };
-        let (col, side, other) = match (blank_column(a), blank_column(b)) {
-            (Some(c), _) => (c, a, b),
-            (None, Some(c)) => (c, b, a),
+        let (col, other) = match (blank_column(a), blank_column(b)) {
+            (Some(c), _) => (c, b),
+            (None, Some(c)) => (c, a),
             (None, None) => return None,
         };
         let default = match &ast[other] {
@@ -2471,19 +2471,28 @@ impl<'d> Evaluator<'d> {
             Node::Bool(..) => "false",
             _ => "…",
         };
-        let text = self.source(src);
-        let (p0, p1) = ast[pred].span();
-        let (s0, s1) = ast[side].span();
+        let text = self.source(src).slice((0, usize::MAX));
+        // The condition as written, with the parentheses its span leaves
+        // out, on one line.
+        let (p0, p1) = balanced(text, ast[pred].span());
         let written = match ast[pred].span() == at {
-            true => text.slice((p0, p1)).trim().to_string(),
-            false => format!("({})", text.slice((p0, p1)).trim()),
+            true => one_line(&text[p0..p1]),
+            false => format!("({})", one_line(&text[p0..p1])),
         };
-        let defaulted = format!(
-            "{}({col} ?? {default}){}",
-            text.slice((p0, s0)),
-            text.slice((s1, p1))
-        );
-        let defaulted = defaulted.trim();
+        // Every reading of the column given the default, not only the one
+        // that failed.
+        let mut defaulted = String::new();
+        let mut from = p0;
+        for (s0, s1) in ast.name_spans(pred, &col) {
+            if s0 < from || s1 > p1 {
+                continue;
+            }
+            defaulted.push_str(&text[from..s0]);
+            defaulted.push_str(&format!("({col} ?? {default})"));
+            from = s1;
+        }
+        defaulted.push_str(&text[from..p1]);
+        let defaulted = one_line(&defaulted);
         let way = |cond: &str| match ast[id] {
             Node::Where(..) => format!("`where {cond}`"),
             _ => format!("`[{cond}]`"),
@@ -2491,7 +2500,7 @@ impl<'d> Evaluator<'d> {
         let hint = format!(
             "skip blank rows with {}, or give a default with {}",
             way(&format!("not ISBLANK({col}) and {written}")),
-            way(defaulted)
+            way(&defaulted)
         );
         Some((col, hint))
     }
@@ -3085,6 +3094,94 @@ fn settle(v: Value, taint: Option<Value>) -> Value {
 }
 
 /// The steps a built-in takes over `args`: one per value in them.
+/// `span` of `text` widened over the parentheses it leaves out (a
+/// parenthesised operand's span doesn't cover them), so it is balanced.
+fn balanced(text: &str, (mut s, mut e): Span) -> Span {
+    let b = text.as_bytes();
+    // (lowest depth reached, depth at the end), outside strings.
+    let depths = |s: usize, e: usize| {
+        let (mut d, mut low, mut quoted, mut escaped) = (0i64, 0i64, false, false);
+        for &c in &b[s..e] {
+            match c {
+                _ if escaped => escaped = false,
+                b'\\' if quoted => escaped = true,
+                b'"' => quoted = !quoted,
+                b'(' if !quoted => d += 1,
+                b')' if !quoted => {
+                    d -= 1;
+                    low = low.min(d);
+                }
+                _ => {}
+            }
+        }
+        (low, d)
+    };
+    loop {
+        let (low, end) = depths(s, e);
+        let mut grew = false;
+        if low < 0 {
+            let mut i = s;
+            while i > 0 && b[i - 1].is_ascii_whitespace() {
+                i -= 1;
+            }
+            if i > 0 && b[i - 1] == b'(' {
+                s = i - 1;
+                grew = true;
+            }
+        }
+        if end - low > 0 {
+            let mut i = e;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < b.len() && b[i] == b')' {
+                e = i + 1;
+                grew = true;
+            }
+        }
+        if !grew {
+            return (s, e);
+        }
+    }
+}
+
+/// Source text on one line: comments dropped, each run of whitespace
+/// outside strings one space.
+fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    let (mut quoted, mut escaped, mut comment, mut space) = (false, false, false, false);
+    for c in text.chars() {
+        if comment {
+            comment = c != '\n';
+            space |= c == '\n';
+            continue;
+        }
+        if quoted {
+            out.push(c);
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '#' => comment = true,
+            c if c.is_whitespace() => space = true,
+            c => {
+                if space && !out.is_empty() {
+                    out.push(' ');
+                }
+                space = false;
+                quoted = c == '"';
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 fn work(args: &[Value]) -> u64 {
     let size = |v: &Value| match v {
         Value::List(items) => items.len(),

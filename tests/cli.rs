@@ -3404,3 +3404,31 @@ fn a_condition_names_the_column_whose_cell_is_blank_and_no_other() {
         "{err}"
     );
 }
+
+#[test]
+fn a_blank_condition_hint_pastes_back_as_a_condition_that_holds() {
+    let table = "# vinex 0.1\ntable t\n| r | n |\n| - | - |\n| EU | 1 |\n|  | 2 |\n| US | 3 |\n";
+    for cond in [
+        "where not (r == \"US\")",
+        "where (r ?? \"\") == \"EU\" or r == \"US\"",
+        "where r == \"EU\" or r == \"US\"",
+        "where n > 0 and\n  r == \"EU\"",
+        "where ((r == \"EU\"))",
+    ] {
+        let p = temp_copy("hint-paste.vx", &format!("{table}eu = t {cond}\n"));
+        let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+        assert_eq!(code, 1, "{cond}: {err}");
+        let hint = err
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("hint: skip blank rows with "))
+            .unwrap_or_else(|| panic!("{cond}: no hint: {err}"));
+        let ways: Vec<&str> = hint.split('`').skip(1).step_by(2).collect();
+        assert_eq!(ways.len(), 2, "{cond}: {hint}");
+        for way in ways {
+            assert!(!way.contains('\n') && !way.contains("\\u"), "{cond}: {way}");
+            let p = temp_copy("hint-pasted.vx", &format!("{table}eu = t {way}\n"));
+            let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+            assert_eq!(code, 0, "{cond} → {way}: {err}");
+        }
+    }
+}
