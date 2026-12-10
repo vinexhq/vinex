@@ -1442,7 +1442,12 @@ impl<'a> Builder<'a> {
             if !self.doc.reg.is_currency(&name) {
                 return Err(DeclError::parse(
                     format!("`{name}` is not an ISO 4217 currency code"),
-                    self.doc.reg.withdrawn(&name),
+                    self.doc.reg.withdrawn(&name).or_else(|| {
+                        // A code in the wrong case (`eur`).
+                        let upper = name.to_uppercase();
+                        (upper != name && self.doc.reg.is_currency(&upper))
+                            .then(|| format!("did you mean `{upper}`?"))
+                    }),
                 ));
             }
             let Some((v, unit)) = value else {

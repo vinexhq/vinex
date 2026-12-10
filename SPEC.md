@@ -883,7 +883,7 @@ names. To give a computed number a unit, multiply: `n * 1 day`,
 Currencies are the codes of ISO 4217 List One as published by SIX on
 2026-09-17 (withdrawn codes from List Three of 2026-01-01), generated into
 the implementation by `scripts/iso4217.py`; `XTS` (testing) and `XXX` (no
-currency) are left out. A currency shows its minor unit's decimals
+currency) are left out, and say so in their `unknown-unit` hint. A currency shows its minor unit's decimals
 ([§11.2](#112-display-rules)): `JPY` none, `USD` 2, `KWD` 3, `CLF` and `UYW`
 4; a code with no minor unit (`XAU`, `XDR`) shows like a plain number. A
 withdrawn code is an `unknown-unit` error whose hint names its successor:

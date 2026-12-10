@@ -3092,3 +3092,24 @@ fn a_fraction_of_a_day_added_to_a_date_isnt_restated_in_days() {
         "{err}"
     );
 }
+
+#[test]
+fn excluded_and_lower_case_currency_codes_get_a_hint_that_says_why() {
+    let (_, _, err) = vinex(&["eval", "1 XTS"]);
+    assert!(
+        err.contains("hint: `XTS` is ISO 4217's code for testing, which vinex leaves out"),
+        "{err}"
+    );
+    let (_, _, err) = vinex(&["eval", "1 XXX"]);
+    assert!(
+        err.contains("hint: `XXX` is ISO 4217's code for no currency, which vinex leaves out"),
+        "{err}"
+    );
+    let p = temp_copy("rate-case.vx", "# vinex 0.1\nrate eur = 1.08 USD\n");
+    let (_, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert!(
+        err.contains("`eur` is not an ISO 4217 currency code"),
+        "{err}"
+    );
+    assert!(err.contains("hint: did you mean `EUR`?"), "{err}");
+}

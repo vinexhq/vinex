@@ -369,8 +369,22 @@ impl Registry {
     }
 
     /// The hint for a currency code withdrawn from ISO 4217 (§8.3), naming
-    /// what replaced it.
+    /// what replaced it, or for one of ISO's codes vinex leaves out.
     pub fn withdrawn(&self, code: &str) -> Option<String> {
+        // ISO's codes that name no currency are left out (§8.3).
+        match code {
+            "XTS" => {
+                return Some(format!(
+                    "`{code}` is ISO 4217's code for testing, which vinex leaves out"
+                ))
+            }
+            "XXX" => {
+                return Some(format!(
+                    "`{code}` is ISO 4217's code for no currency, which vinex leaves out"
+                ))
+            }
+            _ => {}
+        }
         let &(_, when, then) = crate::iso4217::WITHDRAWN.iter().find(|w| w.0 == code)?;
         let mut hint = format!("`{code}` was withdrawn from ISO 4217 in {when}");
         if !then.is_empty() {
