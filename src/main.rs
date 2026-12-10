@@ -844,8 +844,8 @@ fn stale_json(stale: &[report::Change], doc: &Doc, file: &File) -> Vec<Json> {
 }
 
 /// The errors a requested value shows (§14.4): the value itself, the cells
-/// of a table or row that are errors, or the errors a list holds at any
-/// depth, each with its name.
+/// of a table or row that are errors, or the errors a list (or a list in a
+/// cell) holds at any depth, each with its name.
 fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
     ev.load_cells(v);
     let cell =
@@ -854,28 +854,30 @@ fn shown_errors(name: &str, v: &Value, ev: &Evaluator) -> Vec<(String, Value)> {
     let own = |c: &Value, t: usize, r: usize, k: usize| {
         vinex::eval::as_own(c.clone(), Key::Cell(t, r, k))
     };
+    let mut lists = vinex::value::ListErrors::default();
+    let mut out = Vec::new();
+    let mut row_errors = |t: usize, r: usize, row: &[Value], cols: &[String], idx: &[usize]| {
+        for (c, (col, &k)) in row.iter().zip(cols.iter().zip(idx.iter())) {
+            match c {
+                Value::Error(_) => out.push((cell(t, r, col), own(c, t, r, k))),
+                Value::List(_) => out.extend(lists.find(c, &cell(t, r, col))),
+                _ => {}
+            }
+        }
+    };
     match v {
         Value::Error(_) => vec![(name.to_string(), v.clone())],
-        Value::Table(t) => t
-            .loaded()
-            .iter()
-            .enumerate()
-            .flat_map(|(i, row)| {
-                let r = t.rows.get(i);
-                row.iter()
-                    .zip(t.cols.iter().zip(t.col_idx.iter()))
-                    .filter(|(c, _)| c.is_error())
-                    .map(move |(c, (col, &k))| (cell(t.table, r, col), own(c, t.table, r, k)))
-            })
-            .collect(),
-        Value::Row(r) => r
-            .loaded()
-            .iter()
-            .zip(r.cols.iter().zip(r.col_idx.iter()))
-            .filter(|(c, _)| c.is_error())
-            .map(|(c, (col, &k))| (cell(r.table, r.row, col), own(c, r.table, r.row, k)))
-            .collect(),
-        Value::List(_) => vinex::value::ListErrors::default().find(v, name),
+        Value::Table(t) => {
+            for (i, row) in t.loaded().iter().enumerate() {
+                row_errors(t.table, t.rows.get(i), row, &t.cols, &t.col_idx);
+            }
+            out
+        }
+        Value::Row(r) => {
+            row_errors(r.table, r.row, r.loaded(), &r.cols, &r.col_idx);
+            out
+        }
+        Value::List(_) => lists.find(v, name),
         _ => Vec::new(),
     }
 }

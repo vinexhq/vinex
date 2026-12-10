@@ -3349,6 +3349,43 @@ fn a_list_holding_an_error_at_any_depth_fails_check_naming_where_it_is() {
 }
 
 #[test]
+fn a_cell_holding_a_list_with_an_error_fails_check_and_get_alike() {
+    let p = temp_copy(
+        "cell-list-errors.vx",
+        "# vinex 0.1\ntable t\n| a | c |\n| - | - |\n| 1 | = [a, 1/a] |\n| 0 | = [a, 1/a] |\n\
+         grid g\n  A1: = [1, 1/0]\n",
+    );
+    let f = p.to_str().unwrap();
+    let (code, out, _) = vinex(&["check", f, "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let names: Vec<&serde_json::Value> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["names"])
+        .collect();
+    assert_eq!(
+        names,
+        [
+            &serde_json::json!(["t[2].c[2]"]),
+            &serde_json::json!(["g.A1[2]"])
+        ],
+        "{out}"
+    );
+    for (what, place) in [
+        ("t", "t[2].c[2]"),
+        ("t[2]", "t[2].c[2]"),
+        ("t[2].c", "t[2].c[2]"),
+        ("g.A1", "g.A1[2]"),
+    ] {
+        let (code, _, err) = vinex(&["get", f, what]);
+        assert_eq!(code, 1, "{what}: {err}");
+        assert!(err.contains(&format!("affects: {place}")), "{what}: {err}");
+    }
+}
+
+#[test]
 fn every_value_holding_a_list_with_an_error_is_named_once() {
     let p = temp_copy(
         "list-holders.vx",

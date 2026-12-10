@@ -428,9 +428,10 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             );
         }
     }
-    // A list holding an error at any depth counts like a table holding an
-    // error cell (§14.4). Each list is looked through once; another value
-    // holding it is named by the path to it.
+    // A list holding an error at any depth, in a value or a cell, counts
+    // like a table holding an error cell (§14.4). Each list is looked
+    // through once; another value or cell holding it is named by the path
+    // to it.
     let mut lists = ListErrors::default();
     for (i, decl) in doc.values.iter().enumerate() {
         if out_of() {
@@ -453,6 +454,11 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
                 let v = ev.cell(t, r, c);
                 let name = || format!("{}[{}].{}", table.name, r + 1, table.cols[c].name);
                 sink.report(&v, name, cell.line);
+                if matches!(v, Value::List(_)) {
+                    for (n, e) in lists.find(&v, &name()) {
+                        sink.report(&e, || n, cell.line);
+                    }
+                }
                 if let CellContent::Output(old) = &cell.content {
                     let new = display_cell(&v, &ev.reg, t);
                     let raw = text(cell.line).get(cell.start..cell.end).unwrap_or("");
@@ -495,6 +501,11 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             let v = ev.grid_cell(g, *row, *col);
             sink.report(&v, || format!("{}.{r}", grid.name), grid.line);
             let name = || format!("{}.{r}", grid.name);
+            if matches!(v, Value::List(_)) {
+                for (n, e) in lists.find(&v, &name()) {
+                    sink.report(&e, || n, grid.line);
+                }
+            }
             match (&cell.annot, &cell.content) {
                 (Some(a), CellContent::Formula(Ok(_), _)) => {
                     annotate(&name(), a, &display(&v, &ev.reg), text(a.line), &mut out);
