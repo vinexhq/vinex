@@ -1,0 +1,1180 @@
+//! M3b acceptance test ("built-in semantics"): every case of
+//! `plans/m3b-builtins.md` §7, driven through the real binary.
+//!
+//! Cases not yet delivered are listed in `PENDING`. The test asserts that every
+//! delivered case passes and that every pending case **still fails**, so a phase
+//! that makes a case pass must move it out of `PENDING` (the pattern of
+//! `tests/contract.rs`). A crash fails the test either way. No case asserts a
+//! time: timings go to the phase notes and `scripts/perf.py`.
+
+mod common;
+
+use common::Out;
+use serde_json::{json, Value as Json};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Case ids not yet delivered. M3b is done when this is empty.
+const PENDING: &[&str] = &[
+    "1", "2", "3", "4", "4a", "5", "6", "7", "8", "9", "10", "11", "13", "14", "15", "16", "17",
+    "18", "19", "20", "21", "23", "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38",
+    "40", "41", "42", "43", "44", "45", "46",
+];
+
+/// "No hang": a delivered case's commands each finish within this.
+const NO_HANG: Duration = Duration::from_secs(60);
+/// Pending cases are only run to see them fail; don't wait long.
+const PENDING_LIMIT: Duration = Duration::from_secs(10);
+
+type Outcome = Result<(), String>;
+
+struct Case {
+    id: &'static str,
+    run: fn(&Cx) -> Outcome,
+}
+
+struct Cx {
+    dir: PathBuf,
+    limit: Duration,
+    crashes: RefCell<Vec<String>>,
+    timed_out: Cell<bool>,
+}
+
+fn check(cond: bool, msg: impl FnOnce() -> String) -> Outcome {
+    if cond {
+        Ok(())
+    } else {
+        Err(msg())
+    }
+}
+
+fn exit(out: &Out, code: i32) -> Outcome {
+    check(!out.timed_out && out.code == Some(code), || {
+        format!("expected exit {code}, got {}", out.describe())
+    })
+}
+
+fn parse_json(out: &Out) -> Result<Json, String> {
+    serde_json::from_str(&out.stdout)
+        .map_err(|e| format!("stdout is not JSON ({e}): {}", out.describe()))
+}
+
+/// The diagnostics of `kind` (`errors` or `warnings`) with this code.
+fn diags(j: &Json, kind: &str, code: &str) -> Vec<Json> {
+    j[kind]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["code"] == code)
+        .cloned()
+        .collect()
+}
+
+fn has(d: &Json, field: &str, needle: &str) -> Outcome {
+    check(
+        d[field].as_str().is_some_and(|s| s.contains(needle)),
+        || format!("{field} lacks `{needle}`: {d}"),
+    )
+}
+
+/// `"# vinex 0.1\n"` then `body`.
+fn vx(body: &str) -> String {
+    format!("# vinex 0.1\n{body}")
+}
+
+/// The repository's root.
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+impl Cx {
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// Writes a `.vx` file: the version line, then `body`.
+    fn vx(&self, name: &str, body: &str) {
+        std::fs::write(self.path(name), vx(body)).unwrap();
+    }
+
+    /// Runs the binary in the case directory, killing it after `self.limit`.
+    fn vinex(&self, args: &[&str]) -> Out {
+        let out = common::vinex(args).dir(&self.dir).limit(self.limit).run();
+        if out.timed_out {
+            self.timed_out.set(true);
+        } else if out.crashed() {
+            self.crashes
+                .borrow_mut()
+                .push(format!("vinex {args:?} crashed: {}", out.describe()));
+        }
+        out
+    }
+
+    /// `--json` output of a command that exits with `code`.
+    fn json(&self, args: &[&str], code: i32) -> Result<Json, String> {
+        let mut all = args.to_vec();
+        all.push("--json");
+        let out = self.vinex(&all);
+        exit(&out, code)?;
+        parse_json(&out)
+    }
+
+    /// `eval expr` exits 0 printing exactly `shown`, and no warning.
+    fn eval_is(&self, expr: &str, shown: &str) -> Outcome {
+        let out = self.vinex(&["eval", expr]);
+        exit(&out, 0)
+            .and_then(|_| {
+                check(out.stdout.trim_end() == shown, || {
+                    format!("expected `{shown}`: {}", out.describe())
+                })
+            })
+            .map_err(|e| format!("{expr}: {e}"))
+    }
+
+    /// Each `(expr, shown)` as [`Cx::eval_is`].
+    fn evals(&self, cases: &[(&str, &str)]) -> Outcome {
+        cases.iter().try_for_each(|(e, s)| self.eval_is(e, s))
+    }
+
+    /// `eval expr --json` exiting 0; the envelope.
+    fn eval_json(&self, expr: &str) -> Result<Json, String> {
+        self.json(&["eval", expr], 0)
+            .map_err(|e| format!("{expr}: {e}"))
+    }
+
+    /// `eval expr --json` exits 1 with a value that is the error `code`;
+    /// returns the error (`code`, `message`, `hint`).
+    fn eval_err(&self, expr: &str, code: &str) -> Result<Json, String> {
+        let j = self
+            .json(&["eval", expr], 1)
+            .map_err(|e| format!("{expr}: {e}"))?;
+        check(j["value"]["error"]["code"] == code, || {
+            format!("{expr}: expected `{code}`: {j}")
+        })?;
+        Ok(j["value"]["error"].clone())
+    }
+
+    /// Each expression is the error `code`.
+    fn eval_errs(&self, exprs: &[&str], code: &str) -> Outcome {
+        exprs
+            .iter()
+            .try_for_each(|e| self.eval_err(e, code).map(|_| ()))
+    }
+
+    /// `get file names… --json` exiting `code`; the envelope.
+    fn get_json(&self, file: &str, names: &[&str], code: i32) -> Result<Json, String> {
+        let mut args = vec!["get", file];
+        args.extend(names);
+        self.json(&args, code)
+    }
+
+    /// `get file` of every name: each value's display is the one given
+    /// (`!code` for an error), whatever the exit code.
+    fn get_displays(&self, file: &str, cases: &[(&str, &str)]) -> Outcome {
+        let names: Vec<&str> = cases.iter().map(|(n, _)| *n).collect();
+        let mut args = vec!["get", file];
+        args.extend(&names);
+        args.push("--json");
+        let out = self.vinex(&args);
+        check(matches!(out.code, Some(0 | 1)), || {
+            format!("get exits {:?}: {}", out.code, out.describe())
+        })?;
+        let j = parse_json(&out)?;
+        for (name, shown) in cases {
+            let display = &j["values"][*name]["display"];
+            check(display == shown, || {
+                format!(
+                    "{name}: expected `{shown}`, got {display}: {}",
+                    j["values"][*name]
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// A grid `g` with the input cells of cases 42 and 43 (`A9` is left
+/// empty) and one formula per row of column B.
+fn grid(formulas: &[&str]) -> String {
+    let mut s = String::from("grid g\n  A1: 5\n  A3: true\n  A4: \"5\"\n  A5: 2026-01-01\n");
+    for (i, f) in formulas.iter().enumerate() {
+        s.push_str(&format!("  B{}: = {f}\n", i + 1));
+    }
+    s
+}
+
+/// Each formula of [`grid`] shows as given (`g.B1` first).
+fn grid_is(cx: &Cx, cases: &[(&str, &str)]) -> Outcome {
+    let formulas: Vec<&str> = cases.iter().map(|(f, _)| *f).collect();
+    cx.vx("g.vx", &grid(&formulas));
+    let names: Vec<String> = (1..=cases.len()).map(|i| format!("g.B{i}")).collect();
+    let expected: Vec<(&str, &str)> = names
+        .iter()
+        .zip(cases)
+        .map(|(n, (_, s))| (n.as_str(), *s))
+        .collect();
+    cx.get_displays("g.vx", &expected)
+}
+
+/// The `x.vx` of case 41.
+const X_VX: &str = "grid g
+  A1: 5
+  A3: true
+  A4: \"5\"
+  A5: 2026-01-01
+  A6: TRUE
+  B1: = ABS(A9)
+  B2: = MAX(A4, 3)
+  B3: = SUM(A1:A5)
+  B4: = A5 > 40000
+  B5: = IF(\"TRUE\", 1, 2)
+  B6: = \"x\" & 1/3
+  B7: = DATE(26, 1, 1)
+  B8: = TRUE + 1
+  B9: = A9 >= \"\"
+  B10: = SUM(A3)
+  B11: = SUM(TRUE, 1)
+  B12: = \"A\" < \"a\"
+";
+
+const X_OUT: &str = "g.B1 = 0
+g.B2 = 3
+g.B3 = 46,028
+g.B4 = true
+g.B5 = 1
+g.B6 = \"x0.333333333333333\"
+g.B7 = 1926-01-01
+g.B8 = 2
+g.B9 = true
+g.B10 = 0
+g.B11 = 2
+g.B12 = false
+g.A6 = true";
+
+// ---------------------------------------------------------------------------
+// The characterisation harness and the oracle (tasks 2–3).
+
+/// Checks one characterisation file: its annotations are current and its
+/// references hold.
+fn check_file(_path: &Path) -> Outcome {
+    Err("not yet: the harness".into())
+}
+
+/// Runs `scripts/oracle.py` with these arguments.
+fn oracle(_args: &[&str]) -> Result<Out, String> {
+    Err("not yet: the oracle".into())
+}
+
+/// The coverage guard over `tests/builtins/*.vx` (phase 5).
+fn coverage() -> Outcome {
+    Err("not yet: the coverage guard".into())
+}
+
+// ---------------------------------------------------------------------------
+
+fn cases() -> Vec<Case> {
+    vec![
+        Case {
+            id: "1",
+            run: |cx| {
+                let out = cx.vinex(&["eval", "FV(6%/year, 10 years, -100 USD/month)"]);
+                exit(&out, 0)?;
+                check(
+                    out.stdout.trim_end() == "15,816.95 USD" && out.stderr.is_empty(),
+                    || format!("expected `15,816.95 USD`, no warning: {}", out.describe()),
+                )?;
+                let j = cx.eval_json("FV(6%/year, 10 years, -100 USD/month)")?;
+                check(j["warnings"] == json!([]), || format!("warnings: {j}"))
+            },
+        },
+        Case {
+            id: "2",
+            run: |cx| {
+                let finance = root().join("tests/builtins/finance.vx");
+                check_file(&finance)?;
+                // A copy whose one `closed-form` value is off by 1 in its
+                // last digit.
+                let text = std::fs::read_to_string(&finance).map_err(|e| e.to_string())?;
+                let (copy, name) = off_by_one(&text)?;
+                let path = cx.path("finance.vx");
+                std::fs::write(&path, copy).unwrap();
+                match check_file(&path) {
+                    Ok(()) => return Err("the harness accepts a wrong closed-form value".into()),
+                    Err(e) => check(e.contains(&name) && e.contains("stated"), || {
+                        format!("the harness's failure doesn't name `{name}` and both values: {e}")
+                    })?,
+                }
+                // The oracle derives the periods itself: a 30-day month is
+                // caught.
+                cx.vx(
+                    "w.vx",
+                    "# ref closed-form = 430506.4467654 USD\n\
+                     w = FV(0.5%/month, 30 years, -100 USD/week)  # => 436,775.70 USD\n",
+                );
+                let path = cx.path("w.vx");
+                let out = oracle(&["--check", path.to_str().unwrap()])?;
+                exit(&out, 1)?;
+                for needle in ["w", "436775.6968964 USD", "430506.4467654 USD"] {
+                    check(out.all().contains(needle), || {
+                        format!("oracle output lacks `{needle}`: {}", out.describe())
+                    })?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "3",
+            run: |cx| {
+                cx.evals(&[
+                    ("PV(6%/year, 10 years, -100 USD/month)", "8,832.10 USD"),
+                    (
+                        "FV(6%/year to %/month, 10 years, -100 USD/month)",
+                        "16,387.93 USD",
+                    ),
+                ])?;
+                let j = cx.eval_json("FV(0.5%/month, 30 years, -100 USD/week)")?;
+                check(j["value"]["display"] == "436,775.70 USD", || format!("{j}"))?;
+                check(diags(&j, "warnings", "convention").len() == 1, || {
+                    format!("expected one `convention` warning: {j}")
+                })
+            },
+        },
+        Case {
+            id: "4",
+            run: |cx| {
+                cx.evals(&[
+                    (
+                        "FV(0.5%/month, 30 years, -12000 USD/year)",
+                        "977,189.38 USD",
+                    ),
+                    ("FV(0.5%/month, 1 year, -1200 USD/year)", "1,200 USD"),
+                    (
+                        "FV(0.5%/month, 30 years, -12000 USD/year, 0, 1)",
+                        "1,037,460.28 USD",
+                    ),
+                    (
+                        "PV(0.5%/month, 30 years, -12000 USD/year)",
+                        "162,254.41 USD",
+                    ),
+                    ("FV(0.5%/month, 360, -12000 USD/year)", "977,189.38 USD"),
+                ])
+            },
+        },
+        Case {
+            id: "4a",
+            run: |cx| {
+                cx.evals(&[
+                    ("FV(0%/month, 30 years, -12000 USD/year)", "360,000 USD"),
+                    (
+                        "FV(0%/month, 30 years, -12000 USD/year, 0, 1)",
+                        "360,000 USD",
+                    ),
+                    ("PV(0%/month, 30 years, -12000 USD/year)", "360,000 USD"),
+                    ("FV(0%, 10, -100)", "1,000"),
+                ])
+            },
+        },
+        Case {
+            id: "5",
+            run: |cx| {
+                cx.eval_errs(
+                    &[
+                        "FV(0.5%/month, 30.5 years, -12000 USD/year)",
+                        "FV(1%/week, 1 year, -100 USD/month)",
+                    ],
+                    "arg",
+                )?;
+                let e = cx.eval_err("FV(6%/year, 10 years, -100 USD/month, 0, 1)", "arg")?;
+                has(&e, "hint", "6%/year to %/month")
+            },
+        },
+        Case {
+            id: "6",
+            run: |cx| {
+                cx.evals(&[
+                    ("FV(6%/year, 10 years, -100)", "1,318.0795"),
+                    ("FV(0.5%/month, 12 months, -100 USD)", "1,233.56 USD"),
+                    ("PMT(0.5%/month, 360, 300000)", "-1,798.6516 month^-1"),
+                ])
+            },
+        },
+        Case {
+            id: "7",
+            run: |cx| {
+                cx.eval_is(
+                    "PMT(0.5%/month, 360 months, 300000 USD, 0, 1)",
+                    "-1,789.70 USD/month",
+                )?;
+                let j = cx.eval_json("PMT(6%/year to %/month, 30 years, 300000 USD)")?;
+                check(
+                    j["value"]["display"] == "-1,798.65 USD/month" && j["warnings"] == json!([]),
+                    || format!("expected `-1,798.65 USD/month`, no warning: {j}"),
+                )
+            },
+        },
+        Case {
+            id: "8",
+            run: |cx| {
+                let e = cx.eval_err("PMT(5%, 30, 100, 0, 2)", "arg")?;
+                check(
+                    e["message"]
+                        == "the payment timing must be 0 (end of period) or 1 (start of period), found 2",
+                    || format!("message: {e}"),
+                )?;
+                cx.eval_is("PMT(5%, 30, 100, 0, 1)", "-6.1954")
+            },
+        },
+        Case {
+            id: "9",
+            run: |cx| {
+                let e = cx.eval_err("PMT(0.5%/month, 360, 300000 USD/month)", "arg")?;
+                has(&e, "hint", "300000 USD")?;
+                let e = cx.eval_err("FV(5%, 10, -100 USD/month)", "arg")?;
+                has(&e, "hint", "5%/month")?;
+                cx.vx("seat.vx", "unit seat\nx = PMT(5%, 10, 100 USD/seat)\n");
+                cx.get_displays("seat.vx", &[("x", "-12.95 USD/seat")])?;
+                cx.eval_is("FV(5%, 10, -100 kg)", "1,257.7893 kg")?;
+                cx.eval_errs(&["FV(5%, 10, -100 USD/month^2)"], "arg")
+            },
+        },
+        Case {
+            id: "10",
+            run: |cx| {
+                cx.vx(
+                    "f.vx",
+                    "rate EUR = 1.1 USD\n\
+                     a = PMT(5%, 10, 100 USD, 10 EUR)\n\
+                     b = PMT(5%, 10, 100 USD, 10)\n\
+                     c = PMT(5%, 10, 100 USD, 0)\n",
+                );
+                let j = cx.get_json("f.vx", &["a", "b", "c"], 1)?;
+                let v = &j["values"];
+                for n in ["a", "b"] {
+                    check(v[n]["error"]["code"] == "unit-mismatch", || {
+                        format!("{n}: expected `unit-mismatch`: {}", v[n])
+                    })?;
+                }
+                has(&v["b"]["error"], "hint", "10 USD")?;
+                let out = cx.vinex(&["get", "f.vx", "a", "b", "c"]);
+                exit(&out, 1)?;
+                check(out.stdout.contains("c = -12.95 USD"), || out.describe())
+            },
+        },
+        Case {
+            id: "11",
+            run: |cx| {
+                cx.eval_is("NPV(5%/month, 100 USD/month)", "95.24 USD")?;
+                cx.eval_errs(
+                    &["NPV(5%, 100 USD/month)", "NPV(5%/month, 100 USD/year)"],
+                    "arg",
+                )
+            },
+        },
+        Case {
+            id: "12",
+            run: |cx| {
+                let j = cx.eval_json("FV(0.06/12, 10, -200, -500, 1)")?;
+                check(
+                    j["value"]["fraction"] == "2643357055037623453414407/1024000000000000000000"
+                        && j["value"]["display"] == "2,581.4034",
+                    || format!("{j}"),
+                )?;
+                cx.evals(&[
+                    ("NPV(10%, -10000, 3000, 4200, 6800)", "1,188.4434"),
+                    ("PV(0.08/12, 240, 500)", "-59,777.1459"),
+                    ("PMT(0.08/12, 10, 10000)", "-1,037.0321"),
+                ])
+            },
+        },
+        Case {
+            id: "13",
+            run: |cx| {
+                cx.evals(&[
+                    ("LEN(1234567)", "7"),
+                    ("LEFT(1234.5, 2)", "\"12\""),
+                    ("FIND(5, 12345)", "5"),
+                    ("SUBSTITUTE(1234, 2, 9)", "\"1934\""),
+                    ("UPPER(5)", "\"5\""),
+                ])
+            },
+        },
+        Case {
+            id: "14",
+            run: |cx| {
+                cx.evals(&[("LEN(1/3)", "36"), ("LEN(10%)", "3")])?;
+                let j = cx.eval_json("VALUE(1/3)")?;
+                check(
+                    j["value"]["fraction"] == "1/3" && j["value"]["exact"] == true,
+                    || format!("{j}"),
+                )?;
+                cx.eval_is("VALUE(1/3) * 3", "1")
+            },
+        },
+        Case {
+            id: "15",
+            run: |cx| {
+                let e = cx.eval_err("LEN(5 USD)", "type")?;
+                has(&e, "hint", "NUMBER(x, \"USD\")")?;
+                cx.eval_errs(&["LEN(true)"], "type")?;
+                let e = cx.eval_err("LEN(2026-01-05)", "type")?;
+                has(&e, "hint", "yyyy-mm-dd")?;
+                cx.evals(&[
+                    ("\"a\" & 1234567", "\"a1,234,567\""),
+                    ("LEN(\"\" & 1234567)", "9"),
+                ])
+            },
+        },
+        Case {
+            id: "16",
+            run: |cx| {
+                cx.eval_is(
+                    "PROPER(\"hello-world o'neil 2-way\")",
+                    "\"Hello-World O'Neil 2-Way\"",
+                )?;
+                let j = cx.eval_json("TRIM(\"  a \t b  \")")?;
+                check(j["value"]["value"] == "a \t b", || format!("{j}"))?;
+                cx.evals(&[
+                    ("SUBSTITUTE(\"abc\", \"\", \"x\")", "\"abc\""),
+                    ("FIND(\"\", \"abc\")", "1"),
+                ])
+            },
+        },
+        Case {
+            id: "17",
+            run: |cx| {
+                cx.eval_errs(
+                    &[
+                        "LEFT(\"abc\", -1)",
+                        "MID(\"abcdef\", 0, 2)",
+                        "MID(\"abcdef\", 2, -1)",
+                        "FIND(\"b\", \"abc\", 5)",
+                        "SUBSTITUTE(\"a-b\", \"-\", \"+\", 0)",
+                    ],
+                    "arg",
+                )
+            },
+        },
+        Case {
+            id: "18",
+            run: |cx| {
+                cx.evals(&[
+                    ("FIND(\"b\", \"abcb\", 3)", "4"),
+                    ("SUBSTITUTE(\"a-b-c\", \"-\", \"+\", 2)", "\"a-b+c\""),
+                ])?;
+                cx.eval_errs(&["FIND(\"a\", \"b\")"], "not-found")
+            },
+        },
+        Case {
+            id: "19",
+            run: |cx| {
+                cx.evals(&[
+                    ("TEXT(5, \"00\")", "\"05\""),
+                    ("TEXT(5, \"000.0\")", "\"005.0\""),
+                    ("TEXT(5, \"0.0#\")", "\"5.0\""),
+                    ("TEXT(0, \"#\")", "\"\""),
+                    ("TEXT(5, \"0.\")", "\"5.\""),
+                    ("TEXT(5, \"0.##\")", "\"5.\""),
+                    ("TEXT(1234.567, \"#,##0.00\")", "\"1,234.57\""),
+                    ("TEXT(1234567, \"0,000\")", "\"1,234,567\""),
+                    ("TEXT(-2.5, \"0\")", "\"-3\""),
+                    ("TEXT(-0.4, \"0\")", "\"0\""),
+                    ("TEXT(0.125, \"0.0%\")", "\"12.5%\""),
+                    ("TEXT(5 USD, \"0.00\")", "\"5.00\""),
+                ])
+            },
+        },
+        Case {
+            id: "20",
+            run: |cx| {
+                cx.evals(&[
+                    (
+                        "TEXT(2026-03-05, \"dddd d mmmm yyyy\")",
+                        "\"Thursday 5 March 2026\"",
+                    ),
+                    ("TEXT(2026-03-05, \"dd/mm/yy\")", "\"05/03/26\""),
+                    ("TEXT(2026-03-05, \"YYYY-MM-DD\")", "\"2026-03-05\""),
+                    ("TEXT(2026-03-05, \"mmm yyyy\")", "\"Mar 2026\""),
+                ])
+            },
+        },
+        Case {
+            id: "21",
+            run: |cx| {
+                cx.eval_errs(&["TEXT(5, \"0.0 USD\")", "TEXT(1234, \"#,##0,\")"], "arg")?;
+                cx.eval_errs(
+                    &[
+                        "TEXT(\"abc\", \"0\")",
+                        "TEXT(true, \"0\")",
+                        "TEXT(5, \"yyyy-mm-dd\")",
+                        "TEXT(2026-03-05, \"0\")",
+                    ],
+                    "type",
+                )
+            },
+        },
+        Case {
+            id: "22",
+            run: |cx| {
+                cx.eval_errs(&["VALUE(\"(5)\")"], "type")?;
+                cx.eval_is("VALUE(\"1,234.5\")", "1,234.5")?;
+                cx.eval_errs(&["VALUE(true)"], "type")
+            },
+        },
+        Case {
+            id: "23",
+            run: |cx| {
+                cx.eval_is("LEN(\"👍🏽\")", "2")?;
+                let e = cx.eval_err("CONCAT()", "arg")?;
+                check(
+                    e["message"] == "CONCAT takes at least 1 argument(s), got 0",
+                    || format!("message: {e}"),
+                )
+            },
+        },
+        Case {
+            id: "24",
+            run: |cx| {
+                cx.evals(&[
+                    ("MOD(10 USD, 3)", "1 USD"),
+                    ("MOD(-3, 2)", "1"),
+                    ("MOD(3, -2)", "-1"),
+                    ("MOD(25%, 10%)", "5%"),
+                    ("MOD(1 h, 25 min)", "0.166667 h"),
+                ])
+            },
+        },
+        Case {
+            id: "25",
+            run: |cx| {
+                cx.eval_errs(&["MOD(10, 3 USD)"], "unit-mismatch")?;
+                cx.vx("f.vx", "rate EUR = 1.1 USD\nx = MOD(10 USD, 3 EUR)\n");
+                cx.get_displays("f.vx", &[("x", "!unit-mismatch")])?;
+                cx.eval_errs(&["MOD(5, 0)"], "div-zero")
+            },
+        },
+        Case {
+            id: "26",
+            run: |cx| {
+                cx.evals(&[
+                    ("FLOOR(3.7, 2)", "2"),
+                    ("FLOOR(-2.5, -2)", "-2"),
+                    ("FLOOR(-2.5, 2)", "-4"),
+                    ("FLOOR(1.58, 0.1)", "1.5"),
+                    ("FLOOR(0.234, 0.01)", "0.23"),
+                    ("CEILING(2.5, 1)", "3"),
+                    ("CEILING(-2.5, -2)", "-4"),
+                    ("CEILING(-2.5, 2)", "-2"),
+                    ("CEILING(1.5, 0.1)", "1.5"),
+                    ("CEILING(0.234, 0.01)", "0.24"),
+                ])
+            },
+        },
+        Case {
+            id: "27",
+            run: |cx| {
+                cx.eval_errs(&["FLOOR(2.5, -2)", "CEILING(2.5, -2)"], "domain")?;
+                cx.eval_errs(&["FLOOR(5, 0)"], "div-zero")?;
+                cx.evals(&[
+                    ("CEILING(5, 0)", "0"),
+                    ("FLOOR(12.34 USD, 0.05)", "12.30 USD"),
+                    ("CEILING(12.34 USD, 0.05 USD)", "12.35 USD"),
+                    ("FLOOR(12.5%, 1%)", "12%"),
+                ])?;
+                cx.eval_errs(&["FLOOR(5 USD, 1 m)"], "unit-mismatch")?;
+                cx.eval_errs(&["FLOOR(5)"], "arg")
+            },
+        },
+        Case {
+            id: "28",
+            run: |cx| {
+                cx.vx("f.vx", "fn floor(x, s) = x - MOD(x, s)\ny = floor(7, 2)\n");
+                let j = cx.json(&["check", "f.vx"], 1)?;
+                check(
+                    diags(&j, "errors", "duplicate-name")
+                        .iter()
+                        .any(|d| d["line"] == 2 && d["col"] == 4),
+                    || format!("no `duplicate-name` at 2:4: {j}"),
+                )
+            },
+        },
+        Case {
+            id: "29",
+            run: |cx| {
+                cx.evals(&[("0^0", "1"), ("POWER(0, 0)", "1")])?;
+                cx.eval_errs(&["POWER(0, -1)"], "div-zero")
+            },
+        },
+        Case {
+            id: "30",
+            run: |cx| {
+                for expr in [
+                    "LEFT(\"abc\", 1.9)",
+                    "ROUND(1.5, 1.5)",
+                    "EDATE(2026-01-31, 1.5)",
+                    "DATE(2026, 1.5, 1)",
+                ] {
+                    let e = cx.eval_err(expr, "arg")?;
+                    has(&e, "message", "must be a whole number, found")
+                        .and_then(|_| has(&e, "hint", "ROUNDDOWN"))
+                        .map_err(|m| format!("{expr}: {m}"))?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "31",
+            run: |cx| {
+                let e = cx.eval_err("XLOOKUP(1, [1, 2], [3])", "arg")?;
+                has(&e, "message", "2")?;
+                has(&e, "message", "1")?;
+                cx.eval_is("XLOOKUP(2, [1, 2], [3, 4])", "4")
+            },
+        },
+        Case {
+            id: "32",
+            run: |cx| {
+                cx.evals(&[
+                    ("COUNT([2026-01-01, 1])", "2"),
+                    ("COUNT([\"a\", true, 1, 2 USD])", "2"),
+                    ("COUNTA([1, 1/0])", "2"),
+                    ("COUNTBLANK([\"\", blank])", "1"),
+                ])
+            },
+        },
+        Case {
+            id: "33",
+            run: |cx| {
+                cx.eval_errs(&["MEDIAN([])"], "domain")?;
+                cx.eval_errs(&["LOG(8, 1)", "AVERAGE([])"], "div-zero")?;
+                cx.evals(&[
+                    ("MIN([])", "0"),
+                    ("AND([])", "true"),
+                    ("OR([])", "false"),
+                    ("XOR([])", "false"),
+                ])
+            },
+        },
+        Case {
+            id: "34",
+            run: |cx| {
+                cx.evals(&[
+                    ("INT(15.5%)", "0%"),
+                    ("ROUND(15%, 1)", "20%"),
+                    ("CEILING(12.5%, 1%)", "13%"),
+                    ("AVERAGE(5%, 10%)", "7.5%"),
+                    ("MEDIAN(1, 5%, 10%)", "0.1"),
+                    ("PRODUCT(10%, 20%)", "0.02"),
+                    ("SQRT(4%)", "0.2"),
+                    ("FIRST([5%, 1])", "5%"),
+                ])
+            },
+        },
+        Case {
+            id: "35",
+            run: |cx| {
+                let e = cx.eval_err("4%/month + 1%", "unit-mismatch")?;
+                has(&e, "message", "%/month")?;
+                has(&e, "hint", "4%/month + 1%/month")?;
+                let e = cx.eval_err("6%/year to %", "unit-mismatch")?;
+                has(&e, "message", "%/year")?;
+                has(&e, "hint", "to %/month")?;
+                cx.evals(&[
+                    ("UNITOF(6%/year)", "\"%/year\""),
+                    ("NUMBER(6%/year, UNITOF(6%/year))", "6"),
+                ])?;
+                let j = cx.json(&["eval", "25 EUR > 1 USD"], 1)?;
+                let hints: Vec<&Json> = j["errors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(std::iter::once(&j["value"]["error"]))
+                    .map(|d| &d["hint"])
+                    .collect();
+                check(
+                    hints
+                        .iter()
+                        .any(|h| h.as_str().is_some_and(|h| h.contains("to EUR"))),
+                    || format!("no hint with `to EUR`: {j}"),
+                )
+            },
+        },
+        Case {
+            id: "36",
+            run: |cx| {
+                let mut calls = Vec::new();
+                for name in vinex::functions::BUILTINS {
+                    let Some((min, max)) = vinex::functions::arity_of(name) else {
+                        continue;
+                    };
+                    let call = |n: usize| format!("{name}({})", vec!["1"; n].join(", "));
+                    if min > 0 {
+                        calls.push(call(min - 1));
+                    }
+                    if max != usize::MAX {
+                        calls.push(call(max + 1));
+                    }
+                }
+                check(calls.len() > 40, || format!("only {} calls", calls.len()))?;
+                for call in &calls {
+                    let e = cx.eval_err(call, "arg")?;
+                    has(&e, "message", " takes ")
+                        .and_then(|_| has(&e, "message", ", got "))
+                        .map_err(|m| format!("{call}: {m}"))?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "37",
+            run: |cx| {
+                cx.evals(&[
+                    ("DATE(26, 1, 1)", "0026-01-01"),
+                    ("DATE(0, 13, 1)", "0001-01-01"),
+                    ("DATE(2026, 13, 1)", "2027-01-01"),
+                    ("DATE(2026, 2, 29)", "2026-03-01"),
+                    ("DATE(2026, 0, 0)", "2025-11-30"),
+                ])?;
+                cx.eval_errs(&["DATE(10000, 1, 1)", "DATE(0, 1, 1)"], "domain")
+            },
+        },
+        Case {
+            id: "38",
+            run: |cx| {
+                cx.evals(&[
+                    ("WEEKDAY(2026-12-10)", "5"),
+                    ("WEEKDAY(2026-12-10, 2)", "4"),
+                    ("WEEKDAY(2026-12-10, 3)", "3"),
+                    ("WEEKDAY(2026-12-10, 16)", "6"),
+                ])?;
+                cx.eval_errs(&["WEEKDAY(2026-12-10, 4)"], "domain")
+            },
+        },
+        Case {
+            id: "39",
+            run: |cx| {
+                cx.evals(&[
+                    ("\"a\" < \"B\"", "false"),
+                    ("\"Zebra\" < \"apple\"", "true"),
+                ])?;
+                cx.vx(
+                    "n.vx",
+                    "table n\n| name |\n| ---- |\n| apple |\n| Zebra |\n| banana |\n",
+                );
+                let out = cx.vinex(&["get", "n.vx", "(n sort by name).name"]);
+                exit(&out, 0)?;
+                check(
+                    out.stdout.trim_end() == "[\"Zebra\", \"apple\", \"banana\"]",
+                    || out.describe(),
+                )
+            },
+        },
+        Case {
+            id: "40",
+            run: |_| coverage(),
+        },
+        Case {
+            id: "41",
+            run: |cx| {
+                cx.vx("x.vx", X_VX);
+                let mut args = vec!["get", "x.vx"];
+                let names: Vec<String> = (1..=12).map(|i| format!("g.B{i}")).collect();
+                args.extend(names.iter().map(String::as_str));
+                args.push("g.A6");
+                let out = cx.vinex(&args);
+                exit(&out, 0)?;
+                check(out.stdout.trim_end() == X_OUT, || {
+                    format!("expected\n{X_OUT}\n{}", out.describe())
+                })
+            },
+        },
+        Case {
+            id: "42",
+            run: |cx| {
+                grid_is(
+                    cx,
+                    &[
+                        ("ROUND(A9, 0)", "0"),
+                        ("MOD(A9, 2)", "0"),
+                        ("LEN(A9)", "0"),
+                        ("UPPER(A9)", "\"\""),
+                        ("A5 * 1", "46,023"),
+                        ("YEAR(45000)", "2,023"),
+                        ("COUNT(A1:A5)", "2"),
+                        ("MAX(A3, 0)", "0"),
+                        ("YEAR(A9)", "1,899"),
+                        ("AND(A3)", "true"),
+                        ("OR(A1:A4)", "true"),
+                        ("AND(A3, A4, A9)", "true"),
+                    ],
+                )
+            },
+        },
+        Case {
+            id: "43",
+            run: |cx| {
+                grid_is(
+                    cx,
+                    &[
+                        ("LEFT(\"abc\", 1.9)", "\"a\""),
+                        ("EDATE(A5, 1.5)", "2026-02-01"),
+                        ("0^0", "!domain"),
+                        ("POWER(A9, 0)", "!domain"),
+                        ("PMT(5%, 30, 100, 0, 2)", "-6.1954"),
+                        ("IF(\"yes\", 1, 2)", "!type"),
+                        ("LEN(1/3)", "17"),
+                        ("\"x\" & 1234567", "\"x1234567\""),
+                        ("TEXT(A5, \"0\")", "\"46023\""),
+                    ],
+                )
+            },
+        },
+        Case {
+            id: "44",
+            run: |cx| {
+                cx.vx(
+                    "f.vx",
+                    "y = TRUE\n\
+                     z = ISNUMBER(2026-01-01)\n\
+                     grid g\n  A5: 2026-01-01\n  B1: = ISNUMBER(A5)\n  B2: = \"a\" == \"A\"\n",
+                );
+                let j = cx.get_json("f.vx", &["y", "z", "g.B1", "g.B2"], 1)?;
+                let v = &j["values"];
+                check(v["y"]["error"]["code"] == "unknown-name", || {
+                    format!("y: {}", v["y"])
+                })?;
+                has(&v["y"]["error"], "hint", "did you mean `true`?")?;
+                for (n, shown) in [("z", "false"), ("g.B1", "true"), ("g.B2", "true")] {
+                    check(v[n]["display"] == shown, || format!("{n}: {}", v[n]))?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "45",
+            run: |cx| {
+                cx.vx(
+                    "t.vx",
+                    "table t excel\n\
+                     | a | c = a + 1 | s = SUM(a) | ok = AND(a) |\n\
+                     | - | --------- | ---------- | ----------- |\n\
+                     | TRUE | | | |\n\
+                     | \"5\" | | | |\n\
+                     | | | | |\n",
+                );
+                cx.get_displays(
+                    "t.vx",
+                    &[
+                        ("t[1].c", "2"),
+                        ("t[2].c", "6"),
+                        ("t[3].c", "1"),
+                        ("t[1].s", "0"),
+                        ("t[1].ok", "true"),
+                    ],
+                )
+            },
+        },
+        Case {
+            id: "46",
+            run: |cx| {
+                let read = |p: &str| {
+                    std::fs::read_to_string(root().join(p)).map_err(|e| format!("{p}: {e}"))
+                };
+                let config = read(".cargo/mutants.toml")?;
+                for needle in [
+                    "src/functions.rs",
+                    "src/ops.rs",
+                    "src/units.rs",
+                    "src/num.rs",
+                    "test_tool = \"nextest\"",
+                ] {
+                    check(config.contains(needle), || {
+                        format!(".cargo/mutants.toml lacks `{needle}`")
+                    })?;
+                }
+                let workflow = read(".github/workflows/mutants.yml")?;
+                for needle in ["schedule", "cargo mutants", "--shard"] {
+                    check(workflow.contains(needle), || {
+                        format!("mutants.yml lacks `{needle}`")
+                    })?;
+                }
+                let known = read("mutants/KNOWN.md")?;
+                check(
+                    !known
+                        .lines()
+                        .any(|l| l.starts_with('|') && l.contains("src/functions.rs")),
+                    || "mutants/KNOWN.md has a row in src/functions.rs".into(),
+                )?;
+                // The fixture (phase 7) has one recorded survivor reported
+                // 7 lines lower, and one new one: only the new one fails.
+                let fixture = root().join("tests/mutants");
+                let script = root().join("scripts/mutants.py");
+                let out = python(
+                    cx,
+                    &[
+                        script.to_str().unwrap(),
+                        "--known",
+                        fixture.join("KNOWN.md").to_str().unwrap(),
+                        fixture.to_str().unwrap(),
+                    ],
+                )?;
+                exit(&out, 1)
+            },
+        },
+        Case {
+            id: "47",
+            run: |cx| {
+                let mut files = vec![root().join("SPEC.md"), root().join("README.md")];
+                let examples = std::fs::read_dir(root().join("examples")).unwrap();
+                let mut examples: Vec<PathBuf> =
+                    examples.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                examples.sort();
+                check(!examples.is_empty(), || "examples/ is empty".into())?;
+                files.extend(examples);
+                for f in &files {
+                    let out = cx.vinex(&["calc", f.to_str().unwrap(), "--check"]);
+                    exit(&out, 0).map_err(|e| format!("{}: {e}", f.display()))?;
+                }
+                Ok(())
+            },
+        },
+    ]
+}
+
+/// `text` with its first `closed-form` value off by one in its last digit,
+/// and the name of the declaration that reference is for.
+fn off_by_one(text: &str) -> Result<(String, String), String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("# ref closed-form = "))
+        .ok_or("no closed-form reference")?;
+    let line = lines[at];
+    let last = line
+        .rfind(|c: char| c.is_ascii_digit())
+        .ok_or("no digit in the reference")?;
+    let digit = line.as_bytes()[last] - b'0';
+    let bumped = format!("{}{}{}", &line[..last], (digit + 1) % 10, &line[last + 1..]);
+    let name = lines[at + 1..]
+        .iter()
+        .find_map(|l| l.split_once(" = ").map(|(n, _)| n.trim().to_string()))
+        .filter(|n| !n.starts_with('#'))
+        .ok_or("no declaration after the reference")?;
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    out[at] = bumped;
+    Ok((out.join("\n") + "\n", name))
+}
+
+/// Runs a Python 3 script: `python3`, or `python` where only that exists
+/// (Windows). Isolated mode (`-I`): no user site, no script directory on
+/// the path. No interpreter is a failure, not a skip.
+fn python(cx: &Cx, args: &[&str]) -> Result<Out, String> {
+    let _ = (cx, args);
+    Err("not yet: python".into())
+}
+
+// ---------------------------------------------------------------------------
+
+/// What running a case came to.
+enum Run {
+    Passed,
+    /// Its expectations don't hold (yet).
+    Failed(String),
+    /// A command it ran crashed, whatever its checks said.
+    Crashed(String),
+}
+
+/// Runs a case in a fresh directory; also reports whether any command
+/// timed out. A panic in the case (a schema violation tests/common found)
+/// is a failure.
+fn run_case(c: &Case, limit: Duration) -> (Run, bool) {
+    let cx = Cx {
+        dir: case_dir(c.id),
+        limit,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (c.run)(&cx)))
+        .unwrap_or_else(|p| {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            Err(format!("panicked: {msg}"))
+        });
+    let _ = std::fs::remove_dir_all(&cx.dir);
+    let crashes = cx.crashes.take();
+    let run = match outcome {
+        _ if !crashes.is_empty() => Run::Crashed(crashes.join("\n\n")),
+        Ok(()) => Run::Passed,
+        Err(e) => Run::Failed(e),
+    };
+    (run, cx.timed_out.get())
+}
+
+/// Whether a case's run is what its place in `PENDING` asks for. A crash
+/// fails the test either way.
+fn verdict(id: &str, pending: bool, run: Run) -> Outcome {
+    match (pending, run) {
+        (_, Run::Crashed(e)) => Err(format!("case {id} crashed: {e}")),
+        (false, Run::Passed) | (true, Run::Failed(_)) => Ok(()),
+        (false, Run::Failed(e)) => Err(format!("case {id} fails: {e}")),
+        (true, Run::Passed) => Err(format!("case {id} now passes — remove it from PENDING")),
+    }
+}
+
+fn judge(c: &Case) -> Outcome {
+    let pending = PENDING.contains(&c.id);
+    let limit = if pending { PENDING_LIMIT } else { NO_HANG };
+    let (mut run, timed_out) = run_case(c, limit);
+    if pending && timed_out && matches!(run, Run::Failed(_)) {
+        // A case a phase fixed but that is slow isn't left in PENDING
+        // unnoticed.
+        run = run_case(c, NO_HANG).0;
+    }
+    if let (true, Run::Failed(e)) = (pending, &run) {
+        if std::env::var_os("VINEX_BUILTINS_VERBOSE").is_some() {
+            eprintln!("pending case {} fails: {e}\n", c.id);
+        }
+    }
+    verdict(c.id, pending, run)
+}
+
+fn case_dir(id: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vinex-builtins-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn m3b_acceptance() {
+    let cases = cases();
+    for id in PENDING {
+        assert!(
+            cases.iter().any(|c| c.id == *id),
+            "PENDING names unknown case {id}"
+        );
+    }
+    let mut ids: Vec<&str> = cases.iter().map(|c| c.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), cases.len(), "a case id is repeated");
+    let results: Vec<Outcome> = std::thread::scope(|s| {
+        let handles: Vec<_> = cases.iter().map(|c| s.spawn(move || judge(c))).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+#[test]
+fn a_crash_fails_the_test_even_in_a_pending_case() {
+    let crash = || Run::Crashed("vinex [\"check\"] crashed".into());
+    assert!(verdict("9", true, crash()).is_err());
+    assert!(verdict("9", false, crash()).is_err());
+    assert!(verdict("9", true, Run::Failed("no".into())).is_ok());
+    assert!(verdict("9", true, Run::Passed).is_err());
+    assert!(verdict("9", false, Run::Passed).is_ok());
+}

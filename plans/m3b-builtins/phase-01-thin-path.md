@@ -278,12 +278,12 @@ behaviour the design keeps); list those ids in the Notes. Expected to pass today
 verified: 12, 29, 39, 47, and possibly 22, 36 and 37.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run builtins` passes with `PENDING` = every case that fails on the
+- [x] `cargo nextest run builtins` passes with `PENDING` = every case that fails on the
       base build; removing any id from `PENDING` makes the test fail with "case N" and
       the reason
-- [ ] adding a passing id to `PENDING` fails with "case N now passes — remove it from
+- [x] adding a passing id to `PENDING` fails with "case N now passes — remove it from
       PENDING"
-- [ ] Notes list the cases that pass on the base build
+- [x] Notes list the cases that pass on the base build
 
 ### Task 2: The characterisation harness
 **Files:**
@@ -392,3 +392,17 @@ Everything else identical.
 - [ ] differential run reported; user-visible deviations listed
 
 ## Notes (implementation)
+
+### Task 1
+
+- Cases that already pass on the base build (`eaf863b`), so are not in `PENDING`: **12, 22,
+  25, 29, 36, 37, 39, 47**. Of the plan's "possibly" list, 22, 36 and 37 pass; 25 passes
+  too (`MOD(10, 3 USD)` and `MOD(10 USD, 3 EUR)` are already `unit-mismatch`, `MOD(5, 0)`
+  `div-zero`): it now guards those codes while phase 4 changes `MOD`'s plain divisor.
+- Every pending case was run and fails for the reason its phase fixes (seen with
+  `VINEX_BUILTINS_VERBOSE=1`); none fails on a test mistake.
+- Case 46's script part asserts only exit 1 on `tests/mutants/`; phase 7 task 1 adds the
+  fixture and the "names the new survivor, not the shifted one" checks.
+- `cargo nextest run builtins` matches no test name (nextest filters on test names, not
+  binaries): the focused run is `cargo nextest run --test builtins`.
+
