@@ -60,7 +60,7 @@ user-visible deviations at the end.
 ### Task 1: small values and rounding
 **Files:** `src/value.rs` (`fmt_num`), `src/num.rs`, `tests/cli.rs`, `SPEC.md` (§11.2)
 **Acceptance criteria:**
-- [ ] `0.0004 USD/kWh` → `0.0004 USD/kWh`; `0.015 USD` → `0.015 USD`; `0.001%` → `0.001%`;
+- [x] `0.0004 USD/kWh` → `0.0004 USD/kWh`; `0.015 USD` → `0.015 USD`; `0.001%` → `0.001%`;
       `0.000137 to %` → `0.0137%`; `12.345 USD` → `12.35 USD`; `5.001 USD` → `5 USD`;
       `0.125 USD` → `0.13 USD`; `1/3 to %` → `33.33%` — case 58
 

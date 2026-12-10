@@ -1601,7 +1601,29 @@ exact value.
   this form back ([§9.3](#93-data-cells)); expressions do not.
 - Currencies: the currency's minor unit (USD 2 decimals, JPY 0), with `.00`
   dropped for whole amounts: `725 USD`, `12.50 USD`.
-- Percent: up to 2 decimals, trailing zeros trimmed: `4%`, `42.31%`.
+- Percent and per mille: up to 2 decimals, trailing zeros trimmed: `4%`,
+  `42.31%`, `5‰`.
+- Small amounts: when a currency's minor unit (`d` decimals) or a percent's
+  or per mille's 2 decimals would show a non-zero value as 0 or with one
+  significant digit (its magnitude is below `10^(1-d)`: 0.1 USD, 10 JPY,
+  0.1%) and rounding to them changes it, it shows 3 significant digits
+  instead, trailing zeros trimmed: `0.015 USD`, `0.0004 USD/kWh`, `0.4 JPY`,
+  `0.0137%`. `0.05 USD` is exact at 2 decimals and `0.123 USD` is above
+  0.1 USD, so they show as usual (`0.05 USD`, `0.12 USD`).
+- Display rounds half away from zero (`0.125 USD` is `0.13 USD`); the
+  arithmetic's half-even rounding ([§8.1](#81-exact-arithmetic)) is
+  unaffected.
+
+```vinex isolated
+# vinex 0.1
+energy = 0.0004 USD/kWh * 1  # => 0.0004 USD/kWh
+fee    = 0.015 USD * 1       # => 0.015 USD
+tiny   = 0.000137 to %       # => 0.0137%
+cents  = 12.345 USD * 1      # => 12.35 USD
+round  = 5.001 USD * 1       # => 5 USD
+half   = 0.125 USD * 1       # => 0.13 USD
+third  = 1/3 to %            # => 33.33%
+```
 - Units after the number and a space, plural for a single full-word unit:
   `6.2 months`, `5 km/h`. A unit with only negative exponents is written
   with them, never plural: `5 / 1 s` is `5 s^-1`, `1 / (1 s * 1 m)` is

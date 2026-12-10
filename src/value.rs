@@ -494,7 +494,11 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     }
     if n.hint.is_some() {
         let v = &n.v * num::int(n.hint.scale());
-        let s = fmt_decimal(&v, 2, true);
+        let s = if small(&v, 2) {
+            sig3(&v)
+        } else {
+            fmt_decimal(&v, 2, true)
+        };
         let per = match reg.display_per(&n.unit) {
             Some(per) => per,
             None if n.unit.is_none() => String::new(),
@@ -509,6 +513,7 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
         .find(|(u, e)| *e > 0 && reg.is_currency(u))
         .and_then(|(u, _)| reg.def(u).minor);
     let s = match currency {
+        Some(minor) if small(&n.v, minor) => sig3(&n.v),
         Some(minor) => {
             let whole = num::round_dp(&n.v, minor as i64);
             if num::is_integer(&whole) {
@@ -531,6 +536,27 @@ pub fn fmt_num(n: &Num, reg: &Registry) -> String {
     }
     let is_one = s == "1" || s == "-1";
     format!("{s} {}", reg.display_plural(&n.unit, is_one))
+}
+
+/// Whether a non-zero amount shown with `d` decimals (a currency's minor
+/// unit, or a percent's 2) is small enough that `d` decimals would show it as
+/// 0 or with one significant digit, and rounding to them changes it (§11.2).
+/// A value that rounds up to `10^(1-d)` at three digits isn't small.
+fn small(v: &R, d: u32) -> bool {
+    !v.is_zero()
+        && num::floor_log10(v) < 1 - d as i64
+        && num::round_dp(v, sig3_dp(v) as i64).abs() < num::pow10r(1 - d as i64)
+        && num::round_dp(v, d as i64) != *v
+}
+
+/// Decimals that show three significant digits of `v` ≠ 0.
+fn sig3_dp(v: &R) -> u32 {
+    (2 - num::floor_log10(v)).max(0) as u32
+}
+
+/// Three significant digits, trailing zeros trimmed: `0.015`, `0.0137`.
+fn sig3(v: &R) -> String {
+    fmt_decimal(v, sig3_dp(v), true)
 }
 
 /// `dp` decimals with `,` grouping; trailing zeros trimmed when `trim`.
@@ -1608,6 +1634,27 @@ mod tests {
         assert_eq!(fmt_num(&p, &reg), "4%/month");
         let months = Num::with_unit(parse_decimal("6.2068").unwrap(), Unit::single("month"));
         assert_eq!(fmt_num(&months, &reg), "6.2068 months");
+    }
+
+    #[test]
+    fn small_currency_amounts_show_three_significant_digits() {
+        let reg = Registry::new();
+        let usd = |s: &str| Num::with_unit(parse_decimal(s).unwrap(), Unit::single("USD"));
+        assert_eq!(fmt_num(&usd("0.015"), &reg), "0.015 USD");
+        // Rounding up to the minor unit's range shows the minor unit.
+        assert_eq!(fmt_num(&usd("0.09996"), &reg), "0.10 USD");
+    }
+
+    #[test]
+    fn small_percents_show_three_significant_digits() {
+        let reg = Registry::new();
+        let pct = |s: &str| {
+            let mut p = n(s);
+            p.hint = Hint::Percent;
+            fmt_num(&p, &reg)
+        };
+        assert_eq!(pct("0.00001"), "0.001%");
+        assert_eq!(pct("0.000137"), "0.0137%");
     }
 
     #[test]
