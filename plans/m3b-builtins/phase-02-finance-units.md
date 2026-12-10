@@ -207,8 +207,8 @@ exclude_re = []
 ```
 
 **Acceptance criteria:**
-- [ ] the full gate passes with no test changed
-- [ ] `cargo mutants --list -f src/functions.rs --re 'finance'` lists only mutants in the
+- [x] the full gate passes with no test changed
+- [x] `cargo mutants --list -f src/functions.rs --re 'finance'` lists only mutants in the
       finance group's functions (record the count in Notes)
 
 ### Task 2: Amounts, per-time values, one money unit, `type`
@@ -297,3 +297,16 @@ each class and list it in Notes.
       resolved; timings, differential and deviations reported
 
 ## Notes (implementation)
+
+### Task 1
+
+- `builtin_inner` checks the argument count, then asks each group in turn (`logic`,
+  `maths`, `text`, `dates`, `finance`, `lookups`); a group returns `None` for a name that
+  isn't its own. Aggregates, counts, `NUMBER` and `UNITOF` are in `maths`; `ROW`, `ROWS`,
+  `FIRST`, `LAST` in `lookups`.
+- The finance helpers are named for their group so `--re 'finance'` selects them:
+  `finance_rate`, `finance_periods`, `finance_payment`, `finance_annuity` (PMT, PV, FV),
+  `finance_div_zero`.
+- `cargo mutants --list -f src/functions.rs --re 'finance'`: 53 mutants, every one in
+  `finance`, `finance_annuity`, `finance_payment`, `finance_periods`, `finance_rate` or
+  `finance_div_zero`.

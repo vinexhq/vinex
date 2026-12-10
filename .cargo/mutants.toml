@@ -1,0 +1,4 @@
+# Mutation testing (M3b). Equivalent mutants are excluded below, each with its reason.
+examine_globs = ["src/functions.rs", "src/ops.rs", "src/units.rs", "src/num.rs"]
+test_tool = "nextest"
+exclude_re = []

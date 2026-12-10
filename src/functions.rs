@@ -182,7 +182,7 @@ pub const BUILTINS: &[&str] = &[
 ];
 
 /// The `div-zero` error of a finance function whose rate is -100%.
-fn minus_100(name: &str) -> Value {
+fn finance_div_zero(name: &str) -> Value {
     Value::err(
         "div-zero",
         format!("{name} with a rate of -100% divides by zero"),
@@ -332,6 +332,9 @@ fn float_result(f: f64) -> Value {
     }
 }
 
+/// A group of built-ins: the value of `name` when it is one of the group's.
+type Group<'d> = fn(&Evaluator<'d>, &str, &[Value], Ctx) -> Result<Option<Value>, Value>;
+
 impl<'d> Evaluator<'d> {
     /// Numbers from aggregate arguments, skipping blanks.
     fn numbers(&self, args: &[Value], ctx: Ctx, fname: &str) -> Result<Vec<Rc<Num>>, Value> {
@@ -395,14 +398,34 @@ impl<'d> Evaluator<'d> {
     }
 
     fn builtin_inner(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Value, Value> {
-        let reg = &self.reg;
         // Checked before the arguments were evaluated, and again here: the
         // arms below index `args` within these counts.
         if let Some(e) = arity_of(name).and_then(|(lo, hi)| self.arity(name, args.len(), lo, hi)) {
             return Err(e);
         }
+        // One method per group of built-ins (§13.1); each returns `None`
+        // for a name that isn't one of its own.
+        let groups: [Group<'d>; 6] = [
+            Self::logic,
+            Self::maths,
+            Self::text,
+            Self::dates,
+            Self::finance,
+            Self::lookups,
+        ];
+        for group in groups {
+            if let Some(v) = group(self, name, args, ctx)? {
+                return Ok(v);
+            }
+        }
+        Err(not_provided(name, self.doc, true))
+    }
+
+    /// Logic: `ISERROR`, `NOT`, `AND`, …; the ones that short-circuit are
+    /// evaluated on the work stack.
+    fn logic(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Option<Value>, Value> {
         let ev = |i: usize| args[i].clone();
-        Ok(match name {
+        Ok(Some(match name {
             // ---- logic -------------------------------------------------
             // IF, IFS, SWITCH, IFERROR and IFNA short-circuit: they are
             // evaluated on the work stack (`Evaluator::eval_at`).
@@ -430,11 +453,15 @@ impl<'d> Evaluator<'d> {
                     _ => bools.iter().filter(|b| **b).count() % 2 == 1,
                 })
             }
-            // ---- rows ----------------------------------------------------
-            "ROW" => match ctx.row {
-                Some((_, r)) => Value::num(int(r as i64 + 1)),
-                None => return Err(arg_err("row() only works inside a table's computed column")),
-            },
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Maths, aggregates, counts and units.
+    fn maths(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Option<Value>, Value> {
+        let reg = &self.reg;
+        let ev = |i: usize| args[i].clone();
+        Ok(Some(match name {
             // ---- aggregates ---------------------------------------------
             "SUM" => Value::from(self.sum(&self.numbers(args, ctx, name)?)?),
             "PRODUCT" => {
@@ -664,6 +691,36 @@ impl<'d> Evaluator<'d> {
                 })
             }
             "PI" => float_result(std::f64::consts::PI),
+            // ---- units --------------------------------------------------
+            "NUMBER" => {
+                let n = num_arg(&ev(0), "the value")?;
+                let u = text_arg(&ev(1), self)?;
+                let (unit, hint) = crate::parser::parse_unit_text(&u, reg)
+                    .map_err(|e| Value::err(e.code, e.msg))?;
+                let c = ops::convert(&n, &unit, crate::value::Hint::None, reg)?;
+                Value::num(if hint.is_some() {
+                    c.v * int(hint.scale())
+                } else {
+                    c.v
+                })
+            }
+            "UNITOF" => {
+                let n = num_arg(&ev(0), "the value")?;
+                Value::Text(if n.hint.is_some() && n.unit.is_none() {
+                    n.hint.symbol().into()
+                } else {
+                    reg.display(&n.unit)
+                })
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Text.
+    fn text(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Option<Value>, Value> {
+        let reg = &self.reg;
+        let ev = |i: usize| args[i].clone();
+        Ok(Some(match name {
             // ---- text --------------------------------------------------
             "CONCAT" => {
                 let mut s = String::new();
@@ -791,6 +848,14 @@ impl<'d> Evaluator<'d> {
                         .ok_or_else(|| arg_err(format!("unsupported TEXT format \"{fmt}\"")))?,
                 )
             }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Dates.
+    fn dates(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Option<Value>, Value> {
+        let ev = |i: usize| args[i].clone();
+        Ok(Some(match name {
             // ---- dates -------------------------------------------------
             "DATE" => {
                 let y = whole(&ev(0), "the year")?;
@@ -827,13 +892,22 @@ impl<'d> Evaluator<'d> {
                     Value::from(Num::with_unit(days, Unit::single("day")))
                 }
             }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Finance (§13.2).
+    fn finance(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Option<Value>, Value> {
+        let reg = &self.reg;
+        let ev = |i: usize| args[i].clone();
+        Ok(Some(match name {
             // ---- finance -----------------------------------------------
-            "PMT" | "PV" | "FV" => self.finance(name, args)?,
+            "PMT" | "PV" | "FV" => self.finance_annuity(name, args)?,
             "NPV" => {
-                let (r, _) = self.rate_arg(&ev(0))?;
+                let (r, _) = self.finance_rate(&ev(0))?;
                 let base = R::one() + &r;
                 if base.is_zero() {
-                    return Err(minus_100(name));
+                    return Err(finance_div_zero(name));
                 }
                 // Each value is discounted by (1 + r)^k with the power of
                 // §8.1, so long series never build huge exact values.
@@ -851,7 +925,20 @@ impl<'d> Evaluator<'d> {
                 }
                 Value::from(self.sum(&terms)?)
             }
-            // ---- tables, lists, units ------------------------------------
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Rows, tables and lists (`XLOOKUP` is evaluated on the work stack).
+    fn lookups(&self, name: &str, args: &[Value], ctx: Ctx) -> Result<Option<Value>, Value> {
+        let ev = |i: usize| args[i].clone();
+        Ok(Some(match name {
+            // ---- rows ----------------------------------------------------
+            "ROW" => match ctx.row {
+                Some((_, r)) => Value::num(int(r as i64 + 1)),
+                None => return Err(arg_err("row() only works inside a table's computed column")),
+            },
+            // ---- tables, lists ---------------------------------------------
             "ROWS" => match ev(0) {
                 Value::Table(t) => Value::num(int(t.rows.len() as i64)),
                 Value::List(l) => Value::num(int(l.len() as i64)),
@@ -884,28 +971,8 @@ impl<'d> Evaluator<'d> {
                     )))
                 }
             },
-            "NUMBER" => {
-                let n = num_arg(&ev(0), "the value")?;
-                let u = text_arg(&ev(1), self)?;
-                let (unit, hint) = crate::parser::parse_unit_text(&u, reg)
-                    .map_err(|e| Value::err(e.code, e.msg))?;
-                let c = ops::convert(&n, &unit, crate::value::Hint::None, reg)?;
-                Value::num(if hint.is_some() {
-                    c.v * int(hint.scale())
-                } else {
-                    c.v
-                })
-            }
-            "UNITOF" => {
-                let n = num_arg(&ev(0), "the value")?;
-                Value::Text(if n.hint.is_some() && n.unit.is_none() {
-                    n.hint.symbol().into()
-                } else {
-                    reg.display(&n.unit)
-                })
-            }
-            _ => return Err(not_provided(name, self.doc, true)),
-        })
+            _ => return Ok(None),
+        }))
     }
 
     /// `XLOOKUP(key, keys, values)`: the value matching `key`, or `None`.
@@ -931,7 +998,7 @@ impl<'d> Evaluator<'d> {
     }
 
     /// A rate: plain per-period number, or percent per time (§13.2).
-    fn rate_arg(&self, v: &Value) -> Result<(R, Option<Unit>), Value> {
+    fn finance_rate(&self, v: &Value) -> Result<(R, Option<Unit>), Value> {
         let n = num_arg(v, "the rate")?;
         if n.unit.is_none() {
             return Ok((n.v, None));
@@ -947,7 +1014,7 @@ impl<'d> Evaluator<'d> {
         }
     }
 
-    fn periods(&self, v: &Value, period: &Option<Unit>) -> Result<R, Value> {
+    fn finance_periods(&self, v: &Value, period: &Option<Unit>) -> Result<R, Value> {
         let n = num_arg(v, "the number of periods")?;
         if n.unit.is_none() {
             return Ok(n.v);
@@ -975,7 +1042,7 @@ impl<'d> Evaluator<'d> {
     /// `-1,200 USD/year`. Any other payment is returned as it is. Such a
     /// payment earns from the period's end wherever it is made in it, so a
     /// `type` other than 0 would be ignored: it is an `arg` error.
-    fn payment_per_period(
+    fn finance_payment(
         &self,
         pmt: Num,
         period: &Option<Unit>,
@@ -1032,11 +1099,11 @@ impl<'d> Evaluator<'d> {
         })
     }
 
-    fn finance(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
+    fn finance_annuity(&self, name: &str, args: &[Value]) -> Result<Value, Value> {
         let reg = &self.reg;
         let ev = |i: usize| args[i].clone();
-        let (r, period) = self.rate_arg(&ev(0))?;
-        let n = self.periods(&ev(1), &period)?;
+        let (r, period) = self.finance_rate(&ev(0))?;
+        let n = self.finance_periods(&ev(1), &period)?;
         let money_arg = |i: usize| -> Result<Option<Num>, Value> {
             if i >= args.len() {
                 return Ok(None);
@@ -1051,7 +1118,7 @@ impl<'d> Evaluator<'d> {
         // (1 + r)^n: the power of §8.1 for whole n, f64 otherwise.
         let (q, exact) = if num::is_integer(&n) {
             num::pow_int(&(R::one() + &r), n.numer()).map_err(|e| match e {
-                num::PowError::DivZero => minus_100(name),
+                num::PowError::DivZero => finance_div_zero(name),
                 num::PowError::OutOfRange { above } => ops::range_error(above),
             })?
         } else {
@@ -1119,8 +1186,7 @@ impl<'d> Evaluator<'d> {
                 finish(v, per(&pv.unit, -1)?)
             }
             "FV" | "PV" => {
-                let pmt =
-                    self.payment_per_period(money_arg(2)?.unwrap(), &period, &typ, &args[0])?;
+                let pmt = self.finance_payment(money_arg(2)?.unwrap(), &period, &typ, &args[0])?;
                 let money = per(&pmt.unit, 1)?;
                 let other = match money_arg(3)? {
                     Some(x) => to_unit(&x, &money)?,
@@ -1135,7 +1201,7 @@ impl<'d> Evaluator<'d> {
                 let v = if name == "FV" {
                     -add(&mul(&other, &q)?, &annuity)?
                 } else if q.is_zero() {
-                    return Err(minus_100(name));
+                    return Err(finance_div_zero(name));
                 } else {
                     -div(&add(&other, &annuity)?, &q)?
                 };
