@@ -959,7 +959,8 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
    need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
    `MOD`, `FLOOR` and `CEILING` keep their first argument's unit; the second is in a
    compatible unit (converted, first unit wins) or plain, taken in the first's unit
-   (`MOD(10 USD, 3)` is `1 USD`).
+   (`MOD(10 USD, 3)` is `1 USD`). A percent isn't taken in a unit, as with `+`:
+   `MOD(4%/month, 1%)` is `unit-mismatch` with the hint `1%/month`.
 6. **Calendar and fixed time.** `month` is 1/12 of a 365.2425-day year, which
    is not a calendar month. A conversion between calendar time (`month`,
    `year`, and units declared from them, `unit quarter = 3 months`) and

@@ -708,8 +708,29 @@ impl<'d> Evaluator<'d> {
     /// unit of `a`, the first (§8.3 rule 5): a plain number is taken in it.
     fn in_unit_of(&self, name: &str, a: &Num, b: &Num) -> Result<(R, bool), Value> {
         let reg = &self.reg;
-        if b.unit.is_none() {
+        // A plain number is taken in `a`'s unit; a percent isn't, as with `+`
+        // (`MOD(4%/month, 1%)`: percentage points per month are `1%/month`).
+        if b.unit.is_none() && (b.hint == Hint::None || a.unit.is_none()) {
             return Ok((b.v.clone(), b.exact));
+        }
+        if b.unit.is_none() {
+            let msg = format!(
+                "{name} cannot mix {} and {}",
+                ops::describe_unit(a, reg),
+                ops::describe_unit(b, reg)
+            );
+            return Err(match reg.display_per(&a.unit) {
+                Some(per) if a.hint != Hint::None => {
+                    let words = per.trim_start_matches('/').replace('/', " per ");
+                    let b = crate::value::fmt_num(b, reg);
+                    Value::err_hint(
+                        "unit-mismatch",
+                        msg,
+                        format!("write it per {words}: `{b}{per}`"),
+                    )
+                }
+                _ => Value::err("unit-mismatch", msg),
+            });
         }
         if reg.dims(&a.unit) != reg.dims(&b.unit) {
             let first = ops::describe_unit(a, reg);
@@ -3497,6 +3518,22 @@ mod tests {
             ),
             "{got}"
         );
+    }
+
+    #[test]
+    fn a_plain_percent_is_not_taken_in_the_first_arguments_unit() {
+        assert_eq!(
+            eval("MOD(4%/month, 1%)"),
+            "!unit-mismatch: MOD cannot mix %/month and a dimensionless percent \
+             (hint: write it per month: `1%/month`)"
+        );
+        assert_eq!(
+            eval("FLOOR(10 USD, 5%)"),
+            "!unit-mismatch: FLOOR cannot mix USD and a dimensionless percent"
+        );
+        assert_eq!(eval("MOD(4%/month, 1%/month)"), "0%/month");
+        assert_eq!(eval("MOD(25%, 10%)"), "5%");
+        assert_eq!(eval("MOD(10 USD, 3)"), "1 USD");
     }
 
     #[test]
