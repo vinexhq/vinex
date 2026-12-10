@@ -128,9 +128,10 @@ impl Cx {
         let out = self.vinex(&["eval", expr]);
         exit(&out, 0)
             .and_then(|_| {
-                check(out.stdout.trim_end() == shown, || {
-                    format!("expected `{shown}`: {}", out.describe())
-                })
+                check(
+                    out.stdout.trim_end() == shown && out.stderr.is_empty(),
+                    || format!("expected `{shown}`, no warning: {}", out.describe()),
+                )
             })
             .map_err(|e| format!("{expr}: {e}"))
     }
@@ -696,12 +697,13 @@ fn cases() -> Vec<Case> {
                 let path = cx.path("w.vx");
                 let out = oracle(&["--check", path.to_str().unwrap()])?;
                 exit(&out, 1)?;
-                for needle in ["w", "436775.6968964 USD", "430506.4467654 USD"] {
-                    check(out.all().contains(needle), || {
-                        format!("oracle output lacks `{needle}`: {}", out.describe())
-                    })?;
-                }
-                Ok(())
+                let needle = "w.vx:2: w: stated 430506.4467654 USD, oracle 436775.6968964 USD";
+                check(out.stdout.contains(needle), || {
+                    format!("oracle output lacks `{needle}`: {}", out.describe())
+                })?;
+                // And the oracle agrees with finance.vx.
+                let out = oracle(&["--check", finance.to_str().unwrap()])?;
+                exit(&out, 0)
             },
         },
         Case {
@@ -1972,4 +1974,19 @@ fn the_oracle_reads_a_directory_as_the_harness_does() {
     std::fs::write(dir.join("sub/b.vx"), "# ref closed-form = 3\nx = 1 + 1\n").unwrap();
     let out = oracle(&["--check", dir.to_str().unwrap()]).unwrap();
     assert_eq!(out.code, Some(0), "{}", out.describe());
+}
+
+/// `eval_is` means no warning either (review F8).
+#[test]
+fn eval_is_fails_on_a_warning() {
+    let cx = Cx {
+        dir: case_dir("eval-is"),
+        limit: NO_HANG,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    };
+    let e = cx
+        .eval_is("FV(0.5%/month, 30 years, -100 USD/week)", "436,775.70 USD")
+        .unwrap_err();
+    assert!(e.contains("convention"), "{e}");
 }
