@@ -929,6 +929,31 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
    units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
    `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
    need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
+6. **Calendar and fixed time.** `month` is 1/12 of a 365.2425-day year, which
+   is not a calendar month. A conversion between calendar time (`month`,
+   `year`, and units declared from them, `unit quarter = 3 months`) and
+   fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, and units declared
+   from them) gives its value and warns `convention`
+   ([§12.1](#121-codes)); `month` ↔ `year` and fixed ↔ fixed never warn.
+   Every conversion counts: `to`; aligning units for `+`, `-` and comparisons,
+   including those made by `where`, `sort by` and `t[pred]`; the first unit
+   winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments
+   (`PMT(0.5%/month, 52 weeks, 1000 USD)`); `SUM`, `MIN` and `MAX` over mixed
+   units; a data cell converted into its column's unit (`1 month` in a
+   `d: days` column); a computed column's result converted into its header's
+   unit (`d: days = m`). The warning is given once per formula (or column, for
+   data cells) and unit pair, at the converting expression (at the first such
+   data cell): a computed column of 100,000 rows warns once. `1 year to months`
+   and `PMT(6%/year to %/month, 30 years, 300000 USD)` don't warn.
+
+   ```console
+   $ vinex eval "3 months to days"
+   91.3106 days
+   <expr>:1:10: warning[convention]: months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)
+    1 | 3 months to days
+      |          ^^^^^^^
+     hint: for calendar months, use EDATE(date, n)
+   ```
 
 ### 8.4 Dates
 
@@ -1660,7 +1685,7 @@ Warnings don't change the exit code:
 | `fence-container` | A ```` ```vinex ```` block inside a list item or a blockquote: it is not evaluated or written ([§14.5](#145-markdown-files)). |
 | `stale-annotation` | An annotation or computed cell output that differs from its value ([§11.1](#111-annotations)), at its `# =>` (or the cell's text), naming the value or cell (`affects:` in text). Its hint is one command to paste: `` run `vinex calc 'my model.vx'` `` (the path quoted when a shell needs it; `--markdown -` for Markdown read from stdin). |
 | `annotations-unchecked` | `get`, `eval -f`, `set` or `inputs` couldn't check the file's annotations: its check (which evaluates the whole file) ran out of a resource limit ([§14.6](#146-limits-and-safety)). The values asked for are still right. |
-| `convention` | A conversion between calendar time (`month`, `year`, units declared from them) and fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, units declared from them) uses `month` = 1/12 of a 365.2425-day year ([§8.3](#83-units)): "months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)", hint "for calendar months, use EDATE(date, n)". Once per formula or column and unit pair, at the converting expression. `check` and `calc` report every one; `get`, `eval`, `set` and `inputs` those raised while evaluating what was asked (they evaluate it before checking the file's annotations). |
+| `convention` | A conversion between calendar time (`month`, `year`, units declared from them) and fixed-length time (`ms`, `s`, `min`, `h`, `day`, `week`, units declared from them) uses `month` = 1/12 of a 365.2425-day year ([§8.3](#83-units)): "months to days uses 1 month = 30.436875 days (1/12 of a 365.2425-day year)", hint "for calendar months, use EDATE(date, n)". Once per formula (or column, for data cells) and unit pair, at the converting expression (for data cells, the first such cell). `check` and `calc` report every one; `get`, `eval` and `set` those raised while evaluating what was asked, and a cell `set` writes (they evaluate the request before checking the file's annotations). Never changes the exit code. |
 
 ### 12.2 Semantics
 
@@ -2500,8 +2525,9 @@ every loss. `export -o file.csv` requires a single table (or `--table name`).
 1. **Implementation language.** TypeScript (npm, easy MCP, runs in browsers)
    vs Rust (single fast binary, WASM for browsers). The spec is independent of
    the choice; a conformance test suite will define behaviour.
-2. **`month` as 1/12 year.** It's convenient for SaaS maths (`USD/month`) but
-   isn't a calendar month. Should `month` require an explicit opt-in?
+2. **`month` as 1/12 year.** Resolved: `month` stays 1/12 of a 365.2425-day
+   year, convenient for SaaS maths (`USD/month`), and converting it to or from
+   fixed-length time warns `convention` ([§8.3](#83-units), unit algebra 6).
 3. **Display formats.** v0.1 has fixed display rules. Do annotations need
    per-value formats, probably reusing `TEXT` format codes?
 4. **Inline values in Markdown prose** (e.g. `` `=ltv` `` rendered as

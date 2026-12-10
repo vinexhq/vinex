@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vinex::ast::{Expr, Node};
 use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
-use vinex::eval::{Ctx, Evaluator, Key, PlaceAt};
+use vinex::eval::{Ctx, Evaluator, Key, PlaceAt, WarnScope};
 use vinex::files::{self, Edit, File, FileError, Mode};
 use vinex::limits::Limits;
 use vinex::parser::{parse_expression, parse_in_row, ParseError};
@@ -430,6 +430,18 @@ impl<'a> Locator<'a> {
         self
     }
 
+    /// Whether source `src` is text of the file: the document's, or a cell
+    /// a command writes. A command-line expression has no file line.
+    fn in_file(&self, src: usize) -> bool {
+        src < self.ev.doc.sources.len()
+            || self
+                .ev
+                .source(src)
+                .map
+                .first()
+                .is_some_and(|m| m.1 != usize::MAX)
+    }
+
     /// Where an error started, for its text (§12.3); `None` without an
     /// origin.
     fn place(&self, origin: &Origin) -> Option<report::Place<'_>> {
@@ -437,7 +449,7 @@ impl<'a> Locator<'a> {
         let ev = self.ev;
         let source = ev.source(src);
         let len = span.1.saturating_sub(span.0);
-        if src < ev.doc.sources.len() {
+        if self.in_file(src) {
             let (line, col) = source.loc(span.0);
             return Some(report::Place {
                 file: self.file.unwrap_or_default(),
@@ -470,7 +482,7 @@ impl<'a> Locator<'a> {
         };
         let ev = self.ev;
         let source = ev.source(src);
-        if src < ev.doc.sources.len() {
+        if self.in_file(src) {
             let (line, col) = source.loc(span.0);
             return (
                 json!(self.file),
@@ -1513,6 +1525,16 @@ fn cmd_set(
                 (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
             }
         };
+        // A literal converted into the column's unit between calendar and
+        // fixed time warns, at the cell (§8.3).
+        if ev.reg.noted() {
+            let cell = &table.rows[r][c];
+            let src = ev.add_source(Source {
+                text: shown.clone(),
+                map: vec![(0, cell.line, cell.start + 1)],
+            });
+            ev.conventions(WarnScope::Column(t, c), (src, (0, shown.len())));
+        }
         ev.cell_overrides.insert((t, r, c), content);
         cell_writes.push((t, r, c, shown));
         targets.push((shown_target, Target::Cell(t, r, c)));

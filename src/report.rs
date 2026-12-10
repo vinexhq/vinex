@@ -506,6 +506,22 @@ pub fn analyze(doc: &Doc, ev: &Evaluator, markdown: bool) -> Analysis {
             Sev::Warning => warnings.push(d),
         }
     }
+    // Warnings evaluation raised (`convention`, §12.1), where each started.
+    for w in ev.warnings() {
+        let (src, span) = w.origin;
+        let (line, col) = ev.source(src).loc(span.0);
+        let (msg, hint) = ev.warning_text(&w);
+        warnings.push(Diag {
+            sev: Sev::Warning,
+            code: w.code.into(),
+            msg,
+            hint: Some(hint),
+            line,
+            col,
+            len: span.1.saturating_sub(span.0).max(1),
+            name: None,
+        });
+    }
     out.diags = doc.diags.clone();
     out.diags.extend(sink.finish());
     out.diags.extend(warnings);

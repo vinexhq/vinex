@@ -133,7 +133,7 @@ stale check), `src/eval.rs` (runtime warnings collected while evaluating),
 `src/eval.rs` / `src/ops.rs` (once per formula or column and unit pair, location),
 `src/report.rs`, `tests/cli.rs`, `SPEC.md` (§8.3, §12.1 warnings, §17.2 resolved)
 **Acceptance criteria:**
-- [ ] `vinex eval "3 months to days" --json` → value `91.3106 days`, one warning `convention`
+- [x] `vinex eval "3 months to days" --json` → value `91.3106 days`, one warning `convention`
       at 1:10; `vinex eval "1 year to months"` → none; SPEC §13.2's
       `PMT(6%/year to %/month, 30 years, 300_000 USD)` → none; a 1,000-row computed column
       `d = m to days` → exactly one; a `days` column with a cell `1 month` → one, at the
@@ -176,3 +176,17 @@ messages. Everything else unchanged.
   (`eval "3 months to days"`); the other triggers are Task 5.
 - Timing (release, `get v50000`, 50,000 values each reading its own converting value):
   pre-phase 0.65 s, phase 0.70 s (1.08×).
+
+### Task 5: the `convention` triggers
+- `to`, `+`/`-`/comparisons (and so `where`, `sort by`, `t[pred]`), `SUM`/`MIN`/`MAX` and
+  finance period arguments note through `ops::value_in`; the first unit winning in `*`/`/`
+  notes in `Registry::mul` (literal units combined at parse time don't, §8.3 C16).
+- A data cell converted into its column's unit is a static warning made while the file is
+  read (the builder drains the notes per cell; once per column and unit pair, at the
+  first such cell), so `check`/`calc` show it. `set` writing such a cell reports it as part
+  of its request, at the cell.
+- A computed result converted into its header's unit (`d: days = m`) is raised in
+  `post_process`, at the formula as written, once per formula and unit pair.
+- `XLOOKUP`, `MATCH` and the conditional aggregates don't exist yet (M3b): they will
+  compare through `ops`, which notes.
+- Case 57 delivered.

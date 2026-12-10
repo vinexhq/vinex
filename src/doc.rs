@@ -910,6 +910,9 @@ struct Builder<'a> {
     value_names: HashSet<String>,
     /// Each rate declaration's index in `doc.rates`, by line.
     rate_at: HashMap<usize, usize>,
+    /// The `convention` warnings given for data cells, by column (the
+    /// offset of its name) and unit pair: once each (§8.3).
+    cell_conventions: HashSet<(usize, String, String)>,
     /// Most rows a table may have ([`MAX_ROWS`]).
     max_rows: usize,
 }
@@ -953,6 +956,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         doc,
         decl_lines: HashMap::new(),
         rate_at: HashMap::new(),
+        cell_conventions: HashSet::new(),
         value_names: HashSet::new(),
         max_rows,
     };
@@ -2239,10 +2243,46 @@ impl<'a> Builder<'a> {
         if col.formula.is_some() {
             return CellContent::Output(t.to_string());
         }
-        match literal_cell(t, col, &self.doc.reg) {
+        let content = literal_cell(t, col, &self.doc.reg);
+        if self.doc.reg.noted() {
+            for (cal, fixed) in self.doc.reg.take_notes() {
+                self.cell_convention(col, cal, fixed, t.len(), line, start + lead);
+            }
+        }
+        match content {
             CellContent::Lit(v) => CellContent::Lit(self.located(v, t, line, start + lead)),
             c => c,
         }
+    }
+
+    /// Warns that a data cell `len` bytes long at `line`, `col` converted
+    /// between calendar unit `cal` and fixed unit `fixed` going into its
+    /// column's unit: at the first such cell of the column (§8.3).
+    fn cell_convention(
+        &mut self,
+        column: &Column,
+        cal: String,
+        fixed: String,
+        len: usize,
+        line: usize,
+        col: usize,
+    ) {
+        let key = (column.at.0, cal, fixed);
+        if self.cell_conventions.contains(&key) {
+            return;
+        }
+        let (msg, hint) = self.doc.reg.convention_text(&key.1, &key.2);
+        self.cell_conventions.insert(key);
+        self.doc.diags.push(Diag {
+            sev: Sev::Warning,
+            code: "convention".into(),
+            msg,
+            hint: Some(hint),
+            line,
+            col,
+            len,
+            name: None,
+        });
     }
 
     /// A literal cell's value; an error starts at the cell (§14.3), in a

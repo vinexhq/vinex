@@ -2793,3 +2793,86 @@ fn set_reports_the_convention_warnings_its_request_raised_before_the_read_back()
         assert_eq!(w, [3], "write: {write}: {out}");
     }
 }
+
+/// The `convention` warnings `check --json` reports on `src`: (line, col).
+fn conventions(name: &str, src: &str) -> Vec<(u64, u64)> {
+    let p = temp_copy(name, src);
+    let (_, out, _) = vinex(&["check", p.to_str().unwrap(), "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    j["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "convention")
+        .map(|w| (w["line"].as_u64().unwrap(), w["col"].as_u64().unwrap()))
+        .collect()
+}
+
+#[test]
+fn check_reports_every_convention_warning_once_per_formula_and_unit_pair() {
+    let src = "# vinex 0.1\na = 3 months to days\nb = 1 year to months\nc = (2 months to days) + (1 month to days)\nd = 1 year to h\n";
+    assert_eq!(
+        conventions("conv-check.vx", src),
+        [(2, 14), (4, 15), (5, 12)]
+    );
+}
+
+#[test]
+fn aligning_units_for_arithmetic_comparisons_and_functions_warns_convention() {
+    let src = "# vinex 0.1\ne = 1 month + 1 day\nf = 1 month > 20 days\ng = 1 day * 5 USD/month\nh = SUM([1 month, 1 day])\nk = 2 weeks + 1 week\nl = 1 year - 6 months\nm = MAX([3 days, 1 month])\n";
+    assert_eq!(
+        conventions("conv-align.vx", src),
+        [(2, 5), (3, 5), (4, 5), (5, 5), (8, 5)]
+    );
+}
+
+#[test]
+fn a_data_cell_converted_into_its_columns_unit_warns_convention_once_per_column() {
+    let src = "# vinex 0.1\ntable t\n| d: days | e: h |\n| - | - |\n| 1 month | 1 year |\n| 2 | 3 |\n| 2 months | 1 month |\n";
+    assert_eq!(
+        conventions("conv-cells.vx", src),
+        [(5, 3), (5, 13), (7, 14)]
+    );
+}
+
+#[test]
+fn set_reports_a_converted_data_cells_convention_warning_at_the_cell() {
+    let src = "# vinex 0.1\ntable t\n| d: days |\n| - |\n| 2 |\nx = 2 + 3\n";
+    let p = temp_copy("convention-set-cell.vx", src);
+    let (code, out, _) = vinex(&[
+        "set",
+        p.to_str().unwrap(),
+        "t[1].d=1 month",
+        "--get",
+        "x",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let w: Vec<(u64, u64)> = j["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "convention")
+        .map(|w| (w["line"].as_u64().unwrap(), w["col"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(w, [(5, 3)], "{out}");
+}
+
+#[test]
+fn a_computed_result_converted_into_its_headers_unit_warns_convention_once_per_column() {
+    let mut src =
+        "# vinex 0.1\ntable t\n| m: months | d: days = m | e: h = m * 2 |\n| - | - | - |\n"
+            .to_string();
+    src.push_str(&"| 1 | | |\n".repeat(50));
+    assert_eq!(conventions("conv-header.vx", &src), [(3, 25), (3, 36)]);
+    // One row: the last conversion is the column's, not the next formula's.
+    let one = "# vinex 0.1\ntable t\n| m: months | d: days = m |\n| - | - |\n| 1 | |\n";
+    assert_eq!(conventions("conv-header-one.vx", one), [(3, 25)]);
+}
+
+#[test]
+fn finance_period_arguments_warn_convention_unless_calendar_to_calendar() {
+    let src = "# vinex 0.1\np = PMT(0.5%/month, 52 weeks, 1000 USD)\nq = PMT(6%/year to %/month, 30 years, 300000 USD)\n";
+    assert_eq!(conventions("conv-finance.vx", src), [(2, 5)]);
+}

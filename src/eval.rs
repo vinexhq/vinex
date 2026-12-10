@@ -814,7 +814,16 @@ impl<'d> Evaluator<'d> {
             }
             _ => v,
         };
-        match self.apply_col_spec(v, &col.spec) {
+        let v = self.apply_col_spec(v, &col.spec);
+        // Into the column's unit between calendar and fixed time: the
+        // formula (the cell's, or the column's) warns (§8.3).
+        if self.reg.noted() {
+            match self.key_expr(key) {
+                Some((_, src)) => self.formula_conventions(src),
+                None => drop(self.reg.take_notes()),
+            }
+        }
+        match v {
             // Taking the column's unit failed: it starts in the formula
             // (the cell's, or the column's).
             Value::Error(e) if e.origin.is_none() => match self.key_expr(key) {
@@ -1293,7 +1302,7 @@ impl<'d> Evaluator<'d> {
     /// Raises a `convention` warning at `origin` for each conversion
     /// between calendar and fixed-length time noted since the last look,
     /// once per `scope` and unit pair (§8.3).
-    fn conventions(&self, scope: WarnScope, origin: (usize, Span)) {
+    pub fn conventions(&self, scope: WarnScope, origin: (usize, Span)) {
         let mut ws = self.warnings.borrow_mut();
         for (cal, fixed) in self.reg.take_notes() {
             let key = (scope, cal, fixed);
@@ -1308,6 +1317,15 @@ impl<'d> Evaluator<'d> {
             });
             ws.1.insert(key);
         }
+    }
+
+    /// Raises the conversions noted as `convention` warnings at formula
+    /// source `src`, as written (without its surrounding blanks).
+    fn formula_conventions(&self, src: usize) {
+        let text = &self.source(src).text;
+        let start = text.len() - text.trim_start().len();
+        let span = (start, text.trim_end().len().max(start));
+        self.conventions(WarnScope::Formula(src), (src, span));
     }
 
     /// A warning's message and hint.

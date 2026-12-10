@@ -595,7 +595,19 @@ impl Registry {
     /// Multiplies (sign = 1) or divides (sign = -1) units. For each dimension
     /// the first unit that introduced it wins (§8.3); returns the scale to
     /// apply to the right operand's value, whether it is exact, and the unit.
+    /// A conversion between calendar and fixed-length time it makes is
+    /// noted (the `convention` warning).
     pub fn mul(&self, a: &Unit, b: &Unit, sign: i32) -> Result<(R, bool, Unit), NumError> {
+        self.mul_in(a, b, sign, true)
+    }
+
+    fn mul_in(
+        &self,
+        a: &Unit,
+        b: &Unit,
+        sign: i32,
+        note: bool,
+    ) -> Result<(R, bool, Unit), NumError> {
         let mut out = a.0.clone();
         let (mut from, mut to) = (Vec::new(), Vec::new());
         for (name, e) in &b.0 {
@@ -612,7 +624,13 @@ impl Registry {
             }
         }
         out.retain(|(_, e)| *e != 0);
-        let (scale, exact) = self.ratio(&Unit(from), &Unit(to))?;
+        let (from, to) = (Unit(from), Unit(to));
+        if note && !from.is_none() {
+            if let Some(pair) = self.convention(&from, &to) {
+                self.note(pair);
+            }
+        }
+        let (scale, exact) = self.ratio(&from, &to)?;
         Ok((scale, exact, Unit(out)))
     }
 
@@ -625,7 +643,7 @@ impl Registry {
         }
         let (mut scale, mut exact, mut acc) = (R::one(), true, Unit::none());
         for f in u.0 {
-            let (s, e, out) = self.mul(&acc, &Unit(vec![f]), 1)?;
+            let (s, e, out) = self.mul_in(&acc, &Unit(vec![f]), 1, false)?;
             exact = exact && e;
             scale = crate::num::mul(&scale, &s, exact)?;
             acc = out;
