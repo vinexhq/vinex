@@ -1549,6 +1549,9 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         .filter(|d| d.sev == Sev::Error)
         .map(|d| report::diag_json(d, &file.display, &doc))
         .collect();
+    // Reported once per code and place, in linear time.
+    let place = |e: &Json| (e["code"].to_string(), e["line"].as_u64(), e["col"].as_u64());
+    let mut seen: std::collections::HashSet<_> = errors.iter().map(place).collect();
     let mut out = String::new();
     let mut section: Option<&String> = None;
     for (i, d) in doc.values.iter().enumerate() {
@@ -1559,8 +1562,7 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         if json {
             let at = Some(file.display.as_str());
             for e in errors_json(&shown_errors(&d.name, &v, &ev), &ev, at) {
-                let same = |x: &Json| ["code", "line", "col"].iter().all(|k| x[k] == e[k]);
-                if !errors.iter().any(same) {
+                if seen.insert(place(&e)) {
                     errors.push(e);
                 }
             }

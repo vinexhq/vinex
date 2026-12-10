@@ -1679,3 +1679,32 @@ fn a_zero_resource_limit_is_a_usage_error() {
         assert!(err.starts_with("error: invalid value"), "{flag}: {err}");
     }
 }
+
+#[test]
+fn inputs_json_reports_every_static_error_and_each_erroring_input_once() {
+    let p = temp_copy(
+        "inputs-errors.vx",
+        "# vinex 0.1\na = 1 / 0\nb = = 2\nc = 3 foo\nd = a\ne = 1 / 0\n",
+    );
+    let (_, out, _) = vinex(&["inputs", p.to_str().unwrap(), "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let at: Vec<(String, u64)> = j["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["code"].as_str().unwrap().to_string(),
+                e["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let want = [
+        ("parse", 3),
+        ("unknown-unit", 4),
+        ("div-zero", 2),
+        ("div-zero", 6),
+    ];
+    let want: Vec<(String, u64)> = want.iter().map(|(c, l)| (c.to_string(), *l)).collect();
+    assert_eq!(at, want, "{j}");
+}
