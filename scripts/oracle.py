@@ -59,6 +59,9 @@ DAYS = {
     "week": Fraction(7),
     "day": Fraction(1),
 }
+# Units the oracle reads besides time and currency codes (`USD`): opaque,
+# never converted.
+OTHER_UNITS = {"kg", "g", "km", "m"}
 PLURALS = {"years": "year", "months": "month", "weeks": "week", "days": "day"}
 
 
@@ -86,6 +89,8 @@ def tokens(text):
             raw = text[i:j].replace("_", "")
             if raw.count(".") > 1:
                 raise Unsupported(f"bad number `{text[i:j]}`")
+            if j < len(text) and text[j].isalpha():
+                raise Unsupported(f"`{text[i:j + 1]}…`: a number with a letter glued to it")
             out.append(("num", Fraction(raw)))
             i = j
         elif c.isalpha():
@@ -189,6 +194,8 @@ class Parser:
         elif self.peek()[0] == "id" and self.peek(1)[0] != "(" and self.peek()[1] != "to":
             name = self.take()[1]
             name = time_unit(name) or name
+            if not (name in DAYS or name in OTHER_UNITS or is_currency({name: 1})):
+                raise Unsupported(f"the unit `{name}`")
             unit[name] = 1
         else:
             return Q(v)

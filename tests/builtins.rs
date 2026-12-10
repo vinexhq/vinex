@@ -1897,3 +1897,18 @@ fn the_oracle_shows_a_huge_exact_result() {
         out.describe()
     );
 }
+
+/// Tokens outside the oracle's subset are refused, not read as units
+/// (review F5).
+#[test]
+fn the_oracle_refuses_unknown_units_and_exponents() {
+    for expr in ["FV(5%, 1e5, -1)", "FV(5%, 10, -1 foo)"] {
+        let out = oracle(&[expr]).unwrap();
+        assert_eq!(out.code, Some(1), "{expr}: {}", out.describe());
+        assert!(
+            out.stderr.contains("unsupported expression"),
+            "{expr}: {}",
+            out.describe()
+        );
+    }
+}
