@@ -1152,6 +1152,13 @@ impl<'a> Builder<'a> {
                 i += 1;
                 continue;
             }
+            // An indented comment line is a comment, like one at column 0
+            // (not a description).
+            if text.starts_with(char::is_whitespace) && trimmed.starts_with('#') {
+                desc.clear();
+                i += 1;
+                continue;
+            }
             if text.starts_with(char::is_whitespace) {
                 self.error(
                     no,
@@ -2583,6 +2590,13 @@ mod tests {
             )]
         );
         assert!(d("rate EUR = 1.08 USD\nrate EUR = 1.08 USD\nunit u = 2\nunit u = 2").is_empty());
+    }
+
+    #[test]
+    fn an_indented_comment_line_after_a_declaration_is_a_comment() {
+        assert!(diags_of("x = 1\n    # about x\ny = 2").is_empty());
+        assert!(diags_of("x = 1\n\n  # about x\n\ny = 2").is_empty());
+        assert_eq!(extents(&doc_of("x = 1\n    # about x\ny = 2"))[0].1, [0]);
     }
 
     fn diags_of(src: &str) -> Vec<(usize, usize, String, String)> {

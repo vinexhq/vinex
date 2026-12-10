@@ -73,18 +73,18 @@ user-visible deviations at the end.
 ### Task 1: lexical rules
 **Files:** `src/lexer.rs`, `src/num.rs`, `tests/cli.rs`, `SPEC.md` (§4.4)
 **Acceptance criteria:**
-- [ ] `vinex eval '$5'`, `'5 $'`, `'¥5'` → exit 1, `parse` at the symbol with the
+- [x] `vinex eval '$5'`, `'5 $'`, `'¥5'` → exit 1, `parse` at the symbol with the
       currency-symbol message — case 20
-- [ ] `vinex eval '"a\qb"'` → `parse` at 1:3 "unknown escape"; `1__2`, `1_`, `1._5` →
+- [x] `vinex eval '"a\qb"'` → `parse` at 1:3 "unknown escape"; `1__2`, `1_`, `1._5` →
       `parse` "invalid number" — case 21
-- [ ] `x = 2026-02-29` → `parse` at 2:5 (guard) — case 16
+- [x] `x = 2026-02-29` → `parse` at 2:5 (guard) — case 16
 
 ### Task 2: continuation (D7)
 **Files:** `src/doc.rs` (`continuation`), `src/util.rs`, `tests/cli.rs`, `SPEC.md` (§4.5)
 **Acceptance criteria:**
-- [ ] `a = SUM(1, 2` / blank / `b = 10` / `c = b * 2` → `check`: exactly one error, `parse`
+- [x] `a = SUM(1, 2` / blank / `b = 10` / `c = b * 2` → `check`: exactly one error, `parse`
       "unclosed `(`" at 2:8; `get c` → `20` — case 18
-- [ ] `l = [` / `  1,` / blank / `  2` / `]` → `[1, 2]`; `g =` / `    1` / blank /
+- [x] `l = [` / `  1,` / blank / `  2` / `]` → `[1, 2]`; `g =` / `    1` / blank /
       `    + 2` → `3`, `check` ok; `x = (1 +` / `# note` / `2` / `)` → `3`, `check` ok —
       case 19
 
@@ -92,9 +92,9 @@ user-visible deviations at the end.
 **Files:** `src/doc.rs` (`is_pragma`, pragma handling), `src/report.rs`, `src/markdown.rs`,
 `tests/cli.rs`, `SPEC.md` (§4.1)
 **Acceptance criteria:**
-- [ ] `# vinex 0.2` / `x = 1` and `# My model` / `# vinex 0.2` / `x = 1` → `check` exit 1,
+- [x] `# vinex 0.2` / `x = 1` and `# My model` / `# vinex 0.2` / `x = 1` → `check` exit 1,
       `parse` at 1:1 and 2:1; `calc` leaves both byte-identical — case 23
-- [ ] `# My model` / `# vinex 0.1` / `x = 1` → `warning[pragma]` at 2:1, `calc` inserts
+- [x] `# My model` / `# vinex 0.1` / `x = 1` → `warning[pragma]` at 2:1, `calc` inserts
       nothing; two blank lines then `# vinex 0.1` → no warning; a `.md` whose shared block
       starts `# vinex 0.2` → `parse` there, block not evaluated — case 24
 
@@ -102,30 +102,30 @@ user-visible deviations at the end.
 **Files:** `src/doc.rs`, `src/units.rs` (duplicate codes, rate display), `src/resolve.rs`
 (calls to rejected functions), `tests/cli.rs`, `SPEC.md` (§4.3, §6.2, §6.3, §12.1)
 **Acceptance criteria:**
-- [ ] `unit table`; a column `and`; `fn h(true) = 1`; `fn g(x y) = x` → `parse` at the word
+- [x] `unit table`; a column `and`; `fn h(true) = 1`; `fn g(x y) = x` → `parse` at the word
       — case 22
-- [ ] `table sales-2026` / `| a |` / `| 1 |` → `parse` at 2:7 — case 25
-- [ ] `unit dozen = 12` / `unit dozen = 13` → `duplicate-name` at 3:6, hint naming line 2;
+- [x] `table sales-2026` / `| a |` / `| 1 |` → `parse` at 2:7 — case 25
+- [x] `unit dozen = 12` / `unit dozen = 13` → `duplicate-name` at 3:6, hint naming line 2;
       `rate EUR = 1.08 USD` / `rate EUR = 1.10 USD` → message shows `1.08 USD`; the same
       rate twice → ok — case 26
-- [ ] `fn f(a a) = a` / `r = f(1, 2)` → `r` is the `duplicate-name` error — case 30
+- [x] `fn f(a a) = a` / `r = f(1, 2)` → `r` is the `duplicate-name` error — case 30
 
 ### Task 5: table operators in arguments, `select` duplicates, static columns
 **Files:** `src/parser.rs`, `src/resolve.rs`, `src/eval.rs` (static `ref` wins at reading),
 `tests/cli.rs`, `SPEC.md` (§9.6, §12.1 known shapes, §12.2, Appendix A `args`)
 **Acceptance criteria:**
-- [ ] A12's file (`t` with `a`, `b`; `n = 2`; `y = ROWS(t sort by a desc, n)`;
+- [x] A12's file (`t` with `a`, `b`; `n = 2`; `y = ROWS(t sort by a desc, n)`;
       `z = IF(true, t select a, b)`) → `y`: `error[arg]` "ROWS takes 1 argument(s), got 2"
       at 7:5; `z`: columns `["a"]` — case 17
-- [ ] `x = t select plan, plan` → `duplicate-name` at the second `plan` — case 27
-- [ ] `items` (`name`, `qty`); `a = IF(false, SUM(items.qtty), 1)` and the `sort by` /
+- [x] `x = t select plan, plan` → `duplicate-name` at the second `plan` — case 27
+- [x] `items` (`name`, `qty`); `a = IF(false, SUM(items.qtty), 1)` and the `sort by` /
       `select` forms → `check` exit 1, static `ref` at the column, hint `qty`; `get a` → `1`;
       `b = IFERROR(SUM(items.qtty), 0)` → `get b` → `!ref`, exit 1 — case 28
 
 ### Task 6: `set` argument parsing
 **Files:** `src/main.rs`, `tests/cli.rs`, `SPEC.md` (§14.1)
 **Acceptance criteria:**
-- [ ] `vinex set examples/pricing.vx --get ltv churn=3%/month` → `ltv = 966.67 USD    (was
+- [x] `vinex set examples/pricing.vx --get ltv churn=3%/month` → `ltv = 966.67 USD    (was
       725 USD)`; `set examples/pricing.vx churn=3%/month --get 'ltv * 2'` →
       `ltv * 2 = 1,933.33 USD    (was 1,450 USD)`; `set f.vx 't[k == "a=b"].v=5'` sets the
       cell; `set f.vx 't[1].b==5'` → exit 2, `usage`, hint with `= =5` — case 29
@@ -148,9 +148,9 @@ lines after blank lines join; unclosed brackets stop at the next declaration); `
 parsing. Everything else unchanged.
 
 ## Phase acceptance
-- [ ] cases 16–30 delivered
-- [ ] gates green; SPEC §4.1, §4.3, §4.4, §4.5, §6.2, §6.3, §9.6, §12.1, §12.2, §14.1,
+- [x] cases 16–30 delivered
+- [x] gates green; SPEC §4.1, §4.3, §4.4, §4.5, §6.2, §6.3, §9.6, §12.1, §12.2, §14.1,
       Appendix A updated
-- [ ] timings, noise check and differential run reported; user-visible deviations listed
+- [x] timings, noise check and differential run reported; user-visible deviations listed
 
 ## Notes (implementation)

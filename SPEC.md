@@ -354,7 +354,8 @@ declaration continues onto each following line that is **blank**,
 line starts a declaration (`name =`, not `==`; `table`, `grid`, `fn`, `unit`,
 `rate` or `import` followed by a name or path) or a `##` heading. Blank and
 comment lines at its end aren't part of it. Inside an open bracket a
-column-0 `)`, `]` or `# comment` line continues it:
+column-0 `)`, `]` or `# comment` line continues it. An indented comment line
+after a declaration is a comment, not part of it:
 
 ```vinex skip
 gross_margin =
