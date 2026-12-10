@@ -293,7 +293,7 @@ each class and list it in Notes.
 - [x] full gate green on every commit (`git rebase --exec`)
 - [x] SPEC §8.3 rule 6, §12.1, §13.2 updated; `calc --check SPEC.md` passes
 - [x] per-group mutants (`--re 'finance'`) run; survivors listed in the review
-- [ ] review in `reviews/m3b-builtins/phase-02-finance-units.md`, blockers and should-fix
+- [x] review in `reviews/m3b-builtins/phase-02-finance-units.md`, blockers and should-fix
       resolved; timings, differential and deviations reported
 
 ## Notes (implementation)

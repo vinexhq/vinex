@@ -221,3 +221,60 @@ though (S5).
   instead of failing.
 
 ## Resolution
+
+All findings were accepted. Commits f7d6dc5..8c5f19b. Each one passes the full gate
+(`git rebase --exec` from f7d6dc5: nextest, clippy, fmt, `calc --check SPEC.md`, Windows
+clippy, `oracle.py --check`), with 542 to 552 tests. `perf.py --enforce
+aarch64-apple-darwin`: every case is within its limit.
+
+- **S1** (3429aee): payment and rate periods are compared by size (`ratio == 1`), not by
+  name. A same-size pair across calendar and fixed time warns `convention`. Unit test
+  `periods_of_one_size_are_one_period_whatever_their_names` covers `qtr`/`quarter` (836.85 USD)
+  and `fortnight`/`biweek` (1,056.68 USD). `finance.vx` gained `same_size_period`, and the oracle
+  now reads a file's declared time units by size (`unit quarter = 3 months`; test
+  `the_oracle_reads_declared_time_units_by_size`). SPEC §13.2: "`Q` the same size as `P`".
+- **S2** (618c936): the time exponent is read from the unit's dimensions, as the design
+  says, never from unit names. `kWh` and `kW*h` (energy, −2) are both `arg` as a payment,
+  as an amount and as an `NPV` value. A value per time takes its period from the one time
+  unit it is written per (`km/h` works). A value per time that is per no time unit
+  (`W/kJ`) is `arg` "… is per time but names no period". The changes are in SPEC §13.2,
+  in two `vinex-rule` rows in `finance.vx`, and in the phase notes (Task 2, Deviations).
+- **S3** (ab2ec23): the hint "an amount has no period" is given only for a value per a
+  period. The hint "convert one of them with `to X` first" is given only when the units
+  differ by a currency alone and a rate is declared between the two. `USD/seat` with
+  `USD`, `kg` with `USD`, and `USD` with `GBP` without a rate now get no hint.
+  `a_finance_hint_pasted_gives_a_value` pastes each of the 12 hints where it points and
+  checks that the call gives a value. It also checks that 8 unhintable calls get no hint.
+  SPEC §13.2 says a hint is given only when following it works.
+- **S4** (6292421, 8c5f19b): new tests cover the zero-rate `PMT` (`-10`,
+  `-10 USD/month`), `FV(5%/kg, …)`, `NPV(5%/month, 1 t, 100 kg/week)` (`1.3468 t`), an
+  `NPV` with an inexact value (`exact` false), and a fractional period count
+  (`FV(5%, 2.5, -100)`, 259.4526, inexact). That last test kills the non-integer power's
+  `+` mutants and `q_exact && r_exact` → `||`, which is not equivalent: there `R` is exact
+  and `q` is not. The redundant match guard of the `to` hint was removed. `exclude_re`
+  lists the three equivalent mutants left, each with its reason: `ratio > 1` → `>=`
+  (periods of one size return first) and the `NPV` cache's two guards (performance only).
+  `cargo mutants -f src/functions.rs --re finance` at 8c5f19b: 91 mutants, 84 caught,
+  7 unviable, **0 missed**.
+- **S5** (11eb663): the Timings note is corrected. No cache of built-in calls exists, so
+  identical calls cost the same (54 ms each). Memoising pure built-in calls, or hoisting
+  invariant subexpressions out of computed columns, is recorded as a future evaluator
+  follow-up that also affects `SUM`.
+- **N1** (ab2d740): `discounted_sum` now takes the exact path whenever `base^n` and the
+  sum fit, whatever the values' exactness, and rounds to 34 digits when any value is
+  inexact. `NPV(10%, -1e60, 2^0.5, 1.21e60)` is `1.1688`. The decimal path's bound is
+  stated relative to the largest partial sum (doc comment, SPEC §8.1). The test was
+  renamed `a_long_discounted_sum_keeps_30_digits_of_its_largest_partial_sum`. A
+  100,000-value `NPV` still takes 0.25 s for two calls.
+- **N2** (d7df903): hints show numbers as they are displayed, without grouping, so they
+  paste into a call: `33.33%/month`, `0.33 USD`, `411522.33 USD`. A time count with a
+  plain rate now hints the user's rate per the count's unit
+  (`PMT(1/3, 30 years, 1000)`: `33.33%/year`), not a fixed `0.5%/month`. The SPEC example
+  is now `PMT(0.5%, 360 months, loan)`.
+- **N3** (1b4b9ac): time units are named in words ("one second's cash flow", "each minute
+  need a rate per minute", "a whole number of hours"). The hint still uses the symbol
+  (`to %/s`). One table gives each period's name, plural and adjective, and
+  `finance_messages_name_time_units_in_words` tests every adjective.
+- **N4** (9733d19): recorded as a follow-up in the phase notes. Each closed form's limit
+  form needs care where the limit is itself out of range (a zero payment's `FV`), for
+  `PMT`, `PV` and `FV` each.
