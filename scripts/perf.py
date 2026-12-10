@@ -46,6 +46,9 @@ CEILINGS = {
     # before, in text and JSON).
     "magnitudes.vx": 5.0,
     "magnitudes_json.vx": 6.0,
+    # M3a phase 7 review F1: text made from a list looks through it once,
+    # not once per row (35 s before).
+    "textlist.vx": 3.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -235,6 +238,15 @@ def magnitudes(rows):
     return "\n".join(out) + "\n"
 
 
+def text_of_list(rows, items):
+    """A list of `items` items joined to text in each of `rows` rows."""
+    out = ["# vinex 0.1", "L = [" + ",".join(["1"] * items) + "]", "table t",
+           '| a | s = TEXT(a, "0") & L |', "| - | - |"]
+    out += ["| 1 | |"] * rows
+    out.append("n = COUNTA(t.s)")
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -302,6 +314,8 @@ CASES = [
     ("50,000 values near 10^±9900, `get --json t`", "magnitudes_json.vx",
      lambda: magnitudes(50_000), ["get", "--json", "{file}", "t"],
      '{"schema":1,"ok":true,', TIMEOUT_S),
+    ("10,000 rows each joining a 1,000,000-item list to text", "textlist.vx",
+     lambda: text_of_list(10_000, 1_000_000), ["get", "{file}", "n"], "10,000", TIMEOUT_S),
 ]
 
 

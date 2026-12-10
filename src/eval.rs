@@ -84,6 +84,8 @@ pub struct Evaluator<'d> {
     /// `= A1 / SUM(A:A)` down a column sums the column once.
     range_lists: RefCell<HashMap<*const Vec<Value>, Rc<Vec<Value>>>>,
     range_calls: RefCell<HashMap<RangeCall, Value>>,
+    /// The errors lists hold, for text made from them (§12.2).
+    pub(crate) held: crate::value::HeldErrors,
     /// Top-level names by length, once a suggestion needs them.
     top_names: OnceCell<Vec<(usize, String)>>,
     /// The most tasks a machine held at once (for tests).
@@ -246,6 +248,7 @@ impl<'d> Evaluator<'d> {
             ranges: RefCell::default(),
             range_lists: RefCell::default(),
             range_calls: RefCell::default(),
+            held: Default::default(),
             top_names: OnceCell::new(),
             #[cfg(test)]
             most_tasks: StdCell::new(0),
@@ -2272,14 +2275,14 @@ impl<'d> Evaluator<'d> {
         // part once.
         let mut left = match a {
             Value::Text(s) => s,
-            other => match to_text(&other, &self.reg) {
+            other => match to_text(&other, &self.reg, &self.held) {
                 Ok(s) => s,
                 Err(e) => return e,
             },
         };
         let right = match &b {
             Value::Text(s) => std::borrow::Cow::Borrowed(s.as_str()),
-            other => match to_text(other, &self.reg) {
+            other => match to_text(other, &self.reg, &self.held) {
                 Ok(s) => std::borrow::Cow::Owned(s),
                 Err(e) => return e,
             },

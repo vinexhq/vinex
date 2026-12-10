@@ -3370,3 +3370,19 @@ fn the_mean_of_percents_is_a_percent() {
     assert_eq!(eval("AVERAGE(5%, 2%)"), "3.5%");
     assert_eq!(eval("AVERAGE(5%, 2)"), "1.025");
 }
+
+#[test]
+fn text_made_from_a_list_counts_its_items_against_max_steps() {
+    let items = vec!["1"; 200_000].join(",");
+    let p = temp_copy(
+        "text-steps.vx",
+        &format!("# vinex 0.1\nL = [{items}]\ny = \"a\" & L\nc = CONCAT([L])\nz = COUNT(L)\n"),
+    );
+    let f = p.to_str().unwrap();
+    let code = |name: &str| vinex(&["get", f, name, "--max-steps", "300000"]).0;
+    // Building `L` fits; reading its 200,000 items doesn't, however it is read.
+    assert_eq!(code("L"), 0);
+    assert_eq!(code("z"), 2);
+    assert_eq!(code("y"), 2);
+    assert_eq!(code("c"), 2);
+}

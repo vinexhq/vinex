@@ -205,7 +205,7 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
 fn text_arg_around(v: &Value, ev: &Evaluator, around: &[usize]) -> Result<String, Value> {
     match v {
         Value::Error(_) => Err(v.clone()),
-        other => to_text_around(other, &ev.reg, around),
+        other => to_text_around(other, &ev.reg, around, &ev.held),
     }
 }
 

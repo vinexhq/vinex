@@ -854,19 +854,31 @@ pub fn text_cell(s: &str, reg: &Registry) -> String {
     }
 }
 
-/// Text for `&` concatenation: numbers use display rules, text is raw; a
-/// `limit` error when it would be longer than [`MAX_TEXT`] characters.
+/// What text made from a list or row has found (§12.2): the first error
+/// each shared list holds, by its address, depth and the tables around it,
+/// so text made from the same list again (`s = x & L` in each of 10,000
+/// rows) doesn't look through its items again. Each entry holds a weak
+/// reference: the list's address isn't reused while the entry lives.
+#[derive(Default)]
+pub struct HeldErrors {
+    found: std::cell::RefCell<HeldMap>,
+}
+
+type HeldMap = HashMap<(usize, usize, Vec<usize>), (std::rc::Weak<Vec<Value>>, Option<Value>)>;
+
 /// The first error a list or row holds, at any depth its display reaches
 /// ([`SHOWN_DEPTH`]), every item included (not only the 10 shown). Rows of
 /// a table already around aren't looked into, as they show as `row (…)`;
 /// tables show as `table (N rows)` and aren't either. Each shared list is
-/// looked through once per place it can show differently.
-pub fn held_error(v: &Value, around: &[usize]) -> Option<Value> {
+/// looked through once per place it can show differently (`held`), and
+/// every item looked at is an evaluation step (§14.6).
+pub fn held_error(v: &Value, around: &[usize], held: &HeldErrors) -> Option<Value> {
     fn walk(
         v: &Value,
         depth: usize,
         around: &mut Vec<usize>,
-        seen: &mut HashMap<(usize, Vec<usize>), usize>,
+        held: &mut HeldMap,
+        steps: &mut u64,
     ) -> Option<Value> {
         if depth >= SHOWN_DEPTH && is_nested(v) {
             return None;
@@ -874,21 +886,27 @@ pub fn held_error(v: &Value, around: &[usize]) -> Option<Value> {
         match v {
             Value::Error(_) => Some(v.clone()),
             Value::List(items) => {
-                if Rc::strong_count(items) > 1 {
-                    let key = (Rc::as_ptr(items) as usize, around.clone());
-                    match seen.get(&key) {
-                        Some(&d) if d <= depth => return None,
-                        _ => seen.insert(key, depth),
-                    };
+                let key = (Rc::strong_count(items) > 1)
+                    .then(|| (Rc::as_ptr(items) as usize, depth, around.clone()));
+                if let Some((_, found)) = key.as_ref().and_then(|k| held.get(k)) {
+                    return found.clone();
                 }
-                items.iter().find_map(|x| walk(x, depth + 1, around, seen))
+                *steps += items.len() as u64;
+                let found = items
+                    .iter()
+                    .find_map(|x| walk(x, depth + 1, around, held, steps));
+                if let Some(k) = key {
+                    held.insert(k, (Rc::downgrade(items), found.clone()));
+                }
+                found
             }
             Value::Row(r) if !around.contains(&r.table) => {
                 around.push(r.table);
+                *steps += r.cols.len() as u64;
                 let found = r
                     .loaded()
                     .iter()
-                    .find_map(|x| walk(x, depth + 1, around, seen));
+                    .find_map(|x| walk(x, depth + 1, around, held, steps));
                 around.pop();
                 found
             }
@@ -896,7 +914,19 @@ pub fn held_error(v: &Value, around: &[usize]) -> Option<Value> {
         }
     }
     match v {
-        Value::List(_) | Value::Row(_) => walk(v, 0, &mut around.to_vec(), &mut HashMap::new()),
+        Value::List(_) | Value::Row(_) => {
+            let mut steps = 0;
+            let found = walk(
+                v,
+                0,
+                &mut around.to_vec(),
+                &mut held.found.borrow_mut(),
+                &mut steps,
+            );
+            // Past the budget, evaluation stops at its next step.
+            crate::limits::step(steps);
+            found
+        }
         _ => None,
     }
 }
@@ -961,16 +991,24 @@ pub fn list_errors(
         .collect()
 }
 
-pub fn to_text(v: &Value, reg: &Registry) -> Result<String, Value> {
-    to_text_around(v, reg, &[])
+/// Text for `&` concatenation: numbers use display rules, text is raw; the
+/// first error a list or row holds; a `limit` error when it would be
+/// longer than [`MAX_TEXT`] characters.
+pub fn to_text(v: &Value, reg: &Registry, held: &HeldErrors) -> Result<String, Value> {
+    to_text_around(v, reg, &[], held)
 }
 
 /// [`to_text`] of a value inside rows or tables of the tables `around`.
-pub fn to_text_around(v: &Value, reg: &Registry, around: &[usize]) -> Result<String, Value> {
+pub fn to_text_around(
+    v: &Value,
+    reg: &Registry,
+    around: &[usize],
+    held: &HeldErrors,
+) -> Result<String, Value> {
     match v {
         Value::Text(s) => Ok(s.clone()),
         Value::Blank => Ok(String::new()),
-        _ => match held_error(v, around) {
+        _ => match held_error(v, around, held) {
             Some(e) => Err(e),
             None => display_text(v, reg, around),
         },
