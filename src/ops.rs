@@ -285,7 +285,10 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
             }
             _ => Value::err(
                 "type",
-                format!("cannot use text {} as a number", crate::value::quote(s)),
+                format!(
+                    "cannot use text {} as a number",
+                    crate::value::quote_brief(s)
+                ),
             ),
         },
         other => other.clone(),

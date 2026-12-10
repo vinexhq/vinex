@@ -686,6 +686,26 @@ pub fn display_brief(v: &Value, reg: &Registry) -> String {
     out.text
 }
 
+/// `s` quoted for a message, as [`display_brief`] shows a text: cut with
+/// `…` after about 1,000 bytes, without quoting the rest.
+pub fn quote_brief(s: &str) -> String {
+    const BRIEF: usize = 1000;
+    let head = match s.char_indices().nth(BRIEF) {
+        Some((at, _)) => &s[..at],
+        None => s,
+    };
+    let mut q = quote(head);
+    if q.len() > BRIEF {
+        let mut at = BRIEF;
+        while !q.is_char_boundary(at) {
+            at -= 1;
+        }
+        q.truncate(at);
+        q.push('…');
+    }
+    q
+}
+
 /// [`display_around`] as text (§11.2), or a `limit` error when it would be
 /// longer than [`MAX_TEXT`] characters: found before it is built in full.
 fn display_text(v: &Value, reg: &Registry, around: &[usize]) -> Result<String, Value> {

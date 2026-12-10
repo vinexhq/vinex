@@ -946,7 +946,7 @@ impl<'d> Evaluator<'d> {
                     }
                     None => Value::err(
                         "not-found",
-                        format!("{} not found", crate::value::quote(&needle)),
+                        format!("{} not found", crate::value::quote_brief(&needle)),
                     ),
                 }
             }
@@ -973,7 +973,7 @@ impl<'d> Evaluator<'d> {
                     }
                     _ => Value::err(
                         "type",
-                        format!("{} is not a number", crate::value::quote(&t)),
+                        format!("{} is not a number", crate::value::quote_brief(&t)),
                     ),
                 }
             }
@@ -2982,5 +2982,38 @@ mod tests {
             eval_in(&decls, "CONCAT(t, t, \"é\")"),
             "!limit: text longer than 10,000,000 characters"
         );
+    }
+
+    /// The message of `src`'s error, with `decls`.
+    fn message(decls: &str, src: &str) -> String {
+        let shown = eval_in(decls, src);
+        assert!(
+            shown.starts_with('!'),
+            "{src}: {}",
+            &shown[..shown.len().min(80)]
+        );
+        shown
+    }
+
+    #[test]
+    fn find_shows_a_long_text_cut() {
+        let decls = format!("big = \"{}\"", "x".repeat(5_000));
+        let want = format!("!not-found: \"{}… not found", "x".repeat(999));
+        assert_eq!(message(&decls, "FIND(big, \"a\")"), want);
+    }
+
+    #[test]
+    fn value_shows_a_long_text_cut() {
+        let decls = format!("big = \"{}\"", "é".repeat(5_000));
+        let shown = message(&decls, "VALUE(big)");
+        let want = format!("!type: \"{}… is not a number", "é".repeat(499));
+        assert_eq!(shown.split(" (hint").next(), Some(want.as_str()));
+    }
+
+    #[test]
+    fn excel_mode_shows_a_long_text_used_as_a_number_cut() {
+        let decls = format!("big = \"{}\"\ngrid g\n  A1: = big + 1", "x".repeat(5_000));
+        let want = format!("!type: cannot use text \"{}… as a number", "x".repeat(999));
+        assert_eq!(message(&decls, "g.A1"), want);
     }
 }
