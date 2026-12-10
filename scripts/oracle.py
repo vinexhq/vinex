@@ -308,8 +308,21 @@ class Money:
         if self.unit is None:
             self.unit = unit
         elif self.unit != unit:
-            raise VxError("unit-mismatch", "amounts of one call have one unit")
+            # A plain non-zero beside a quantity, or two currencies (they
+            # never convert, SPEC §8.5), is a mismatch. Other compatible
+            # units convert to the first given (km and m): not the oracle's.
+            if self.unit and unit and not (is_currency(self.unit) and is_currency(unit)):
+                raise Unsupported("amounts in two units other than currencies")
+            raise VxError("unit-mismatch", "the amounts of one call have one unit")
         return x.v
+
+
+def is_currency(unit):
+    """A single currency code: `USD`."""
+    if len(unit) != 1:
+        return False
+    [(name, e)] = unit.items()
+    return e == 1 and len(name) == 3 and name.isascii() and name.isupper()
 
 
 def amount(x, money):

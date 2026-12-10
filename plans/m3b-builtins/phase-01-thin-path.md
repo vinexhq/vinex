@@ -431,7 +431,8 @@ Everything else identical.
 - Beyond the phase-1 subset it already derives, from the signed-off design (§1.1, §1.6):
   `type` other than 0/1 → `!arg`; `type` 1 with a shorter payment period → `!arg`; a
   per-time payment with a plain rate → `!arg`; an amount with a time → `!arg`; mixed money
-  units, or a plain non-zero beside a unit → `!unit-mismatch`; an `NPV` value per a longer
+  currencies, or a plain non-zero beside a unit → `!unit-mismatch`; two other units
+  (`km`, `m`, which vinex converts) → `unsupported` (review F3); an `NPV` value per a longer
   period → `!arg`. A payment per a **longer** period and non-whole period counts are
   `unsupported` until phase 2. `(1 + r)^n` past 100,000 periods is `unsupported`
   (exact powers that large take minutes).

@@ -1861,3 +1861,19 @@ fn a_start_of_period_payment_per_a_shorter_period_is_arg() {
         );
     }
 }
+
+/// Compatible units convert (design §1.1), which the oracle can't do: it
+/// says so rather than state a `unit-mismatch` vinex might share (review F3).
+/// Currencies never convert.
+#[test]
+fn the_oracle_mixes_no_units_it_cannot_convert() {
+    let out = oracle(&["FV(5%, 10, -100 km, -1000 m)"]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stderr.contains("unsupported expression"),
+        "{}",
+        out.describe()
+    );
+    let out = oracle(&["PMT(5%, 10, 100 USD, 10 EUR)"]).unwrap();
+    assert_eq!(out.stdout.trim(), "!unit-mismatch", "{}", out.describe());
+}
