@@ -87,7 +87,7 @@ In this phase `affects` for `get`/`eval`/`set` names the requested value only
 `ok` false on any error; entries gain `file` and `col`.
 
 **Acceptance criteria:**
-- [ ] `in.vx` = `# vinex 0.1` / `a = 1 / 0` / `b = = 2` / `c = 3 foo`: `vinex inputs in.vx`
+- [x] `in.vx` = `# vinex 0.1` / `a = 1 / 0` / `b = = 2` / `c = 3 foo`: `vinex inputs in.vx`
       → exit 1, stdout `a = !div-zero`, `b = !parse`, `c = !unknown-unit`; `--json` → `ok`
       false, 3 errors, 3 inputs — case 9
 
@@ -160,4 +160,11 @@ codes. `calc` documents byte-identical.
   `tests/safety.rs` case 15 updated.
 - Files: 7 (process exception): `schema/v1.json`, `tests/common/mod.rs`, `tests/safety.rs`
   changed with the codes.
+
+### Task 3: `inputs`
+- Exit 1, `ok` false, `file`/`col` and the static errors came in phase 1 (its review). This
+  task lists a declaration that doesn't parse (or has a static error in its expression)
+  as an input shown as its error, and prints the inputs' own errors in text (after the
+  static ones, once per place: `a = 1 / 0` → `in.vx:2:5: error[div-zero]` … `affects: a`).
+  All text goes to stderr after the resource check, so running out prints only that.
 

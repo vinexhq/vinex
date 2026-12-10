@@ -1442,7 +1442,7 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex set <file> target=value… [--rate "EUR=1.10 USD"]… [--get name…] [--write] [--force]` | What-if. In-memory by default; `--write` saves. Targets: an input name, or a table cell (`customers[2].seats`, `customers[plan == "pro"].seats`). Formulas and computed cells need `--force`; on a computed cell it writes a `=` per-row override. `--rate` changes the `rate` declaration (below). |
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
 | `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. |
-| `vinex inputs <file>` | List inputs with their values, sections and descriptions. |
+| `vinex inputs <file>` | List inputs with their values, sections and descriptions. Every input declaration is listed, one with a static error as that error (`b = !parse`); the file's static errors, the inputs' errors and its stale annotations are reported as `get` reports them. |
 | `vinex explain <file> <name>` | Show how a value is computed, step by step. |
 | `vinex add <file> <table> col=value…` | Append a row. |
 | `vinex delete <file> <table>[<index\|predicate>] [--all]` | Delete a row. A predicate must match exactly one row unless `--all` is given. |

@@ -1994,3 +1994,20 @@ fn a_set_value_beyond_the_literal_limits_is_a_limit_error_in_the_value() {
         "{out}"
     );
 }
+
+#[test]
+fn inputs_prints_each_error_once_in_the_layout() {
+    let p = temp_copy("inputs-text.vx", "# vinex 0.1\na = 1 / 0\nb = = 2\n");
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["inputs", path]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(out, "a = !div-zero\nb = !parse\n");
+    assert_eq!(
+        err,
+        format!(
+            "{path}:3:5: error[parse]: expected a value, found `=`\n 3 | b = = 2\n   |     ^\n\
+             {path}:2:5: error[div-zero]: division by zero\n 2 | a = 1 / 0\n   |     ^^^^^\n  \
+             affects: a\n"
+        )
+    );
+}

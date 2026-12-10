@@ -1708,11 +1708,12 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     // Every static error `check` finds (it reports on the whole file), then
     // each input whose value is an error that started elsewhere.
     let statics = report::static_errors(&doc, &ev);
-    if !json {
-        for d in &statics {
-            eprint!("{}", report::render(d, &file.display, &doc));
-        }
-    }
+    let mut err: String = statics
+        .iter()
+        .map(|d| report::render(d, &file.display, &doc))
+        .collect();
+    // The inputs' errors not reported yet, for text.
+    let mut new_errors = Vec::new();
     let mut items = Vec::new();
     let mut errors: Vec<Json> = statics
         .iter()
@@ -1726,19 +1727,21 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
     let mut out = String::new();
     let mut section: Option<&String> = None;
     for (i, d) in doc.values.iter().enumerate() {
-        if !d.is_input() {
+        // A declaration that doesn't parse is listed too, as its error.
+        if !d.is_input() && d.expr.is_ok() {
             continue;
         }
         let v = ev.value(i);
         let shown = shown_errors(&d.name, &v, &ev);
         failed |= !shown.is_empty();
-        if json {
-            let at = Some(file.display.as_str());
-            for e in errors_json(&shown, &ev, at) {
-                if seen.insert(place(&e)) {
-                    errors.push(e);
-                }
+        let at = Some(file.display.as_str());
+        for (e, error) in errors_json(&shown, &ev, at).into_iter().zip(shown) {
+            if seen.insert(place(&e)) {
+                errors.push(e);
+                new_errors.push(error);
             }
+        }
+        if json {
             items.push(json!({
                 "name": d.name,
                 "file": file.display,
@@ -1770,7 +1773,13 @@ fn cmd_inputs(path: &Path, json: bool) -> u8 {
         let inputs = Json::from(items).to_string();
         print_json_text(&envelope(&errors, &[], &[("inputs", inputs)]));
     } else {
+        err.push_str(&errors_text(
+            &new_errors,
+            &Locator::new(&ev, Some(&file.display)),
+            None,
+        ));
         print!("{out}");
+        eprint!("{err}");
     }
     u8::from(failed)
 }
