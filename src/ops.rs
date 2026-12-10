@@ -65,17 +65,36 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
     })
 }
 
-/// The `unit-mismatch` of `a` and `b` in `+`, `-` or a comparison: with
-/// two currencies, the hint to convert to the left side's (§8.5).
+/// The `unit-mismatch` of `a` and `b` in `+`, `-` or a comparison: when
+/// they differ by a currency alone, the hint to convert to the left side's
+/// (§8.5).
 fn mismatch(msg: String, a: &Num, b: &Num, reg: &Registry) -> Value {
-    let ca = reg.currencies(&a.unit);
-    let cb = reg.currencies(&b.unit);
-    if !ca.is_empty() && !cb.is_empty() && ca != cb {
+    if currency_swap(reg, &b.unit, &a.unit).is_some() {
         let hint = format!("convert one side with `to {}`", reg.display(&a.unit));
         Value::err_hint("unit-mismatch", msg, hint)
     } else {
         Value::err("unit-mismatch", msg)
     }
+}
+
+/// The currencies `(from, to)` when `unit` and `first` each have one, and
+/// `unit` with `from` written as `to` has `first`'s dimensions: they
+/// differ by a currency alone.
+pub fn currency_swap(reg: &Registry, unit: &Unit, first: &Unit) -> Option<(String, String)> {
+    let (fc, uc) = (reg.currencies(first), reg.currencies(unit));
+    let ([(to, _)], [(from, _)]) = (fc.as_slice(), uc.as_slice()) else {
+        return None;
+    };
+    if from == to {
+        return None;
+    }
+    let mut swapped = unit.clone();
+    for entry in swapped.0.iter_mut() {
+        if entry.0 == *from {
+            entry.0 = to.clone();
+        }
+    }
+    (reg.dims(&swapped) == reg.dims(first)).then(|| (from.clone(), to.clone()))
 }
 
 pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {

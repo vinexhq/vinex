@@ -491,19 +491,8 @@ fn rounded_quotient(a: &R, b: &R, exact: bool, up: bool) -> Result<R, Value> {
 /// Whether `x to first` converts `unit` into `first`: only when they differ
 /// by a currency alone and a rate is declared between the two.
 fn converts_by_rate(reg: &Registry, unit: &Unit, first: &Unit) -> bool {
-    let (fc, uc) = (reg.currencies(first), reg.currencies(unit));
-    match (fc.as_slice(), uc.as_slice()) {
-        ([(to, _)], [(from, _)]) => {
-            let mut swapped = unit.clone();
-            for entry in swapped.0.iter_mut() {
-                if entry.0 == *from {
-                    entry.0 = to.clone();
-                }
-            }
-            reg.dims(&swapped) == reg.dims(first) && matches!(reg.find_rate(from, to), Ok(Some(_)))
-        }
-        _ => false,
-    }
+    ops::currency_swap(reg, unit, first)
+        .is_some_and(|(from, to)| matches!(reg.find_rate(&from, &to), Ok(Some(_))))
 }
 
 fn round_mode(name: &str) -> RoundMode {
@@ -781,8 +770,9 @@ impl<'d> Evaluator<'d> {
                     best = Some(match best {
                         None => v,
                         Some(b) => {
-                            let o = ops::compare(&v, &b, reg, ctx.excel)?;
-                            if (name == "MIN") == (o == Ordering::Less) && o != Ordering::Equal {
+                            // In the order written: the first one is the left side.
+                            let o = ops::compare(&b, &v, reg, ctx.excel)?;
+                            if (name == "MIN") == (o == Ordering::Greater) && o != Ordering::Equal {
                                 v
                             } else {
                                 b
@@ -3635,6 +3625,63 @@ mod tests {
         assert_eq!(eval("NUMBER(6%/year, UNITOF(6%/year))"), "6");
         assert_eq!(eval("UNITOF(5%)"), "\"%\"");
         assert_eq!(eval("UNITOF(6 year^-1)"), "\"year^-1\"");
+    }
+
+    #[test]
+    fn currencies_with_other_units_get_no_hint_to_convert() {
+        let decls = "rate EUR = 1.1 USD";
+        assert_eq!(
+            eval_in(decls, "25 EUR > 1 USD/month"),
+            "!unit-mismatch: cannot compare EUR with USD/month"
+        );
+        assert_eq!(
+            eval_in(decls, "25 EUR + 1 USD/month"),
+            "!unit-mismatch: cannot add EUR and USD/month"
+        );
+    }
+
+    #[test]
+    fn a_currency_hint_pasted_gives_a_value() {
+        let decls = "rate EUR = 1.1 USD";
+        // The call with `{}` where the second currency's value goes.
+        for call in [
+            "25 EUR > {}",
+            "25 EUR + {}",
+            "25 EUR/month - {}",
+            "MIN(25 EUR, {})",
+            "MAX([25 EUR, {}])",
+            "MEDIAN(25 EUR, 30 EUR, {})",
+        ] {
+            let second = if call.contains("/month") {
+                "1 USD/month"
+            } else {
+                "1 USD"
+            };
+            let src = call.replace("{}", second);
+            let out = eval_in(decls, &src);
+            let hint = out
+                .split_once("(hint: ")
+                .map(|(_, h)| h)
+                .unwrap_or_else(|| panic!("{src}: no hint in {out}"));
+            let code = hint.split('`').nth(1).expect("a code");
+            let fixed = call.replace("{}", &format!("({second} {code})"));
+            let got = eval_in(decls, &fixed);
+            assert!(!got.starts_with('!'), "{src} -> {fixed}: {got}");
+        }
+    }
+
+    #[test]
+    fn min_and_max_name_the_currencies_in_the_order_written() {
+        assert_eq!(
+            eval("MIN(25 EUR, 1 USD)"),
+            "!unit-mismatch: cannot compare EUR with USD \
+             (hint: convert one side with `to EUR`)"
+        );
+        assert_eq!(
+            eval("MAX([25 EUR, 1 USD])"),
+            "!unit-mismatch: cannot compare EUR with USD \
+             (hint: convert one side with `to EUR`)"
+        );
     }
 
     #[test]

@@ -1035,7 +1035,9 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 
 `us_price + eu_price` would be `error[unit-mismatch]` with the hint
 "convert one side with `to USD`", and so would `us_price > eu_price` (a comparison
-hints the left side's currency too).
+hints the left side's currency too; `MIN`, `MAX` and the other built-ins that compare
+take the arguments in the order written). The hint is given only when the two sides
+differ by a currency alone: `25 EUR > 1 USD/month` has none.
 
 - `rate X = n Y` declares that 1 X = n Y. Rates work in both directions
   (`to EUR` from USD divides by 1.08).
