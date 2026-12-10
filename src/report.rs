@@ -144,11 +144,18 @@ impl<'a> ErrorSink<'a> {
         });
     }
 
-    /// An error found without evaluating (`unknown-name`, §12.1), unless
+    /// An error found without evaluating (`unknown-name`, a static `ref`,
+    /// §12.1), unless
     /// evaluation reported it already: it is in the formula `d.name` names
     /// (none for a function body).
     fn found(&mut self, d: Diag) {
-        let key = (d.line, d.col, "unknown-name");
+        // `unknown-name`, or a static `ref` (§12.1).
+        let code = if d.code == "ref" {
+            "ref"
+        } else {
+            "unknown-name"
+        };
+        let key = (d.line, d.col, code);
         let i = match self.seen.get(&key) {
             Some(&i) => i,
             None => {

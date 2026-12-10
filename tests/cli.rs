@@ -2431,3 +2431,19 @@ fn a_file_for_another_version_answers_every_request_with_its_error() {
         "nothing is written"
     );
 }
+
+#[test]
+fn a_static_missing_column_is_reported_once_where_it_is_read() {
+    let p = temp_copy(
+        "refs.vx",
+        "# vinex 0.1\ntable items\n| name | qty |\n| - | - |\n| x | 1 |\n\
+         b = IFERROR(SUM(items.qtty), 0)\nc = SUM(items.qtty)\n",
+    );
+    let (code, _, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(err.matches("error[ref]").count(), 2, "{err}");
+    assert!(
+        err.contains("refs.vx:6:23: error[ref]: no column `qtty` in `items`"),
+        "{err}"
+    );
+}

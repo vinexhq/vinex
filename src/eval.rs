@@ -80,6 +80,8 @@ pub struct Evaluator<'d> {
     #[cfg(test)]
     most_tasks: StdCell<usize>,
     extra: Vec<Source>,
+    /// Static `ref` errors (§12.1), found when a column is first missing.
+    static_refs: RefCell<StaticRefs>,
     pub value_overrides: HashMap<usize, (Result<Expr, ParseError>, usize)>,
     pub cell_overrides: HashMap<(usize, usize, usize), CellContent>,
     /// Names in conditions in function bodies found hiding another one
@@ -89,6 +91,15 @@ pub struct Evaluator<'d> {
     /// offset (for the static resolution's tests).
     #[cfg(test)]
     pub(crate) resolved: RefCell<std::collections::HashSet<(usize, usize)>>,
+}
+
+/// Static `ref` errors by (source, node): the document's, once looked
+/// for, and those of each command-line expression looked in.
+#[derive(Default)]
+struct StaticRefs {
+    doc_done: bool,
+    done: HashSet<usize>,
+    at: HashMap<(usize, usize), Value>,
 }
 
 /// Names found hiding another one, and their places (source, offset).
@@ -126,7 +137,7 @@ fn err_with(code: &'static str, msg: String, hint: Option<String>) -> Value {
 /// Errors that win at the point of reading (§12.2): a value that reads one is
 /// that error, whatever it does with it.
 fn is_taint(v: &Value) -> bool {
-    matches!(v, Value::Error(e) if e.code == "cycle" || e.code == "unknown-name")
+    matches!(v, Value::Error(e) if e.code == "cycle" || e.code == "unknown-name" || e.wins)
 }
 
 /// The place a key is in an error's `cause` (§12.2); columns are none.
@@ -191,6 +202,7 @@ impl<'d> Evaluator<'d> {
             #[cfg(test)]
             most_tasks: StdCell::new(0),
             extra: Vec::new(),
+            static_refs: RefCell::default(),
             value_overrides: HashMap::new(),
             cell_overrides: HashMap::new(),
             shadows: RefCell::new(Default::default()),
@@ -1416,7 +1428,9 @@ impl<'d> Evaluator<'d> {
                 if let Some(t) = self.declared_name(ast, *base, &scope) {
                     match self.doc.tables[t].col(name) {
                         Some(c) => return self.read_at(m, f, id, Key::Col(t, c)),
-                        None => self.no_column_decl(t, name),
+                        None => self
+                            .static_ref(ast, ctx.src, id)
+                            .unwrap_or_else(|| self.no_column_decl(t, name)),
                     }
                 } else {
                     return m.then(f, id, 0, *base);
@@ -1572,13 +1586,17 @@ impl<'d> Evaluator<'d> {
                         let many = Many::Cells(t.clone(), Rc::new(vec![t.col_idx[i]]));
                         return self.gather(m, Box::new(Gather::new(many, n, Some((f, id)))));
                     }
-                    None => self.no_column(&t.cols, name),
+                    None => self
+                        .static_ref(ast, ctx.src, id)
+                        .unwrap_or_else(|| self.no_column(&t.cols, name)),
                 },
                 Value::Row(r) => match r.cols.iter().position(|c| c == &**name) {
                     Some(i) => {
                         return self.read_at(m, f, id, Key::Cell(r.table, r.row, r.col_idx[i]))
                     }
-                    None => self.no_column(&r.cols, name),
+                    None => self
+                        .static_ref(ast, ctx.src, id)
+                        .unwrap_or_else(|| self.no_column(&r.cols, name)),
                 },
                 Value::Error(e) => Value::Error(e),
                 other => Value::err(
@@ -1642,7 +1660,7 @@ impl<'d> Evaluator<'d> {
                         m.tasks.push(Task::Cont(f, id, 1));
                         return self.gather(m, Box::new(Gather::new(many, n, None)));
                     }
-                    Err(e) => e,
+                    Err(e) => self.static_ref(ast, ctx.src, id).unwrap_or(e),
                 },
                 Err(e) => e,
             },
@@ -1664,7 +1682,7 @@ impl<'d> Evaluator<'d> {
                         rows: t.rows.clone(),
                         cells: OnceCell::new(),
                     })),
-                    Err(e) => e,
+                    Err(e) => self.static_ref(ast, ctx.src, id).unwrap_or(e),
                 },
                 Err(e) => e,
             },
@@ -2058,6 +2076,30 @@ impl<'d> Evaluator<'d> {
             }
             _ => Value::Error(err),
         }
+    }
+
+    /// The static `ref` error of node `id` of `ast` (source `src`), if its
+    /// column is missing from a known shape (§12.1): it wins where it is
+    /// read (§12.2).
+    fn static_ref(&self, ast: &Expr, src: usize, id: NodeId) -> Option<Value> {
+        let mut s = self.static_refs.borrow_mut();
+        let found = if src < self.doc.sources.len() {
+            if std::mem::replace(&mut s.doc_done, true) {
+                Vec::new()
+            } else {
+                crate::resolve::static_refs(self.doc)
+            }
+        } else if s.done.insert(src) {
+            crate::resolve::static_refs_in(self.doc, ast, src, &self.source(src).text)
+        } else {
+            Vec::new()
+        };
+        for r in found {
+            let mut e = VxError::new("ref", r.msg, r.hint, Some((r.src, r.span)));
+            e.wins = true;
+            s.at.insert((r.src, r.node.index()), Value::Error(Rc::new(e)));
+        }
+        s.at.get(&(src, id.index())).cloned()
     }
 
     fn no_column(&self, cols: &[String], name: &str) -> Value {
@@ -3128,7 +3170,7 @@ mod tests {
     #[test]
     fn a_missing_column_of_a_row_suggests_the_closest() {
         let decls = "table t\n| name | seats |\n| - | - |\n| a | 1 |\n\
-                     x = t[1].nme\ny = FIRST(t).seat\nz = t[1].qqqq\n";
+                     x = LAST(t).nme\ny = FIRST(t).seat\nz = FIRST(t).qqqq\n";
         let got = results_in_small_stack(decls.into(), vec!["[x, y, z]".into()]);
         assert_eq!(got, ["[!ref, !ref, !ref]"]);
         let doc = parse_doc(
@@ -3188,6 +3230,31 @@ mod tests {
                 "!unknown-name: row 1: unknown name `nosuch` @ 8:12".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn a_static_missing_column_wins_where_it_is_read() {
+        let decls = "table items\n| name | qty |\n| - | - |\n| x | 1 |\n\
+                     a = IF(false, SUM(items.qtty), 1)\n\
+                     b = IFERROR(SUM(items.qtty), 0)\n\
+                     c = IFERROR(ROWS(items sort by qtty), 0)\n\
+                     d = ISERROR((items where qty > 0 select qtty))\n\
+                     e = b + 1\n\
+                     fn f(t) = IFERROR(SUM(t.qtty), 0)\n\
+                     g = f(items)\n";
+        let names = ["a", "b", "c", "d", "e", "g"].map(String::from).to_vec();
+        let got = results_in_small_stack(decls.into(), names);
+        let qtty = "!ref: no column `qtty` in `items`";
+        assert_eq!(got[0], "1");
+        for k in [1, 2, 4] {
+            assert!(got[k].starts_with(qtty), "{k}: {}", got[k]);
+        }
+        assert!(got[3].starts_with("!ref: no column `qtty`"), "{}", got[3]);
+        // Found only when evaluating (a parameter): catchable.
+        assert_eq!(got[5], "0");
+        // A command-line expression reads it the same way.
+        let got = results_in_small_stack(decls.into(), vec!["IFERROR(items.qtty, 0)".into()]);
+        assert!(got[0].starts_with(qtty), "{}", got[0]);
     }
 
     #[test]

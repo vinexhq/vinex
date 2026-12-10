@@ -1363,7 +1363,7 @@ same = t[1].f == freq  # => true
 | `blank`          | runtime | Arithmetic or comparison on a blank outside Excel mode. |
 | `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
-| `ref`            | runtime | Invalid row index, column or cell. |
+| `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
 | `arg`            | runtime | Wrong number or kind of function arguments. |
 | `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
 | `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a request-level `limit` error (exit 2) in a CLI value ([§14.1](#141-commands)). |
@@ -1409,11 +1409,16 @@ Warnings don't change the exit code:
   2` with `ltv = price / churn` and `churn` 0 is the `div-zero` that
   started in `ltv`'s formula, reported for `total` through `ltv`
   ([§12.3](#123-message-format), [§14.3](#143-json-output)).
-- **`cycle` and `unknown-name` win at the point of reading.** A value, cell or
+- **`cycle`, `unknown-name` and a static `ref` win at the point of reading.**
+  A value, cell or
   column whose evaluation reads a value that is one of them, or meets one
   itself, **is** that error, whatever it does with it: `IFERROR`, `IFNA`,
   `ISERROR`, `ISNUMBER`, `COUNT`, `&`, `XLOOKUP`, `AND`/`OR` and `??` can't
-  catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`. Reading means
+  catch or skip it. `IFERROR(nosuch, 0)` is `unknown-name`, and
+  `IFERROR(SUM(items.qtty), 0)` is `ref` when `items` is a declared table
+  without a column `qtty` ([§12.1](#121-codes)); a missing column found only
+  when evaluating (`fn f(t) = IFERROR(SUM(t.qtty), 0)`) stays catchable.
+  Reading means
   evaluating. `IF`, `IFS` and `SWITCH` evaluate their conditions (`SWITCH`:
   its subject and the cases it tries) and only the branch they return;
   `IFERROR` and `IFNA` their first argument, and the second only when they

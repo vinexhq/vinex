@@ -56,6 +56,9 @@ pub struct ErrInfo {
     pub msg: String,
     pub hint: Option<String>,
     pub origin: Origin,
+    /// It wins at the point of reading, like `cycle` and `unknown-name`: a
+    /// static `ref` error (§12.2).
+    pub wins: bool,
 }
 
 /// A place an error passed through on its way to a value (§12.2 `cause`).
@@ -115,6 +118,7 @@ impl VxError {
                 msg,
                 hint,
                 origin,
+                wins: false,
             }),
             link: None,
         }
