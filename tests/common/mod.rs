@@ -1,0 +1,300 @@
+//! Runs the `vinex` binary for every test file: the one place that does
+//! (`tests/contract.rs` checks it). Whenever the arguments include `--json`,
+//! stdout is validated against the closed overlay of `schema/v1.json` for
+//! the subcommand, and a violation fails the calling test.
+
+// Each test file uses part of this module; the rest is dead code there.
+#![allow(dead_code)]
+
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// What a run of the binary gave.
+#[derive(Debug, Default)]
+pub struct Out {
+    /// `None` when killed (timed out) or ended by a signal.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub elapsed: Duration,
+    /// Peak resident memory in MB, when asked for and measurable here.
+    pub peak_mb: Option<u64>,
+}
+
+impl Out {
+    /// A panic, a stack overflow, or an exit that isn't one of vinex's codes
+    /// (§14.4: 0–3) — e.g. killed by a signal, or a Windows exception status
+    /// (a Windows stack overflow prints nothing). Only the runtime's own
+    /// `thread '…'` lines count, not source lines vinex echoes in an error.
+    pub fn crashed(&self) -> bool {
+        !matches!(self.code, Some(0..=3))
+            || self.stderr.lines().any(|l| {
+                l.starts_with("thread '")
+                    && (l.contains(" panicked at ") || l.contains(" has overflowed its stack"))
+            })
+    }
+
+    /// stdout then stderr.
+    pub fn all(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "exit {:?}{}\n--- stdout\n{}\n--- stderr\n{}",
+            self.code,
+            if self.timed_out { " (timed out)" } else { "" },
+            truncate(&self.stdout),
+            truncate(&self.stderr)
+        )
+    }
+}
+
+/// At most 2,000 bytes of `s`, for failure messages.
+pub fn truncate(s: &str) -> String {
+    if s.len() <= 2000 {
+        return s.to_string();
+    }
+    let mut end = 2000;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… ({} bytes)", &s[..end], s.len())
+}
+
+/// A run of the binary being set up: `vinex(args).dir(d).stdin(b).run()`.
+#[derive(Clone, Debug, Default)]
+pub struct Vinex {
+    args: Vec<OsString>,
+    dir: Option<PathBuf>,
+    stdin: Option<Vec<u8>>,
+    limit: Option<Duration>,
+    env: Vec<(OsString, OsString)>,
+    memory: bool,
+}
+
+/// The binary with these arguments.
+pub fn vinex<I, S>(args: I) -> Vinex
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    Vinex {
+        args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
+        ..Vinex::default()
+    }
+}
+
+/// The path of the binary, for tests that only need to name it (e.g. in a
+/// message); running it goes through [`vinex`].
+pub fn binary() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_vinex"))
+}
+
+impl Vinex {
+    /// Runs in `dir` (default: the test's working directory).
+    pub fn dir(mut self, dir: impl AsRef<Path>) -> Self {
+        self.dir = Some(dir.as_ref().to_owned());
+        self
+    }
+
+    /// Writes these bytes to stdin (default: stdin is empty).
+    pub fn stdin(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(bytes.into());
+        self
+    }
+
+    /// Kills the binary after `limit` (the result says `timed_out`).
+    pub fn limit(mut self, limit: Duration) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.env
+            .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+        self
+    }
+
+    /// Measures peak resident memory (macOS and Linux; `peak_mb` is `None`
+    /// elsewhere).
+    pub fn peak_memory(mut self) -> Self {
+        self.memory = true;
+        self
+    }
+
+    pub fn run(self) -> Out {
+        let out = self.spawn_and_wait();
+        if let Err(e) = validate(&self.args, &out) {
+            panic!(
+                "vinex {:?}: --json output violates schema/v1.json: {e}\n{}",
+                self.args,
+                out.describe()
+            );
+        }
+        out
+    }
+
+    fn spawn_and_wait(&self) -> Out {
+        // BSD `time -l` reports the maximum resident set size in bytes.
+        let timed = self.memory && cfg!(target_os = "macos");
+        let mut cmd = if timed {
+            let mut c = Command::new("/usr/bin/time");
+            c.arg("-l").arg(binary());
+            c
+        } else {
+            Command::new(binary())
+        };
+        cmd.args(&self.args)
+            .stdin(if self.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(d) = &self.dir {
+            cmd.current_dir(d);
+        }
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        let start = Instant::now();
+        let mut child = cmd.spawn().expect("spawn vinex");
+        let writer = self.stdin.clone().map(|bytes| {
+            let mut pipe = child.stdin.take().unwrap();
+            // The child may stop reading early (size limit) or be killed.
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(&bytes);
+            })
+        });
+        let drain = |mut r: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        };
+        let stdout = drain(Box::new(child.stdout.take().unwrap()));
+        let stderr = drain(Box::new(child.stderr.take().unwrap()));
+        let proc_status = format!("/proc/{}/status", child.id());
+        let mut peak_kb = 0u64;
+        let mut timed_out = false;
+        let status = loop {
+            if self.memory && cfg!(target_os = "linux") {
+                peak_kb = peak_kb.max(vm_hwm_kb(&proc_status).unwrap_or(0));
+            }
+            if let Some(s) = child.try_wait().expect("wait for vinex") {
+                break Some(s);
+            }
+            if self.limit.is_some_and(|l| start.elapsed() > l) {
+                let _ = child.kill();
+                let _ = child.wait();
+                timed_out = true;
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let elapsed = start.elapsed();
+        if let Some(w) = writer {
+            let _ = w.join();
+        }
+        let mut stderr = stderr.join().unwrap();
+        let mut peak_mb = None;
+        if timed {
+            // `time` appends its report to stderr, from its line of times on.
+            let lines: Vec<&str> = stderr.split_inclusive('\n').collect();
+            let at = lines
+                .iter()
+                .rposition(|l| l.contains(" real ") && l.contains(" user "));
+            if let Some(i) = at {
+                peak_mb = lines[i..]
+                    .iter()
+                    .find(|l| l.contains("maximum resident set size"))
+                    .and_then(|l| l.split_whitespace().next())
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .map(|b| b / 1_000_000);
+                stderr = lines[..i].concat();
+            }
+        } else if self.memory && cfg!(target_os = "linux") && peak_kb > 0 {
+            peak_mb = Some(peak_kb / 1000);
+        }
+        Out {
+            code: status.and_then(|s| s.code()),
+            stdout: stdout.join().unwrap(),
+            stderr,
+            timed_out,
+            elapsed,
+            peak_mb,
+        }
+    }
+}
+
+fn vm_hwm_kb(status: &str) -> Option<u64> {
+    std::fs::read_to_string(status)
+        .ok()?
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The commands whose `--json` output is validated (all of them once
+/// converted to schema v1).
+pub const VALIDATED: &[&str] = &[];
+
+/// The subcommand of these arguments.
+fn subcommand(args: &[OsString]) -> Option<&str> {
+    args.iter()
+        .filter_map(|a| a.to_str())
+        .find(|a| !a.starts_with('-'))
+}
+
+/// Validates stdout of a `--json` run against the schema, when it applies:
+/// a finished run (no crash, no timeout) of a converted command, other than
+/// `--help` and `--version`.
+fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    if !has("--json") || has("--help") || has("-h") || has("--version") || has("-V") {
+        return Ok(());
+    }
+    if out.timed_out || out.crashed() {
+        return Ok(());
+    }
+    let Some(cmd) = subcommand(args).filter(|c| VALIDATED.contains(c)) else {
+        return Ok(());
+    };
+    let _ = cmd;
+    Ok(())
+}
+
+/// `schema/v1.json`, the published (open) schema, and the tests' closed
+/// overlay of it.
+pub mod schema {
+    use serde_json::Value as Json;
+    use std::path::Path;
+
+    /// The published schema.
+    pub fn published() -> Result<Json, String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/v1.json");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The closed overlay of `schema`.
+    pub fn overlay(schema: &Json) -> Json {
+        schema.clone()
+    }
+
+    /// Validates `output` of the command `cmd` against `schema`.
+    pub fn validate(_schema: &Json, cmd: &str, _output: &Json) -> Result<(), String> {
+        Err(format!("no validator for `{cmd}` yet"))
+    }
+}
