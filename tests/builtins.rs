@@ -20,8 +20,8 @@ use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
 const PENDING: &[&str] = &[
-    "24", "26", "27", "28", "30", "31", "32", "33", "34", "35", "38", "40", "41", "42", "43", "44",
-    "45", "46",
+    "24", "26", "27", "28", "31", "32", "33", "34", "35", "38", "40", "41", "42", "43", "44", "45",
+    "46",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.

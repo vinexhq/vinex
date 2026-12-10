@@ -2678,7 +2678,7 @@ impl<'d> Evaluator<'d> {
             unreachable!("checked by prev()")
         };
         let c = self.doc.tables[t].col(col).expect("checked by prev()");
-        let k = match ops::as_int(lag, "the prev() lag") {
+        let k = match crate::functions::whole(lag, "the prev() lag", &self.reg) {
             Ok(k) => k,
             Err(e) => return self.done(m, f, id, e),
         };
@@ -3356,6 +3356,23 @@ mod tests {
         };
         let (frames, omitted) = e.cause();
         (frames.iter().map(|f| ev.frame_name(f)).collect(), omitted)
+    }
+
+    #[test]
+    fn a_fractional_prev_lag_is_an_arg_error_with_a_hint() {
+        let decls = "table t\n| a | p = prev(a, 1.5) |\n| - | - |\n| 1 | |\n| 2 | |\n";
+        let got = results_in_small_stack(decls.into(), vec!["t[2].p".into()]);
+        assert!(
+            got[0].starts_with("!arg: the prev() lag must be a whole number, found 1.5 @"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_prev_lag_of_any_size_reads_before_the_first_row() {
+        let decls = "table t\n| a | p = prev(a, 1e30) ?? 0 |\n| - | - |\n| 1 | |\n";
+        let got = results_in_small_stack(decls.into(), vec!["t[1].p".into()]);
+        assert_eq!(got, ["0"]);
     }
 
     #[test]

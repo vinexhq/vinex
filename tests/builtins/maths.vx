@@ -1,0 +1,36 @@
+# vinex 0.1
+# Characterisation: maths, counts and units (SPEC §8.2, §8.3, §13.1, §13.4).
+
+# Whole-number arguments (§13.4, decision D3).
+# vinex-rule §13.4: outside Excel mode a fractional length is `arg`
+left_fraction = LEFT("abc", 1.9)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional digit count is `arg`
+round_fraction = ROUND(1.5, 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional digit count is `arg`, negative too
+roundbank_fraction = ROUNDBANK(15, -0.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional start is `arg`
+mid_fraction = MID("abcdef", 1.5, 2)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional start is `arg`
+find_fraction = FIND("b", "abc", 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional instance is `arg`
+substitute_fraction = SUBSTITUTE("a-b-c", "-", "+", 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional month count is `arg`
+edate_fraction = EDATE(2026-01-31, 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional month count is `arg`
+eomonth_fraction = EOMONTH(2026-01-31, -0.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional date part is `arg`
+date_fraction = DATE(2026, 1.5, 1)  # => !arg
+
+# vinex-rule §13.4: a whole number of any size is accepted
+left_huge = LEFT("abc", 1e30)  # => "abc"
+
+# vinex-rule §13.4: a whole number of any size is accepted
+round_huge = ROUND(1.25, 1e30)  # => 1.25

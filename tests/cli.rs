@@ -504,7 +504,7 @@ fn date_functions_with_huge_whole_numbers_are_out_of_range() {
     }
     assert_eq!(
         eval_error("DATE(2026, 1.5, 1)"),
-        "error[arg]: the month must be a whole number"
+        "error[arg]: the month must be a whole number, found 1.5"
     );
 }
 

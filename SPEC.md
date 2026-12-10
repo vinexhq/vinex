@@ -987,8 +987,9 @@ is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". In a
 `date` column, a cell written like a date that isn't one (`2026-02-29`) is a
 `type` error that says why ("2026-02-29 is not a valid date (February 2026
 has 28 days)"); in other columns it stays text. Whole
-numbers of any size are accepted as years, months and days; only a fraction
-is an `arg` error. Arithmetic on dates
+numbers of any size are accepted as years, months and days; a fraction is an
+`arg` error. The same holds for every built-in argument that must be a whole
+number ([§13.4](#134-numbers-lookups-and-counts)). Arithmetic on dates
 never overflows or wraps.
 
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
@@ -2135,6 +2136,16 @@ second = SUBSTITUTE("a-b-c", "-", "+", 2)  # => "a-b+c"
 money  = TEXT(1234.567, "#,##0.00") # => "1,234.57"
 day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
 ```
+
+### 13.4 Numbers, lookups and counts
+
+- **Whole-number arguments.** `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK` digits,
+  `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`'s
+  parts, `EDATE`/`EOMONTH` months and `prev(col, k)`'s lag must be whole
+  numbers, of any size (`LEFT("abc", 1e30)` is `"abc"`; a `prev` lag beyond the first
+  row is blank). Outside Excel mode a fraction is `arg`: "the length must be a whole
+  number, found 1.9", hint "round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel
+  does) or `ROUND(1.9)`".
 
 ---
 

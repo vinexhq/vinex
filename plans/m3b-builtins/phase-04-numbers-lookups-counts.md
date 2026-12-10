@@ -191,8 +191,8 @@ CEILING LOG COUNT COUNTA COUNTBLANK AVERAGE MEDIAN AND OR XOR NUMBER UNITOF`; `l
 - `tests/builtins.rs` (modified: `PENDING`)
 
 **Acceptance criteria:**
-- [ ] case 30 passes and leaves `PENDING`
-- [ ] `vinex eval 'LEFT("abc", 1.9)'` → `arg` "the length must be a whole number, found
+- [x] case 30 passes and leaves `PENDING`
+- [x] `vinex eval 'LEFT("abc", 1.9)'` → `arg` "the length must be a whole number, found
       1.9", hint "round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel does) or
       `ROUND(1.9)`"
 
@@ -272,3 +272,36 @@ errors unchanged. Everything else identical.
       should-fix resolved; timings, differential and deviations reported
 
 ## Notes (implementation)
+
+### Before task 1: phase 3 re-review nits
+
+R1–R3 of `reviews/m3b-builtins/phase-03-text.md`'s fix re-review, one commit with tests
+(resolution recorded there): a quoted text shown whole keeps its closing quote and a cut
+never splits an escape (R2); a format that isn't text hints `"yyyy-mm-dd"` for a date
+(R3, SPEC §13.3); `FIND` with a needle longer than the text left returns `not-found`
+before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedle.vx`).
+
+### Task 1
+
+- `whole(v, what, reg)` (`src/functions.rs`, now `pub(crate)`) gives the hinted `arg`
+  for a plain fraction: "the length must be a whole number, found 1.9", hint "round it
+  first: `ROUNDDOWN(1.9)` (toward zero, as Excel does) or `ROUND(1.9)`". The message
+  shows the number as displayed (`found 1,234,567.5`), the hint without grouping commas,
+  so it pastes (`a_text_hint_pasted_gives_a_value` pastes `LEFT`, `ROUND` and `DATE`
+  cases). Every whole-number argument already went through `whole` (`at_least` too);
+  `prev(col, k)` used `ops::as_int` and now uses `whole`, so a lag of any size is
+  accepted (`prev(a, 1e30)` is blank before the first row; it was `arg`). Tests
+  `a_fraction_where_a_whole_number_is_needed_is_an_arg_error_with_a_hint`,
+  `a_fractional_prev_lag_is_an_arg_error_with_a_hint` (red first),
+  `a_prev_lag_of_any_size_reads_before_the_first_row` (seen failing on `as_int`).
+- A quantity, a bool or text where a whole number is needed keeps its message
+  ("… must be a whole number, found number"); only fractions get the hint.
+- **SPEC §13.4 leaves out Excel mode and `WEEKDAY`'s type for now.** Excel mode gives the
+  same hinted `arg` until phase 6 makes it truncate (phase 6 writes that sentence with
+  §10.2); `WEEKDAY` takes one argument until phase 5 adds its type, which will use
+  `whole`.
+- `tests/cli.rs`'s `date_functions_with_huge_whole_numbers_are_out_of_range` expected
+  the old message; it now says "found 1.5". So task 1 touched six files (also
+  `src/eval.rs`'s tests).
+- `tests/builtins/maths.vx` starts with 11 `vinex-rule §13.4` cases.
+

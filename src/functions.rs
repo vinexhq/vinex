@@ -348,7 +348,8 @@ fn flatten_text(vals: &[Value]) -> Vec<(Value, Vec<usize>)> {
 /// A whole-number argument of any size: beyond `i64` it saturates, so a
 /// huge digit count or month count gives the same result as any count that
 /// large (unchanged value, or a date out of range) instead of an `arg` error.
-fn whole(v: &Value, what: &str) -> Result<i64, Value> {
+/// A fraction is `arg`, with the hint to round it (§13.4).
+pub(crate) fn whole(v: &Value, what: &str, reg: &Registry) -> Result<i64, Value> {
     match v {
         Value::Num(n) if n.unit.is_none() && num::is_integer(&n.v) => {
             Ok(n.v.numer().to_i64().unwrap_or(if n.v.is_negative() {
@@ -356,6 +357,18 @@ fn whole(v: &Value, what: &str) -> Result<i64, Value> {
             } else {
                 i64::MAX
             }))
+        }
+        Value::Num(n) if n.unit.is_none() => {
+            let shown = crate::value::display(v, reg);
+            // Written so that it pastes into the call: no grouping commas.
+            let x = shown.replace(',', "");
+            Err(Value::err_hint(
+                "arg",
+                format!("{what} must be a whole number, found {shown}"),
+                format!(
+                    "round it first: `ROUNDDOWN({x})` (toward zero, as Excel does) or `ROUND({x})`"
+                ),
+            ))
         }
         _ => as_int(v, what),
     }
@@ -365,7 +378,7 @@ fn whole(v: &Value, what: &str) -> Result<i64, Value> {
 /// `min` (§13.3): a length (0) or a position (1). Beyond `usize` it
 /// saturates, as [`whole`] does.
 fn at_least(v: &Value, what: &str, min: i64, reg: &Registry) -> Result<usize, Value> {
-    let n = whole(v, what)?;
+    let n = whole(v, what, reg)?;
     if n < min {
         return Err(arg_err(format!(
             "{what} must be {min} or more, found {}",
@@ -659,7 +672,7 @@ impl<'d> Evaluator<'d> {
             "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" => {
                 let mut n = num_arg(&ev(0), "the value")?;
                 let dp = if args.len() == 2 {
-                    whole(&ev(1), "the number of digits")?
+                    whole(&ev(1), "the number of digits", reg)?
                 } else {
                     0
                 };
@@ -941,7 +954,7 @@ impl<'d> Evaluator<'d> {
                 let hay = raw_text_arg(name, &ev(1), self, ctx.excel)?;
                 let len = hay.chars().count();
                 let start = match args.get(2) {
-                    Some(v) => match whole(v, "the start")? {
+                    Some(v) => match whole(v, "the start", reg)? {
                         s @ 1.. if s as u64 <= len as u64 + 1 => s as usize,
                         _ => {
                             return Err(arg_err(format!(
@@ -1043,9 +1056,9 @@ impl<'d> Evaluator<'d> {
         Ok(Some(match name {
             // ---- dates -------------------------------------------------
             "DATE" => {
-                let y = whole(&ev(0), "the year")?;
-                let m = whole(&ev(1), "the month")?;
-                let d = whole(&ev(2), "the day")?;
+                let y = whole(&ev(0), "the year", &self.reg)?;
+                let m = whole(&ev(1), "the month", &self.reg)?;
+                let d = whole(&ev(2), "the day", &self.reg)?;
                 Value::Date(dates::date(y, m, d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" | "WEEKDAY" => {
@@ -1060,7 +1073,7 @@ impl<'d> Evaluator<'d> {
             }
             "EDATE" | "EOMONTH" => {
                 let d = date_arg(&ev(0), "the start date")?;
-                let n = whole(&ev(1), "the number of months")?;
+                let n = whole(&ev(1), "the number of months", &self.reg)?;
                 let moved = if name == "EDATE" {
                     dates::add_months(d, n)
                 } else {
@@ -2677,6 +2690,9 @@ mod tests {
             ("TEXT(5, {})", "\"yyyy-mm-dd\""),
             ("TEXT(1234.5, {})", "0.00"),
             ("TEXT(2026-03-05, {})", "2026-01-01"),
+            ("LEFT(\"abc\", {})", "1.9"),
+            ("ROUND(1.25, {})", "1234567.5"),
+            ("DATE(2026, {}, 1)", "1.5"),
             ("TEXT(2026-03-05, {})", "\"0\""),
         ];
         for (call, given) in hinted {
@@ -3174,6 +3190,15 @@ mod tests {
         assert_eq!(eval_in(&decls, "LOWER(t)"), limit);
         let decls = repeated("t", " \u{390}", 2_500_001);
         assert_eq!(eval_in(&decls, "PROPER(t)"), limit);
+    }
+
+    #[test]
+    fn a_fraction_where_a_whole_number_is_needed_is_an_arg_error_with_a_hint() {
+        assert_eq!(
+            eval("LEFT(\"abc\", 1.9)"),
+            "!arg: the length must be a whole number, found 1.9 \
+             (hint: round it first: `ROUNDDOWN(1.9)` (toward zero, as Excel does) or `ROUND(1.9)`)"
+        );
     }
 
     #[test]
