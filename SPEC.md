@@ -1532,6 +1532,9 @@ formulas give Excel's results:
 - `COUNT` skips error arguments, `COUNTA` counts them and `COUNTBLANK`
   doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); other
   functions return the first error ([§12.2](#122-semantics))
+- lookups never match an empty cell, as Excel's don't:
+  `XLOOKUP(0, A3:A4, A1:A2, "none")` with `A3:A4` empty is `"none"` (a blank
+  key or `SWITCH` subject is `0` or `""`, as in arithmetic and text)
 - `&` formats numbers with Excel's General format
 - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
   are available

@@ -3617,6 +3617,20 @@ fn excel_mode_takes_a_blank_argument_as_excel_does() {
 }
 
 #[test]
+fn excel_mode_lookups_never_match_an_empty_cell() {
+    let p = temp_copy(
+        "excel-lookup-blank.vx",
+        "# vinex 0.1\ngrid g\n  A1: 5\n  A2: 6\n  B1: = XLOOKUP(0, A3:A4, A1:A2, \"none\")\n  \
+         B2: = XLOOKUP(\"\", A3:A4, A1:A2, \"none\")\n",
+    );
+    let f = p.to_str().unwrap();
+    for cell in ["g.B1", "g.B2"] {
+        let (code, out, err) = vinex(&["get", f, cell]);
+        assert_eq!((code, out.trim()), (0, "\"none\""), "{cell}: {err}");
+    }
+}
+
+#[test]
 fn shown_numbers_read_back_as_the_same_display_at_the_scientific_boundaries() {
     for (expr, shown) in [
         ("10^21 - 1/100000", "1e21"),
