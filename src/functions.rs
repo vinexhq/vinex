@@ -1946,4 +1946,43 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_zero_rate_payment_repays_in_equal_parts() {
+        assert_eq!(eval("PMT(0%, 10, 100)"), "-10");
+        assert_eq!(eval("PMT(0%/month, 10, 100 USD)"), "-10 USD/month");
+    }
+
+    #[test]
+    fn a_rate_per_a_unit_other_than_time_is_not_a_rate() {
+        assert_eq!(
+            eval("FV(5%/kg, 10, -100)"),
+            "!arg: a rate must be a plain number or a percent per time (e.g. 6%/year), \
+             found kg^-1"
+        );
+    }
+
+    #[test]
+    fn npv_values_per_time_convert_to_the_first_values_unit() {
+        assert_eq!(
+            eval("NPV(5%/month, 1 t, 100 kg/week)"),
+            "1.3468 t [convention month ↔ week]"
+        );
+    }
+
+    #[test]
+    fn an_npv_with_an_inexact_value_is_inexact() {
+        let src = "NPV(5%/month, 100 USD/week, 2^0.5 * 1 USD/week)";
+        let doc = parse_doc(&[]);
+        let mut ev = Evaluator::new(&doc);
+        let id = ev.add_source(Source {
+            text: src.into(),
+            map: vec![(0, usize::MAX, 0)],
+        });
+        let e = parse_expression(src, &ev.reg).unwrap();
+        match ev.eval(&e, Ctx::top(id)) {
+            Value::Num(n) => assert!(!n.exact, "{src} is exact"),
+            v => panic!("{src}: {}", crate::value::display(&v, &ev.reg)),
+        }
+    }
 }
