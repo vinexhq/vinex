@@ -306,8 +306,19 @@ impl<'a> Parser<'a> {
 
     /// A `,` followed by a name continues a `sort by` or `select` list.
     fn list_continues(&self) -> bool {
-        !self.in_args
-            && self.is_sym(",")
+        !self.in_args && self.comma_name()
+    }
+
+    /// Notes `select`/`sort by` node `e` if a `,` and a name follow it in
+    /// arguments: outside them, the name would have joined its list.
+    fn note_cut(&mut self, e: NodeId) {
+        if self.in_args && self.comma_name() {
+            self.b.cut(e);
+        }
+    }
+
+    fn comma_name(&self) -> bool {
+        self.is_sym(",")
             && matches!(
                 self.peek_at(1),
                 Some(Token {
@@ -382,6 +393,7 @@ impl<'a> Parser<'a> {
                     Box::new(keys),
                     (start, self.prev_end()).into(),
                 ));
+                self.note_cut(e);
             } else if self.is_kw("select") {
                 self.bump();
                 let at = self.here();
@@ -407,6 +419,7 @@ impl<'a> Parser<'a> {
                     Box::new(cols),
                     (start, self.prev_end()).into(),
                 ));
+                self.note_cut(e);
             } else if self.is_kw("limit") {
                 self.bump();
                 let n = self.parse_or()?;

@@ -1142,7 +1142,9 @@ Inside call arguments and `[ … ]` lists, `,` ends a `sort by` or `select`
 list: it separates the arguments. `IF(c, t select a, b)` is
 `IF(c, (t select a), b)`, and `ROWS(t sort by a desc, n)` is `ROWS` with two
 arguments (an `arg` error). To select or sort by several columns in an
-argument, parenthesise: `ROWS((t select a, b))`.
+argument, parenthesise: `ROWS((t select a, b))`. When the next argument is a
+bare name that is also a column of that table, `check` warns
+`ambiguous-select`.
 
 Aggregates take columns: `SUM(customers.mrr)`,
 `AVERAGE((customers where plan == "team").seats)`.
@@ -1396,6 +1398,7 @@ Warnings don't change the exit code:
 | `confusable-name` | A declared name looks like another one or a built-in function or unit: their UTS #39 skeletons are equal and one of them isn't ASCII ([§4.3](#43-identifiers-and-keywords)). Once per group of look-alikes. |
 | `case-name` | Two names declared in the same scope differ only by case ([§4.3](#43-identifiers-and-keywords)). Once per group. |
 | `invisible-text` | A string or bare text cell holds an invisible character written raw, so `role = "admin"` + U+200B is not `"admin"` though it looks it ([§4.4](#44-literals)). Once per declaration, table column or grid; the hint gives its `\u{…}` escape. |
+| `ambiguous-select` | Inside call arguments or a `[ … ]` list, a `,` ended a `select` or `sort by` list and the next argument is a bare name that is a column of the table selected or sorted (a known shape, [§12.1](#121-codes)): `SUM(t select a, b)` sums `t select a` and `b`, where `b` may have been meant as a second column ([§9.6](#96-table-operators)). Hint: parenthesise, `(t select a, b)`. Found without evaluating. |
 | `shadowed-name` | A name means a column that hides a parameter or a top-level name of the same name, in a formula that doesn't write `$name` ([§9.5](#95-name-resolution-inside-a-row)); the hint gives `$name` for the top-level one, and `@name` where it keeps the column (of the current or an enclosing row), which silences the warning. Also a condition comparing a column of the row being tested with itself (`customer == customer`, `<`, `!=`, …) while an enclosing row has that column: hint `@customer` for the enclosing row's value. Found without evaluating, like `unknown-name`; a column hiding a name in a function body's condition over a table only known when the function is called is found when it is evaluated. In a function body, reported once per name and kind (a column hiding a parameter; a column hiding a top-level name; …); in a table column (its formula and the cell formulas in it), once per name and kind, with the cells it affects. |
 | `fence-indent` | A ```` ```vinex ```` block whose content CommonMark reads differently from the file's bytes (a tab in the indentation an indented fence removes): evaluated, never written ([§14.5](#145-markdown-files)). |
 | `unclosed-fence` | A ```` ```vinex ```` block with no closing fence: it runs to the end of the document ([§14.5](#145-markdown-files)). |

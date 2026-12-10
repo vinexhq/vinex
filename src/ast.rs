@@ -194,6 +194,9 @@ pub struct Expr {
     /// appears, and shared with the values evaluating it makes.
     nums: Vec<Rc<Num>>,
     root: NodeId,
+    /// `select` and `sort by` nodes whose list a `,` ended because they are
+    /// in arguments, before a name (§9.6).
+    cut: Vec<NodeId>,
 }
 
 impl std::ops::Index<NodeId> for Expr {
@@ -210,6 +213,7 @@ pub struct Builder {
     nums: Vec<Rc<Num>>,
     /// Literal by the text it was written as (number, then units).
     num_idx: std::collections::HashMap<String, u32>,
+    cut: Vec<NodeId>,
 }
 
 impl Builder {
@@ -248,11 +252,23 @@ impl Builder {
             nodes: self.nodes,
             nums: self.nums,
             root,
+            cut: self.cut,
         }
+    }
+
+    /// Notes that a `,` ended `select` or `sort by` node `id`'s list.
+    pub fn cut(&mut self, id: NodeId) {
+        self.cut.push(id);
     }
 }
 
 impl Expr {
+    /// A `,` in arguments ended `select` or `sort by` node `id`'s list
+    /// before a name.
+    pub fn is_cut(&self, id: NodeId) -> bool {
+        self.cut.contains(&id)
+    }
+
     /// The number literal of a `Num` node.
     pub fn num(&self, k: u32) -> &Rc<Num> {
         &self.nums[k as usize]

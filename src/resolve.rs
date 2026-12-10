@@ -538,7 +538,12 @@ impl<'d> Resolver<'d> {
                             self.error(place, sp.get(), err.msg.clone(), err.hint.clone());
                         }
                     }
+                    self.ambiguous(e, &c.args, (scope, &tested), place, &mut shapes);
                     stack.extend(c.args.iter().map(|&a| (a, scope)));
+                }
+                Node::List(items, _) => {
+                    self.ambiguous(e, items, (scope, &tested), place, &mut shapes);
+                    stack.extend(items.iter().map(|&a| (a, scope)));
                 }
                 node => stack.extend(node.children().into_iter().map(|c| (c, scope))),
             }
@@ -952,6 +957,56 @@ impl<'d> Resolver<'d> {
         }
     }
 
+    /// Warns `ambiguous-select` where a `,` in arguments ended a `select`
+    /// or `sort by` list and the next argument is a bare name that is a
+    /// column of the table selected or sorted (§9.6): written outside
+    /// arguments, it would have joined the list.
+    fn ambiguous(
+        &mut self,
+        e: &Expr,
+        args: &[NodeId],
+        (scope, tested): (Option<usize>, &[Tested]),
+        place: &Place,
+        shapes: &mut HashMap<usize, Shape>,
+    ) {
+        for w in args.windows(2) {
+            let (Node::Name(n, sp), true) = (&e[w[1]], e.is_cut(w[0])) else {
+                continue;
+            };
+            let (base, what, op) = match &e[w[0]] {
+                Node::Select(a, ..) => (*a, "a column of the `select`", "select"),
+                Node::Sort(a, ..) => (*a, "a key of the `sort by`", "sort by"),
+                _ => continue,
+            };
+            let Shape::Known(cols, _) = self.shape(e, base, scope, tested, place, shapes) else {
+                continue;
+            };
+            if !cols.iter().any(|c| c == &**n) {
+                continue;
+            }
+            let text = self.text(place.src);
+            let (a, b) = e[w[0]].span();
+            let written = text.get(a..b).unwrap_or("");
+            let (line, col) = match self.doc.sources.get(place.src) {
+                Some(s) => s.loc(sp.get().0),
+                None => (0, sp.get().0),
+            };
+            self.diags.push(Diag {
+                sev: Sev::Warning,
+                code: "ambiguous-select".into(),
+                msg: format!("`{n}` is read as the next argument, not {what}"),
+                hint: Some(format!(
+                    "to {op} it too, parenthesise: `({}, {n})`",
+                    crate::text::brief(written)
+                )),
+                line,
+                col,
+                len: sp.get().1.saturating_sub(sp.get().0).max(1),
+                name: place.label.clone(),
+            });
+        }
+    }
+
     /// A static `ref` error for each of `cols` (with their spans) that the
     /// known shape `shape` lacks (§12.1).
     fn missing_columns<'c>(
@@ -1094,6 +1149,37 @@ mod tests {
         // Nothing else is a known shape.
         assert!(at("fn f(t) = t.qtty\na = IF(true, items, items).qtty").is_empty());
         assert!(at("a = items.qty + ROWS(items sort by qty desc)").is_empty());
+    }
+
+    #[test]
+    fn a_column_read_as_the_next_argument_after_select_warns() {
+        let warned = |body: &str| -> Vec<String> {
+            let src = format!("table t\n| a | b |\n| - | - |\n| 1 | 2 |\nb = 10\n{body}");
+            let lines: Vec<SrcLine> = src
+                .lines()
+                .enumerate()
+                .map(|(no, l)| SrcLine::new(no, l))
+                .collect();
+            check(&parse_doc(&lines))
+                .iter()
+                .filter(|d| d.code == "ambiguous-select")
+                .map(|d| format!("{}:{} {}", d.line + 1, d.col + 1, d.msg))
+                .collect()
+        };
+        assert_eq!(
+            warned("x = SUM(t select a, b)"),
+            ["6:21 `b` is read as the next argument, not a column of the `select`"]
+        );
+        assert_eq!(
+            warned("y = COUNT(t sort by a, b)"),
+            ["6:24 `b` is read as the next argument, not a key of the `sort by`"]
+        );
+        assert_eq!(warned("z = [t select a, b]").len(), 1);
+        // Parenthesised, a name that is no column, or no `select`: quiet.
+        assert!(warned("x = SUM((t select a, b))").is_empty());
+        assert!(warned("x = SUM((t select a), b)").is_empty());
+        assert!(warned("n = 2\nx = ROWS(t select a, n)").is_empty());
+        assert!(warned("x = SUM(t.a, b)").is_empty());
     }
 
     #[test]
