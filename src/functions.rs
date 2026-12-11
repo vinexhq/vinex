@@ -958,17 +958,14 @@ impl<'d> Evaluator<'d> {
                 // Logical values read, and how many were true.
                 let (mut seen, mut trues) = (0usize, 0usize);
                 each_item(args, |v, coll| {
-                    // Excel reads bools and numbers from a range, a date
-                    // as its serial, and skips text and blanks there.
-                    let serial;
-                    let v = match v {
-                        Value::Text(_) | Value::Blank if ctx.excel && coll => return Ok(()),
-                        Value::Date(d) if ctx.excel => {
-                            serial = ops::serial(*d);
-                            &serial
+                    // Excel reads bools and numbers from a range, and a date
+                    // as its serial (`as_bool`), and skips text and blanks
+                    // there.
+                    if let Value::Text(_) | Value::Blank = v {
+                        if ctx.excel && coll {
+                            return Ok(());
                         }
-                        v => v,
-                    };
+                    }
                     seen += 1;
                     trues += usize::from(as_bool(v, ctx.excel, &what)?);
                     Ok(())
