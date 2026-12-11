@@ -423,7 +423,7 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 |---|----------|----------------|
 | D1 | Excel `.xlsx` import and export | **Both in 0.2.0.** Overrides the policy note "never 0.2" for this purpose; CSV covers data exchange in 0.1.0. |
 | D2 | Licensing | Code **MIT OR Apache-2.0**; spec text **CC BY 4.0**; contributions under the **DCO** (sign-off), not a CLA — the open-core plan builds paid products on top rather than relicensing the core. |
-| D3 | Channels and name | Install script + GitHub Releases, crates.io, Homebrew tap, npm. Names are free on all four registries (checked 2026-12-07); **trademark search** (USPTO, EUIPO, INPI) and npm scope `@vinex` check before M4. Names get reserved by publishing the real alpha, not placeholders. |
+| D3 | Channels and name | Install script + GitHub Releases, crates.io, Homebrew tap, npm. Names are free on all four registries (checked 2026-12-07); **trademark search** (USPTO, EUIPO, INPI) and npm scope check before M4. *npm (2026-12-11): the `@vinex` scope was taken, so the human created the `vinexhq` organisation (scope `@vinexhq`); the unscoped `vinex` package name was still free. M5's npm POC picks the package layout (e.g. `vinex` with `@vinexhq/*` platform packages).* Names get reserved by publishing the real alpha, not placeholders. |
 | D4 | Compatibility | The §2 contract, frozen at M12. |
 | D5 | `month` = 1/12 year | Keep, with the narrowly triggered `convention` warning (§6) on every surface and one line in the agent instructions. |
 | D6 | Docs domain | mdBook on GitHub Pages. **Outcome: domain still open** — choose before M4 (e.g. vinex.dev, availability not checked). |
