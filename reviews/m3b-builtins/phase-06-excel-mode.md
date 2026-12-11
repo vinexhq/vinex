@@ -338,3 +338,16 @@ states the offset backwards.**
 - **Fix:** reword §13.6, e.g. "vinex's serial of a date before 1900-03-01 is one more
   than Excel's, so `DAY(A7 * 1)` with `A7: 1900-01-15` is 16 (Excel 15)", and add it as a
   `vinex-rule §13.6` case.
+
+### N1 resolution
+- **N1: fixed in 3d2d02e.** Rather than documenting the offset, Excel mode's serials now
+  follow Excel's calendar both ways (1900-01-01 is 1, 1900-03-01 is 61, serial 0 is
+  1899-12-31 and 60 is 1900-02-28 as dates), so `DAY(A7 * 1)` with `A7: 1900-01-15` is
+  15 and `EDATE(A9, 1)` is 1900-01-31, as Excel. `WEEKDAY` before 1900-03-01 gives
+  Excel's weekday (a day early), keeping `WEEKDAY(A9)` 7. Unit tests
+  `excel_mode_a_date_before_march_1900_keeps_its_day_through_its_serial` (seen failing:
+  16) and `excel_mode_weekday_before_march_1900_is_excels` (seen failing: 1);
+  `excel.vx` `s.B7`, `s.B8` with closed-form references (the oracle dates serials 1–59
+  on Excel's calendar too). §13.6's bullet is rewritten, with the offset the right way
+  round. It now lists what remains: `WEEKDAY(60)` is 3 (Excel 4), and a date moved by
+  days, or two dates' difference, counts real days across the 29 February.
