@@ -206,7 +206,7 @@ concat_doc_number = CONCAT("Stream population for ", "brook trout", " ", "specie
 # ref closed-form = "Hauser, Andreas"
 concat_doc_comma = CONCAT("Hauser", ", ", "Andreas")  # => "Hauser, Andreas"
 
-# ref excel-doc CONCAT: "Fourth & Pine"
+# CONCAT's page shows the `&` operator giving "Fourth & Pine" (an operator, not CONCAT).
 concat_doc_ampersand = "Fourth" & " & " & "Pine"  # => "Fourth & Pine"
 
 # ref excel-doc TEXTJOIN: "US Dollar, Australian Dollar, Chinese Yuan, Hong Kong Dollar, Israeli Shekel, South Korean Won, Russian Ruble"

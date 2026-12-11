@@ -278,6 +278,19 @@ fn check_file(path: &Path) -> Outcome {
         .collect();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
     let refs = references(&text).map_err(|e| format!("{file}:{e}"))?;
+    // An excel-doc reference is the page of the function its case calls.
+    for r in &refs {
+        if let RefKind::ExcelDoc(func, _) = &r.kind {
+            let called = formula_of(&text, &r.name).and_then(outermost_call);
+            if called.as_deref() != Some(func.as_str()) {
+                let called = called.unwrap_or_else(|| "no one function".into());
+                failures.push(format!(
+                    "{file}:{}: {}: an excel-doc {func} reference on a case that calls {called}",
+                    r.line, r.name
+                ));
+            }
+        }
+    }
     let cases = annotated(&text);
     let mut names: Vec<&str> = cases.iter().map(|(_, n, _)| n.as_str()).collect();
     names.extend(refs.iter().map(|r| r.name.as_str()));
@@ -823,7 +836,10 @@ fn coverage_of(dir: &Path) -> Outcome {
             for r in refs.iter().filter(|r| r.name == name) {
                 match r.kind {
                     RefKind::Rule(_) => c.rules += 1,
-                    RefKind::Closed(_) | RefKind::ExcelDoc(..) => c.references += 1,
+                    // A reference to an error (an argument count, say) doesn't
+                    // pin what the function computes.
+                    RefKind::Closed(_) | RefKind::ExcelDoc(..) if !error => c.references += 1,
+                    RefKind::Closed(_) | RefKind::ExcelDoc(..) => {}
                 }
             }
         }
@@ -849,6 +865,16 @@ fn coverage_of(dir: &Path) -> Outcome {
         }
     }
     check(failures.is_empty(), || failures.join("\n"))
+}
+
+/// The formula of top-level declaration `name`, without its annotation.
+fn formula_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with('|'))
+        .find_map(|l| {
+            let (n, rest) = l.split_once(" = ")?;
+            (n.trim() == name).then(|| rest.split(" # =>").next().unwrap_or(rest).trim())
+        })
 }
 
 /// The top-level annotated declarations whose formula is a call: name, the
@@ -2893,4 +2919,41 @@ fn the_coverage_guard_reads_computed_columns_and_lists_every_failure() {
     }
     assert!(!e.contains("row:"), "{e}");
     assert_eq!(coverage_of(&root().join("tests/builtins")), Ok(()));
+}
+
+#[test]
+fn an_excel_doc_reference_names_the_function_its_case_calls() {
+    let f = fixture(
+        "doc-other-function",
+        "a.vx",
+        "# vinex 0.1\n# docs SIGN https://support.microsoft.com/office/x\n\
+         # ref excel-doc SIGN: 3.141592654\npi_doc = PI()  # => 3.1416\n",
+    );
+    let e = check_file(&f).unwrap_err();
+    assert!(
+        e.contains("a.vx:3: pi_doc: an excel-doc SIGN reference on a case that calls PI"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_coverage_guard_counts_only_references_on_value_cases() {
+    let dir = builtins_copy("coverage-error-ref", |name, text| {
+        if name != "maths.vx" {
+            return text;
+        }
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !(l.starts_with("# ref excel-doc PI:") || l.contains("= 3.141592653590")))
+            .collect();
+        (kept.join("\n") + "\n").replace(
+            "pi_argument = PI(1)",
+            "# ref closed-form = !arg\npi_argument = PI(1)",
+        )
+    });
+    let e = coverage_of(&dir).unwrap_err();
+    assert!(
+        e.contains("PI: no excel-doc or closed-form reference"),
+        "{e}"
+    );
 }
