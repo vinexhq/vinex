@@ -132,9 +132,9 @@ real run can only happen after the workflow is on `main` (`workflow_dispatch` ne
 there); the PR description says so and the human triggers it after merging.
 
 **Acceptance criteria:**
-- [ ] `actionlint` (if installed) or a YAML parse is clean; case 46 passes and leaves
+- [x] `actionlint` (if installed) or a YAML parse is clean; case 46 passes and leaves
       `PENDING`
-- [ ] Notes record the local per-mutant timing and the chosen `N`
+- [x] Notes record the local per-mutant timing and the chosen `N`
 
 ### Task 3: Kill or exclude every survivor in `src/functions.rs` (finance, text, Excel mode)
 **Files:**
@@ -234,3 +234,28 @@ this phase's run over the four files covers that code.
   one file can be compared with the whole `KNOWN.md`.
 - Two mutants with the same key (the same mutation twice on one line) share one row.
 - `.gitignore` gains `/mutants.out/` and `/mutants.out.old/` (a sixth file in the task).
+
+**Task 2.**
+- Local measurement (10-core laptop, debug, nextest, `-j 1`):
+  `cargo mutants --shard 0/20 --test-tool nextest --no-shuffle -j 1` at `ab6a39e`:
+  94 mutants (all in `src/functions.rs`; slice sharding, the 27.1.0 default) in 22m 36s:
+  76 caught, 6 missed, 12 unviable; baseline 21 s build + 28 s test. Means: caught 13 s,
+  missed 35 s (POC with `cargo test`: 13–30 s and 65–107 s), 13.9 s per mutant over all
+  outcomes.
+- 1,863 mutants in the four files × 13.9 s ≈ 7.2 h serial; the phase formula
+  `ceil(7.2 h × 2 / 60 min)` gives 15. That leaves no room for a shard's fixed cost
+  (installing cargo-mutants and cargo-nextest from source on a cold cache, the baseline
+  build and test: about 10 minutes), so **N = 18**: `ceil(7.2 h × 2 / 50 min)`, about 104
+  mutants and 48 minutes of mutants per shard. Revisited with the full run below.
+- The workflow can't run here: `actionlint` 1.x (with shellcheck) is clean and the YAML
+  parses. Its first real run needs it on `main` (`workflow_dispatch` only lists workflows
+  on the default branch); the PR says so and the human triggers it after merging.
+- The shard step treats cargo-mutants' exit 2 (missed) and 3 (timeouts) as results for
+  the `compare` job; any other non-zero exit (a failing baseline) fails the shard. The
+  `compare` job runs unless the workflow was cancelled, so a failed shard still gets a
+  summary of the others.
+- cargo-nextest is pinned too (`0.9.152`, the local version), like cargo-mutants.
+- **Found while measuring:** a command-line `-f` is *added* to `.cargo/mutants.toml`'s
+  `examine_globs`, so `cargo mutants -f src/functions.rs` runs all four files. One file
+  is run with the others excluded: `cargo mutants -e src/num.rs -e src/ops.rs -e
+  src/units.rs`. Tasks 3 and 4 use that form.
