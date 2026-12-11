@@ -748,7 +748,7 @@ mod tests {
     #[test]
     fn moving_a_date_out_of_range_is_a_domain_error() {
         let reg = Registry::new();
-        let d = crate::dates::date(2026, 1, 1).unwrap();
+        let d = crate::dates::days_from_civil(2026, 1, 1);
         for (n, sub) in [
             ("9223372036854775000", false),
             ("9223372036854775000", true),
@@ -940,7 +940,7 @@ mod tests {
     #[test]
     fn dates_move_by_any_fixed_length_time_that_is_whole_days() {
         let reg = Registry::new();
-        let d = crate::dates::date(2026, 1, 1).unwrap();
+        let d = crate::dates::days_from_civil(2026, 1, 1);
         let q = |n: &str, u: &str| Num::with_unit(num::parse_decimal(n).unwrap(), Unit::single(u));
         assert_eq!(
             date_shift(d, &q("24", "h"), &reg, false, false),

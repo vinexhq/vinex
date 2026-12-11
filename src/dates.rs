@@ -1,5 +1,9 @@
 //! Proleptic Gregorian dates as days since 1970-01-01.
 
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::ToPrimitive;
+
 /// 0001-01-01 and 9999-12-31 in days since 1970-01-01: the date range (§8.4).
 pub const MIN_DAYS: i64 = -719_162;
 pub const MAX_DAYS: i64 = 2_932_896;
@@ -32,12 +36,17 @@ pub fn in_range(days: i128) -> Option<i64> {
     }
 }
 
-/// Excel's `DATE(y, m, d)`: months and days past the end roll over.
-/// `None` when the result is outside the date range.
-pub fn date(y: i64, m: i64, d: i64) -> Option<i64> {
-    let total = i128::from(y) * 12 + i128::from(m) - 1;
-    let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
-    in_range(wide_days(ny, nm, 1) + i128::from(d) - 1)
+/// Excel's `DATE(y, m, d)`: months and days past the end roll over, and
+/// parts of any size may cancel (§8.4). `None` when the result is outside
+/// the date range.
+pub fn date(y: &BigInt, m: &BigInt, d: &BigInt) -> Option<i64> {
+    let total: BigInt = y * 12 + m - 1;
+    let (ny, nm) = total.div_mod_floor(&BigInt::from(12));
+    // Whole 400-year cycles are 146,097 days each.
+    let (cycles, year) = ny.div_mod_floor(&BigInt::from(400));
+    let (year, month) = (year.to_i128()?, nm.to_i128()? + 1);
+    let days: BigInt = BigInt::from(wide_days(year, month, 1)) + cycles * 146_097 + d - 1;
+    in_range(days.to_i128()?)
 }
 
 pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
@@ -191,6 +200,7 @@ mod tests {
 
     #[test]
     fn date_outside_the_range_is_none() {
+        let date = |y: i64, m: i64, d: i64| date(&y.into(), &m.into(), &d.into());
         assert_eq!(date(1_000_000_000_000_000_000, 1, 1), None);
         assert_eq!(date(i64::MAX, i64::MAX, i64::MAX), None);
         assert_eq!(date(2026, 1, i64::MIN), None);

@@ -425,14 +425,15 @@ fn flatten_text(vals: &[Value]) -> Vec<(Value, Vec<usize>)> {
 /// A fraction is `arg` (§13.4); [`arg_whole`] marks the argument, so the
 /// evaluator hints to round it as written.
 pub(crate) fn whole(v: &Value, what: &str, reg: &Registry) -> Result<i64, Value> {
+    let n = whole_big(v, what, reg)?;
+    Ok(n.to_i64()
+        .unwrap_or(if n.is_negative() { i64::MIN } else { i64::MAX }))
+}
+
+/// [`whole`] without saturating: the whole number exactly.
+pub(crate) fn whole_big(v: &Value, what: &str, reg: &Registry) -> Result<BigInt, Value> {
     match v {
-        Value::Num(n) if n.unit.is_none() && num::is_integer(&n.v) => {
-            Ok(n.v.numer().to_i64().unwrap_or(if n.v.is_negative() {
-                i64::MIN
-            } else {
-                i64::MAX
-            }))
-        }
+        Value::Num(n) if n.unit.is_none() && num::is_integer(&n.v) => Ok(n.v.numer().clone()),
         Value::Num(n) if n.unit.is_none() => {
             let mut e = VxError::new(
                 "arg",
@@ -448,7 +449,7 @@ pub(crate) fn whole(v: &Value, what: &str, reg: &Registry) -> Result<i64, Value>
             "{what} must be a whole number, found a quantity in {}",
             ops::unit_text(n, reg)
         ))),
-        _ => as_int(v, what),
+        _ => as_int(v, what).map(BigInt::from),
     }
 }
 
@@ -1348,10 +1349,16 @@ impl<'d> Evaluator<'d> {
         Ok(Some(match name {
             // ---- dates -------------------------------------------------
             "DATE" => {
-                let y = arg_whole(args, 0, "the year", &self.reg)?;
-                let m = arg_whole(args, 1, "the month", &self.reg)?;
-                let d = arg_whole(args, 2, "the day", &self.reg)?;
-                Value::Date(dates::date(y, m, d).ok_or_else(date_range_error)?)
+                // Parts of any size (§8.4): they may cancel.
+                let part = |i: usize, what: &str| {
+                    whole_big(&args[i], what, &self.reg).map_err(|e| round_arg(e, i))
+                };
+                let (y, m, d) = (
+                    part(0, "the year")?,
+                    part(1, "the month")?,
+                    part(2, "the day")?,
+                );
+                Value::Date(dates::date(&y, &m, &d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" => {
                 let d = date_arg(&ev(0), "the argument")?;
@@ -2413,6 +2420,23 @@ mod tests {
 
     fn eval(src: &str) -> String {
         eval_in("", src)
+    }
+
+    #[test]
+    fn date_parts_of_any_size_cancel_exactly() {
+        // 9.6e18 months are 2e15 cycles of 400 years, 2.92194e20 days.
+        assert_eq!(
+            eval("DATE(2000, 1 + 9600000000000000000, 1 - 292194000000000000000)"),
+            "2000-01-01"
+        );
+        assert_eq!(
+            eval("DATE(2000 + 800000000000000000, 1 - 9600000000000000000, 1)"),
+            "2000-01-01"
+        );
+        assert_eq!(
+            eval("DATE(1e30, 1, 1)"),
+            format!("!domain: {}", crate::dates::RANGE_ERROR)
+        );
     }
 
     #[test]

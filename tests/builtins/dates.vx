@@ -55,6 +55,10 @@ date_before = DATE(0, 1, 1)  # => !domain
 # ref closed-form = !domain
 date_after = DATE(10000, 1, 1)  # => !domain
 
+# vinex-rule §8.4: parts of any size; 9.6e18 months and 2.92194e20 days cancel exactly
+# ref closed-form = 2000-01-01
+date_parts_cancel = DATE(2000, 1 + 9600000000000000000, 1 - 292194000000000000000)  # => 2000-01-01
+
 # vinex-rule §8.4: the last day in range
 # ref closed-form = 9999-12-31
 date_last = DATE(9999, 12, 31)  # => 9999-12-31
