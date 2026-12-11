@@ -405,7 +405,13 @@ EOF
     : >"$parent/cwd/dir/tampered/precious"
     (cd "$parent/cwd" && sh "$self" run --dir "$spaced" --url http://127.0.0.1:9 \
         --target "$t" --version 0.0.0) >"$out" 2>&1
+    inner=$?
     problem=""
+    # The run reached the installer, so it had made both directories.
+    want_line="FAIL 1: expected exit 0 / got exit 1: ERROR: something went wrong"
+    if [ "$inner" -ne 1 ] || ! has "$out" "$want_line"; then
+        problem=" the run (exit $inner) didn't print '$want_line': $(cat "$out");"
+    fi
     for f in "$parent/my/precious" "$parent/cwd/dir/tampered/precious"; do
         [ -e "$f" ] || problem="$problem $f deleted;"
     done
@@ -413,7 +419,7 @@ EOF
         [ -e "$d" ] && problem="$problem $d left behind;"
     done
     if [ -n "$problem" ]; then
-        fail "self-test cleanup" "only <dir>/empty and <dir>/tampered removed" "$problem"
+        fail "self-test cleanup" "the run to reach the installer, then only <dir>/empty and <dir>/tampered removed" "$problem"
     else
         ok "self-test cleanup"
     fi
