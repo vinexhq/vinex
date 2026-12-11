@@ -163,33 +163,3 @@ jobs:
       target: ${{ matrix.target }}
       pending: ${{ matrix.pending }}
       container: ""
-
-  # U9 probe (design D15), removed by the next commit: even with
-  # `contents: write`, the job's token must not create a tag, directly or
-  # through a release. Succeeds only if both are refused.
-  ruleset-probe:
-    name: ruleset-probe
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Try to create a tag, then a release
-        run: |
-          set -u
-          refused=0
-          if gh api -X POST repos/vinexhq/vinex/git/refs -f ref=refs/tags/ruleset-probe-1 -f sha="$GITHUB_SHA"; then
-            echo "::error::the token created the tag ruleset-probe-1"
-          else
-            refused=$((refused + 1))
-          fi
-          if gh release create ruleset-probe-2 --repo vinexhq/vinex --target "$GITHUB_SHA" --prerelease --notes probe; then
-            echo "::error::the token created the release ruleset-probe-2"
-          else
-            refused=$((refused + 1))
-          fi
-          echo "refused: $refused of 2"
-          test "$refused" -eq 2
