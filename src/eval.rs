@@ -3329,9 +3329,6 @@ fn one_line(text: &str) -> String {
     out
 }
 
-/// The steps a built-in takes over `args`: one per value in them, and one
-/// more per [`TEXT_STEP`] bytes of a text it reads, given or in a list
-/// (§14.6); the text it makes is counted once made.
 /// `v` as Excel mode's text when it is a plain number, a bool, a date or a
 /// blank ([`crate::value::excel_text`]); any other value unchanged.
 fn excel_scalar_text(v: Value) -> Value {
@@ -3353,6 +3350,9 @@ pub(crate) fn excel_bool(name: &str) -> Option<bool> {
     }
 }
 
+/// The steps a built-in takes over `args`: one per value in them, and one
+/// more per [`TEXT_STEP`] bytes of a text it reads, given or in a list
+/// (§14.6); the text it makes is counted once made.
 fn work(args: &[Value]) -> u64 {
     let bytes = |items: &[Value]| -> usize {
         items

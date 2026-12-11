@@ -2322,9 +2322,6 @@ fn article(word: &str) -> &'static str {
 const TEXT_FORMATS: &str =
     "supported: 0, #, #,##0, 0.00, 0.0#, 0%, and dates such as yyyy-mm-dd or d mmm yyyy";
 
-/// `TEXT(x, format)` (§13.3): a number in a number format, a date in a
-/// date format. Another kind of `x`, or of format for it, is `type`;
-/// another format, `arg`.
 /// `TEXT` in Excel mode (§10.2): a blank is 0, numeric text its number or
 /// date and other text unchanged; a date with a number format is its
 /// serial, a number with a date format the date of that serial.
@@ -2354,6 +2351,9 @@ fn excel_text_format(v: Value, fmt: &str, reg: &Registry) -> Result<String, Valu
     text_format(&v, fmt)
 }
 
+/// `TEXT(x, format)` (§13.3): a number in a number format, a date in a
+/// date format. Another kind of `x`, or of format for it, is `type`;
+/// another format, `arg`.
 fn text_format(v: &Value, fmt: &str) -> Result<String, Value> {
     let found = |hint: &str| {
         let msg = format!("TEXT formats a number or a date, found {}", v.type_name());

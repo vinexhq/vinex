@@ -1065,9 +1065,6 @@ impl ListErrors {
     }
 }
 
-/// Text for `&` concatenation: numbers use display rules, text is raw; the
-/// first error a list or row holds; a `limit` error when it would be
-/// longer than [`MAX_TEXT`] characters.
 /// The text Excel mode makes of a plain number, a bool, a date or a blank
 /// (§10.2): the number's General format (`num::general`), `TRUE` or
 /// `FALSE`, the date's serial, `""`. `None` for any other value.
@@ -1083,6 +1080,9 @@ pub fn excel_text(v: &Value) -> Option<String> {
     }
 }
 
+/// Text for `&` concatenation: numbers use display rules, text is raw; the
+/// first error a list or row holds; a `limit` error when it would be
+/// longer than [`MAX_TEXT`] characters.
 pub fn to_text(v: &Value, reg: &Registry, held: &HeldErrors) -> Result<String, Value> {
     to_text_around(v, reg, &[], held)
 }
