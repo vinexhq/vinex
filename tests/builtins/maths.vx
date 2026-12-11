@@ -129,10 +129,10 @@ mod_percent_plain = MOD(25%, 0.1)  # => 0.05
 # vinex-rule §13.4: a quotient above 10^10000 in size is `limit` (Excel fails from 2^27)
 mod_huge_quotient = MOD(1e9999, 1e-9999)  # => !limit
 
-# vinex-rule §13.4: a quotient below the range is exact
+# vinex-rule §13.4: a quotient below 10^-10000 is no error
 mod_tiny_quotient = MOD(1e-9999, 1e9999) == 1e-9999  # => true
 
-# vinex-rule §13.4: CEILING is s·⌈x/s⌉ however small x/s, here 10^-19998
+# vinex-rule §13.4: CEILING(1e-9999, 1e9999) is 1e9999, however small x/s
 ceiling_tiny_quotient = CEILING(1e-9999, 1e9999) == 1e9999  # => true
 
 # FLOOR and CEILING (§13.4): s·⌊x/s⌋ and s·⌈x/s⌉.

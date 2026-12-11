@@ -782,7 +782,9 @@ Three rules bound every number:
 3. **A fixed magnitude range.** Every non-zero number has magnitude between
    10⁻¹⁰⁰⁰⁰ and 10¹⁰⁰⁰⁰, bounds included. A result outside it is a `limit`
    error ("result is out of range (beyond 10^10000)", or "below
-   10^-10000"); powers are refused before they are built.
+   10^-10000"); powers are refused before they are built. The bound is on
+   results: the quotient inside `MOD`, `FLOOR` and `CEILING` may be smaller
+   ([§13.4](#134-numbers-lookups-and-counts)).
 
 Literals are exact as written: their limit is 1,000 written digits
 ([§4.4](#44-literals)), so `1e5000` is exact, while `1e5000 + 1`, an operation
@@ -2339,14 +2341,18 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
   ("MOD cannot mix USD and EUR", with the hint `to USD` when a rate is declared). A
   percent when both are percents (`MOD(25%, 10%)` is `5%`). Exact within
   [§8.1](#81-exact-arithmetic)'s range (Excel fails from a quotient of 2²⁷); a quotient
-  above 10^10000 in size is `limit`. An inexact argument is taken as its 34-digit
+  `a/b` above 10^10000 in size is `limit`, and one below 10^-10000 is no error, since
+  §8.1 bounds results, not this intermediate quotient (`MOD(1e-9999, 1e9999)` is
+  `1e-9999`). An inexact argument is taken as its 34-digit
   value, so its remainder is that value's and inexact too: `MOD(SQRT(2) * 1e20, 1)` is
   `0` (Excel gives `#NUM!`).
 - `FLOOR(x, s) = s·⌊x/s⌋` and `CEILING(x, s) = s·⌈x/s⌉`, both arguments required:
   `FLOOR(-2.5, -2)` is `-2`, `FLOOR(-2.5, 2)` `-4`, `CEILING(-2.5, -2)` `-4`,
   `CEILING(-2.5, 2)` `-2`. A positive `x` with a negative `s` is `domain`.
   `CEILING(x, 0)` is `0`, as Excel; `FLOOR(x, 0)` is `div-zero` (Excel's `#DIV/0!`).
-  Units as `MOD`; the result keeps `x`'s percent (`FLOOR(12.5%, 1%)` is `12%`).
+  Units and range as `MOD`: `FLOOR(1e9999, 1e-9999)` is `limit`, while
+  `CEILING(1e-9999, 1e9999)` is `1e9999`, however small `x/s` is. The result keeps `x`'s
+  percent (`FLOOR(12.5%, 1%)` is `12%`).
 - `0^0` and `POWER(0, 0)` are `1`, the mathematical convention (in Excel mode
   `domain`, Excel's `#NUM!`: [§10.2](#102-excel-mode)); `POWER(0, -1)` is `div-zero`.
 - **Counts.** `COUNT` counts numbers (any unit) and dates; `COUNTA` every value but
@@ -2371,6 +2377,7 @@ price  = FLOOR(12.34 USD, 0.05)    # => 12.30 USD
 up     = CEILING(-2.5, 2)          # => -2
 dated  = COUNT([2026-01-01, 1])    # => 2
 none   = AND([])                   # => true
+tiny   = CEILING(1e-9999, 1e9999)  # => 1e9999
 ```
 
 ### 13.5 Date functions
