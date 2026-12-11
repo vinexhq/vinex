@@ -65,7 +65,7 @@ jobs:
           curl -fsS -o /dev/null "$url/vinex-installer.sh"
           if [ "$MODE" = run ]; then
             version=$("$py" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["releases"][0]["app_version"])' "$native/dist-manifest.json")
-            sh scripts/install-check.sh run --dir "$served" --url "$url" --target "$TARGET" --version "$version"
+            sh scripts/install-check.sh run --dir "$served" --url "$url" --target "$TARGET" --version "$version-wrong"
           else
             sh scripts/install-check.sh pending --dir "$served" --url "$url" --target "$TARGET"
           fi
