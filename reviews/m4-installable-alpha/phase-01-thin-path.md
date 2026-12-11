@@ -323,3 +323,24 @@ documentation items, out of this diff's scope. Two new nits below.
 `ci.yml` keeps `group: ci-${{ github.ref }}` with the comment "every push to main gets a
 complete run", so F3's scenario (a pending push run on `main` cancelled by a newer one)
 still applies to CI. It belongs on `main`, for example with `fix/ci-timing-flakes`.
+
+### Resolution (fix re-review)
+
+Fix commits `4272ebe..36c97f1` (base `d593d29`); `git rebase --exec '<gate>' d593d29` over
+the three: 3 × `PASS`, 719 tests each.
+
+- **R2, fixed in `4272ebe`.** The cleanup self-test now also requires the inner run's
+  exit 1 and its line `FAIL 1: expected exit 0 / got exit 1: ERROR: something went wrong`.
+  Seen failing first: with R1 still present, `CDPATH=. sh scripts/install-check.sh
+  --self-test` printed `FAIL self-test cleanup: … the run (exit 127) didn't print …`
+  where it had printed `ok self-test cleanup`.
+- **R1, fixed in `7ef66a3`.** Reproduced first: with `CDPATH=.`, four `check_self` cases
+  failed with exit 127 (`…/scripts/install-check.sh: No such file or directory`). The
+  test `install_check_self_test_inverts_pending` now exports `CDPATH=.`, and was seen red
+  before the fix. `$self` is now
+  `"$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"`. The self-test
+  passes under `CDPATH=.` in `sh` and `dash`, and shellcheck is clean.
+- **`ci.yml` (out of scope above), fixed in `36c97f1`.** It uses the same group scheme as
+  `release.yml`: `ci-pr-<number>` for pull requests (cancel in progress), `ci-run-<run_id>`
+  otherwise, and the comment is corrected. Only the `concurrency` block changed, so it
+  doesn't conflict with `fix/ci-timing-flakes`'s perf edits.

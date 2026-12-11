@@ -443,7 +443,7 @@ read the run, then the next commit removes the job, and push again.
 - [x] Gate green on every commit (`git rebase --exec`); every commit signed off
       (`git log --format='%(trailers:key=Signed-off-by)' <base>..HEAD` shows one per
       commit).
-- [ ] Adversarial review in `reviews/m4-installable-alpha/phase-01-thin-path.md`, all
+- [x] Adversarial review in `reviews/m4-installable-alpha/phase-01-thin-path.md`, all
       blockers and should-fix items resolved.
 
 ## Handover
@@ -660,3 +660,7 @@ host build served from `/private/tmp/m4 served*dir` printed `ok 1` … `ok 9` an
 directory as it was. F6's self-test check (an installer that writes to `HOME`, then
 refuses) was seen failing first. F7 was checked locally: with an empty served directory
 the step fails and prints the server's 404 log.
+
+**Fix re-review fixes** (base `d593d29`): `4272ebe` R2, `7ef66a3` R1, `36c97f1` the same
+concurrency fix in `ci.yml`. Gate over the three with `git rebase --exec`: 3 × `PASS`,
+719 tests each. Phase 1 is closed.
