@@ -2331,8 +2331,8 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
 - `XLOOKUP`'s lookup and return lists must have the same length, else `arg`, found
   before any item is read: "XLOOKUP's lookup list has 2 items and its return list 1".
 - **Empty inputs.** `SUM` is `0`; `MIN` and `MAX` `0` (as Excel); `PRODUCT` `1`, the
-  empty product (Microsoft's page doesn't say what Excel gives; Excel mode follows this
-  rule until §13.6 settles it); `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
+  empty product, in Excel mode too ([§13.6](#136-differences-from-excel));
+  `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
   `div-zero` (Excel `#DIV/0!`). `AND`, `OR`, `XOR` with no `true`/`false` value are
   `true`, `false`, `false` (a filter that matches nothing; Excel gives `#VALUE!`, and
   so does Excel mode, as `arg`: [§10.2](#102-excel-mode)).
@@ -2422,6 +2422,8 @@ importer checks them against Excel's cached values):
 - the finance `type` in Excel mode: non-zero is `1` (as LibreOffice);
 - `IF("TRUE", …)` accepts the text as a condition;
 - `VALUE` of an empty cell is `type`, as `VALUE("")`;
+- `PRODUCT` given no number is `1`, the empty product, in Excel mode too (Microsoft's
+  `PRODUCT` page doesn't say; Excel is reported to give `0`);
 - serial 0 is 1900-01-00, as Excel shows it: `YEAR` `1900`, `MONTH` `1`, `DAY` `0`
   (Microsoft's `DAY` page gives days from 1 to 31);
 - `AVERAGE` counts a given bool or numeric text, as `SUM`, `MAX` and `COUNT` do
@@ -2436,6 +2438,7 @@ grid g
   B1: = DATE(26, 1, 1)        # => 1926-01-01
   B2: = ISERROR(0^0)          # => true
   B3: = "é" < "f"             # => false
+  B4: = PRODUCT(A9)           # => 1
 ```
 
 ---
