@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run. A push to main has a
+# group of its own, so no run, pending or in progress, is ever cancelled by
+# another commit's.
 concurrency:
-  group: ci-${{ github.ref }}
-  # Superseded PR runs are cancelled; every push to main gets a complete run.
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
