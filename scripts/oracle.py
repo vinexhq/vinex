@@ -1633,7 +1633,15 @@ def check_lines(path, lines, declared):
     failures = []
     waiting = []  # (line, stated text, tolerance) of closed-form references
     in_block = False
+    grid = None  # the grid whose indented lines these are
     for n, line in enumerate(lines, start=1):
+        if line.startswith("grid "):
+            grid = line[len("grid ") :].strip()
+        elif line.strip() and not line[0].isspace():
+            grid = None
+        # A grid's references are indented with its cells.
+        if grid and line.lstrip().startswith("#"):
+            line = line.lstrip()
         if malformed(line):
             failures.append(f"{path}:{n}: malformed reference: `{line}`")
             continue
@@ -1651,7 +1659,13 @@ def check_lines(path, lines, declared):
         if not in_block:
             continue
         in_block = False
-        name, sep, expr = line.partition(" = ")
+        cell = grid_cell(grid, line) if grid else None
+        if cell:
+            name, expr = cell
+            sep = expr.startswith("=")
+            expr = expr[1:]
+        else:
+            name, sep, expr = line.partition(" = ")
         if not sep or name.startswith("#"):
             failures.extend(dangling(path, waiting))
             waiting = []
@@ -1674,6 +1688,14 @@ def check_lines(path, lines, declared):
         waiting = []
     failures.extend(dangling(path, waiting))
     return failures
+
+
+def grid_cell(grid, line):
+    """A grid line `REF: …`: the cell's name (`g.B1`) and the rest, or None."""
+    ref, sep, rest = line.strip().partition(":")
+    if not sep or not ref.isascii() or not ref.isalnum():
+        return None
+    return f"{grid}.{ref}", rest.strip()
 
 
 def malformed(line):

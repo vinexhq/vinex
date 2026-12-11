@@ -4106,4 +4106,37 @@ mod tests {
         // "école" decomposed: e, U+0301, c, o, l, e.
         assert_eq!(eval("PROPER(\"e\u{301}cole\") == \"E\u{301}cole\""), "true");
     }
+
+    /// The input cells of the Excel-mode grid `g` (`A9` is left empty).
+    const EXCEL_GRID: &str = "grid g\n  A1: 5\n  A3: true\n  A4: \"5\"\n  A5: 2026-01-01\n";
+
+    /// `formula` as a cell of the Excel-mode grid `g` ([`EXCEL_GRID`]).
+    fn excel(formula: &str) -> String {
+        eval_in(&format!("{EXCEL_GRID}  B1: = {formula}\n"), "g.B1")
+    }
+
+    #[test]
+    fn excel_mode_reads_true_and_false_in_any_case_as_booleans() {
+        assert_eq!(excel("TRUE + 1"), "2");
+        let decls = "TRUE = 5\ngrid g\n  B1: = $TRUE\n  B2: = TRUE\n  B3: = fAlSe\n";
+        assert_eq!(eval_in(decls, "g.B1"), "5");
+        assert_eq!(eval_in(decls, "g.B2"), "true");
+        assert_eq!(eval_in(decls, "g.B3"), "false");
+    }
+
+    #[test]
+    fn excel_mode_data_cells_true_and_false_in_any_case_are_booleans() {
+        let decls = "grid g\n  A1: TRUE\n  A2: False\n  A3: \"TRUE\"\n\
+                     table t excel\n| a |\n| - |\n| TRUE |\n\
+                     table u\n| a |\n| - |\n| TRUE |\n";
+        for (cell, shown) in [
+            ("g.A1", "true"),
+            ("g.A2", "false"),
+            ("g.A3", "\"TRUE\""),
+            ("t[1].a", "true"),
+            ("u[1].a", "\"TRUE\""),
+        ] {
+            assert_eq!(eval_in(decls, cell), shown, "{cell}");
+        }
+    }
 }

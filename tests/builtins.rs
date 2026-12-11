@@ -317,12 +317,43 @@ fn check_file(path: &Path) -> Outcome {
     check(failures.is_empty(), || failures.join("\n"))
 }
 
-/// The top-level declarations with a `# =>` annotation: line, name and
-/// annotated display.
-fn annotated(text: &str) -> Vec<(usize, String, String)> {
+/// Each line of a characterisation file with the grid it is in, if any: a
+/// grid's lines are indented, its references too (`  # ref …`).
+fn grid_lines(text: &str) -> Vec<(Option<&str>, &str)> {
+    let mut grid = None;
     text.lines()
+        .map(|l| {
+            if let Some(name) = l.strip_prefix("grid ") {
+                grid = Some(name.trim());
+                return (None, l);
+            }
+            if !l.starts_with(char::is_whitespace) && !l.trim().is_empty() {
+                grid = None;
+            }
+            (grid, l)
+        })
+        .collect()
+}
+
+/// A line `REF: …` of grid `grid`: the cell's name (`g.B1`) and the rest.
+fn grid_cell<'a>(grid: &str, line: &'a str) -> Option<(String, &'a str)> {
+    let (r, rest) = line.trim().split_once(':')?;
+    let cell = !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric());
+    cell.then(|| (format!("{grid}.{r}"), rest.trim()))
+}
+
+/// The declarations with a `# =>` annotation, top-level ones and grid cells
+/// (`g.B1`): line, name and annotated display.
+fn annotated(text: &str) -> Vec<(usize, String, String)> {
+    grid_lines(text)
+        .into_iter()
         .enumerate()
-        .filter_map(|(i, line)| {
+        .filter_map(|(i, (grid, line))| {
+            if let Some(grid) = grid {
+                let (name, rest) = grid_cell(grid, line)?;
+                let (_, shown) = rest.rsplit_once("# => ")?;
+                return Some((i + 1, name, shown.trim_end().to_string()));
+            }
             let (name, rest) = line.split_once(" = ")?;
             let name = name.trim_end();
             let ident = name.chars().all(|c| c.is_alphanumeric() || c == '_')
@@ -391,8 +422,13 @@ fn references(text: &str) -> Result<Vec<Ref>, String> {
         .filter_map(|l| l.split_once(" https://support.microsoft.com/"))
         .map(|(func, _)| func)
         .collect();
-    for (i, line) in text.lines().enumerate() {
+    for (i, (grid, line)) in grid_lines(text).into_iter().enumerate() {
         let n = i + 1;
+        // A grid's references are indented with its cells.
+        let line = match grid {
+            Some(_) if line.trim_start().starts_with('#') => line.trim_start(),
+            _ => line,
+        };
         check(!malformed_reference(line), || {
             format!("{n}: malformed reference: `{line}` (write `# ref …` or `# vinex-rule §N: …` at the start of the line)")
         })?;
@@ -415,10 +451,13 @@ fn references(text: &str) -> Result<Vec<Ref>, String> {
             }
             waiting.push((n, kind));
         } else if !waiting.is_empty() {
+            let cell = grid.and_then(|g| grid_cell(g, line)).map(|(name, _)| name);
             let name = line
                 .split_once(" = ")
                 .map(|(name, _)| name.trim())
-                .filter(|name| !name.starts_with('#'))
+                .filter(|name| grid.is_none() && !name.starts_with('#'))
+                .map(str::to_string)
+                .or(cell)
                 .ok_or_else(|| {
                     format!(
                         "{}: a reference must be followed by its declaration",
@@ -427,7 +466,7 @@ fn references(text: &str) -> Result<Vec<Ref>, String> {
                 })?;
             refs.extend(waiting.drain(..).map(|(line, kind)| Ref {
                 line,
-                name: name.to_string(),
+                name: name.clone(),
                 kind,
             }));
         }
@@ -908,6 +947,13 @@ fn coverage_of(dir: &Path) -> Outcome {
 
 /// The formula of top-level declaration `name`, without its annotation.
 fn formula_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    if name.contains('.') {
+        return grid_lines(text).into_iter().find_map(|(grid, l)| {
+            let (cell, rest) = grid_cell(grid?, l)?;
+            let rest = rest.strip_prefix('=')?;
+            (cell == name).then(|| rest.split(" # =>").next().unwrap_or(rest).trim())
+        });
+    }
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with('|'))
         .find_map(|l| {
@@ -2061,6 +2107,22 @@ fn the_harness_fails_on_a_stale_annotation() {
 }
 
 #[test]
+fn the_harness_reads_a_grid_cell_as_a_case() {
+    let f = fixture(
+        "grid",
+        "grid.vx",
+        "# vinex 0.1\ngrid g\n  A1: 5\n  # ref closed-form = 7\n  B1: = A1 + 1  # => 6\n\
+         \x20 # vinex-rule §99.9: no such section\n  B2: = A1  # => 5\n",
+    );
+    let e = check_file(&f).unwrap_err();
+    assert!(e.contains("grid.vx:4: g.B1: stated 7, vinex 6"), "{e}");
+    assert!(
+        e.contains("grid.vx:6: g.B2: SPEC.md has no section §99.9"),
+        "{e}"
+    );
+}
+
+#[test]
 fn the_harness_fails_on_a_wrong_closed_form_fraction() {
     let f = fixture(
         "fraction",
@@ -2486,6 +2548,27 @@ fn the_oracle_reads_a_directory_as_the_harness_does() {
     std::fs::write(dir.join("sub/b.vx"), "# ref closed-form = 3\nx = 1 + 1\n").unwrap();
     let out = oracle(&["--check", dir.to_str().unwrap()]).unwrap();
     assert_eq!(out.code, Some(0), "{}", out.describe());
+}
+
+/// A grid's references are indented with its cells, and name the cell.
+#[test]
+fn the_oracle_checks_a_reference_in_a_grid() {
+    let f = fixture(
+        "oracle-grid",
+        "g.vx",
+        "# vinex 0.1\ngrid g\n  # ref closed-form = 3\n  B1: = 1 + 1  # => 2\n\
+         \x20 # vinex-rule §10.2: a rule\n  B2: = 1  # => 1\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout
+            .trim_end()
+            .ends_with("g.vx:3: g.B1: stated 3, oracle 2")
+            && out.stdout.lines().count() == 1,
+        "{}",
+        out.describe()
+    );
 }
 
 /// `eval_is` means no warning either (review F8).

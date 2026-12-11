@@ -1,0 +1,20 @@
+# vinex 0.1
+# Characterisation: Excel mode (SPEC §4.3, §9.3, §10.2, §13.6), in grids and
+# `excel` tables. A grid's references are indented with its cells and name the
+# cell (`g.B1`).
+
+# The inputs every grid below reads: a number, a bool, numeric text, a date, and
+# `A9` left empty.
+grid g
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  A6: TRUE
+  A7: False
+  # vinex-rule §4.3: in Excel mode `TRUE`, in any case, is the boolean
+  B1: = TRUE + 1  # => 2
+  # vinex-rule §4.3: in Excel mode `FALSE`, in any case, is the boolean
+  B2: = fAlSe  # => false
+  # vinex-rule §9.3: an Excel-mode cell `TRUE` or `FALSE`, in any case, is a boolean
+  B3: = A6 + A7  # => 1

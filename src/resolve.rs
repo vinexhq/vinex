@@ -25,6 +25,10 @@ pub fn unknown_name<'a>(
     candidates: impl Iterator<Item = &'a String>,
 ) -> (String, Option<String>) {
     let msg = format!("unknown name `{}`", crate::text::brief(name));
+    // `TRUE` outside Excel mode, where only `true` is the boolean (§4.3).
+    if let Some(b) = crate::eval::excel_bool(name) {
+        return (msg, Some(format!("did you mean `{b}`?")));
+    }
     // A name this long has no near miss worth the work.
     if name.chars().nth(200).is_some() {
         return (msg, None);
@@ -82,6 +86,8 @@ struct Place<'d> {
     src: usize,
     row: Option<usize>,
     grid: bool,
+    /// Excel rules apply: a grid, or an `excel` table's row (§10.2).
+    excel: bool,
     params: Option<&'d [String]>,
     label: Option<String>,
     /// The table column the formula computes (a computed column, or a
@@ -266,6 +272,7 @@ pub fn static_refs_in<'d>(
         src,
         row: None,
         grid: false,
+        excel: false,
         params: None,
         label: None,
         column: None,
@@ -308,6 +315,7 @@ impl<'d> Resolver<'d> {
                     src: v.src,
                     row: None,
                     grid: false,
+                    excel: false,
                     params: None,
                     label: Some(v.name.clone()),
                     column: None,
@@ -322,6 +330,7 @@ impl<'d> Resolver<'d> {
                 src,
                 row: Some(t),
                 grid: false,
+                excel: table.excel,
                 params: None,
                 label,
                 column: Some((t, c)),
@@ -350,6 +359,7 @@ impl<'d> Resolver<'d> {
                         src: *src,
                         row: None,
                         grid: true,
+                        excel: true,
                         params: None,
                         label: Some(format!("{}.{name}", grid.name)),
                         column: None,
@@ -366,6 +376,7 @@ impl<'d> Resolver<'d> {
                     src: f.src,
                     row: None,
                     grid: false,
+                    excel: false,
                     params: Some(&f.params),
                     label: None,
                     column: None,
@@ -453,6 +464,8 @@ impl<'d> Resolver<'d> {
                 return;
             }
             match &e[id] {
+                // Excel mode's booleans (§4.3).
+                Node::Name(n, _) if place.excel && crate::eval::excel_bool(n).is_some() => {}
                 Node::Name(n, sp) => match self.resolve(n, scope, &tested, place) {
                     Res::Unknown => {
                         let (msg, hint) = self.unknown(n, scope, &tested, place);
@@ -1280,6 +1293,38 @@ mod tests {
                    grid g\n  A1: 1\n  A2: = A1 + g.A1\n\
                    fn f(p) = p + n + ROWS(p where seats > p)\nfn h(t) = t where customer > 0\n";
         assert_eq!(found(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn excel_mode_knows_true_and_false_in_any_case() {
+        let src = "grid g\n  A1: = TRUE + False\n\
+                   table t excel\n| a | b = a and tRUE |\n| - | - |\n| 1 | |\n\
+                   table u\n| a | b = TRUE |\n| - | - |\n| 1 | |\nx = FALSE\n";
+        assert_eq!(
+            found(src),
+            [
+                "8:11 unknown-name: unknown name `TRUE`",
+                "11:5 unknown-name: unknown name `FALSE`",
+            ]
+        );
+    }
+
+    #[test]
+    fn true_in_another_case_outside_excel_mode_hints_the_keyword() {
+        let lines: Vec<SrcLine> = ["y = TRUE", "z = False"]
+            .iter()
+            .enumerate()
+            .map(|(no, l)| SrcLine::new(no, *l))
+            .collect();
+        let doc = parse_doc(&lines);
+        let hints: Vec<Option<String>> = check(&doc).iter().map(|d| d.hint.clone()).collect();
+        assert_eq!(
+            hints,
+            [
+                Some("did you mean `true`?".to_string()),
+                Some("did you mean `false`?".to_string())
+            ]
+        );
     }
 
     #[test]

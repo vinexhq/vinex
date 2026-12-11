@@ -1591,6 +1591,10 @@ impl<'d> Evaluator<'d> {
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
             Node::Blank(_) => Value::Blank,
+            // Excel mode's booleans, in any case; `$TRUE` is a name (§4.3).
+            Node::Name(n, _) if ctx.excel && excel_bool(n).is_some() => {
+                Value::Bool(excel_bool(n).expect("checked"))
+            }
             Node::Name(n, span) | Node::Top(n, span) | Node::At(n, span) => {
                 let found = match &ast[id] {
                     Node::Name(..) => self.lookup(n, span.get(), &scope),
@@ -3286,6 +3290,18 @@ fn one_line(text: &str) -> String {
 /// The steps a built-in takes over `args`: one per value in them, and one
 /// more per [`TEXT_STEP`] bytes of a text it reads, given or in a list
 /// (§14.6); the text it makes is counted once made.
+/// The boolean an Excel-mode name `TRUE` or `FALSE`, in any letter case,
+/// stands for (§4.3).
+pub(crate) fn excel_bool(name: &str) -> Option<bool> {
+    if name.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if name.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn work(args: &[Value]) -> u64 {
     let bytes = |items: &[Value]| -> usize {
         items

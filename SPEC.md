@@ -283,6 +283,10 @@ show up immediately as a nonsensical unit.
   Spell one out (`rho`). Most Greek letters (`α β δ μ σ τ φ ω Δ Σ Ω`) look
   like no Latin letter and are quiet.
 - **Reserved words** (never usable as names): `and or not true false blank`.
+  In Excel mode (grids and `excel` tables, [§10.2](#102-excel-mode)) `TRUE` and
+  `FALSE`, in any letter case, are the booleans in formulas; `$TRUE` reaches a
+  top-level value of that name. Outside Excel mode `TRUE` is an ordinary name (an
+  undeclared `TRUE` is `unknown-name` with the hint "did you mean `true`?").
 - Keywords, reserved or contextual, are ASCII: a name whose NFKC form is one
   (`𝐭𝐫𝐮𝐞`, `ｔｏ`), or whose UTS #39 skeleton is one's (`truе` or `lіmit`,
   with a Cyrillic letter), is a `parse` error ("looks like the keyword
@@ -1251,6 +1255,9 @@ grouped   = people[1].n     # => 1,204,000
 comma     = people[2].n     # => "0,001"
 ```
 
+In a grid or an `excel` table ([§10.2](#102-excel-mode)), a cell `TRUE` or `FALSE`
+(any letter case, unquoted) is a boolean, except in a `: text` column.
+
 Quote text that would otherwise parse as something else: `"12"`, `"true"`.
 A quoted cell uses the text escapes of [§4.4](#44-literals) (`\"`, `\\`,
 `\n`, `\t`, `\u{…}`), and in any cell `|` is written `\|`. Any other escape in
@@ -1574,8 +1581,8 @@ Inside grids and `excel` tables, values follow Excel's rules so imported
 formulas give Excel's results:
 
 - blanks are `0` in arithmetic and `""` in text
-- `TRUE`/`FALSE` are `1`/`0` in arithmetic; numbers are true when non-zero in
-  conditions
+- `TRUE` and `FALSE` (any case) are booleans ([§4.3](#43-identifiers-and-keywords)),
+  `1`/`0` in arithmetic; numbers are true when non-zero in conditions
 - text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
 - dates are serial numbers in arithmetic (date ± number → date,
   date − date → plain number) and display as dates; `DATE`'s year must be 0 to
@@ -1596,6 +1603,13 @@ formulas give Excel's results:
 What stays vinex: exact arithmetic, operator precedence (the importer adds
 parentheses where Excel differs) and the no-implicit-currency rule. A grid
 produced by the faithful import pass has no units.
+
+```vinex isolated
+# vinex 0.1
+grid g
+  A1: TRUE
+  B1: = A1 + true + False   # => 2
+```
 
 ### 10.3 Evaluation
 

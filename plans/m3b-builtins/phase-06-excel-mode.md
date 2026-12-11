@@ -264,9 +264,9 @@ rule, serials, General format, the year rule, truncation, `0^0`, `type` non-zero
 - `tests/builtins.rs` (modified)
 
 **Acceptance criteria:**
-- [ ] grid `= TRUE + 1` → `2`; cell `A6: TRUE` → `true`; top-level `y = TRUE` →
+- [x] grid `= TRUE + 1` → `2`; cell `A6: TRUE` → `true`; top-level `y = TRUE` →
       `unknown-name` with hint "did you mean `true`?"
-- [ ] a grid formula `= $TRUE` with a top-level `TRUE = 5` → `5`
+- [x] a grid formula `= $TRUE` with a top-level `TRUE = 5` → `5`
 
 ### Task 2: The coercion table (blanks, booleans, numeric text, dates)
 **Files:**
@@ -361,3 +361,22 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
       resolved; timings, differential and deviations reported
 
 ## Notes (implementation)
+
+### Task 1
+
+- In Excel mode a name `TRUE`/`FALSE` (any case) is the boolean **before** any other
+  lookup, so a top-level `TRUE = 5` is reached only as `$TRUE` (as a cell-shaped name,
+  §10.1). The static resolver knows them too (its `Place` gained `excel`: grids and
+  `excel` tables' rows). Outside Excel mode every `unknown-name` for `TRUE`/`FALSE` in
+  another case has the hint "did you mean `true`?" (resolve's `unknown_name`, which
+  the evaluator's unknown names use as well).
+- Data cells: grids and `excel` tables read `TRUE`/`FALSE` (any case, unquoted) as
+  booleans, except in a `: text` column (§9.3's text-column rule); `vinex set` reads a
+  cell back the same way (`literal_cell` takes the table's `excel`).
+- **Harness:** a grid cell is a case (`g.B1`); a grid's references are indented with
+  its cells (a line at column 0 would end the grid). `tests/builtins.rs`
+  (`the_harness_reads_a_grid_cell_as_a_case`) and `scripts/oracle.py`
+  (`the_oracle_checks_a_reference_in_a_grid`), both red first.
+- SPEC: §4.3 (after the reserved words), §9.3, §10.2's `TRUE` bullet and a first
+  isolated grid example.
+
