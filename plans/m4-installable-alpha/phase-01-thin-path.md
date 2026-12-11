@@ -577,21 +577,33 @@ Published releases must have a valid tag
 for `gh release create ruleset-probe-2 … --prerelease`. Afterwards
 `gh api repos/vinexhq/vinex/git/matching-refs/tags/ruleset-probe` returned `[]` and
 `gh release view ruleset-probe-2 --repo vinexhq/vinex` failed with `release not found`
-(exit 1). `5924495` removed the job; `release.yml` has no `ruleset-probe`.
+(exit 1). `5924495` removed the job; `release.yml` has no `ruleset-probe`. Of the two refusals, the
+**second** is the one that names the ruleset ("Cannot create ref due to creations being
+restricted"). The first, a bare `422 Reference update failed` with no rule text, is
+consistent with it but not conclusive on its own: the SHA was the pull request's merge
+commit and the probe had no positive control (review F5). The conclusion D15 needs, that
+no workflow token can publish a release (which requires a tag), rests on the second.
 
-**`ci.yml` on this branch** (not phase 1's checks, recorded because the PR shows them): the
-gates and fuzz jobs pass. The perf ceilings fail intermittently on runner noise, as on
-`main` (whose last three CI runs failed: macOS perf over its ceilings in 48435545506,
-Windows gates in 48815657919): run 48879324713 (`98a63d8`) failed macOS perf (e.g.
-1,000,000-row prev() running balance 9.94 s against 7.56 s); run 48882244839 (`47443cd`)
-failed Windows perf (10,000 cells each MAX a 100,000-cell column of numbers, 33.81 s
-against 30 s; 22.86 s and 28.51 s in other runs). Phase 1 changes no Rust source and no
-build profile CI's perf uses. Phase 2 moves perf into `release.yml` and re-records the
-baselines.
-At the code tip `5924495`, CI run
-[48886167771](https://github.com/vinexhq/vinex/actions/runs/48886167771): gates (ubuntu,
-macOS, Windows), fuzz and three perf rows green; perf (x86_64-pc-windows-msvc) failed on the
-same case, 42.31 s against 30 s. The `main` ruleset requires only the gates and fuzz.
+**`ci.yml` on this branch** (not phase 1's checks; corrected after review F4). The gates
+and fuzz jobs pass on every run. The perf failures:
+- **Windows, "10,000 cells each MAX a 100,000-cell column of numbers"**
+  (`excelmaxnum.vx`, ceiling 30.0 s). The case came with `main`'s last commit, `2769675`
+  (M3b), whose `perf.py` says "CI baselines pending". `main` has run it once
+  (48815657919): 28.51 s, ok, at 95 % of the ceiling. `main`'s Windows perf job passed in
+  all five of its recent runs; `main` never failed this case. On this branch: 18.58 s
+  (`98a63d8`, ok), 33.81 s (`47443cd`, run 48882244839, FAIL) and 42.31 s (`5924495`, run
+  48886167771, FAIL), a 2.3× spread over four samples. The cause is a ceiling set on
+  `main` without a CI baseline, not phase 1: phase 1 changes no Rust source, `ci.yml` or
+  `rust-toolchain.toml`, and `ci.yml`'s perf builds with `--release`, which
+  `[profile.dist]` doesn't touch.
+- **macOS perf** failed once, in 48879324713 (`98a63d8`), e.g. the 1,000,000-row prev()
+  running balance at 9.94 s against 7.56 s. `main`'s macOS perf also failed in
+  48435545506 and was cancelled in 48576973567. `main`'s other failure, 48815657919, was
+  Windows **gates** (`m1b_acceptance` panicked), not perf.
+
+The Windows MAX flake is being fixed separately, on `fix/ci-timing-flakes` (its own pull
+request to `main`). PR #8 is red on it until then, and is rebased onto `main` once that
+lands. The `main` ruleset requires only the gates and fuzz, which pass.
 
 **Deviations from this plan** (all internal; none is user-visible):
 1. `Cargo.toml` also gets `repository = "https://github.com/vinexhq/vinex"`: with
@@ -620,3 +632,31 @@ same case, 42.31 s against 30 s. The `main` ruleset requires only the gates and 
    pull-request runs keep 7 days.
 9. dist runs from its `x86_64-unknown-linux-musl` build on the Linux runners (static; its
    digest is in the checked file like the others).
+10. `pending` checks the refusal phrase and an untouched `HOME` (review F6), not the
+    triple: the installer names the triple it **detects**, which isn't the row's target.
+    Expected per row: `ubuntu-22.04-arm` → `aarch64-unknown-linux-gnu` (a glibc runner);
+    `macos-15` → `aarch64-apple-darwin`; `macos-15-intel` → `x86_64-apple-darwin`;
+    `windows-2022` and `windows-11-arm` → `x86_64-pc-windows-gnu` (Git Bash reports MINGW,
+    and is x64, emulated on arm64). So the `windows-11-arm` row exercises the x64 Git Bash
+    path only; its real check is phase 3's PowerShell case 15.
+11. The E2E acceptance test isn't "written in full" in phase 1 (review F8): the signed-off
+    design chose a **target**-level `PENDING` list (§7), so only targets are pending. Cases
+    12–14, 16–24 and 26–29 exist only in the design and arrive with their phases. Case 18
+    (the archive lists exactly the entries of §1.3) could run now and fail as pending; it is
+    a candidate for phase 2 or 4.
+12. SPEC §14 doesn't say what `--version` does **after** a command (review F2), unlike
+    design §1.2 and N3 ("after a command it is a usage error"): `vinex eval --version`
+    reads `--version` as an expression (`unknown name`, exit 1), and after `check` it is an
+    unknown option (`error[usage]`, exit 2). The spec states `--version`/`-V` before the
+    command only, and `<version>` as the crate's version. No behaviour changed.
+
+**Review fixes** (review in `reviews/m4-installable-alpha/phase-01-thin-path.md`, base
+`0378f44`): `cf6fc97` F1, `0509434` F6, `cf3ccc7` F2, `7040fc0` F3 and F7. Gate:
+`git rebase --exec '<gate>' 0378f44` over the four, 4 × `PASS`, 719 tests each. F1 was
+reproduced first: the new self-test check failed (siblings `my/precious` and
+`cwd/dir/tampered/precious` deleted, `my dir/empty` and `my dir/tampered` left behind),
+and `install_check_self_test_inverts_pending` was red. Afterwards `run` against a local
+host build served from `/private/tmp/m4 served*dir` printed `ok 1` … `ok 9` and left the
+directory as it was. F6's self-test check (an installer that writes to `HOME`, then
+refuses) was seen failing first. F7 was checked locally: with an empty served directory
+the step fails and prints the server's 404 log.

@@ -208,4 +208,52 @@ default base URL (`https://github.com/vinexhq/vinex/releases/download/v0.1.0`) i
 **CHANGES REQUESTED.** One blocker (F1) and three should-fix items (F2, F3, F4).
 
 ## Resolution
-(author to fill)
+
+Fix commits `cf6fc97..7040fc0` (base `0378f44`), then the plan and this file in a docs-only
+commit. `git rebase --exec '<gate>' 0378f44` over the four fix commits: 4 × `PASS`,
+719 tests each.
+
+- **F1 (blocker), fixed in `cf6fc97`.** Reproduced first: a new `--self-test` check runs
+  `run` on `<parent>/my dir` from `<parent>/cwd` (which holds `dir/tampered/precious`) next
+  to `<parent>/my/precious`. Before the fix it printed `FAIL self-test cleanup`, with both
+  siblings deleted and `my dir/empty` and `my dir/tampered` left behind, and
+  `install_check_self_test_inverts_pending` was red. Each served directory now has its own
+  quoted variable (`made_tampered`, `made_empty`), and the check passes. No other path in
+  the script is word-split: shellcheck is clean, and a grep finds no other unquoted
+  `for … in $…` or `rm -rf`. Also checked against a real local build served from
+  `/private/tmp/m4 served*dir` (a space and a `*`): `ok 1` … `ok 9`, and the directory was
+  left as it was.
+- **F2, fixed in `cf3ccc7` (SPEC only, CLI unchanged).** §14 now says that `--version` (or
+  `-V`) **before the command** (`vinex --version`, `vinex --json --version`) prints
+  `vinex <version>` and exits 0, where `<version>` is the crate's version (the release's
+  SemVer version in a release build). It promises nothing after a command. §12 now reads
+  "`--help`, and `--version` before the command, are not errors". The test's
+  `check --version` assertion stays: it is `check`'s unknown option, a usage error under
+  §14's general rule. `eval --version` isn't pinned, since the spec doesn't state it.
+  Recorded in the phase file as a deviation from design §1.2 and N3.
+- **F3, fixed in `7040fc0`.** The group is
+  `release-pr-<number>` for pull requests (`cancel-in-progress: true`) and
+  `release-run-<run_id>` for anything else: a push to `main` or phase 6's dispatch is
+  never cancelled, pending or running, by another commit's run, and never shares a group.
+  The comment is corrected.
+- **F4, fixed in the Handover.** The "`ci.yml` on this branch" paragraph now gives the
+  reviewer's facts:
+  - `main` never failed the MAX case (28.51 s once, at 95 % of the ceiling);
+  - this branch's four samples (18.58, 33.81, 42.31 s, plus `main`'s);
+  - `main`'s actual failures (macOS perf, Windows gates).
+
+  The Windows MAX flake is being fixed separately on `fix/ci-timing-flakes`, in its own PR
+  to `main`. PR #8 stays red on that job until it lands, and is then rebased onto `main`.
+- **F5 (nit), recorded in the Handover.** The second refusal names the ruleset; the first
+  is consistent with it but not conclusive.
+- **F6 (nit), fixed in `0509434` and recorded.** `pending` now also asserts an untouched
+  `HOME`. The self-test check (an installer that writes `.config/vinex/env.sh`, then
+  refuses) was seen failing first. Matching the triple isn't cheap, because the installer
+  names the detected triple, not the target. The expected triple per row, and the fact
+  that `windows-11-arm` exercises only x64 Git Bash, are deviation 10 in the phase file.
+- **F7 (nit), fixed in `7040fc0`.** The step's `EXIT` trap prints `server.log` when the
+  step fails. Seen locally with an empty served directory: the step failed and printed
+  the server's 404 lines.
+- **F8 (nit), recorded.** Deviation 11 in the phase file: the signed-off design chose a
+  target-level `PENDING` list. Case 18 is noted as a candidate pending case for phase 2
+  or 4.
