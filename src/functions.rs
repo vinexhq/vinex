@@ -212,10 +212,10 @@ fn num_arg(v: &Value, what: &str) -> Result<Num, Value> {
             format!("{what} is blank"),
             "give it a default with `?? 0`",
         )),
-        other => Err(arg_err(format!(
-            "{what} must be a number, found {}",
-            other.type_name()
-        ))),
+        other => Err(Value::err(
+            "type",
+            format!("{what} must be a number, found {}", other.type_name()),
+        )),
     }
 }
 
@@ -309,10 +309,10 @@ fn date_arg(v: &Value, what: &str) -> Result<i64, Value> {
     match v {
         Value::Date(d) => Ok(*d),
         Value::Error(_) => Err(v.clone()),
-        other => Err(arg_err(format!(
-            "{what} must be a date, found {}",
-            other.type_name()
-        ))),
+        other => Err(Value::err(
+            "type",
+            format!("{what} must be a date, found {}", other.type_name()),
+        )),
     }
 }
 
@@ -1438,10 +1438,10 @@ impl<'d> Evaluator<'d> {
                 Value::List(l) => Value::num(int(l.len() as i64)),
                 Value::Error(e) => Value::Error(e),
                 other => {
-                    return Err(arg_err(format!(
-                        "ROWS needs a table or list, found {}",
-                        other.type_name()
-                    )))
+                    return Err(Value::err(
+                        "type",
+                        format!("ROWS needs a table or list, found {}", other.type_name()),
+                    ))
                 }
             },
             "FIRST" | "LAST" => match ev(0) {
@@ -1459,10 +1459,10 @@ impl<'d> Evaluator<'d> {
                 }
                 Value::Error(e) => Value::Error(e),
                 other => {
-                    return Err(arg_err(format!(
-                        "{name} needs a table or list, found {}",
-                        other.type_name()
-                    )))
+                    return Err(Value::err(
+                        "type",
+                        format!("{name} needs a table or list, found {}", other.type_name()),
+                    ))
                 }
             },
             _ => return Ok(None),
@@ -1478,7 +1478,8 @@ impl<'d> Evaluator<'d> {
         excel: bool,
     ) -> Result<Option<Value>, Value> {
         let (Value::List(keys), Value::List(vals)) = (keys, vals) else {
-            return Err(arg_err(
+            return Err(Value::err(
+                "type",
                 "XLOOKUP needs two lists, e.g. XLOOKUP(\"pro\", t.plan, t.seats)",
             ));
         };
@@ -2418,6 +2419,47 @@ mod tests {
 
     fn eval(src: &str) -> String {
         eval_in("", src)
+    }
+
+    #[test]
+    fn an_argument_of_the_wrong_kind_is_a_type_error() {
+        for (call, msg) in [
+            ("ABS(\"a\")", "the value must be a number, found text"),
+            ("SIGN([1])", "the value must be a number, found list"),
+            ("UNITOF(\"a\")", "the value must be a number, found text"),
+            (
+                "YEAR(\"2011-04-15\")",
+                "the argument must be a date, found text",
+            ),
+            (
+                "DAYS(2021-03-15, 5)",
+                "the start date must be a date, found number",
+            ),
+            (
+                "WEEKDAY(2026-12-10, \"2\")",
+                "the type must be a whole number, found text",
+            ),
+            (
+                "DATE([2026], 1, 1)",
+                "the year must be a whole number, found list",
+            ),
+            (
+                "EDATE(2026-01-01, true)",
+                "the number of months must be a whole number, found bool",
+            ),
+            ("ROWS(5)", "ROWS needs a table or list, found number"),
+            ("LAST(5)", "LAST needs a table or list, found number"),
+            (
+                "PV(5%, 10, \"a\")",
+                "an amount must be a number, found text",
+            ),
+        ] {
+            assert_eq!(eval(call), format!("!type: {msg}"), "{call}");
+        }
+        // The right kind with a value that breaks the function's rule stays `arg`.
+        assert!(eval("LEFT(\"abc\", 1.5)").starts_with("!arg: "));
+        assert!(eval("LEFT(\"abc\", 2 m)").starts_with("!arg: "));
+        assert!(eval("PMT(5%, 30, 100, 0, 2)").starts_with("!arg: "));
     }
 
     #[test]

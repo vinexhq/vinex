@@ -582,8 +582,8 @@ sign_doc_negative = SIGN(-0.00001)  # => -1
 sign_money = SIGN(-5 USD)  # => -1
 
 # vinex-rule §5: SIGN takes a number, not text
-# ref closed-form = !arg
-sign_text = SIGN("a")  # => !arg
+# ref closed-form = !type
+sign_text = SIGN("a")  # => !type
 
 # ref excel-doc EXP: 2.71828183
 # ref closed-form ~1e-12 = 2.718281828459
@@ -660,7 +660,7 @@ product_text = PRODUCT("a")  # => !type
 max_dimensions = MAX(1 USD, 1 kg)  # => !unit-mismatch
 
 # vinex-rule §5: ABS takes a number, not text
-abs_text = ABS("a")  # => !arg
+abs_text = ABS("a")  # => !type
 
 # vinex-rule §13.4: ROUNDUP's digits are a whole number
 roundup_fraction = ROUNDUP(1.25, 0.5)  # => !arg
@@ -669,7 +669,7 @@ roundup_fraction = ROUNDUP(1.25, 0.5)  # => !arg
 rounddown_fraction = ROUNDDOWN(1.25, 0.5)  # => !arg
 
 # vinex-rule §5: INT takes a number, not text
-int_text = INT("a")  # => !arg
+int_text = INT("a")  # => !type
 
 # vinex-rule §12.2: COUNT returns an error argument
 count_error = COUNT(1/0)  # => !div-zero
@@ -691,5 +691,5 @@ number_dimensions = NUMBER(5 USD, "kg")  # => !unit-mismatch
 unitof_plain = UNITOF(5)  # => ""
 
 # vinex-rule §8.3: UNITOF takes a number
-unitof_text = UNITOF("a")  # => !arg
+unitof_text = UNITOF("a")  # => !type
 

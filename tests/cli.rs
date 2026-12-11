@@ -2632,7 +2632,7 @@ fn a_bracket_read_as_an_index_says_why() {
     let (code, _, err) = vinex(&["get", p.to_str().unwrap(), "t[flag]"]);
     assert_eq!(code, 1, "{err}");
     assert!(
-        err.contains("error[arg]: a row index must be a whole number, found bool"),
+        err.contains("error[type]: a row index must be a whole number, found bool"),
         "{err}"
     );
     assert!(

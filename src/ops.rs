@@ -712,7 +712,7 @@ pub fn as_int(v: &Value, what: &str) -> Result<i64, Value> {
             .ok_or_else(|| Value::err("arg", format!("{what} must be a whole number"))),
         Value::Error(_) => Err(v.clone()),
         other => Err(Value::err(
-            "arg",
+            "type",
             format!("{what} must be a whole number, found {}", other.type_name()),
         )),
     }

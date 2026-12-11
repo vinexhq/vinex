@@ -383,6 +383,13 @@ User-visible:
   shown as a decimal ("found -1.5", was "-3/2"); a list index out of range names an
   item ("item 5 is out of range (1 to 2)", was "row 5") and a number beyond `i64`
   is written without grouping.
+- **A built-in argument of the wrong kind is `type`** (review F5, decided): text, a bool
+  or a date where a number is needed (`ABS("a")`, `ROUND(1, true)`), a number or text
+  where a date is needed (`YEAR(45000)`), a value that isn't a table or list
+  (`ROWS(5)`, `LAST(5)`), `XLOOKUP` without two lists, and a bool as a row index
+  (`t[flag]`) were `arg`. `arg` stays for the wrong number of arguments and for a
+  value's form (a fraction where a whole number is needed, a timing flag, a range).
+  SPEC §12.1's `type` and `arg` rows say so.
 
 Internal:
 - Task 3 touched nine files (seven `.vx`, the oracle, the harness's tests), over the
@@ -393,6 +400,3 @@ Internal:
 - The coverage guard counts a table's computed column as a case (how `prev` and `row`
   get value cases); `tests/builtins/tables.vx` is new.
 - Mutation testing not run (deferred to phase 7 pending the human's decision).
-- Lists in the date and maths functions stay `arg` ("the argument must be a date, found
-  list"), as every whole-number argument; only the character functions make a list
-  `type` (phase 3, F3). Unchanged here.

@@ -4523,12 +4523,12 @@ table t
             ["\"c\"", "\"b\"", "\"b\""]
         );
         let got = shown(decls, &["t[flag]", "t[plan]", "t[n > 1]"]);
-        assert!(got[0].starts_with("!arg: a row index must be a whole number, found bool"));
+        assert!(got[0].starts_with("!type: a row index must be a whole number, found bool"));
         assert!(
             got[1].starts_with("!type: the row condition must be true or false, found text"),
             "{got:?}"
         );
-        assert!(got[2].starts_with("!arg: a row index must be a whole number, found bool"));
+        assert!(got[2].starts_with("!type: a row index must be a whole number, found bool"));
     }
 
     #[test]

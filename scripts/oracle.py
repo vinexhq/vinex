@@ -1019,7 +1019,10 @@ CYCLE_DAYS = 146097
 
 
 def whole(x, what):
-    """A whole number argument (SPEC §13.4): a fraction or a unit is `arg`."""
+    """A whole number argument (SPEC §13.4): a fraction or a unit is `arg`,
+    a value of another kind `type` (§12.1)."""
+    if isinstance(x, (bool, str, datetime.date)):
+        raise VxError("type", f"{what} must be a whole number")
     x = number(x)
     if not x.plain() or x.v.denominator != 1:
         raise VxError("arg", f"{what} must be a whole number")
@@ -1028,7 +1031,7 @@ def whole(x, what):
 
 def a_date(x):
     if not isinstance(x, datetime.date):
-        raise VxError("arg", "a date is needed")
+        raise VxError("type", "a date is needed")
     return x
 
 
@@ -1301,7 +1304,7 @@ def value_of(args):
 def sign(args):
     x = args[0]
     if not isinstance(x, Q) or isinstance(x, bool):
-        raise VxError("arg", "the value must be a number")
+        raise VxError("type", "the value must be a number")
     return Q((x.v > 0) - (x.v < 0))
 
 

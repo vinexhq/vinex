@@ -27,7 +27,7 @@ rows_filtered = ROWS(flows where amount > 15)  # => 2
 rows_list = ROWS([1, 2, 3])  # => 3
 
 # vinex-rule §13.1: ROWS takes a table or a list
-rows_number = ROWS(5)  # => !arg
+rows_number = ROWS(5)  # => !type
 
 # vinex-rule §9.6: FIRST is a table's first row
 first_row = FIRST(flows).amount  # => 10
@@ -45,4 +45,4 @@ first_empty_table = FIRST(flows where amount > 100)  # => !not-found
 last_list = LAST([3, 2, 1])  # => 1
 
 # vinex-rule §13.1: LAST takes a table or a list
-last_number = LAST(5)  # => !arg
+last_number = LAST(5)  # => !type

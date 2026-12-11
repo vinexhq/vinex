@@ -114,8 +114,8 @@ weekday_type_zero = WEEKDAY(2026-12-10, 0)  # => !domain
 weekday_type_fraction = WEEKDAY(2026-12-10, 1.5)  # => !arg
 
 # vinex-rule §13.5: WEEKDAY reads a date, not a number
-# ref closed-form = !arg
-weekday_number = WEEKDAY(45000)  # => !arg
+# ref closed-form = !type
+weekday_number = WEEKDAY(45000)  # => !type
 
 # YEAR, MONTH, DAY (§13.5).
 # ref excel-doc YEAR: 2023
@@ -130,16 +130,16 @@ year_doc_later = YEAR(2025-07-05)  # => 2,025
 year_first = YEAR(0001-01-01)  # => 1
 
 # vinex-rule §5: YEAR reads a date, not a serial number
-# ref closed-form = !arg
-year_number = YEAR(45000)  # => !arg
+# ref closed-form = !type
+year_number = YEAR(45000)  # => !type
 
 # ref excel-doc MONTH: 4
 # ref closed-form = 4
 month_doc = MONTH(2011-04-15)  # => 4
 
 # vinex-rule §5: MONTH reads a date, not text
-# ref closed-form = !arg
-month_text = MONTH("2011-04-15")  # => !arg
+# ref closed-form = !type
+month_text = MONTH("2011-04-15")  # => !type
 
 # ref excel-doc DAY: 15
 # ref closed-form = 15
@@ -149,8 +149,8 @@ day_doc = DAY(2011-04-15)  # => 15
 day_leap = DAY(2024-02-29)  # => 29
 
 # vinex-rule §5: DAY reads a date, not a number
-# ref closed-form = !arg
-day_number = DAY(15)  # => !arg
+# ref closed-form = !type
+day_number = DAY(15)  # => !type
 
 # EDATE, EOMONTH (§13.5): calendar months, the day clamped.
 # ref excel-doc EDATE: 2011-02-15
@@ -178,8 +178,8 @@ edate_leap = EDATE(2024-02-29, 12)  # => 2025-02-28
 edate_after = EDATE(9999-12-01, 1)  # => !domain
 
 # vinex-rule §5: EDATE reads a date, not a number
-# ref closed-form = !arg
-edate_number = EDATE(40558, 1)  # => !arg
+# ref closed-form = !type
+edate_number = EDATE(40558, 1)  # => !type
 
 # ref excel-doc EOMONTH: 2011-02-28
 # ref closed-form = 2011-02-28
@@ -218,6 +218,6 @@ days_backwards = DAYS(2021-02-01, 2021-03-15)  # => -42 days
 days_whole_range = DAYS(9999-12-31, 0001-01-01)  # => 3,652,058 days
 
 # vinex-rule §5: DAYS reads dates, not numbers
-# ref closed-form = !arg
-days_number = DAYS(2021-03-15, 5)  # => !arg
+# ref closed-form = !type
+days_number = DAYS(2021-03-15, 5)  # => !type
 
