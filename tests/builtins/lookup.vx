@@ -11,11 +11,11 @@ xlookup_first = XLOOKUP(2, [1, 2, 2], [10, 20, 30])  # => 20
 # vinex-rule §13.4: the value keeps its percent
 xlookup_percent = XLOOKUP("b", ["a", "b"], [5%, 10%])  # => 10%
 
-# vinex-rule §5: text keys compare case-sensitively
+# vinex-rule §12.2: text keys compare case-sensitively
 # ref closed-form = 0
 xlookup_case = XLOOKUP("B", ["a", "b"], [1, 2], 0)  # => 0
 
-# vinex-rule §5: a key in another unit of the same dimension matches
+# vinex-rule §12.2: a key in another unit of the same dimension matches
 xlookup_units = XLOOKUP(100 cm, [1 m, 2 m], ["a", "b"])  # => "a"
 
 # vinex-rule §12.1: no match is `not-found`

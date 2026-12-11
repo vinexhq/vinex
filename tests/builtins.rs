@@ -716,16 +716,49 @@ impl Stated {
 
 /// Whether SPEC.md has a heading numbered `section` (`13.2`, or `13`).
 fn spec_has_section(section: &str) -> bool {
+    section_text(section).is_some()
+}
+
+/// The text of SPEC section `§section`: its heading line up to the next
+/// heading, skipping fenced code (whose `# vinex 0.1` isn't a heading).
+fn section_text(section: &str) -> Option<String> {
     static SPEC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let spec = SPEC.get_or_init(|| std::fs::read_to_string(root().join("SPEC.md")).unwrap());
-    spec.lines().any(|l| {
+    let mut fenced = false;
+    let mut text: Option<String> = None;
+    for l in spec.lines() {
+        if l.starts_with("```") {
+            fenced = !fenced;
+        }
         let title = l.trim_start_matches('#');
-        title.len() < l.len()
-            && title
-                .strip_prefix(' ')
-                .and_then(|t| t.strip_prefix(section))
-                .is_some_and(|t| t.starts_with(' ') || t.starts_with(". "))
-    })
+        let heading = !fenced && title.len() < l.len() && title.starts_with(' ');
+        if heading {
+            if text.is_some() {
+                break;
+            }
+            let names = title[1..]
+                .strip_prefix(section)
+                .is_some_and(|t| t.starts_with(' ') || t.starts_with(". "));
+            if names {
+                text = Some(String::new());
+            }
+        }
+        if let Some(t) = &mut text {
+            t.push_str(l);
+            t.push('\n');
+        }
+    }
+    text
+}
+
+/// Whether SPEC section `§section` names built-in `call` (`UNITOF(`,
+/// `prev(`).
+fn section_names(section: &str, call: &str) -> bool {
+    let written = match call {
+        "PREV" | "ROW" => call.to_lowercase(),
+        _ => call.to_string(),
+    };
+    section_text(section).is_some_and(|t| t.contains(&format!("{written}(")))
 }
 
 fn with_unit(number: &str, unit: Option<&str>) -> String {
@@ -834,8 +867,12 @@ fn coverage_of(dir: &Path) -> Outcome {
                 c.values += 1;
             }
             for r in refs.iter().filter(|r| r.name == name) {
-                match r.kind {
-                    RefKind::Rule(_) => c.rules += 1,
+                match &r.kind {
+                    // A rule counts for the built-in it is about only when its
+                    // section names it: a section can't state a rule about a
+                    // function it doesn't mention.
+                    RefKind::Rule(section) if section_names(section, &call) => c.rules += 1,
+                    RefKind::Rule(_) => {}
                     // A reference to an error (an argument count, say) doesn't
                     // pin what the function computes.
                     RefKind::Closed(_) | RefKind::ExcelDoc(..) if !error => c.references += 1,
@@ -858,7 +895,9 @@ fn coverage_of(dir: &Path) -> Outcome {
             failures.push(format!("{shown}: no error case"));
         }
         if own && c.rules == 0 {
-            failures.push(format!("{shown}: no vinex-rule citation"));
+            failures.push(format!(
+                "{shown}: no vinex-rule citation of a section that names it"
+            ));
         }
         if !own && c.references == 0 {
             failures.push(format!("{shown}: no excel-doc or closed-form reference"));
@@ -2954,6 +2993,24 @@ fn the_coverage_guard_counts_only_references_on_value_cases() {
     let e = coverage_of(&dir).unwrap_err();
     assert!(
         e.contains("PI: no excel-doc or closed-form reference"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_vinex_rule_for_a_vinex_built_in_cites_a_section_that_names_it() {
+    let dir = builtins_copy("coverage-rule-section", |name, text| match name {
+        "maths.vx" => ["§8.2", "§12.1", "§13.1"].iter().fold(text, |t, s| {
+            t.replace(
+                &format!("# vinex-rule {s}: UNITOF"),
+                "# vinex-rule §4.1: UNITOF",
+            )
+        }),
+        _ => text,
+    });
+    let e = coverage_of(&dir).unwrap_err();
+    assert!(
+        e.contains("UNITOF: no vinex-rule citation of a section that names it"),
         "{e}"
     );
 }

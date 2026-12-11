@@ -277,11 +277,11 @@ rounddown_doc_negative = ROUNDDOWN(-3.14159, 1)  # => -3.1
 # ref closed-form = 31400
 rounddown_doc_hundreds = ROUNDDOWN(31415.92654, -2)  # => 31,400
 
-# vinex-rule §13.1: ROUNDBANK rounds half to even
+# vinex-rule §8.1: ROUNDBANK rounds half to even
 # ref closed-form = 2
 roundbank_half = ROUNDBANK(2.5)  # => 2
 
-# vinex-rule §13.1: ROUNDBANK rounds half to even
+# vinex-rule §8.1: ROUNDBANK rounds half to even
 # ref closed-form = 1/25
 roundbank_places = ROUNDBANK(0.045, 2)  # => 0.04
 
@@ -581,7 +581,7 @@ sign_doc_negative = SIGN(-0.00001)  # => -1
 # ref closed-form = -1
 sign_money = SIGN(-5 USD)  # => -1
 
-# vinex-rule §5: SIGN takes a number, not text
+# vinex-rule §12.1: SIGN takes a number, not text
 # ref closed-form = !type
 sign_text = SIGN("a")  # => !type
 
@@ -647,19 +647,19 @@ pi_doc = PI()  # => 3.1416
 pi_argument = PI(1)  # => !arg
 
 # Error cases (§5, §8.3, §12.1).
-# vinex-rule §5: SUM takes numbers, not text
+# vinex-rule §12.1: SUM takes numbers, not text
 sum_text = SUM("a")  # => !type
 
 # vinex-rule §8.3: SUM cannot add two dimensions
 sum_dimensions = SUM(1 USD, 1 kg)  # => !unit-mismatch
 
-# vinex-rule §5: PRODUCT takes numbers, not text
+# vinex-rule §12.1: PRODUCT takes numbers, not text
 product_text = PRODUCT("a")  # => !type
 
 # vinex-rule §8.3: MAX cannot compare two dimensions
 max_dimensions = MAX(1 USD, 1 kg)  # => !unit-mismatch
 
-# vinex-rule §5: ABS takes a number, not text
+# vinex-rule §12.1: ABS takes a number, not text
 abs_text = ABS("a")  # => !type
 
 # vinex-rule §13.4: ROUNDUP's digits are a whole number
@@ -668,7 +668,7 @@ roundup_fraction = ROUNDUP(1.25, 0.5)  # => !arg
 # vinex-rule §13.4: ROUNDDOWN's digits are a whole number
 rounddown_fraction = ROUNDDOWN(1.25, 0.5)  # => !arg
 
-# vinex-rule §5: INT takes a number, not text
+# vinex-rule §12.1: INT takes a number, not text
 int_text = INT("a")  # => !type
 
 # vinex-rule §12.2: COUNT returns an error argument
@@ -687,9 +687,9 @@ number_km = NUMBER(1500 m, "km")  # => 1.5
 # vinex-rule §8.3: NUMBER cannot convert between dimensions
 number_dimensions = NUMBER(5 USD, "kg")  # => !unit-mismatch
 
-# vinex-rule §8.3: UNITOF of a plain number is the empty text
+# vinex-rule §13.1: UNITOF of a plain number is the empty text
 unitof_plain = UNITOF(5)  # => ""
 
-# vinex-rule §8.3: UNITOF takes a number
+# vinex-rule §12.1: UNITOF takes a number
 unitof_text = UNITOF("a")  # => !type
 

@@ -110,7 +110,7 @@ switch_doc_weekday = SWITCH(2, 1, "Sunday", 7, "Saturday", "weekday")  # => "wee
 # ref closed-form = "Tuesday"
 switch_doc_match = SWITCH(3, 1, "Sunday", 2, "Monday", 3, "Tuesday", "No match")  # => "Tuesday"
 
-# vinex-rule §5: text matches case-sensitively
+# vinex-rule §12.2: SWITCH matches text as == does, case-sensitively
 # ref closed-form = 0
 switch_case = SWITCH("A", "a", 1, 0)  # => 0
 
@@ -133,7 +133,7 @@ ifna_not_found = IFNA(XLOOKUP("Seattle", ["Boston"], [1]), "Not found")  # => "N
 # ref closed-form = 5
 ifna_value = IFNA(5, 0)  # => 5
 
-# vinex-rule §12.2: IFNA catches only `not-found`
+# vinex-rule §13.1: IFNA catches only `not-found`
 # ref closed-form = !div-zero
 ifna_other_error = IFNA(1 / 0, 0)  # => !div-zero
 

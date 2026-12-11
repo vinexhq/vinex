@@ -429,11 +429,14 @@ Outside Excel mode there is no implicit conversion between types:
 - `"5" + 1` is a `type` error; use `VALUE("5") + 1`.
 - `true + 1` is a `type` error; use `IF(flag, 1, 0)`.
 - `IF(seats, …)` is a `type` error: conditions must be `bool`. Write
-  `IF(seats > 0, …)`.
+  `IF(seats > 0, …)`. So must the conditions of `IFS` and the arguments of `AND`,
+  `OR`, `XOR` and `NOT` (`AND(1)` is a `type` error).
 - Text comparison is case-sensitive: `"a" == "A"` is `false`. Use
   `LOWER(a) == LOWER(b)` for a case-insensitive comparison.
 - Text orders by Unicode code point, case-sensitive like `==`, in `<`, `>`, `<=`, `>=`
-  and `sort by`: `"Zebra" < "apple"` is `true`. A case-insensitive `<` would disagree
+  and `sort by`: `"Zebra" < "apple"` is `true`. Text compares code point by code
+  point, so a prefix orders first (`"" < "a"`, `"a" < "aa"`). Values of different
+  kinds don't order: `"a" < 1` is a `type` error. A case-insensitive `<` would disagree
   with `==`, and collations depend on versioned tables. For another order, sort by a
   computed column (`key = LOWER(name)`). `MIN` and `MAX` take numbers and dates: text
   there is a `type` error. Excel mode compares the lowercase text
@@ -958,11 +961,13 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
 3. Currencies and custom base units (`unit seat`) are separate dimensions and
    never convert implicitly ([§8.5](#85-currencies)).
 4. `x to unit` converts within a dimension, and otherwise raises
-   `unit-mismatch`. `x / 1 km` or `NUMBER(x, "km")` gives a plain number.
+   `unit-mismatch`. `x / 1 km` or `NUMBER(x, "km")` gives a plain number;
+   `NUMBER` converts as `to` does, so `NUMBER(5 USD, "kg")` is `unit-mismatch`.
 5. Functions declare how units flow: `SUM`, `MIN`, `MAX` need compatible
    units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
    `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
-   need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
+   need dimensionless arguments; `SIGN` gives a plain number (`SIGN(-5 USD)` is
+   `-1`). Finance functions: [§13.2](#132-finance-functions-and-units).
    `MOD`, `FLOOR` and `CEILING` keep their first argument's unit; the second is in a
    compatible unit (converted, first unit wins) or plain, taken in the first's unit
    (`MOD(10 USD, 3)` is `1 USD`). A percent isn't taken in a unit, as with `+`:
@@ -1001,7 +1006,8 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
 Dates range from `0001-01-01` to `9999-12-31` (proleptic Gregorian calendar).
 A computed date outside that range (`DATE(10000, 1, 1)`,
 `2026-01-01 + 10000000 days`, `EDATE(d, n)` past year 9999, `DATE(2026, 1e30, 1)`)
-is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". In a
+is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". The range
+applies to the date, not to its parts: `DATE(0, 13, 1)` is `0001-01-01`. In a
 `date` column, a cell written like a date that isn't one (`2026-02-29`) is a
 `type` error that says why ("2026-02-29 is not a valid date (February 2026
 has 28 days)"); in other columns it stays text. Whole
@@ -1351,6 +1357,8 @@ Row functions:
   `k` rows back. Before the first row the result is `blank`, so a starting
   value is written with `??`.
 - `row()`: the current 1-based row number.
+- Outside a table's computed column or cell formula, `row()` and `prev()` are an
+  `arg` error: "row() only works inside a table's computed column" (`prev()` the same).
 - Inside a row condition, `row()` and `prev()` still mean the row of the
   computed column or cell formula, never the row being tested (a tested row
   of a filtered or sorted table has no "previous row"):
@@ -1480,7 +1488,8 @@ text, so using a `blank` is a `blank` error:
   lookup list never match.
 
 `x ?? d`, the branches of `IF`, `IFS` and `SWITCH`, and the values of
-`IFERROR` and `IFNA` pass a blank through. Use `x ?? 0` to opt into a
+`IFERROR` and `IFNA` pass a blank through. The empty text `""` is text, not a
+blank: `ISBLANK("")` is `false`. Use `x ?? 0` to opt into a
 default.
 
 ```vinex isolated
@@ -1489,6 +1498,7 @@ x     = blank
 total = SUM([1, x, 2])                    # => 3
 size  = IFERROR(LEN(x), 0)                # => 0
 known = ISBLANK(x)                        # => true
+empty = ISBLANK("")                       # => false
 found = XLOOKUP(2, [x, 2], ["a", "b"])    # => "b"
 same  = ISERROR(x == blank)               # => true
 ```
@@ -1791,7 +1801,7 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
 | `div-zero`       | runtime | Division by zero. |
 | `blank`          | runtime | Using a blank outside Excel mode: arithmetic, comparison, `to`, a built-in's argument or a lookup key ([§9.7](#97-blank-handling)). |
-| `not-found`      | runtime | Lookup, `FIND` or `t[pred]` matched nothing (Excel `#N/A`; `#VALUE!` for `FIND`). |
+| `not-found`      | runtime | Lookup, `FIND` or `t[pred]` matched nothing (Excel `#N/A`; `#VALUE!` for `FIND`), or `FIRST` or `LAST` of an empty table or list ([§13.1](#131-functions)). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
 | `arg`            | runtime | The wrong number of function arguments, or an argument of the right kind whose form a built-in doesn't accept: a fraction where a whole number is needed ([§13.4](#134-numbers-lookups-and-counts)), a value outside the allowed range (`LEFT("abc", -1)`). For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period; an `NPV` value per a longer period than the rate's; a payment per a longer period than the rate's that isn't a whole number of periods, or a period count that isn't a whole number of such payments; `type` 1 with a payment per a shorter period. |
@@ -1994,7 +2004,17 @@ Notes:
   numbers with optional `,` grouping, percents, quantities with units and
   dates; anything else is a `type` error (`VALUE("(5)")`). A number or a date
   is returned unchanged, exactly (`VALUE(1/3) * 3` is `1`); a bool, a list, a row
-  or a table is a `type` error.
+  or a table is a `type` error. Spaces around the text are ignored and a leading `-`
+  negates: `VALUE(" -5 ")` is `-5`.
+- `IF(c, x)` without a value for false gives `false` when `c` is false, as in Excel.
+  `IFNA(x, d)` catches only `not-found` (Excel's `#N/A`); other errors pass through.
+- `ROWS(x)` is the number of rows of a table or items of a list; `FIRST(x)` and
+  `LAST(x)` are its first and last row or item, `not-found` when it has none
+  ("the table is empty", "the list is empty"). Any other value is a `type` error
+  (`ROWS(5)`).
+- `NUMBER(x, "unit")` is `x` in `unit` as a plain number ([§8.3](#83-units));
+  `UNITOF(x)` is the text of `x`'s unit, `""` for a plain number
+  ([§8.2](#82-percent) for a percent per time).
 - `DAYS` returns a quantity in `days` outside Excel mode and a plain number
   in Excel mode, matching `date - date` in each context.
 - **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). Calling
@@ -2006,6 +2026,15 @@ Notes:
 ```vinex skip
 as_of = IFERROR(TODAY(), 2026-12-07)  # !unknown-name: TODAY() is not available
 n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
+```
+
+```vinex isolated
+# vinex 0.1
+count = ROWS([3, 2, 1])                # => 3
+top   = FIRST([3, 2, 1])               # => 3
+none  = IFNA(LAST([]), 0)              # => 0
+unit  = UNITOF(5)                      # => ""
+quiet = IF(false, 1)                   # => false
 ```
 
 ### 13.2 Finance functions and units

@@ -17,10 +17,10 @@ row_outside = row()  # => !arg
 # vinex-rule §9.5: `prev()` works only inside a table's computed column
 prev_outside = prev(1)  # => !arg
 
-# vinex-rule §9.6: ROWS counts a table's rows
+# vinex-rule §13.1: ROWS counts a table's rows
 rows_table = ROWS(flows)  # => 3
 
-# vinex-rule §9.6: ROWS counts a filtered table's rows
+# vinex-rule §13.1: ROWS counts a filtered table's rows
 rows_filtered = ROWS(flows where amount > 15)  # => 2
 
 # vinex-rule §13.1: ROWS counts a list's items
@@ -29,7 +29,7 @@ rows_list = ROWS([1, 2, 3])  # => 3
 # vinex-rule §13.1: ROWS takes a table or a list
 rows_number = ROWS(5)  # => !type
 
-# vinex-rule §9.6: FIRST is a table's first row
+# vinex-rule §13.1: FIRST is a table's first row
 first_row = FIRST(flows).amount  # => 10
 
 # vinex-rule §13.1: FIRST is a list's first item
