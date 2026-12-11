@@ -585,6 +585,15 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
         }),
         (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        // A blank is the other side's empty value: "", false or 0 (§10.2).
+        (Value::Blank, Value::Text(_)) if excel => {
+            compare(&Value::Text(String::new()), b, reg, excel)
+        }
+        (Value::Text(_), Value::Blank) if excel => {
+            compare(a, &Value::Text(String::new()), reg, excel)
+        }
+        (Value::Blank, Value::Bool(_)) if excel => compare(&Value::Bool(false), b, reg, excel),
+        (Value::Bool(_), Value::Blank) if excel => compare(a, &Value::Bool(false), reg, excel),
         _ if excel => {
             let rank = |v: &Value| match v {
                 Value::Num(_) | Value::Blank | Value::Date(_) => 0,

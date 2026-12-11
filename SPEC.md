@@ -674,7 +674,7 @@ looks backwards, so it can never make one.
 | 5 | `*`, `/` | left | |
 | 6 | `+`, `-` | left | |
 | 7 | `to` | — | Unit conversion ([§7.2](#72-conversion-with-to)). |
-| 8 | `&` | left | Text concatenation; numbers are formatted with their display rules. |
+| 8 | `&` | left | Text concatenation; numbers are formatted with their display rules (in Excel mode, Excel's General format: [§10.2](#102-excel-mode)). |
 | 9 | `==` `!=` `<` `<=` `>` `>=` | none | `<>` accepted as `!=`; `fmt` rewrites it. Chaining `a < b < c` is a parse error. |
 | 10 | `not` | — | |
 | 11 | `and` | left | Short-circuit. |
@@ -1594,7 +1594,10 @@ formulas give Excel's results:
   that serial, its fraction a time of the day (`YEAR(45000.5)` is `2,023`); a negative
   one is `domain` ("a date serial must be 0 or more, found -1"), as Excel's `#NUM!`.
   `DATE`'s year must be 0 to 9999 ([§8.4](#84-dates))
-- text comparison is case-insensitive
+- text comparison compares the lowercase text (`"A" < "a"` is `false`,
+  `"a" == "A"` is `true`); `sort by` is stable, so equal keys keep their order. A
+  blank compared with text, a bool or a number is `""`, `FALSE` or `0`
+  (`A9 >= ""` is `true`)
 - **the reference rule**: `SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX` and
   `COUNT` skip text and booleans that come from a **reference** — a cell reference or
   range, or in an `excel` table a column read in its row — and convert them only when
@@ -1611,7 +1614,17 @@ formulas give Excel's results:
 - lookups never match an empty cell, as Excel's don't:
   `XLOOKUP(0, A3:A4, A1:A2, "none")` with `A3:A4` empty is `"none"` (a blank
   key or `SWITCH` subject is `0` or `""`, as in arithmetic and text)
-- `&` formats numbers with Excel's General format
+- `&`, `CONCAT`, `TEXTJOIN` and the character functions format numbers with Excel's
+  **General format**: at most 15 significant digits, rounded half away from zero, no
+  trailing zeros or point, no grouping (`"x" & 1/3` is `"x0.333333333333333"`,
+  `"x" & 1234567` is `"x1234567"`, `LEN(1/3)` is `17`); scientific
+  (`1.23456789012346E+17`, `1E-10`) when the rounded magnitude is at least 10¹⁵ or
+  below 10⁻⁹. Booleans are `"TRUE"`/`"FALSE"`, dates their serial, blanks `""`. A
+  quantity with a unit in a character function is `type`; `&`, `CONCAT` and
+  `TEXTJOIN` write it as displayed
+- `TEXT` of a date with a number format is its serial (`TEXT(A5, "0")` is
+  `"46023"`), of a number with a date format the date of that serial; a blank is `0`,
+  numeric text is formatted, other text returned unchanged
 - **argument coercion**: each built-in argument converts by what the parameter takes
   (table below)
 - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
@@ -1624,7 +1637,7 @@ themselves (above).
 | Parameter takes | blank | bool | text | date | number |
 |-----------------|-------|------|------|------|--------|
 | a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5, `"2026-01-01"` → 46023), else `type` | its serial | — |
-| text | `""` | — | — | — | — |
+| text | `""` | `"TRUE"` / `"FALSE"` | — | its serial, General | General format |
 | a date | serial 0 (`1899-12-30`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | the date with that serial |
 | a condition | `false` | — | — | — | non-zero is `true` |
 
@@ -1632,7 +1645,7 @@ Numbers are the arguments of the maths and finance functions, `DATE`'s parts and
 counts and positions of `LEFT`, `RIGHT`, `MID`, `FIND`, `SUBSTITUTE`, `WEEKDAY`,
 `EDATE` and `EOMONTH`; dates the first argument of `YEAR`, `MONTH`, `DAY`, `WEEKDAY`,
 `EDATE`, `EOMONTH` and both of `DAYS`; text the character functions' text, and
-`CONCAT`'s and `TEXTJOIN`'s parts.
+`CONCAT`'s and `TEXTJOIN`'s parts and separator, in a range too.
 
 What stays vinex: exact arithmetic, operator precedence (the importer adds
 parentheses where Excel differs) and the no-implicit-currency rule. A grid
@@ -1654,6 +1667,9 @@ grid g
   B7: = SUM(A3) + MAX(A4, 3)   # => 3
   B8: = SUM(TRUE, 1)           # => 2
   B9: = AND(A3, A4, A9)        # => true
+  B10: = "x" & 1/3             # => "x0.333333333333333"
+  B11: = TEXT(A2, "0")         # => "46023"
+  B12: = A9 >= ""              # => true
 ```
 
 ### 10.3 Evaluation
@@ -2190,8 +2206,8 @@ yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
   change when the 34-digit precision contract lands. A quantity with a unit is a `type`
   error with a hint (`LEN(5 USD)`: "for its digits use `TEXT(x, "0.00")`; for the
   number, `NUMBER(x, "USD")`"), and so, outside Excel mode, are a date (hint
-  `TEXT(x, "yyyy-mm-dd")`) and a bool (hint `IF(x, "yes", "no")`); in Excel mode they
-  are read as they are shown ([§10.2](#102-excel-mode)). A list, a row or a table is
+  `TEXT(x, "yyyy-mm-dd")`) and a bool (hint `IF(x, "yes", "no")`); in Excel mode they,
+  and numbers, are text as Excel writes them ([§10.2](#102-excel-mode)). A list, a row or a table is
   `type` in every mode, as it is for `TEXT` and `VALUE`: `LEN([1, 2])` "LEN takes text,
   found list" (hint `TEXTJOIN(", ", true, x)`), a row with the hint to read one of its
   cells (`x.name`), a table "cannot make text of a table".

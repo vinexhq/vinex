@@ -247,8 +247,8 @@ fn text_arg(v: &Value, ev: &Evaluator) -> Result<String, Value> {
 /// The text a character function reads (§13.3): a plain number (a percent
 /// or per mille too) as its canonical text, the JSON `value` of §14.3.
 /// A quantity with a unit is a `type` error, and so are a bool and a date
-/// outside Excel mode (which reads them as shown until §10.2 says more).
-fn raw_text_arg(name: &str, v: &Value, ev: &Evaluator, excel: bool) -> Result<String, Value> {
+/// (Excel mode has made text of them already, §10.2).
+fn raw_text_arg(name: &str, v: &Value, ev: &Evaluator) -> Result<String, Value> {
     match v {
         Value::Num(n) if n.unit.is_none() => Ok(num::to_decimal_string(&n.v)),
         Value::Num(n) => {
@@ -261,7 +261,7 @@ fn raw_text_arg(name: &str, v: &Value, ev: &Evaluator, excel: bool) -> Result<St
                 ),
             ))
         }
-        Value::Bool(_) | Value::Date(_) if !excel => {
+        Value::Bool(_) | Value::Date(_) => {
             let hint = if matches!(v, Value::Bool(_)) {
                 "write the text you mean: `IF(x, \"yes\", \"no\")`"
             } else {
@@ -288,6 +288,15 @@ fn raw_text_arg(name: &str, v: &Value, ev: &Evaluator, excel: bool) -> Result<St
             })
         }
         other => text_arg(other, ev),
+    }
+}
+
+/// A part of `CONCAT` or `TEXTJOIN`, in a range too, as Excel mode writes
+/// it (§10.2).
+fn excel_part(v: Value, excel: bool) -> Value {
+    match crate::value::excel_text(&v).filter(|_| excel) {
+        Some(t) => Value::Text(t),
+        None => v,
     }
 }
 
@@ -626,6 +635,7 @@ impl Money<'_> {
 #[derive(Clone, Copy, PartialEq)]
 enum Takes {
     Number,
+    Text,
     Date,
     /// Anything: the built-in reads its argument itself.
     Any,
@@ -648,6 +658,11 @@ fn takes(name: &str, i: usize) -> Takes {
         ("YEAR" | "MONTH" | "DAY" | "DAYS", _) | ("WEEKDAY" | "EDATE" | "EOMONTH", 0) => {
             Takes::Date
         }
+        ("LEN" | "UPPER" | "LOWER" | "TRIM" | "PROPER" | "CONCAT", _)
+        | ("LEFT" | "RIGHT" | "MID" | "TEXTJOIN", 0)
+        | ("TEXTJOIN", 2..)
+        | ("SUBSTITUTE", 0..=2)
+        | ("FIND", 0 | 1) => Takes::Text,
         _ => Takes::Any,
     }
 }
@@ -659,6 +674,7 @@ fn excel_arg(v: &Value, kind: Takes, reg: &Registry) -> Value {
         (Takes::Number, Value::Blank | Value::Bool(_) | Value::Text(_) | Value::Date(_)) => {
             ops::excel_num(v, reg)
         }
+        (Takes::Text, _) => excel_part(v.clone(), true),
         (Takes::Date, Value::Blank) => Value::Date(dates::SERIAL_0),
         (Takes::Date, Value::Num(n)) if n.unit.is_none() => serial_date(&n.v),
         (Takes::Date, Value::Bool(b)) => serial_date(&int(i64::from(*b))),
@@ -1251,6 +1267,7 @@ impl<'d> Evaluator<'d> {
                 // Each part's characters are counted once (§14.6).
                 let (mut s, mut chars) = (String::new(), 0);
                 for (v, around) in flatten_text(args) {
+                    let v = excel_part(v, ctx.excel);
                     let part = text_arg_around(&v, self, &around)?;
                     chars += part.chars().count();
                     if chars > MAX_TEXT {
@@ -1265,6 +1282,7 @@ impl<'d> Evaluator<'d> {
                 let skip = as_bool(&ev(1), ctx.excel, "ignore_empty")?;
                 let mut parts = Vec::new();
                 for (v, around) in flatten_text(&args[2..]) {
+                    let v = excel_part(v, ctx.excel);
                     let t = text_arg_around(&v, self, &around)?;
                     if !(skip && t.is_empty()) {
                         parts.push(t);
@@ -1280,11 +1298,9 @@ impl<'d> Evaluator<'d> {
                 }
                 Value::Text(parts.join(&sep))
             }
-            "LEN" => Value::num(int(
-                raw_text_arg(name, &ev(0), self, ctx.excel)?.chars().count() as i64,
-            )),
+            "LEN" => Value::num(int(raw_text_arg(name, &ev(0), self)?.chars().count() as i64)),
             "UPPER" | "LOWER" | "TRIM" | "PROPER" => {
-                let t = raw_text_arg(name, &ev(0), self, ctx.excel)?;
+                let t = raw_text_arg(name, &ev(0), self)?;
                 // At most three characters for one, so a text of up to a
                 // third of the limit fits; a longer one is counted first.
                 if name != "TRIM"
@@ -1306,9 +1322,7 @@ impl<'d> Evaluator<'d> {
                 Value::Text(t)
             }
             "LEFT" | "RIGHT" => {
-                let t: Vec<char> = raw_text_arg(name, &ev(0), self, ctx.excel)?
-                    .chars()
-                    .collect();
+                let t: Vec<char> = raw_text_arg(name, &ev(0), self)?.chars().collect();
                 let n = if args.len() == 2 {
                     at_least(args, 1, "the length", 0, reg)?
                 } else {
@@ -1322,18 +1336,16 @@ impl<'d> Evaluator<'d> {
                 })
             }
             "MID" => {
-                let t: Vec<char> = raw_text_arg(name, &ev(0), self, ctx.excel)?
-                    .chars()
-                    .collect();
+                let t: Vec<char> = raw_text_arg(name, &ev(0), self)?.chars().collect();
                 let start = at_least(args, 1, "the start", 1, reg)? - 1;
                 let n = at_least(args, 2, "the length", 0, reg)?;
                 Value::Text(t.iter().skip(start).take(n).collect())
             }
             "SUBSTITUTE" => {
-                let t = raw_text_arg(name, &ev(0), self, ctx.excel)?;
+                let t = raw_text_arg(name, &ev(0), self)?;
                 let (from, to) = (
-                    raw_text_arg(name, &ev(1), self, ctx.excel)?,
-                    raw_text_arg(name, &ev(2), self, ctx.excel)?,
+                    raw_text_arg(name, &ev(1), self)?,
+                    raw_text_arg(name, &ev(2), self)?,
                 );
                 let instance = match args.len() > 3 {
                     true => Some(at_least(args, 3, "the instance", 1, reg)?),
@@ -1369,8 +1381,8 @@ impl<'d> Evaluator<'d> {
                 })
             }
             "FIND" => {
-                let needle = raw_text_arg(name, &ev(0), self, ctx.excel)?;
-                let hay = raw_text_arg(name, &ev(1), self, ctx.excel)?;
+                let needle = raw_text_arg(name, &ev(0), self)?;
+                let hay = raw_text_arg(name, &ev(1), self)?;
                 let len = hay.chars().count();
                 let start = match args.get(2) {
                     Some(_) => match arg_whole(args, 2, "the start", reg)? {
@@ -1463,6 +1475,9 @@ impl<'d> Evaluator<'d> {
                         ));
                     }
                 };
+                if ctx.excel {
+                    return Ok(Some(Value::Text(excel_text_format(v, &fmt, reg)?)));
+                }
                 Value::Text(text_format(&v, &fmt)?)
             }
             _ => return Ok(None),
@@ -2209,6 +2224,31 @@ const TEXT_FORMATS: &str =
 /// `TEXT(x, format)` (§13.3): a number in a number format, a date in a
 /// date format. Another kind of `x`, or of format for it, is `type`;
 /// another format, `arg`.
+/// `TEXT` in Excel mode (§10.2): a blank is 0, numeric text its number or
+/// date and other text unchanged; a date with a number format is its
+/// serial, a number with a date format the date of that serial.
+fn excel_text_format(v: Value, fmt: &str, reg: &Registry) -> Result<String, Value> {
+    let v = match v {
+        Value::Blank => Value::num(int(0)),
+        Value::Text(t) => match crate::doc::data_literal(&t, reg).0 {
+            Some(n @ (Value::Num(_) | Value::Date(_))) => n,
+            _ => return Ok(t),
+        },
+        v => v,
+    };
+    let v = match (&v, NumberFormat::parse(fmt).is_some()) {
+        (Value::Date(d), true) => ops::serial(*d),
+        (Value::Num(n), false) if n.unit.is_none() && date_format(fmt).is_some() => {
+            serial_date(&n.v)
+        }
+        _ => v,
+    };
+    if v.is_error() {
+        return Err(v);
+    }
+    text_format(&v, fmt)
+}
+
 fn text_format(v: &Value, fmt: &str) -> Result<String, Value> {
     let found = |hint: &str| {
         let msg = format!("TEXT formats a number or a date, found {}", v.type_name());
@@ -3223,9 +3263,18 @@ mod tests {
     }
 
     #[test]
-    fn excel_mode_reads_a_bool_or_a_date_in_a_character_function_as_shown() {
-        let grid = "grid g\n  A1: true\n  A2: 2026-01-05\n  B1: = LEN(A1)\n  B2: = LEN(A2)";
-        assert_eq!(eval_in(grid, "[g.B1, g.B2]"), "[4, 10]");
+    fn excel_mode_reads_a_number_bool_or_date_in_a_character_function_as_excel_writes_it() {
+        assert_eq!(excel("LEN(A3)"), "4");
+        assert_eq!(excel("LEFT(A3, 1)"), "\"T\"");
+        assert_eq!(excel("LEN(A5)"), "5");
+        assert_eq!(excel("LEN(1/3)"), "17");
+        assert_eq!(excel("SUBSTITUTE(1234567, 4, A1)"), "\"1235567\"");
+        assert_eq!(excel("FIND(3, 1/3)"), "3");
+        assert_eq!(
+            excel("LEN(5 USD)"),
+            "!type: LEN takes text, found a quantity in USD (hint: for its digits use \
+             `TEXT(x, \"0.00\")`; for the number, `NUMBER(x, \"USD\")`)"
+        );
     }
 
     #[test]
@@ -4449,5 +4498,62 @@ mod tests {
         ] {
             assert_eq!(eval_in(decls, cell), shown, "{cell}");
         }
+    }
+
+    #[test]
+    fn excel_mode_joins_numbers_in_general_format() {
+        assert_eq!(excel("\"x\" & 1/3"), "\"x0.333333333333333\"");
+        assert_eq!(excel("\"x\" & 1234567"), "\"x1234567\"");
+        assert_eq!(
+            excel("\"x\" & 10^17 * 1.23456789012346"),
+            "\"x1.23456789012346E+17\""
+        );
+        assert_eq!(excel("\"x\" & 10^-10"), "\"x1E-10\"");
+        assert_eq!(excel("A3 & A5 & A9 & 10%"), "\"TRUE460230.1\"");
+        // Outside Excel mode `&` joins display text.
+        assert_eq!(eval("\"x\" & 1234567"), "\"x1,234,567\"");
+    }
+
+    #[test]
+    fn excel_mode_concat_and_textjoin_write_a_range_as_excel_does() {
+        assert_eq!(
+            excel("CONCAT(A1:A5, 1/3)"),
+            "\"5TRUE5460230.333333333333333\""
+        );
+        assert_eq!(excel("TEXTJOIN(\",\", TRUE, A1:A5)"), "\"5,TRUE,5,46023\"");
+        assert_eq!(excel("TEXTJOIN(\",\", FALSE, A1:A3)"), "\"5,,TRUE\"");
+    }
+
+    #[test]
+    fn excel_mode_text_formats_a_date_as_its_serial_and_numeric_text() {
+        assert_eq!(excel("TEXT(A5, \"0\")"), "\"46023\"");
+        assert_eq!(excel("TEXT(46023, \"yyyy-mm-dd\")"), "\"2026-01-01\"");
+        assert_eq!(excel("TEXT(A4, \"0.00\")"), "\"5.00\"");
+        assert_eq!(excel("TEXT(\"abc\", \"0\")"), "\"abc\"");
+        assert_eq!(excel("TEXT(A9, \"0.0\")"), "\"0.0\"");
+        assert_eq!(excel("TEXT(\"2026-01-01\", \"0\")"), "\"46023\"");
+    }
+
+    #[test]
+    fn excel_mode_compares_a_blank_as_the_empty_value_of_the_other_side() {
+        assert_eq!(excel("A9 >= \"\""), "true");
+        assert_eq!(excel("A9 < \"a\""), "true");
+        assert_eq!(excel("A9 <= FALSE"), "true");
+        assert_eq!(excel("A9 < TRUE"), "true");
+        assert_eq!(excel("A9 >= 0"), "true");
+        assert_eq!(excel("A9 < A5"), "true");
+        assert_eq!(excel("\"A\" < \"a\""), "false");
+        assert_eq!(excel("\"a\" == \"A\""), "true");
+    }
+
+    #[test]
+    fn excel_mode_sorts_text_by_its_lowercase_keeping_equal_keys_in_order() {
+        let decls = "table t\n| name |\n| - |\n| b |\n| A |\n| a |\n| B |\n\
+                     grid g\n  B1: = TEXTJOIN(\",\", TRUE, (t sort by name).name)\n";
+        assert_eq!(eval_in(decls, "g.B1"), "\"A,a,b,B\"");
+        assert_eq!(
+            eval_in(decls, "TEXTJOIN(\",\", true, (t sort by name).name)"),
+            "\"A,B,a,b\""
+        );
     }
 }

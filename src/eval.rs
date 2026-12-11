@@ -2364,6 +2364,11 @@ impl<'d> Evaluator<'d> {
                 crate::functions::TABLE_TEXT_HINT,
             );
         }
+        // Excel mode writes numbers, bools and dates as Excel does (§10.2).
+        let (a, b) = match excel {
+            true => (excel_scalar_text(a), excel_scalar_text(b)),
+            false => (a, b),
+        };
         // The left side's text grows in place: a long `&` chain copies each
         // part once.
         let mut left = match a {
@@ -3327,6 +3332,15 @@ fn one_line(text: &str) -> String {
 /// The steps a built-in takes over `args`: one per value in them, and one
 /// more per [`TEXT_STEP`] bytes of a text it reads, given or in a list
 /// (§14.6); the text it makes is counted once made.
+/// `v` as Excel mode's text when it is a plain number, a bool, a date or a
+/// blank ([`crate::value::excel_text`]); any other value unchanged.
+fn excel_scalar_text(v: Value) -> Value {
+    match crate::value::excel_text(&v) {
+        Some(t) => Value::Text(t),
+        None => v,
+    }
+}
+
 /// The boolean an Excel-mode name `TRUE` or `FALSE`, in any letter case,
 /// stands for (§4.3).
 pub(crate) fn excel_bool(name: &str) -> Option<bool> {

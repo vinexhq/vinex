@@ -2598,6 +2598,33 @@ fn the_oracle_computes_excel_mode_serials() {
     );
 }
 
+/// Excel mode writes numbers in Excel's General format (SPEC §10.2).
+#[test]
+fn the_oracle_writes_excel_mode_numbers_in_general_format() {
+    let f = fixture(
+        "oracle-general",
+        "g.vx",
+        "# vinex 0.1\ngrid g\n  A3: TRUE\n  A5: 2026-01-01\n\
+         \x20 # ref closed-form = \"x0.333333333333333\"\n  B1: = \"x\" & 1/3\n\
+         \x20 # ref closed-form = 17\n  B2: = LEN(1/3)\n\
+         \x20 # ref closed-form = \"1.23456789012346E+17\"\n  B3: = \"\" & 123456789012345678\n\
+         \x20 # ref closed-form = \"1E-10\"\n  B4: = \"\" & 1/10000000000\n\
+         \x20 # ref closed-form = \"TRUE46023\"\n  B5: = A3 & A5 & A9\n\
+         \x20 # ref closed-form = \"T\"\n  B6: = LEFT(A3, \"1\")\n\
+         \x20 # ref closed-form = \"x1,234,567\"\n  B7: = \"x\" & 1234567\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout
+            .trim_end()
+            .ends_with("g.vx:17: g.B7: stated \"x1,234,567\", oracle \"x1234567\"")
+            && out.stdout.lines().count() == 1,
+        "{}",
+        out.describe()
+    );
+}
+
 /// `eval_is` means no warning either (review F8).
 #[test]
 fn eval_is_fails_on_a_warning() {

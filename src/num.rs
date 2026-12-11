@@ -1032,6 +1032,25 @@ pub fn to_decimal_string(r: &R) -> String {
 /// `1.60694e60`, `-2.5e-8` (§11.2). Integer arithmetic on `r`'s own size:
 /// never all the digits of a value near 10^±10000.
 pub fn scientific(r: &R, p: u32) -> String {
+    let (q, e) = sig_half_away(r, p);
+    let all = q.to_string();
+    let digits = all.trim_end_matches('0');
+    let mut s = String::new();
+    if r.is_negative() {
+        s.push('-');
+    }
+    s.push_str(&digits[..1]);
+    if digits.len() > 1 {
+        s.push('.');
+        s.push_str(&digits[1..]);
+    }
+    s.push_str(&format!("e{e}"));
+    s
+}
+
+/// |r| ≠ 0 rounded half away from zero to `p` significant digits: those
+/// digits, and the decimal exponent of the first.
+fn sig_half_away(r: &R, p: u32) -> (BigInt, i64) {
     let mut e = floor_log10(r);
     let shift = p as i64 - 1 - e;
     let (n, d) = (r.numer().abs(), r.denom().clone());
@@ -1048,18 +1067,47 @@ pub fn scientific(r: &R, p: u32) -> String {
         q = pow10(p - 1);
         e += 1;
     }
+    (q, e)
+}
+
+/// Excel's General format, as Excel mode writes a number as text (§10.2):
+/// at most 15 significant digits, rounded half away from zero, no trailing
+/// zeros or point, no grouping; scientific (`1.23456789012346E+17`,
+/// `1E-10`) when the rounded magnitude is at least 10^15 or below 10^-9.
+pub fn general(r: &R) -> String {
+    if r.is_zero() {
+        return "0".into();
+    }
+    let (q, e) = sig_half_away(r, 15);
     let all = q.to_string();
     let digits = all.trim_end_matches('0');
     let mut s = String::new();
     if r.is_negative() {
         s.push('-');
     }
-    s.push_str(&digits[..1]);
-    if digits.len() > 1 {
-        s.push('.');
-        s.push_str(&digits[1..]);
+    if !(-9..15).contains(&e) {
+        s.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            s.push('.');
+            s.push_str(&digits[1..]);
+        }
+        let sign = if e < 0 { '-' } else { '+' };
+        s.push_str(&format!("E{sign}{:02}", e.unsigned_abs()));
+    } else if e >= 0 {
+        let int_len = e as usize + 1;
+        if digits.len() <= int_len {
+            s.push_str(digits);
+            s.push_str(&"0".repeat(int_len - digits.len()));
+        } else {
+            s.push_str(&digits[..int_len]);
+            s.push('.');
+            s.push_str(&digits[int_len..]);
+        }
+    } else {
+        s.push_str("0.");
+        s.push_str(&"0".repeat((-e - 1) as usize));
+        s.push_str(digits);
     }
-    s.push_str(&format!("e{e}"));
     s
 }
 
@@ -1238,6 +1286,35 @@ pub fn exact_sqrt(r: &R) -> Option<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excels_general_format_keeps_15_significant_digits() {
+        let general_of = |s: &str| match s.strip_prefix('-') {
+            Some(m) => general(&-parse_decimal(m).unwrap()),
+            None => general(&parse_decimal(s).unwrap()),
+        };
+        for (n, shown) in [
+            ("0", "0"),
+            ("1234567", "1234567"),
+            ("-2.5", "-2.5"),
+            ("0.1", "0.1"),
+            ("123456789012345", "123456789012345"),
+            ("0.000000001", "0.000000001"),
+            ("123456789012345678", "1.23456789012346E+17"),
+            ("1000000000000000", "1E+15"),
+            ("999999999999999.5", "1E+15"),
+            ("0.0000000001", "1E-10"),
+            ("-0.00000000012345", "-1.2345E-10"),
+            ("2.0000000000000004", "2"),
+            ("0.12345678901234567", "0.123456789012346"),
+        ] {
+            assert_eq!(general_of(n), shown, "{n}");
+        }
+        assert_eq!(general(&pow10r(100)), "1E+100");
+        assert_eq!(general(&(int(15) * pow10r(-301))), "1.5E-300");
+        assert_eq!(general(&(int(1) / int(3))), "0.333333333333333");
+        assert_eq!(general(&(int(-2) / int(3))), "-0.666666666666667");
+    }
 
     #[test]
     fn literal_beyond_the_range_is_out_of_range() {

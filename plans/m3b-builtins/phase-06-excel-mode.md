@@ -306,7 +306,7 @@ rule, serials, General format, the year rule, truncation, `0^0`, `type` non-zero
 - `tests/builtins/excel.vx` (modified)
 
 **Acceptance criteria:**
-- [ ] grid `= "x" & 1/3` → `"x0.333333333333333"`, `= "x" & 1234567` → `"x1234567"`,
+- [x] grid `= "x" & 1/3` → `"x0.333333333333333"`, `= "x" & 1234567` → `"x1234567"`,
       `= LEN(1/3)` → `17`, `= "x" & 10^17 * 1.23456789012346` →
       `"x1.23456789012346E+17"`, `= "x" & 10^-10` → `"x1E-10"`, `= TEXT(A5, "0")` →
       `"46023"`, `= "A" < "a"` → `false`, `= "a" == "A"` → `true`
@@ -433,4 +433,29 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
   `#DIV/0!`, against its remarks.
 - `excel.vx` gains grids `r` (the reference rule, 15 cases), `m`, `n`, `k`
   (Microsoft's `MAX`, `AVERAGE`, `COUNT`, `COUNTBLANK` examples).
+
+### Task 4
+
+- `num::general` (Excel's General format; it shares `scientific`'s half-away
+  rounding, now `sig_half_away`) and `value::excel_text`: a plain number in General
+  format, `TRUE`/`FALSE`, a date's serial, a blank `""`. Used by `&` in Excel mode, the
+  coercion step's new text kind (character functions' text, `CONCAT`'s and
+  `TEXTJOIN`'s parts and separator) and `CONCAT`/`TEXTJOIN`'s range items.
+  `raw_text_arg` lost its `excel` flag: a bool or a date there is always `type` now
+  (Excel mode converted it first). The phase-3 test that read a bool and a date "as
+  shown" (`LEN(true)` 4, `LEN(2026-01-05)` 10) now reads them as Excel writes them
+  (`LEN(A5)` 5, `LEFT(A3, 1)` `"T"`).
+- A quantity with a unit stays `type` in a character function and is written as
+  displayed by `&`, `CONCAT` and `TEXTJOIN` (Excel has no units; SPEC §10.2 says so).
+- `TEXT` in Excel mode (`excel_text_format`): a blank is 0; text reads as a data cell
+  (a number or a date is formatted, other text returned unchanged); a date with a
+  number format is its serial, a plain number with a date format the date of that
+  serial (negative: `domain`). A bool stays `type`, as §13.3 says "in every mode".
+- Comparisons: a blank beside text or a bool is `""` or `FALSE` (`A9 >= ""` is
+  `true`); beside a number it was already 0. Text already compared in lowercase;
+  the stable sort is now a test (`A,a,b,B`).
+- SPEC: §10.2 (comparison, General format, `TEXT`, the table's text row), §7.1's `&`,
+  §13.3. **Oracle:** `&`, General format, text parameters, lowercase and blank
+  comparisons (`the_oracle_writes_excel_mode_numbers_in_general_format`, seen failing
+  with the scientific threshold moved). `excel.vx` gains grid `t` (16 cases).
 

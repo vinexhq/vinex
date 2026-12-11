@@ -144,7 +144,7 @@ def tokens(text):
         elif c in "<>":
             out.append(("cmp", c))
             i += 1
-        elif c in "+-*/(),%^[]":
+        elif c in "+-*/(),%^[]&":
             out.append((c, c))
             i += 1
         else:
@@ -190,10 +190,18 @@ class Parser:
         return e
 
     def comparison(self):
-        e = self.additive()
+        e = self.joined()
         if self.peek()[0] == "cmp":
             op = self.take()[1]
-            e = ("cmp", op, e, self.additive())
+            e = ("cmp", op, e, self.joined())
+        return e
+
+    def joined(self):
+        """`&` binds looser than arithmetic, tighter than comparisons (§7.1)."""
+        e = self.additive()
+        while self.peek()[0] == "&":
+            self.take()
+            e = ("cat", e, self.additive())
         return e
 
     def additive(self):
@@ -310,6 +318,10 @@ def evaluate(e):
         return EXCEL.get(e[1], BLANK)
     if EXCEL is not None and kind in ("bin", "neg", "cmp"):
         return excel_operator(e)
+    if kind == "cat":
+        if EXCEL is None:
+            raise Unsupported("`&` outside Excel mode (display text)")
+        return excel_text(evaluate(e[1])) + excel_text(evaluate(e[2]))
     if kind == "list":
         # §12.2: an error inside a list is a value there, each function's to
         # handle; the list itself is not an error.
@@ -1633,6 +1645,59 @@ def excel_date(x):
     return serial_date(excel_number(x))
 
 
+def general(v):
+    """Excel's General format (SPEC §10.2): at most 15 significant digits,
+    rounded half away from zero, no trailing zeros; scientific when the
+    rounded magnitude is at least 10^15 or below 10^-9."""
+    if v == 0:
+        return "0"
+    sign = "-" if v < 0 else ""
+    e = floor_log10(abs(v))
+    q = round_half_away(abs(v) / Fraction(10) ** (e - 14), 0)
+    if q == 10**15:
+        q, e = q / 10, e + 1
+    digits = str(int(q)).rstrip("0")
+    if e >= 15 or e < -9:
+        mantissa = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+        return f"{sign}{mantissa}E{'-' if e < 0 else '+'}{abs(e):02d}"
+    if e >= 0:
+        whole = digits[: e + 1].ljust(e + 1, "0")
+        rest = digits[e + 1 :]
+        return sign + whole + ("." + rest if rest else "")
+    return sign + "0." + "0" * (-e - 1) + digits
+
+
+def excel_text(x):
+    """`x` where text is needed: a number in General format, TRUE or FALSE,
+    a date's serial, a blank's ""."""
+    if isinstance(x, Blank):
+        return ""
+    if isinstance(x, bool):
+        return "TRUE" if x else "FALSE"
+    if isinstance(x, datetime.date):
+        return general(serial(x).v)
+    if isinstance(x, Q):
+        if not x.plain():
+            raise VxError("type", "a quantity where text is needed")
+        return general(x.v)
+    return x
+
+
+# Each text function's text parameters ("*": all); its others are numbers.
+EXCEL_TEXTS = {
+    "LEN": "*",
+    "UPPER": "*",
+    "LOWER": "*",
+    "PROPER": "*",
+    "TRIM": "*",
+    "CONCAT": "*",
+    "LEFT": (0,),
+    "RIGHT": (0,),
+    "MID": (0,),
+    "SUBSTITUTE": (0, 1, 2),
+    "FIND": (0, 1),
+}
+
 EXCEL_DATES = {"YEAR": "*", "MONTH": "*", "DAY": "*", "DAYS": "*", "WEEKDAY": 0, "EDATE": 0, "EOMONTH": 0}
 
 
@@ -1642,6 +1707,9 @@ def excel_arg(name, i, x):
         return x
     if EXCEL_DATES.get(name) in ("*", i):
         return excel_date(x)
+    if name in EXCEL_TEXTS:
+        texts = EXCEL_TEXTS[name]
+        return excel_text(x) if texts == "*" or i in texts else excel_number(x)
     if name in MATHS_FUNCTIONS or name in ("DATE", "WEEKDAY", "EDATE", "EOMONTH"):
         return excel_number(x)
     return x
@@ -1655,6 +1723,15 @@ def excel_operator(e):
         return Q(-x.v, x.unit)
     op, a, b = e[1], evaluate(e[2]), evaluate(e[3])
     if e[0] == "cmp":
+        # A blank is the other side's empty value; text compares in
+        # lowercase; a date beside a number is its serial.
+        empty = {str: "", bool: False}
+        if isinstance(a, Blank):
+            a = empty.get(type(b), Q(0))
+        if isinstance(b, Blank):
+            b = empty.get(type(a), Q(0))
+        if isinstance(a, str) and isinstance(b, str):
+            a, b = a.lower(), b.lower()
         if isinstance(a, datetime.date) != isinstance(b, datetime.date):
             a, b = excel_number(a), excel_number(b)
         return compare_values(op, a, b)
