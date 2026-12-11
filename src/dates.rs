@@ -159,9 +159,10 @@ pub fn end_of_month(days: i64, months: i64) -> Option<i64> {
 }
 
 /// Excel WEEKDAY type 1: Sunday = 1 … Saturday = 7.
-pub fn weekday(days: i64) -> i64 {
-    // 1970-01-01 was a Thursday (5 in type 1).
-    (days + 4).rem_euclid(7) + 1
+/// Days since the last `start` (0 Monday … 6 Sunday): 0 to 6.
+pub fn weekday_from(days: i64, start: i64) -> i64 {
+    // 1970-01-01 was a Thursday, 3 days after a Monday.
+    (days + 3 - start).rem_euclid(7)
 }
 
 #[cfg(test)]
@@ -183,7 +184,7 @@ mod tests {
             fmt_iso(add_months(parse_iso("2026-01-31").unwrap(), 1).unwrap()),
             "2026-02-28"
         );
-        assert_eq!(weekday(parse_iso("2026-12-07").unwrap()), 2); // Monday
+        assert_eq!(weekday_from(parse_iso("2026-12-07").unwrap(), 6), 1); // Monday
         assert_eq!(days_from_civil(1, 1, 1), MIN_DAYS);
         assert_eq!(days_from_civil(9999, 12, 31), MAX_DAYS);
     }

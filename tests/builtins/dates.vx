@@ -1,0 +1,108 @@
+# vinex 0.1
+# Characterisation: dates (SPEC §8.4, §13.4, §13.5).
+# Each excel-doc value was checked against its page on 2026-12-10. The pages give
+# their dates in cells (2/14/2008, 15-Jan-11): they are written here as date literals,
+# and a result the page shows as a date or a serial's date is written as vinex shows it.
+# docs DATE https://support.microsoft.com/en-us/excel/functions/date-function
+# docs WEEKDAY https://support.microsoft.com/en-us/excel/functions/weekday-function
+
+# DATE (§8.4): months and days roll over as in Excel; the year is the year.
+# ref excel-doc DATE: 2008-01-02
+# ref closed-form = 2008-01-02
+date_doc = DATE(2008, 1, 2)  # => 2008-01-02
+
+# ref excel-doc DATE: 2009-02-02
+# ref closed-form = 2009-02-02
+date_months_over = DATE(2008, 14, 2)  # => 2009-02-02
+
+# ref excel-doc DATE: 2007-09-02
+# ref closed-form = 2007-09-02
+date_months_under = DATE(2008, -3, 2)  # => 2007-09-02
+
+# ref excel-doc DATE: 2008-02-04
+# ref closed-form = 2008-02-04
+date_days_over = DATE(2008, 1, 35)  # => 2008-02-04
+
+# ref excel-doc DATE: 2007-12-16
+# ref closed-form = 2007-12-16
+date_days_under = DATE(2008, 1, -15)  # => 2007-12-16
+
+# ref closed-form = 2026-03-01
+date_leap = DATE(2026, 2, 29)  # => 2026-03-01
+
+# ref closed-form = 2025-11-30
+date_zeros = DATE(2026, 0, 0)  # => 2025-11-30
+
+# vinex-rule §8.4: the year is taken as written (Excel adds 1900 to 108)
+# ref closed-form = 0108-01-02
+date_early = DATE(108, 1, 2)  # => 0108-01-02
+
+# vinex-rule §8.4: the range applies to the result, not the year
+# ref closed-form = 0001-01-01
+date_year_zero = DATE(0, 13, 1)  # => 0001-01-01
+
+# vinex-rule §8.4: a result before 0001-01-01 is `domain`
+# ref closed-form = !domain
+date_before = DATE(0, 1, 1)  # => !domain
+
+# ref excel-doc DATE: #NUM!
+# ref closed-form = !domain
+date_after = DATE(10000, 1, 1)  # => !domain
+
+# vinex-rule §8.4: the last day in range
+# ref closed-form = 9999-12-31
+date_last = DATE(9999, 12, 31)  # => 9999-12-31
+
+# vinex-rule §13.4: a fractional day is `arg`
+# ref closed-form = !arg
+date_fraction_day = DATE(2026, 1, 0.5)  # => !arg
+
+# vinex-rule §13.4: a date part with a unit is `arg`
+# ref closed-form = !arg
+date_unit = DATE(2026 USD, 1, 1)  # => !arg
+
+# WEEKDAY (§13.5): 2008-02-14 and 2026-12-10 are Thursdays.
+# ref excel-doc WEEKDAY: 5
+# ref closed-form = 5
+weekday_doc = WEEKDAY(2008-02-14)  # => 5
+
+# ref excel-doc WEEKDAY: 4
+# ref closed-form = 4
+weekday_doc_monday = WEEKDAY(2008-02-14, 2)  # => 4
+
+# ref excel-doc WEEKDAY: 3
+# ref closed-form = 3
+weekday_doc_monday_zero = WEEKDAY(2008-02-14, 3)  # => 3
+
+# ref closed-form = 5
+weekday_type_one = WEEKDAY(2026-12-10, 1)  # => 5
+
+# ref closed-form = 4
+weekday_type_11 = WEEKDAY(2026-12-10, 11)  # => 4
+
+# ref closed-form = 1
+weekday_type_14 = WEEKDAY(2026-12-10, 14)  # => 1
+
+# ref closed-form = 6
+weekday_type_16 = WEEKDAY(2026-12-10, 16)  # => 6
+
+# ref closed-form = 5
+weekday_type_17 = WEEKDAY(2026-12-10, 17)  # => 5
+
+# ref closed-form = 7
+weekday_saturday = WEEKDAY(0001-01-06)  # => 7
+
+# ref excel-doc WEEKDAY: #NUM!
+# ref closed-form = !domain
+weekday_type_four = WEEKDAY(2026-12-10, 4)  # => !domain
+
+# ref closed-form = !domain
+weekday_type_zero = WEEKDAY(2026-12-10, 0)  # => !domain
+
+# vinex-rule §13.4: a fractional type is `arg`
+# ref closed-form = !arg
+weekday_type_fraction = WEEKDAY(2026-12-10, 1.5)  # => !arg
+
+# vinex-rule §13.5: WEEKDAY reads a date, not a number
+# ref closed-form = !arg
+weekday_number = WEEKDAY(45000)  # => !arg

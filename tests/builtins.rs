@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
-const PENDING: &[&str] = &["38", "40", "41", "42", "43", "44", "45", "46"];
+const PENDING: &[&str] = &["40", "41", "42", "43", "44", "45", "46"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(60);
@@ -359,6 +359,8 @@ enum Number {
     Error(String),
     /// `"text"`, written as vinex shows text: vinex's value is this text.
     Text(String),
+    /// `YYYY-MM-DD`: vinex's value is this date.
+    Date(String),
     /// `#NUM!`, an Excel error value: vinex's value is an error with one of
     /// these codes (SPEC §13.4).
     ExcelError(&'static [&'static str]),
@@ -472,7 +474,11 @@ fn ref_kind(rest: &str) -> Result<RefKind, String> {
         }
         return parse_stated(value)
             .filter(|v| {
-                v.unit.is_none() && matches!(v.number, Number::Decimal(..) | Number::Text(_))
+                v.unit.is_none()
+                    && matches!(
+                        v.number,
+                        Number::Decimal(..) | Number::Text(_) | Number::Date(_)
+                    )
             })
             .map(|v| RefKind::ExcelDoc(func.to_string(), v))
             .ok_or_else(|| format!("unreadable excel-doc value `{value}`"));
@@ -510,6 +516,13 @@ fn parse_stated(s: &str) -> Option<Stated> {
             unit: None,
         });
     }
+    if is_date(s) {
+        return Some(Stated {
+            text: s.to_string(),
+            number: Number::Date(s.to_string()),
+            unit: None,
+        });
+    }
     let (number, unit) = match s.split_once(' ') {
         Some((n, u)) => (n, Some(u.to_string())),
         None => (s, None),
@@ -526,6 +539,19 @@ fn parse_stated(s: &str) -> Option<Stated> {
         number,
         unit,
     })
+}
+
+/// `YYYY-MM-DD`, as vinex writes a date.
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
 }
 
 /// The text of `"…"` written as vinex shows text (`\"`, `\\`, `\n`, `\t`),
@@ -631,6 +657,12 @@ impl Stated {
                 || format!("stated {}, vinex {shown}", self.text),
             );
         }
+        if let Number::Date(date) = &self.number {
+            return check(
+                value["type"] == "date" && value["value"] == date.as_str(),
+                || format!("stated {}, vinex {shown}", self.text),
+            );
+        }
         // An inexact value has no `fraction`: its `value` is the decimal.
         let exact = match value["fraction"].as_str() {
             Some(f) => parse_fraction(f),
@@ -643,7 +675,10 @@ impl Stated {
             (Some(x), Number::Decimal(_, places) | Number::Approx(_, places)) => {
                 with_unit(&decimal(&round_half_away(x, *places), *places), unit)
             }
-            (Some(_), Number::Error(_) | Number::Text(_) | Number::ExcelError(_)) => {
+            (
+                Some(_),
+                Number::Error(_) | Number::Text(_) | Number::ExcelError(_) | Number::Date(_),
+            ) => {
                 unreachable!("checked above")
             }
         };
@@ -654,7 +689,7 @@ impl Stated {
                 let tolerance = BigRational::new(1.into(), BigInt::from(10).pow(12u32));
                 (x - a).abs() <= a.abs() * tolerance
             }
-            Number::Error(_) | Number::Text(_) | Number::ExcelError(_) => false,
+            Number::Error(_) | Number::Text(_) | Number::ExcelError(_) | Number::Date(_) => false,
         }) && unit == self.unit.as_deref();
         check(same, || format!("stated {}, vinex {shown}", self.text))
     }
@@ -1268,10 +1303,10 @@ fn cases() -> Vec<Case> {
                     ("EXP", 1, 1), ("LN", 1, 1), ("LOG10", 1, 1), ("LEN", 1, 1),
                     ("UPPER", 1, 1), ("LOWER", 1, 1), ("TRIM", 1, 1), ("PROPER", 1, 1),
                     ("VALUE", 1, 1), ("YEAR", 1, 1), ("MONTH", 1, 1), ("DAY", 1, 1),
-                    ("WEEKDAY", 1, 1), ("ROWS", 1, 1), ("FIRST", 1, 1), ("LAST", 1, 1),
-                    ("UNITOF", 1, 1),
+                    ("ROWS", 1, 1), ("FIRST", 1, 1), ("LAST", 1, 1), ("UNITOF", 1, 1),
                     ("ROUND", 1, 2), ("ROUNDUP", 1, 2), ("ROUNDDOWN", 1, 2), ("ROUNDBANK", 1, 2),
                     ("LOG", 1, 2), ("LEFT", 1, 2), ("RIGHT", 1, 2), ("PREV", 1, 2),
+                    ("WEEKDAY", 1, 2),
                     ("MOD", 2, 2), ("FLOOR", 2, 2), ("CEILING", 2, 2), ("POWER", 2, 2),
                     ("TEXT", 2, 2), ("EDATE", 2, 2), ("EOMONTH", 2, 2), ("DAYS", 2, 2),
                     ("NUMBER", 2, 2), ("IFERROR", 2, 2), ("IFNA", 2, 2),
@@ -2239,6 +2274,29 @@ fn the_harness_compares_a_documented_text() {
     );
 }
 
+#[test]
+fn the_harness_compares_a_date() {
+    let file = |stated: &str| {
+        format!(
+            "# vinex 0.1\n# docs EDATE https://support.microsoft.com/office/x\n\
+             # ref excel-doc EDATE: {stated}\n# ref closed-form = {stated}\n\
+             d = EDATE(2011-01-15, 1)  # => 2011-02-15\n"
+        )
+    };
+    let right = fixture("date-right", "a.vx", &file("2011-02-15"));
+    assert_eq!(check_file(&right), Ok(()));
+    let wrong = fixture("date-wrong", "a.vx", &file("2011-02-16"));
+    let e = check_file(&wrong).unwrap_err();
+    for line in [3, 4] {
+        assert!(
+            e.contains(&format!(
+                "a.vx:{line}: d: stated 2011-02-16, vinex 2011-02-15"
+            )),
+            "{e}"
+        );
+    }
+}
+
 /// The oracle's output lines for `expr`, which it computes.
 fn oracle_lines(expr: &str) -> Vec<String> {
     let out = oracle(&[expr]).unwrap();
@@ -2394,5 +2452,61 @@ fn the_oracle_computes_mod_floor_and_ceiling_with_units() {
         ("LOG(8, 1)", "!div-zero"),
     ] {
         assert_eq!(oracle_lines(expr)[0], first, "{expr}");
+    }
+}
+
+#[test]
+fn the_oracle_computes_dates() {
+    for (expr, first) in [
+        ("DATE(2008, 14, 2)", "2009-02-02"),
+        ("DATE(2008, 1, 35)", "2008-02-04"),
+        ("DATE(2008, -3, 2)", "2007-09-02"),
+        ("DATE(26, 1, 1)", "0026-01-01"),
+        ("DATE(0, 13, 1)", "0001-01-01"),
+        ("DATE(2026, 0, 0)", "2025-11-30"),
+        ("DATE(0, 12, 32)", "0001-01-01"),
+        ("DATE(0, 1, 1)", "!domain"),
+        ("DATE(10000, 1, 1)", "!domain"),
+        ("DATE(2026, 1.5, 1)", "!arg"),
+        ("WEEKDAY(2008-02-14)", "5/1"),
+        ("WEEKDAY(2008-02-14, 2)", "4/1"),
+        ("WEEKDAY(2008-02-14, 3)", "3/1"),
+        ("WEEKDAY(2026-12-10, 16)", "6/1"),
+        ("WEEKDAY(2026-12-10, 4)", "!domain"),
+        ("WEEKDAY(2026-12-10, 1.5)", "!arg"),
+        ("WEEKDAY(5)", "!arg"),
+        ("EDATE(2011-01-31, 1)", "2011-02-28"),
+        ("EDATE(2011-01-15, -1)", "2010-12-15"),
+        ("EDATE(9999-12-01, 1)", "!domain"),
+        ("EOMONTH(2011-01-01, -3)", "2010-10-31"),
+        ("EOMONTH(2024-01-15, 1)", "2024-02-29"),
+        ("DAYS(2021-03-15, 2021-02-01)", "42/1 day"),
+        ("YEAR(2023-07-05)", "2023/1"),
+        ("MONTH(2011-04-15)", "4/1"),
+        ("DAY(2011-04-15)", "15/1"),
+    ] {
+        assert_eq!(oracle_lines(expr)[0], first, "{expr}");
+    }
+}
+
+#[test]
+fn the_oracle_checks_a_date_reference() {
+    let file = |stated: &str| {
+        format!("# vinex 0.1\n# ref closed-form = {stated}\nd = EDATE(2011-01-31, 1)  # => 2011-02-28\n")
+    };
+    let right = fixture("oracle-date-right", "d.vx", &file("2011-02-28"));
+    let out = oracle(&["--check", right.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+    for stated in ["2011-03-03", "40602", "\"2011-02-28\""] {
+        let wrong = fixture("oracle-date-wrong", "d.vx", &file(stated));
+        let out = oracle(&["--check", wrong.to_str().unwrap()]).unwrap();
+        assert!(
+            out.code == Some(1)
+                && out
+                    .stdout
+                    .contains(&format!("d.vx:2: d: stated {stated}, oracle 2011-02-28")),
+            "{}",
+            out.describe()
+        );
     }
 }

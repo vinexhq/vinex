@@ -311,7 +311,7 @@ def evaluate(e):
         if len(e[2]) < lo or (hi is not None and len(e[2]) > hi):
             raise VxError("arg", f"{name} takes {lo} to {hi} arguments")
         args = [evaluate(a) for a in e[2]]
-        if name not in TEXT_FUNCTIONS:
+        if name not in TEXT_FUNCTIONS and name not in DATE_FUNCTIONS:
             args = [number(a) for a in args]
         return FUNCTIONS[name](args)
     raise Unsupported(kind)
@@ -978,6 +978,102 @@ MATHS_FUNCTIONS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Dates (SPEC §8.4, §13.5; Excel's DATE, WEEKDAY, EDATE, EOMONTH, DAYS pages).
+# Python's proleptic Gregorian `datetime.date` covers 0001-01-01 … 9999-12-31.
+
+LAST_ORDINAL = datetime.date(9999, 12, 31).toordinal()
+# 400 Gregorian years are exactly 146,097 days.
+CYCLE_DAYS = 146097
+
+
+def whole(x, what):
+    """A whole number argument (SPEC §13.4): a fraction or a unit is `arg`."""
+    x = number(x)
+    if not x.plain() or x.v.denominator != 1:
+        raise VxError("arg", f"{what} must be a whole number")
+    return int(x.v)
+
+
+def a_date(x):
+    if not isinstance(x, datetime.date):
+        raise VxError("arg", "a date is needed")
+    return x
+
+
+def first_of_month(y, m):
+    """The ordinal of the 1st of month `m` (any whole number) of year `y`
+    (any whole number), shifted by whole 400-year cycles into Python's range."""
+    total = y * 12 + m - 1
+    y, m = divmod(total, 12)
+    k = -((y - 1) // 400)
+    return datetime.date(y + 400 * k, m + 1, 1).toordinal() - CYCLE_DAYS * k
+
+
+def from_ordinal(n):
+    if not 1 <= n <= LAST_ORDINAL:
+        raise VxError("domain", "date is out of range")
+    return datetime.date.fromordinal(n)
+
+
+def date_of(args):
+    """Excel: the month and the day roll over; the range applies to the result."""
+    y, m, d = (whole(a, "a date part") for a in args)
+    return from_ordinal(first_of_month(y, m) + d - 1)
+
+
+def weekday(args):
+    d = a_date(args[0])
+    t = whole(args[1], "the type") if len(args) > 1 else 1
+    iso = d.isoweekday()  # Monday 1 … Sunday 7
+    if t == 1:
+        return Q(iso % 7 + 1)
+    if t == 2:
+        return Q(iso)
+    if t == 3:
+        return Q(iso - 1)
+    if 11 <= t <= 17:
+        return Q((iso - (t - 10)) % 7 + 1)
+    raise VxError("domain", "a WEEKDAY type Excel doesn't have")
+
+
+def months_later(d, n, last):
+    """The date `n` calendar months after `d`: its day clamped to the month's
+    length, or the month's last day."""
+    start = first_of_month(d.year, d.month + n)
+    length = first_of_month(d.year, d.month + n + 1) - start
+    return from_ordinal(start + (length if last else min(d.day, length)) - 1)
+
+
+def edate(args):
+    return months_later(a_date(args[0]), whole(args[1], "the months"), False)
+
+
+def eomonth(args):
+    return months_later(a_date(args[0]), whole(args[1], "the months"), True)
+
+
+def days_between(args):
+    end, start = a_date(args[0]), a_date(args[1])
+    return Q(end.toordinal() - start.toordinal(), {"day": 1})
+
+
+def date_part(part):
+    return lambda args: Q(getattr(a_date(args[0]), part))
+
+
+DATE_FUNCTIONS = {
+    "DATE": date_of,
+    "WEEKDAY": weekday,
+    "EDATE": edate,
+    "EOMONTH": eomonth,
+    "DAYS": days_between,
+    "YEAR": date_part("year"),
+    "MONTH": date_part("month"),
+    "DAY": date_part("day"),
+}
+
+
 TEXT_FUNCTIONS = {
     "LEN": text_len,
     "LEFT": left,
@@ -1028,8 +1124,24 @@ ARITY = {
     "MAX": (1, None),
     "AVERAGE": (1, None),
     "MEDIAN": (1, None),
+    "DATE": (3, 3),
+    "WEEKDAY": (1, 2),
+    "EDATE": (2, 2),
+    "EOMONTH": (2, 2),
+    "DAYS": (2, 2),
+    "YEAR": (1, 1),
+    "MONTH": (1, 1),
+    "DAY": (1, 1),
 }
-FUNCTIONS = {"FV": fv, "PV": pv, "PMT": pmt, "NPV": npv, **TEXT_FUNCTIONS, **MATHS_FUNCTIONS}
+FUNCTIONS = {
+    "FV": fv,
+    "PV": pv,
+    "PMT": pmt,
+    "NPV": npv,
+    **TEXT_FUNCTIONS,
+    **MATHS_FUNCTIONS,
+    **DATE_FUNCTIONS,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -1058,6 +1170,8 @@ def show(x):
     fraction (when short) and a 13-place decimal, each with its unit."""
     if isinstance(x, str):
         return quoted(x)
+    if isinstance(x, datetime.date):
+        return x.isoformat()
     u = unit_text(x.unit)
     suffix = f" {u}" if u else ""
     lines = []
@@ -1108,7 +1222,8 @@ def compute(text, declared=()):
 
 
 def parse_stated(text):
-    """`!code`, `"text"`, or `<number> [unit]` with a fraction or a decimal.
+    """`!code`, `"text"`, `YYYY-MM-DD`, or `<number> [unit]` with a fraction
+    or a decimal.
     Returns (kind, value, places, unit)."""
     if text.startswith("!"):
         return ("error", text[1:], None, None)
@@ -1117,6 +1232,8 @@ def parse_stated(text):
         if end != len(text):
             raise ValueError("text after the closing quote")
         return ("text", value, None, None)
+    if DATE.fullmatch(text):
+        return ("date", text, None, None)
     number, _, unit = text.partition(" ")
     unit = unit or None
     if "/" in number:
@@ -1136,9 +1253,11 @@ def compare(stated, tolerance, text, declared=()):
         return None if kind == "error" and e.code == value else f"!{e.code}"
     if isinstance(x, str):
         return None if kind == "text" and x == value else quoted(x)
+    if isinstance(x, datetime.date):
+        return None if kind == "date" and x.isoformat() == value else x.isoformat()
     u = unit_text(x.unit)
     suffix = f" {u}" if u else ""
-    if kind in ("error", "text"):
+    if kind in ("error", "text", "date"):
         return decimal(x.v, 13) + suffix
     if kind == "fraction":
         same = x.v == value

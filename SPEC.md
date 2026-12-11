@@ -1004,6 +1004,12 @@ numbers of any size are accepted as years, months and days; a fraction is an
 number ([§13.4](#134-numbers-lookups-and-counts)). Arithmetic on dates
 never overflows or wraps.
 
+`DATE(year, month, day)` takes the year as written: `DATE(26, 1, 1)` is `0026-01-01`.
+Months and days overflow into the next or previous year or month, as in Excel
+(`DATE(2026, 13, 1)` is `2027-01-01`, `DATE(2026, 2, 29)` is `2026-03-01`,
+`DATE(2026, 0, 0)` is `2025-11-30`), and the range applies to the result:
+`DATE(0, 13, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is a `domain` error.
+
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
 - `date + n` and `date - n`, where `n` is a fixed-length time (`days`,
   `weeks`, `h`, `min`, `s`, `ms`, or a unit declared from them) that is a
@@ -1783,7 +1789,7 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
 | `arg`            | runtime | Wrong number or kind of function arguments. For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period; an `NPV` value per a longer period than the rate's; a payment per a longer period than the rate's that isn't a whole number of periods, or a period count that isn't a whole number of such payments; `type` 1 with a payment per a shorter period. |
-| `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
+| `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, a date out of range ([§8.4](#84-dates)), or a `WEEKDAY` type Excel doesn't have ([§13.5](#135-date-functions)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
 | `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a request-level `limit` error (exit 2) in a CLI value ([§14.1](#141-commands)). |
 
 Request-level errors are not about a file's content. They stop work on that
@@ -1973,7 +1979,8 @@ as described in [§8.3](#83-units).
 Notes:
 
 - Optional arguments: `LEFT(t, [n])`, `RIGHT(t, [n])`, `FIND(needle, text, [start])`,
-  `SUBSTITUTE(text, old, new, [instance])` ([§13.3](#133-text-functions)).
+  `SUBSTITUTE(text, old, new, [instance])` ([§13.3](#133-text-functions)),
+  `WEEKDAY(date, [type])` ([§13.5](#135-date-functions)).
 - `TEXT(x, format)` formats a number or a date with a subset of Excel's format codes
   ([§13.3](#133-text-functions)). It builds text; it doesn't change how annotations
   display ([§17](#17-open-questions)).
@@ -2156,7 +2163,7 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
 
 - **Whole-number arguments.** `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK` digits,
   `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`'s
-  parts, `EDATE`/`EOMONTH` months and `prev(col, k)`'s lag must be whole
+  parts, `EDATE`/`EOMONTH` months, `WEEKDAY`'s type and `prev(col, k)`'s lag must be whole
   numbers, of any size (`LEFT("abc", 1e30)` is `"abc"`; a `prev` lag beyond the first
   row is blank), and so must a list or row index and `limit` (`t limit 1e30` is every
   row; `[1, 2][1e30]` is `ref` "item 1e30 is out of range (1 to 2)"). Outside Excel mode a fraction is `arg`, showing it as it is, not as
@@ -2201,6 +2208,27 @@ price  = FLOOR(12.34 USD, 0.05)    # => 12.30 USD
 up     = CEILING(-2.5, 2)          # => -2
 dated  = COUNT([2026-01-01, 1])    # => 2
 none   = AND([])                   # => true
+```
+
+### 13.5 Date functions
+
+- `DATE`: [§8.4](#84-dates). Its parts are whole numbers
+  ([§13.4](#134-numbers-lookups-and-counts)).
+- `WEEKDAY(date, [type])` with Excel's types: `1` (the default) Sunday = 1 … Saturday
+  = 7; `2` Monday = 1 … Sunday = 7; `3` Monday = 0 … Sunday = 6; `11`–`17` Monday,
+  Tuesday … Sunday = 1. Any other type is `domain` (Excel's `#NUM!`): "WEEKDAY's type
+  must be 1, 2, 3 or 11 to 17, found 4".
+- `EDATE(date, months)` and `EOMONTH(date, months)` move by calendar months (the day is
+  clamped to the month's last day; `EOMONTH` gives the last day); `months` is a whole
+  number.
+- `YEAR`, `MONTH`, `DAY` read a date's parts; `DAYS(end, start)` is `end − start`
+  ([§13.1](#131-functions)).
+
+```vinex isolated
+# vinex 0.1
+early  = DATE(26, 1, 1)               # => 0026-01-01
+wrap   = DATE(2026, 13, 1)            # => 2027-01-01
+monday = WEEKDAY(2026-12-10, 2)       # => 4
 ```
 
 ---

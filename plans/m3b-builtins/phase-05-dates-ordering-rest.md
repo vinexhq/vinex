@@ -140,8 +140,8 @@ Each gets a value case and an error case.
 - `scripts/oracle.py` (modified: dates)
 
 **Acceptance criteria:**
-- [ ] cases 37, 38 pass (38 leaves `PENDING`)
-- [ ] `vinex eval "WEEKDAY(2026-12-10, 1.5)"` → `arg` with the `ROUNDDOWN` hint
+- [x] cases 37, 38 pass (38 leaves `PENDING`)
+- [x] `vinex eval "WEEKDAY(2026-12-10, 1.5)"` → `arg` with the `ROUNDDOWN` hint
 
 ### Task 2: Text ordering written
 **Files:**
@@ -207,3 +207,40 @@ Nothing else (the year and ordering rules keep today's values).
       should-fix resolved; timings, differential and deviations reported
 
 ## Notes (implementation)
+
+### Before task 1: phase 4 re-review R1 and R2
+
+One fix commit (`df0dc69`) with tests, resolution recorded in the phase 4 review: a
+negative fraction where a whole number is needed is shown as a decimal ("found -1.5",
+it was "-3/2"); a list index out of range says "item 5 is out of range (1 to 2)"
+(it said "row") and writes a number beyond `i64` without grouping. SPEC §13.4's
+example says "item 1e30".
+
+### Task 1
+
+- `WEEKDAY(date, [type])`: `dates::weekday_from(days, start)` counts days since the
+  last `start` (0 Monday … 6 Sunday); each type is a start and a base (1: Sunday, 1;
+  2: Monday, 1; 3: Monday, 0; 11–17: Monday … Sunday, 1). The type is read with
+  `arg_whole`, so a fraction is `arg` with the hint wrapping the argument as written.
+  Any other type is `domain` "WEEKDAY's type must be 1, 2, 3 or 11 to 17, found 4"
+  (the number as displayed, without grouping: "found 100000", "found 1e30"). Excel
+  mode reads the type the same way until phase 6.
+- Case 37 already passed (phase 1); 38 leaves `PENDING`. Case 36's own arity table now
+  has `WEEKDAY` 1–2.
+- SPEC: §8.4's `DATE` paragraph **without** the plan's last sentence ("In Excel mode a
+  year from 0 to 1899 adds 1900"): today's Excel mode doesn't, and phase 6 writes it
+  with §10.2, as phase 4 left its Excel-mode clauses. §13.5 is new (with the
+  `WEEKDAY` message), §13.4's whole-number list gains `WEEKDAY`'s type, §13.1's
+  optional arguments `WEEKDAY(date, [type])`, §12.1's `domain` the `WEEKDAY` type.
+- **Harness:** a stated value may be a date (`# ref closed-form = 2011-02-15`, `# ref
+  excel-doc EDATE: 2011-02-15`), compared with the JSON `value` of a `date`
+  (`the_harness_compares_a_date`, red first). **Oracle:** `DATE` (months and days
+  roll over; the range on the result; years shifted by 400-year cycles of 146,097 days
+  so Python's `datetime` covers year 0 and below), `WEEKDAY` (from `isoweekday`),
+  `EDATE`, `EOMONTH`, `DAYS` (in `day`), `YEAR`, `MONTH`, `DAY`, and date references
+  in `--check` (`the_oracle_computes_dates`, `the_oracle_checks_a_date_reference`).
+- Microsoft's `DATE` and `WEEKDAY` pages (fetched 2026-12-10): every value the plan cites
+  is on them, as are `DATE(2008, -3, 2)` and `DATE(2008, 1, -15)`, `#NUM!` for a year
+  of 10000 or more, and `#NUM!` for a `WEEKDAY` type out of the table. `DATE(108, 1, 2)`
+  (Excel 2008-01-02) is a `vinex-rule §8.4` case: vinex gives `0108-01-02`.
+

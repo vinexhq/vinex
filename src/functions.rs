@@ -57,8 +57,10 @@ pub fn arity_of(name: &str) -> Option<(usize, usize)> {
         "ROW" | "PI" => (0, 0),
         "ISERROR" | "ISBLANK" | "ISNUMBER" | "ISTEXT" | "NOT" | "ABS" | "SIGN" | "INT" | "SQRT"
         | "EXP" | "LN" | "LOG10" | "LEN" | "UPPER" | "LOWER" | "TRIM" | "PROPER" | "VALUE"
-        | "YEAR" | "MONTH" | "DAY" | "WEEKDAY" | "ROWS" | "FIRST" | "LAST" | "UNITOF" => (1, 1),
-        "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" | "LOG" | "LEFT" | "RIGHT" => (1, 2),
+        | "YEAR" | "MONTH" | "DAY" | "ROWS" | "FIRST" | "LAST" | "UNITOF" => (1, 1),
+        "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK" | "LOG" | "LEFT" | "RIGHT" | "WEEKDAY" => {
+            (1, 2)
+        }
         "MOD" | "FLOOR" | "CEILING" | "POWER" | "TEXT" | "EDATE" | "EOMONTH" | "DAYS"
         | "NUMBER" => (2, 2),
         "FIND" => (2, 3),
@@ -1351,15 +1353,38 @@ impl<'d> Evaluator<'d> {
                 let d = arg_whole(args, 2, "the day", &self.reg)?;
                 Value::Date(dates::date(y, m, d).ok_or_else(date_range_error)?)
             }
-            "YEAR" | "MONTH" | "DAY" | "WEEKDAY" => {
+            "YEAR" | "MONTH" | "DAY" => {
                 let d = date_arg(&ev(0), "the argument")?;
                 let (y, m, dd) = dates::civil_from_days(d);
                 Value::num(int(match name {
                     "YEAR" => y,
                     "MONTH" => m,
-                    "DAY" => dd,
-                    _ => dates::weekday(d),
+                    _ => dd,
                 }))
+            }
+            "WEEKDAY" => {
+                let d = date_arg(&ev(0), "the argument")?;
+                let ty = if args.len() > 1 {
+                    arg_whole(args, 1, "the type", &self.reg)?
+                } else {
+                    1
+                };
+                let (start, base) = match ty {
+                    1 => (6, 1),
+                    2 => (0, 1),
+                    3 => (0, 0),
+                    11..=17 => (ty - 11, 1),
+                    _ => {
+                        return Err(Value::err(
+                            "domain",
+                            format!(
+                                "WEEKDAY's type must be 1, 2, 3 or 11 to 17, found {}",
+                                crate::value::display(&args[1], &self.reg).replace(',', "")
+                            ),
+                        ))
+                    }
+                };
+                Value::num(int(dates::weekday_from(d, start) + base))
             }
             "EDATE" | "EOMONTH" => {
                 let d = date_arg(&ev(0), "the start date")?;
@@ -2160,7 +2185,7 @@ fn format_date(d: i64, parts: &[DatePart]) -> Result<String, Value> {
     ];
     let (y, m, day) = dates::civil_from_days(d);
     let month = MONTHS[(m - 1) as usize];
-    let weekday = DAYS[(dates::weekday(d) - 1) as usize];
+    let weekday = DAYS[dates::weekday_from(d, 6) as usize];
     let len: usize = parts
         .iter()
         .map(|part| match *part {
@@ -2388,6 +2413,47 @@ mod tests {
 
     fn eval(src: &str) -> String {
         eval_in("", src)
+    }
+
+    #[test]
+    fn weekday_counts_from_monday_with_type_2() {
+        // 2026-12-10 is a Thursday.
+        assert_eq!(eval("WEEKDAY(2026-12-10, 2)"), "4");
+    }
+
+    #[test]
+    fn weekday_counts_from_monday_as_0_with_type_3() {
+        assert_eq!(eval("WEEKDAY(2026-12-10, 3)"), "3");
+        assert_eq!(eval("WEEKDAY(2026-12-07, 3)"), "0");
+    }
+
+    #[test]
+    fn weekday_types_11_to_17_start_the_week_on_monday_to_sunday() {
+        // 2026-12-10 is a Thursday.
+        let got: Vec<String> = (11..=17)
+            .map(|t| eval(&format!("WEEKDAY(2026-12-10, {t})")))
+            .collect();
+        assert_eq!(got, ["4", "3", "2", "1", "7", "6", "5"]);
+    }
+
+    #[test]
+    fn weekday_types_other_than_excels_are_a_domain_error() {
+        for t in ["4", "0", "-1", "10", "18", "100000", "1e30"] {
+            assert_eq!(
+                eval(&format!("WEEKDAY(2026-12-10, {t})")),
+                format!("!domain: WEEKDAY's type must be 1, 2, 3 or 11 to 17, found {t}"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_fractional_weekday_type_hints_to_round_it() {
+        assert_eq!(
+            eval("WEEKDAY(2026-12-10, 1.5)"),
+            "!arg: the type must be a whole number, found 1.5 \
+             (hint: round it first: `ROUNDDOWN(1.5)` (toward zero, as Excel does) \
+             or `ROUND(1.5)`)"
+        );
     }
 
     #[test]
