@@ -421,3 +421,14 @@ case within its limit (new: `xlookupearly.vx` 3.1 s, `countmany.vx` 3.7 s,
 
 **Verdict: APPROVE once R1 is fixed.** No blockers remain. R1 is a small should-fix with
 a one-line fix and a test, so it needs no further re-review.
+
+### Fix re-review resolution
+
+- [x] **R1, df0dc69.** `not_whole` tests the magnitude, so a negative fraction is shown
+  as a decimal: `RIGHT("abc", -1.5)` says "found -1.5", `LEFT("abcdef", -1234567.5)`
+  "found -1234567.5". Both are in `…_is_shown_as_it_is_not_as_displayed` (seen failing
+  with "found -3/2").
+- [x] **R2, df0dc69.** A list index out of range names an item, without grouping:
+  `[1, 2][5]` is "item 5 is out of range (1 to 2)", `[1, 2][9223372036854775807]`
+  "item 9223372036854775807 …". Table rows still say "row". SPEC §13.4's example says
+  "item 1e30". Test `limits_and_indexes_take_whole_numbers_of_any_size`.
