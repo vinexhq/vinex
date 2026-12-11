@@ -2789,6 +2789,18 @@ fn the_oracle_computes_logic_lookups_and_the_last_maths() {
         ("VALUE(\"1,000\")", "1000/1"),
         ("VALUE(\"5%\")", "1/20"),
         ("VALUE(\"x\")", "!type"),
+        // SPEC §12.2: XLOOKUP's fallback is read only when nothing matches, an
+        // error key never matches, an error in a list is the function's to
+        // handle, and a list is not an error.
+        ("XLOOKUP(1, [1], [2], 1/0)", "2/1"),
+        ("XLOOKUP(1, [1/0, 1], [2, 3])", "3/1"),
+        ("XLOOKUP(2, [1, 2], [1/0, 5])", "5/1"),
+        ("XLOOKUP(1, [1, 2], [1/0, 5])", "!div-zero"),
+        ("IFNA(XLOOKUP(5, [1/0], [1]), 0)", "0/1"),
+        ("ISERROR([1/0])", "false"),
+        ("AND([true, 1/0])", "!div-zero"),
+        // §9.3 reads a number as §4.4 writes it.
+        ("VALUE(\".5\")", "1/2"),
     ] {
         assert_eq!(oracle_lines(expr)[0], first, "{expr}");
     }

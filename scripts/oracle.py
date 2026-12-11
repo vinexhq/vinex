@@ -303,7 +303,9 @@ def evaluate(e):
     if kind == "lit":
         return e[1]
     if kind == "list":
-        return [evaluate(x) for x in e[1]]
+        # §12.2: an error inside a list is a value there, each function's to
+        # handle; the list itself is not an error.
+        return [held(x) for x in e[1]]
     if kind == "cmp":
         return compare_values(e[1], evaluate(e[2]), evaluate(e[3]))
     if kind == "neg":
@@ -1118,6 +1120,8 @@ def kind_of(x):
         return "text"
     if isinstance(x, datetime.date):
         return "date"
+    if isinstance(x, ErrVal):
+        return "error"
     return "list"
 
 
@@ -1186,6 +1190,20 @@ def lazy_switch(args):
     raise VxError("not-found", "no SWITCH case matches")
 
 
+class ErrVal:
+    """An error held in a list (SPEC §12.2)."""
+
+    def __init__(self, error):
+        self.error = error
+
+
+def held(arg):
+    try:
+        return evaluate(arg)
+    except VxError as e:
+        return ErrVal(e)
+
+
 def caught(arg, codes=None):
     """`arg`'s value, or the VxError it raises when its code is in `codes`
     (any code when None)."""
@@ -1221,6 +1239,8 @@ def bools(name, args):
     out = []
     for a in args:
         for x in a if isinstance(a, list) else [a]:
+            if isinstance(x, ErrVal):
+                raise x.error
             if not isinstance(x, bool):
                 raise VxError("type", f"an {name} argument must be true or false")
             out.append(x)
@@ -1231,21 +1251,31 @@ def logical_not(args):
     return not condition(args[0], "the NOT argument")
 
 
-def xlookup(args):
-    key, keys, values = args[:3]
+def lazy_xlookup(args):
+    """§12.2: an error key never matches; the value is read when its key
+    matches, the fallback only when nothing does."""
+    key, keys, values = (evaluate(a) for a in args[:3])
     if not (isinstance(keys, list) and isinstance(values, list)):
         raise Unsupported("XLOOKUP of anything but lists")
     if len(keys) != len(values):
         raise VxError("arg", "lists of different lengths")
     for k, v in zip(keys, values):
-        if matches(key, k):
+        if not isinstance(k, ErrVal) and matches(key, k):
+            if isinstance(v, ErrVal):
+                raise v.error
             return v
     if len(args) > 3:
-        return args[3]
+        return evaluate(args[3])
     raise VxError("not-found", "no key matches")
 
 
-PLAIN_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
+# §9.3 step 3 with §4.4's numbers: `,` groups (a first group of 1 to 3
+# digits not starting with 0, then groups of three), `_` between digits,
+# `.5`, an exponent, a percent.
+PLAIN_NUMBER = re.compile(
+    r"-?(?:[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?|\.\d+(?:_\d+)*)"
+    r"(?:[eE][-+]?\d+)?%?"
+)
 
 
 def value_of(args):
@@ -1258,10 +1288,13 @@ def value_of(args):
         raise VxError("type", "VALUE takes text, a number or a date")
     t = x.strip()
     if not PLAIN_NUMBER.fullmatch(t):
-        if any(c.isalpha() for c in t) and any(c.isdigit() for c in t):
-            raise Unsupported("text that may hold a unit or a date")
+        digits = any(c.isdigit() for c in t)
+        if (digits and any(c.isalpha() for c in t)) or DATE.fullmatch(t) or t.startswith("+"):
+            # A quantity, a date, a `+` sign: not the oracle's subset.
+            raise Unsupported("text the oracle doesn't read as a number")
+        # §9.3: `(500)`, `5.`, `0,001` are text.
         raise VxError("type", "not a number")
-    v = Fraction(t.rstrip("%").replace(",", ""))
+    v = Fraction(t.rstrip("%").replace(",", "").replace("_", ""))
     return Q(v / 100 if t.endswith("%") else v)
 
 
@@ -1312,6 +1345,7 @@ LAZY_FUNCTIONS = {
     "SWITCH": lazy_switch,
     "IFERROR": lazy_iferror,
     "IFNA": lazy_ifna,
+    "XLOOKUP": lazy_xlookup,
     "ISERROR": is_kind(lambda v, e: e is not None),
     "ISNUMBER": is_kind(lambda v, e: isinstance(v, Q)),
     "ISTEXT": is_kind(lambda v, e: isinstance(v, str)),
@@ -1325,7 +1359,6 @@ RAW_FUNCTIONS = {
     "OR": lambda args: any(bools("OR", args)),
     "XOR": lambda args: sum(bools("XOR", args)) % 2 == 1,
     "NOT": logical_not,
-    "XLOOKUP": xlookup,
     "VALUE": value_of,
     "SIGN": sign,
 }
