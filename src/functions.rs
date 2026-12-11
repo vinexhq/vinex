@@ -748,8 +748,12 @@ fn serial_date(n: &R) -> Value {
             ),
         );
     }
-    let days = n.floor().to_integer() + BigInt::from(dates::SERIAL_0);
-    match days.to_i128().and_then(dates::in_range) {
+    let days = n
+        .floor()
+        .to_integer()
+        .to_i128()
+        .map(dates::excel_serial_date);
+    match days.and_then(dates::in_range) {
         Some(d) => Value::Date(d),
         None => date_range_error(),
     }
@@ -1609,6 +1613,12 @@ impl<'d> Evaluator<'d> {
             }
             "WEEKDAY" => {
                 let d = date_arg(&ev(0), "the argument")?;
+                // Excel's weekdays before 1900-03-01 are a day early.
+                let d = if ctx.excel {
+                    dates::excel_weekday_date(d)
+                } else {
+                    d
+                };
                 let ty = if args.len() > 1 {
                     whole_big(&args[1], "the type", &self.reg).map_err(|e| round_arg(e, 1))?
                 } else {
@@ -4437,6 +4447,41 @@ mod tests {
     }
 
     #[test]
+    fn excel_mode_a_date_before_march_1900_keeps_its_day_through_its_serial() {
+        // Excel's serial of 1900-01-15 is 15 (1900-01-01 is 1), and back.
+        let grid = "grid g\n  A7: 1900-01-15\n";
+        for (formula, want) in [
+            ("DAY(A7 * 1)", "15"),
+            ("A7 * 1", "15"),
+            ("EDATE(15, 0)", "1900-01-15"),
+            ("EDATE(A7 * 1, 0) == A7", "true"),
+            ("A7 == 15", "true"),
+            ("TEXT(A7, \"0\")", "\"15\""),
+            ("1900-03-01 * 1", "61"),
+        ] {
+            let got = eval_in(&format!("{grid}  B1: = {formula}\n"), "g.B1");
+            assert_eq!(got, want, "{formula}");
+        }
+    }
+
+    #[test]
+    fn excel_mode_weekday_before_march_1900_is_excels() {
+        // Excel's calendar has a 29 February 1900, so its weekdays before
+        // 1900-03-01 are a day early: serial 0 a Saturday, 1 a Sunday.
+        let grid = "grid g\n  A1: 1900-01-01\n  A2: 1900-02-28\n";
+        for (formula, want) in [
+            ("WEEKDAY(A9)", "7"),
+            ("WEEKDAY(1)", "1"),
+            ("WEEKDAY(A1)", "1"),
+            ("WEEKDAY(A2)", "3"),
+            ("WEEKDAY(61)", "5"),
+        ] {
+            let got = eval_in(&format!("{grid}  B1: = {formula}\n"), "g.B1");
+            assert_eq!(got, want, "{formula}");
+        }
+    }
+
+    #[test]
     fn excel_mode_npv_counts_only_numbers() {
         // Microsoft's NPV page: blanks, booleans and text are ignored, given or
         // in a reference, so A9, A3, TRUE and "5" are not periods (173.5537,
@@ -4499,7 +4544,9 @@ mod tests {
         // date elsewhere.
         assert_eq!(excel("YEAR(A9)"), "1,900");
         assert_eq!(excel("DAY(A9)"), "0");
-        assert_eq!(excel("EDATE(A9, 0)"), "1899-12-30");
+        // Serial 0's date is 1899-12-31, so EDATE moves it as Excel does.
+        assert_eq!(excel("EDATE(A9, 0)"), "1899-12-31");
+        assert_eq!(excel("EDATE(A9, 1)"), "1900-01-31");
     }
 
     #[test]

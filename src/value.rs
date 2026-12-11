@@ -1073,7 +1073,7 @@ pub fn excel_text(v: &Value) -> Option<String> {
         Value::Num(n) if n.unit.is_none() => Some(crate::num::general(&n.v)),
         Value::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.into()),
         Value::Date(d) => Some(crate::num::general(&crate::num::int(
-            d - crate::dates::SERIAL_0,
+            crate::dates::excel_serial(*d),
         ))),
         Value::Blank => Some(String::new()),
         _ => None,

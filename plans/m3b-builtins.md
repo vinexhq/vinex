@@ -452,7 +452,7 @@ so it is a §13.6 entry, unverified until 0.2). Units as `MOD`'s second argument
 | `DATE` and the year (B3, B-S19, N14) | Outside Excel mode the year is the year; the 0001–9999 range applies to the **result**, not the year argument: `DATE(26, 1, 1)` is `0026-01-01`, `DATE(0, 13, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is `domain`. Months and days overflow as in Excel (`DATE(2026, 13, 1)` is `2027-01-01`, `DATE(2026, 2, 29)` `2026-03-01`). In Excel mode, Excel's rule: a year argument from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`), below 0 or above 9999 is `domain`. |
 | `WEEKDAY` type (B-S8) | `WEEKDAY(d, [type])` with Excel's types 1 (Sunday = 1, the default), 2 (Monday = 1), 3 (Monday = 0), 11–17 (Monday … Sunday = 1); others `domain` (Excel `#NUM!`). |
 | Text ordering (B-S17, S1) | Outside Excel mode, `<`, `>`, `sort by` and `MIN`/`MAX` order text by Unicode code point, case-sensitive like `==` (`"Zebra" < "apple"`): a case-insensitive `<` would disagree with `==`, and collations depend on versioned tables. For another order, sort by a computed `LOWER(name)` column. **Excel mode (§10.2, unchanged):** `<` and `==` compare the lowercase text, so `"A" < "a"` is `false` and `"a" == "A"` `true`; `sort by` is stable, so equal keys keep table order. Accented letters may order differently from Excel's collation (§13.6). |
-| Excel-mode coercions (B-S16, B-N9, S2, roadmap §6) | The table below, applied to every built-in argument by what the parameter takes, except that **aggregates** (`SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX`, `COUNT`) **skip text and booleans that come from a reference** (a grid cell or range, or in a `table … excel` a column read in its row) and convert them only when given directly (a literal or a computed value), as Excel documents. **`AND`, `OR`, `XOR`** read booleans and numbers (non-zero is `true`) from references and **skip only text and blanks** there, as Microsoft documents ("If an array or reference argument contains text or empty cells, those values are ignored"): `AND(A3)` with `A3: true` is `true`. `TRUE`/`FALSE` in any letter case are the booleans in Excel-mode formulas and cells (`$TRUE` reaches a top-level value of that name). Dates are serial numbers counted from 1899-12-30. |
+| Excel-mode coercions (B-S16, B-N9, S2, roadmap §6) | The table below, applied to every built-in argument by what the parameter takes, except that **aggregates** (`SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX`, `COUNT`) **skip text and booleans that come from a reference** (a grid cell or range, or in a `table … excel` a column read in its row) and convert them only when given directly (a literal or a computed value), as Excel documents. **`AND`, `OR`, `XOR`** read booleans and numbers (non-zero is `true`) from references and **skip only text and blanks** there, as Microsoft documents ("If an array or reference argument contains text or empty cells, those values are ignored"): `AND(A3)` with `A3: true` is `true`. `TRUE`/`FALSE` in any letter case are the booleans in Excel-mode formulas and cells (`$TRUE` reaches a top-level value of that name). Dates are serial numbers on Excel's calendar (1900-01-01 is 1, 1900-03-01 is 61). |
 
 **Excel-mode argument coercion** (SPEC §10.2, new table):
 
@@ -460,7 +460,7 @@ so it is a §13.6 entry, unverified until 0.2). Units as `MOD`'s second argument
 |-----------------|-------|------|------|------|--------|
 | a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5), else `type` | its serial | — |
 | text | `""` | `"TRUE"` / `"FALSE"` | — | its serial, General | General format |
-| a date | serial 0 (`1899-12-30`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`), else `type` | — | the date with that serial |
+| a date | serial 0 (`1899-12-31`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`), else `type` | — | the date with that serial |
 | a condition | `false` | — | `"TRUE"`/`"FALSE"` in any case, else `type` | `true` | non-zero is `true` |
 
 Ranges and lists keep §10.2's rule: aggregates skip text and booleans inside them and count
@@ -471,12 +471,13 @@ zero, no trailing zeros or point, no grouping (`1/3` → `0.333333333333333`, `1
 `1234567`); scientific form (`1.23456789012346E+17`, `1E-10`) when the rounded magnitude
 is at least 10¹⁵ or below 10⁻⁹.
 
-**Serials before 1900-03-01** (N1): Excel counts a 29 February 1900 that never was, so its
-serials 1–60 are one more than vinex's, and its serial 0 is "1900-01-00". In Excel mode
-`YEAR`, `MONTH` and `DAY` of a serial from 0 to 60 read Excel's calendar (phase 6 review
-F2): `YEAR(A9)` of an empty cell is 1900, `DAY(A9)` 0, `YEAR(TRUE)` 1900, so
-`DATE(YEAR(A9), MONTH(A9) + 1, 1)` is 1900-02-01. Other built-ins read such a serial as
-vinex's date; §13.6 lists the difference.
+**Serials before 1900-03-01** (N1): Excel counts a 29 February 1900 that never was, and
+its serial 0 is "1900-01-00". Excel mode's serials follow Excel's calendar both ways (phase
+6 review F2 and N1): 1900-01-01 is 1, 1900-03-01 is 61, serial 60 is 1900-02-28 as a date
+and serial 0 1899-12-31. `YEAR`, `MONTH` and `DAY` of serials 0 and 60 give Excel's parts
+(`YEAR(A9)` of an empty cell is 1900, `DAY(A9)` 0, so `DATE(YEAR(A9), MONTH(A9) + 1, 1)`
+is 1900-02-01), and `WEEKDAY` before 1900-03-01 Excel's weekday. §13.6 lists what
+remains: `WEEKDAY(60)`, and real days across the 29 February.
 
 ## 2. Findings
 

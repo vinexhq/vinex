@@ -8,9 +8,38 @@ use num_traits::ToPrimitive;
 pub const MIN_DAYS: i64 = -719_162;
 pub const MAX_DAYS: i64 = 2_932_896;
 
-/// 1899-12-30, Excel's serial 0, in days since 1970-01-01: Excel mode's
-/// serial of a date is its days since then (§10.2).
-pub const SERIAL_0: i64 = -25_569;
+/// 1899-12-31, in days since 1970-01-01: Excel mode's date of serial 0,
+/// which Excel shows as 1900-01-00 (§10.2).
+pub const SERIAL_0: i64 = -25_568;
+/// 1900-03-01, Excel's serial 61. Before it Excel counts a 29 February
+/// 1900 that never was (serial 60), so from it a serial is one day more
+/// than the days since [`SERIAL_0`].
+const SERIAL_61: i64 = -25_508;
+
+/// Date `d`'s Excel serial (§10.2): its days since 1899-12-31, plus Excel's
+/// 29 February 1900 from 1900-03-01 (1900-01-01 is 1, 1900-03-01 is 61).
+pub fn excel_serial(d: i64) -> i64 {
+    d - SERIAL_0 + i64::from(d >= SERIAL_61)
+}
+
+/// The day whose weekday is Excel's for date `d`: `d` itself from
+/// 1900-03-01, the day before for an earlier date, whose serial counts
+/// Excel's 29 February 1900 ("The WEEKDAY function returns incorrect values
+/// for dates before March 1, 1900", Microsoft).
+pub fn excel_weekday_date(d: i64) -> i64 {
+    SERIAL_0 - 1 + excel_serial(d)
+}
+
+/// The date of Excel serial `n` (0 or more), in days since 1970-01-01: the
+/// inverse of [`excel_serial`], with serial 60, Excel's 29 February 1900,
+/// read as 1900-02-28.
+pub fn excel_serial_date(n: i128) -> i128 {
+    match n {
+        ..=59 => n + i128::from(SERIAL_0),
+        60 => 59 + i128::from(SERIAL_0),
+        _ => n - 1 + i128::from(SERIAL_0),
+    }
+}
 
 /// The `domain` message for a computed date outside the range.
 pub const RANGE_ERROR: &str = "date is out of range (0001-01-01 to 9999-12-31)";

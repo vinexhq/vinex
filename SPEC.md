@@ -1588,15 +1588,17 @@ formulas give Excel's results:
   `1`/`0` in arithmetic; numbers are true when non-zero in conditions, and the text
   `"TRUE"`/`"FALSE"` (any case) too (`IF("TRUE", 1, 2)` is `1`; other text is `type`)
 - text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
-- **dates are serial numbers**, counted in days from 1899-12-30 (`2026-01-01` is
-  46023): in arithmetic (date ± number → date, date − date → plain number, a date
-  anywhere else is its serial: `A5 * 1` is `46,023`), in comparisons with numbers
-  (`A5 > 40000`), and as function arguments; they display as dates. Excel counts a
-  29 February 1900 that never existed, so its serials 1–60 are one more than vinex's
-  and its serial 0 is "1900-01-00". `YEAR`, `MONTH` and `DAY` of a serial from 0 to 60
-  read Excel's calendar, where January 1, 1900 is serial 1 (`DAY(60)` is `29`;
+- **dates are serial numbers** on Excel's calendar, where January 1, 1900 is serial 1
+  (`2026-01-01` is 46023): in arithmetic (date ± number → date, date − date → plain
+  number, a date anywhere else is its serial: `A5 * 1` is `46,023`), in comparisons
+  with numbers (`A5 > 40000`), and as function arguments; they display as dates.
+  Excel counts a 29 February 1900 that never existed (serial 60), so from 1900-03-01
+  (serial 61) a serial is one more than the days since 1900-01-01, and its serial 0
+  is "1900-01-00". As a date, serial 60 is `1900-02-28` and serial 0 `1899-12-31`;
+  `YEAR`, `MONTH` and `DAY` of those serials give Excel's parts (`DAY(60)` is `29`;
   `YEAR(A9)`, `MONTH(A9)` and `DAY(A9)` of an empty cell are `1900`, `1` and `0`, so
-  `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`). A number where a date is
+  `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`), and `WEEKDAY` before
+  1900-03-01 gives Excel's weekday, a day early. A number where a date is
   needed is the date of that serial, its fraction a time of the day
   (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0
   or more, found -1"), as Excel's `#NUM!`, except `EDATE`'s start: `type`, as its page
@@ -1658,7 +1660,7 @@ their arguments themselves (above).
 |-----------------|-------|------|------|------|--------|
 | a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5, `"2026-01-01"` → 46023), else `type` | its serial | — |
 | text | `""` | `"TRUE"` / `"FALSE"` | — | its serial, General | General format |
-| a date | serial 0 (`1899-12-30`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | the date with that serial |
+| a date | serial 0 (`1899-12-31`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | the date with that serial |
 | a condition | `false` | — | `"TRUE"`/`"FALSE"` in any case, else `type` | its serial: non-zero is `true` | non-zero is `true` |
 
 Numbers are the arguments of the maths and finance functions, `DATE`'s parts and the
@@ -2419,11 +2421,11 @@ Built-ins match Excel unless listed here. Characterisation files cite these entr
 - `FIND` with no match is `not-found` (Excel `#VALUE!`), so `IFNA` catches it;
 - `NPV` returns the first error among its values (Microsoft's `NPV` page: error values
   are ignored);
-- serials before 1900-03-01 differ by one (Excel's 29 February 1900) everywhere but
-  `YEAR`, `MONTH` and `DAY` of a serial ([§10.2](#102-excel-mode)): a date before
-  1900-03-01 is one less than Excel's serial, and other built-ins read a serial from 0
-  to 60 as vinex's date (`EDATE(A9, 1)` of an empty cell is `1900-01-30`; Excel's
-  serial 31, 1900-01-31); `WEEKDAY` agrees;
+- Excel's 29 February 1900 (serial 60) is no date in vinex ([§10.2](#102-excel-mode)):
+  as a date it is `1900-02-28`, so `WEEKDAY(60)` is `3` (Excel `4`), and a date moved
+  by days, or two dates' difference, counts real days across it (`1900-03-01 -
+  1900-02-28` is `1`, Excel `2`); a date before 1899-12-31 has a negative serial
+  (Excel has none);
 - in Excel mode a reference is one only by its syntax ([§10.2](#102-excel-mode)'s
   reference rule): a cell reference, a range, `grid.B2`, or in an `excel` table a
   column read in its row. A value that reaches a built-in through `IF`, `prev`, a row

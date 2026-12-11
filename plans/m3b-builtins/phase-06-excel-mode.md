@@ -556,3 +556,9 @@ consistent with SPEC and Microsoft's documentation:
     `EOMONTH`'s stays `domain` (`#NUM!`).
 17. A reference is one only by syntax: `SUM(IF(TRUE, A3, 0))` with `A3: true` is `1`
     (Excel `0`), as are a value through `prev` or `t[1].a` (§13.6).
+18. Fix re-review N1: Excel mode's serials follow Excel's calendar both ways, so a date
+    before 1900-03-01 keeps its day through its serial (`DAY(A7 * 1)` with
+    `A7: 1900-01-15` is `15`; 1900-01-01 is serial 1). Serial 0 is 1899-12-31 as a date
+    (`EDATE(A9, 1)` is `1900-01-31`, as Excel), serial 60 is 1900-02-28, `WEEKDAY`
+    before 1900-03-01 is Excel's (a day early); `WEEKDAY(60)` is 3 (Excel 4), and days
+    across the 29 February are real days (§13.6).

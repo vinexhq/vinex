@@ -1684,9 +1684,9 @@ def serial_date(x):
     n = math.floor(x.v)
     if n < 0:
         raise VxError("domain", "a negative date serial")
-    if n <= 60:
-        raise Unsupported("a serial before 1900-03-01 as a date")
-    return from_ordinal(MAR_1900 + n - 61)
+    if n in (0, 60):
+        raise Unsupported("serial 0 or 60, no date on Excel's calendar")
+    return from_ordinal(JAN_1900 + n - 1 if n < 60 else MAR_1900 + n - 61)
 
 
 def excel_parts(x):

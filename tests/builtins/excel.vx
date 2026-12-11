@@ -78,6 +78,7 @@ grid c
 # Dates are serial numbers (§10.2): from 1899-12-30.
 grid s
   A5: 2026-01-01
+  A7: 1900-01-15
   # ref closed-form = 46023
   B1: = A5 * 1  # => 46,023
   # ref closed-form = 77
@@ -90,6 +91,10 @@ grid s
   B5: = A5 > 40000  # => true
   # ref closed-form = true
   B6: = A5 == 46023  # => true
+  # ref closed-form = 15
+  B7: = DAY(A7 * 1)  # => 15
+  # ref closed-form = 1900-01-15
+  B8: = EDATE(15, 0)  # => 1900-01-15
 
 # The reference rule (§10.2): text and bools from a reference are skipped by the
 # aggregates, and converted when given directly.

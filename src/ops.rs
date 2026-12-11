@@ -347,9 +347,9 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
     }
 }
 
-/// Date `d`'s Excel serial: its days since 1899-12-30 (§10.2).
+/// Date `d`'s Excel serial (§10.2, [`crate::dates::excel_serial`]).
 pub fn serial(d: i64) -> Value {
-    Value::num(int(d - crate::dates::SERIAL_0))
+    Value::num(int(crate::dates::excel_serial(d)))
 }
 
 fn type_err(op: &str, a: &Value, b: &Value) -> Value {
