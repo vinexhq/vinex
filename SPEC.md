@@ -1597,7 +1597,8 @@ formulas give Excel's results:
   is "1900-01-00". As a date, serial 60 is `1900-02-28` and serial 0 `1899-12-31`;
   `YEAR`, `MONTH` and `DAY` of those serials give Excel's parts (`DAY(60)` is `29`;
   `YEAR(A9)`, `MONTH(A9)` and `DAY(A9)` of an empty cell are `1900`, `1` and `0`, so
-  `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`), and `WEEKDAY` before
+  `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`; a date, or its text, keeps its
+  own: `YEAR(1899-12-31)` is `1899`), and `WEEKDAY` before
   1900-03-01 gives Excel's weekday, a day early. A plain number where a date
   is needed is the date of that serial, its fraction a time of the day
   (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0

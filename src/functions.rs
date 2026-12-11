@@ -2780,6 +2780,40 @@ mod tests {
     }
 
     #[test]
+    fn a_percent_by_a_rate_is_hinted_per_its_period_only_when_the_rate_is_a_percent() {
+        assert_eq!(
+            eval("MOD(4%/month, 1%)"),
+            "!unit-mismatch: MOD cannot mix %/month and a dimensionless percent \
+             (hint: write it per month: `1%/month`)"
+        );
+        assert_eq!(
+            eval("MOD(4 months / 1 month^2, 1%)"),
+            "!unit-mismatch: MOD cannot mix month^-1 and a dimensionless percent"
+        );
+    }
+
+    #[test]
+    fn outside_excel_mode_a_date_given_to_and_is_named_a_date() {
+        assert_eq!(
+            eval("AND(2026-01-01)"),
+            "!type: an AND argument must be true or false, found date"
+        );
+    }
+
+    #[test]
+    fn excel_modes_edate_names_itself_only_for_a_start_out_of_the_calendar() {
+        let grid = "grid g\n  A1: = EDATE(-1, 1)\n  A2: = EDATE(\"x\", 1)";
+        assert_eq!(
+            eval_in(grid, "g.A1"),
+            "!type: EDATE's start must be a date: a date serial must be 0 or more, found -1"
+        );
+        assert_eq!(
+            eval_in(grid, "g.A2"),
+            "!type: cannot use text \"x\" as a date"
+        );
+    }
+
+    #[test]
     fn excel_mode_refuses_a_date_year_below_0_or_from_10000() {
         let grid = "grid g\n  A1: = DATE(10000, -1, 1)\n  A2: = DATE(-1, 25, 1)\n  \
                     A3: = DATE(9999, 1, 1)";

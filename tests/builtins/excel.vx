@@ -82,6 +82,11 @@ grid c
   B22: = YEAR("5 USD")  # => !type
   # vinex-rule §10.2: only a plain fraction is truncated where a whole number is needed
   B23: = LEFT("abcdef", 2.5 kg)  # => !arg
+  # vinex-rule §10.2: Excel's parts are a serial's; a date keeps its own
+  A6: 1899-12-31
+  B24: = YEAR(A6)  # => 1,899
+  # vinex-rule §10.2: text reads as a data cell, so a date's text keeps its parts
+  B25: = YEAR("1899-12-31")  # => 1,899
 
 # Dates are serial numbers (§10.2): from 1899-12-30.
 grid s

@@ -155,6 +155,9 @@ or_list = OR([false, true])  # => true
 # ref closed-form = !type
 or_text = OR("a")  # => !type
 
+# vinex-rule §5: outside Excel mode a list's text is no bool either
+and_list_text = AND([true, "x"])  # => !type
+
 # ref closed-form = true
 xor_one = XOR(true, false)  # => true
 

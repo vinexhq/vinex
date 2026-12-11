@@ -653,6 +653,9 @@ pi_argument = PI(1)  # => !arg
 # vinex-rule §12.1: SUM takes numbers, not text
 sum_text = SUM("a")  # => !type
 
+# vinex-rule §12.1: outside Excel mode text is never a number, numeric text included
+sum_numeric_text = SUM("5", 1)  # => !type
+
 # vinex-rule §8.3: SUM cannot add two dimensions
 sum_dimensions = SUM(1 USD, 1 kg)  # => !unit-mismatch
 
