@@ -2409,6 +2409,12 @@ Built-ins match Excel unless listed here. Characterisation files cite these entr
   1900-03-01 is one less than Excel's serial, and other built-ins read a serial from 0
   to 60 as vinex's date (`EDATE(A9, 1)` of an empty cell is `1900-01-30`; Excel's
   serial 31, 1900-01-31); `WEEKDAY` agrees;
+- in Excel mode a reference is one only by its syntax ([§10.2](#102-excel-mode)'s
+  reference rule): a cell reference, a range, `grid.B2`, or in an `excel` table a
+  column read in its row. A value that reaches a built-in through `IF`, `prev`, a row
+  (`t[1].a`) or a user function is a given value, so `SUM(IF(TRUE, A3, 0))` with
+  `A3: true` is `1` (Excel's `IF` returns the reference: `0`), and `ROWS(A1)` of one
+  cell is `type` (Excel `1`);
 - dates have no time of day: a fraction of a day added to a date is `type` (Excel: a
   date and time);
 - text order may differ from Excel's collation for punctuation and accented letters:
@@ -2438,10 +2444,12 @@ importer checks them against Excel's cached values):
 early = DATE(26, 1, 1)        # => 0026-01-01
 zero  = 0^0                   # => 1
 grid g
+  A3: true
   B1: = DATE(26, 1, 1)        # => 1926-01-01
   B2: = ISERROR(0^0)          # => true
   B3: = "é" < "f"             # => false
   B4: = PRODUCT(A9)           # => 1
+  B5: = SUM(IF(TRUE, A3, 0))  # => 1
 ```
 
 ---

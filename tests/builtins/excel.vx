@@ -130,6 +130,8 @@ grid r
   B15: = PRODUCT(A3, 2) + AVERAGE(A3, 4) + MEDIAN(A3, 1, 3)  # => 8
   # vinex-rule §13.6: PRODUCT given no number is 1, the empty product
   B16: = PRODUCT(A3, A9)  # => 1
+  # vinex-rule §13.6: a reference is one only by syntax, so IF's result is a given value
+  B17: = SUM(IF(TRUE, A3, 0))  # => 1
 
 # Microsoft's first NPV example: A2 the rate, A3 the cost a year from today, A4:A6
 # the returns. Its page: "only numbers in that array or reference are counted", and
