@@ -1372,22 +1372,20 @@ impl<'d> Evaluator<'d> {
             "WEEKDAY" => {
                 let d = date_arg(&ev(0), "the argument")?;
                 let ty = if args.len() > 1 {
-                    arg_whole(args, 1, "the type", &self.reg)?
+                    whole_big(&args[1], "the type", &self.reg).map_err(|e| round_arg(e, 1))?
                 } else {
-                    1
+                    BigInt::one()
                 };
-                let (start, base) = match ty {
-                    1 => (6, 1),
-                    2 => (0, 1),
-                    3 => (0, 0),
-                    11..=17 => (ty - 11, 1),
+                let (start, base) = match ty.to_i64() {
+                    Some(1) => (6, 1),
+                    Some(2) => (0, 1),
+                    Some(3) => (0, 0),
+                    Some(t @ 11..=17) => (t - 11, 1),
+                    // The type as the whole number it is, every digit.
                     _ => {
                         return Err(Value::err(
                             "domain",
-                            format!(
-                                "WEEKDAY's type must be 1, 2, 3 or 11 to 17, found {}",
-                                crate::value::display(&args[1], &self.reg).replace(',', "")
-                            ),
+                            format!("WEEKDAY's type must be 1, 2, 3 or 11 to 17, found {ty}"),
                         ))
                     }
                 };
@@ -2462,10 +2460,20 @@ mod tests {
 
     #[test]
     fn weekday_types_other_than_excels_are_a_domain_error() {
-        for t in ["4", "0", "-1", "10", "18", "100000", "1e30"] {
+        for (t, found) in [
+            ("4", "4"),
+            ("0", "0"),
+            ("-1", "-1"),
+            ("10", "10"),
+            ("18", "18"),
+            ("100000", "100000"),
+            ("1e30", "1000000000000000000000000000000"),
+            ("12345678901234567890123", "12345678901234567890123"),
+            ("400%", "4"),
+        ] {
             assert_eq!(
                 eval(&format!("WEEKDAY(2026-12-10, {t})")),
-                format!("!domain: WEEKDAY's type must be 1, 2, 3 or 11 to 17, found {t}"),
+                format!("!domain: WEEKDAY's type must be 1, 2, 3 or 11 to 17, found {found}"),
             );
         }
     }
