@@ -11,6 +11,8 @@ fn install_check_self_test_inverts_pending() {
     let out = Command::new("sh")
         .args(["scripts/install-check.sh", "--self-test"])
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        // An exported CDPATH makes `cd` print the directory it found.
+        .env("CDPATH", ".")
         .output()
         .expect("sh runs");
     assert!(

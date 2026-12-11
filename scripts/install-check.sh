@@ -26,7 +26,8 @@ usage() {
 
 failed=0
 # This script's absolute path, to run it again from another directory.
-self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+# (CDPATH unset: with one exported, `cd` prints the directory it found.)
+self="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
 
 ok() {
     echo "ok $1"
