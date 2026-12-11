@@ -2113,11 +2113,8 @@ impl<'d> Evaluator<'d> {
                 if let Some(e) = vals.iter().find(|v| v.is_error()) {
                     return Some(e.clone());
                 }
-                // Lists of different lengths fail before any item is read.
-                if let Err(e) = crate::functions::xlookup_lengths(&vals[1], &vals[2]) {
-                    return Some(e);
-                }
-                // It counts the keys it compares as it goes.
+                // It checks the lists' lengths before any item is read
+                // (§13.4), and counts the keys it compares as it goes.
                 let found = self.xlookup(&vals[0], &vals[1], &vals[2], excel);
                 if !crate::limits::step(0) {
                     self.stop(m);

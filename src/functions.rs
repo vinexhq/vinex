@@ -539,13 +539,6 @@ fn at_least(
 
 /// `XLOOKUP`'s lookup and return lists have the same length (§13.4):
 /// checked before any item is read.
-pub(crate) fn xlookup_lengths(keys: &Value, vals: &Value) -> Result<(), Value> {
-    match (keys, vals) {
-        (Value::List(keys), Value::List(vals)) => same_lengths(keys, vals),
-        _ => Ok(()),
-    }
-}
-
 fn same_lengths(keys: &[Value], vals: &[Value]) -> Result<(), Value> {
     if keys.len() == vals.len() {
         return Ok(());
