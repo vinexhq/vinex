@@ -1701,6 +1701,19 @@ grid g
   B17: = DATE(YEAR(A9), MONTH(A9) + 1, 1)   # => 1900-02-01
 ```
 
+In an `excel` table a column read in its row is a reference: `SUM(a, b)` skips the
+`TRUE` in `a` and the `""` in `b`, while `SUM(TRUE, b)` counts the given `TRUE`;
+`COUNT` counts given booleans and numeric text, and `COUNTBLANK` counts the `""`.
+
+```vinex isolated
+# vinex 0.1
+table t excel
+| a    | b   | s = SUM(a, b) | g = SUM(TRUE, b) | n = COUNT(TRUE, "5") | k = COUNTBLANK(b) |
+| ---- | --- | ------------- | ---------------- | -------------------- | ----------------- |
+| TRUE | 5   | 5             | 6                | 2                    | 0                 |
+| 3    | ""  | 3             | 1                | 2                    | 1                 |
+```
+
 ### 10.3 Evaluation
 
 Grids are evaluated lazily, cell by cell. Static references (`B2`, `B1:B12`)
