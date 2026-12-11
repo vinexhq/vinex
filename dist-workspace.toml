@@ -1,0 +1,15 @@
+[workspace]
+members = ["cargo:."]
+
+# dist builds the archives and the installers; .github/workflows/release.yml is
+# written by hand and calls dist's CLI (plans/m4-installable-alpha.md D2). Never
+# run `dist init` or `dist generate` here: they write dist's own CI workflow.
+[dist]
+cargo-dist-version = "0.34.0"
+# No `ci`: dist generates no workflow. Without `ci` or `hosting`, `dist build` panics.
+hosting = "github"
+installers = ["shell"]
+targets = ["x86_64-unknown-linux-musl"]
+unix-archive = ".tar.gz"
+install-path = ["$XDG_BIN_HOME/", "$XDG_DATA_HOME/../bin", "~/.local/bin"]
+install-updater = false

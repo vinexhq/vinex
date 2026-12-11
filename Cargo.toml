@@ -3,11 +3,17 @@ name = "vinex"
 version = "0.1.0"
 edition = "2021"
 description = "Plain-text reactive calculations that humans and LLMs can read, write and trust"
+repository = "https://github.com/vinexhq/vinex"
 publish = false
 
 [[bin]]
 name = "vinex"
 path = "src/main.rs"
+
+# dist (dist-workspace.toml) builds the release archives. `publish = false`
+# hides the binary from dist otherwise.
+[package.metadata.dist]
+dist = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -50,3 +56,7 @@ serde_json = { version = "1", features = ["unbounded_depth"] }
 # Allocator POC (M1a phase 1): CI builds musl with and without it to compare.
 mimalloc = ["dep:mimalloc"]
 
+# The profile dist builds release archives with.
+[profile.dist]
+inherits = "release"
+lto = "thin"
