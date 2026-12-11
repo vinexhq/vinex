@@ -74,6 +74,14 @@ grid c
   B18: = DAY(60)  # => 29
   # ref closed-form = 3
   B19: = MONTH(61)  # => 3
+  # vinex-rule §10.2: a bool where a date is needed is serial 1 or 0
+  B20: = DAYS(TRUE, FALSE)  # => 1
+  # vinex-rule §10.2: a number with a unit where a date is needed is `type`
+  B21: = YEAR(5 USD)  # => !type
+  # vinex-rule §10.2: text that reads as a number with a unit is no date: `type`
+  B22: = YEAR("5 USD")  # => !type
+  # vinex-rule §10.2: only a plain fraction is truncated where a whole number is needed
+  B23: = LEFT("abcdef", 2.5 kg)  # => !arg
 
 # Dates are serial numbers (§10.2): from 1899-12-30.
 grid s

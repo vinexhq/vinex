@@ -9,5 +9,8 @@ exclude_re = [
     # result, so disabling the cache (or caching plain values, whose factor
     # is 1) only costs time.
     "replace match guard \\*u == v\\.unit with false in Evaluator<'d>::finance_npv",
-    "delete ! in Evaluator<'d>::finance_npv",
+    # Only the cache's `!v.unit.is_none()` (column 24): `finance_npv` has
+    # another `!`, Excel mode's filter of its cash flows, which tests kill.
+    # A pattern matches cargo-mutants' `file:line:col: description`.
+    ":24: delete ! in Evaluator<'d>::finance_npv$",
 ]

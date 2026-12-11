@@ -132,6 +132,9 @@ mod_huge_quotient = MOD(1e9999, 1e-9999)  # => !limit
 # vinex-rule §13.4: a quotient below the range is exact
 mod_tiny_quotient = MOD(1e-9999, 1e9999) == 1e-9999  # => true
 
+# vinex-rule §13.4: CEILING is s·⌈x/s⌉ however small x/s, here 10^-19998
+ceiling_tiny_quotient = CEILING(1e-9999, 1e9999) == 1e9999  # => true
+
 # FLOOR and CEILING (§13.4): s·⌊x/s⌋ and s·⌈x/s⌉.
 # ref excel-doc FLOOR: 2
 # ref closed-form = 2

@@ -1598,15 +1598,18 @@ formulas give Excel's results:
   `YEAR`, `MONTH` and `DAY` of those serials give Excel's parts (`DAY(60)` is `29`;
   `YEAR(A9)`, `MONTH(A9)` and `DAY(A9)` of an empty cell are `1900`, `1` and `0`, so
   `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`), and `WEEKDAY` before
-  1900-03-01 gives Excel's weekday, a day early. A number where a date is
-  needed is the date of that serial, its fraction a time of the day
+  1900-03-01 gives Excel's weekday, a day early. A plain number where a date
+  is needed is the date of that serial, its fraction a time of the day
   (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0
   or more, found -1"), as Excel's `#NUM!`, except `EDATE`'s start: `type`, as its page
-  gives `#VALUE!` for a start that isn't a valid date.
+  gives `#VALUE!` for a start that isn't a valid date. A bool is serial 1 or 0
+  (`DAYS(TRUE, FALSE)` is `1`); a number with a unit, given or read from text, is no
+  serial: `type` (`YEAR(5 USD)`, `YEAR("5 USD")`).
   `DATE`'s year from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`); below 0
   or above 9999 is `domain` ([§8.4](#84-dates))
-- a fraction where a whole number is needed is truncated toward zero
-  (`LEFT("abc", 1.9)` is `"a"`, `EDATE(d, 1.5)` moves one month): the arguments
+- a plain fraction where a whole number is needed is truncated toward zero
+  (`LEFT("abc", 1.9)` is `"a"`, `EDATE(d, 1.5)` moves one month; one with a unit is
+  `arg`, as outside Excel mode): the arguments
   [§13.4](#134-numbers-lookups-and-counts) lists, except `prev`'s lag, a list index and
   `limit`, which aren't Excel's
 - `0^0` and `POWER(0, 0)` are `domain` (Excel's `#NUM!`); the finance `type` is `1`
