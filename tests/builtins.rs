@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
-const PENDING: &[&str] = &["40", "41", "42", "43", "44", "45", "46"];
+const PENDING: &[&str] = &["41", "42", "43", "44", "45", "46"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(60);
@@ -760,7 +760,203 @@ fn oracle(args: &[&str]) -> Result<Out, String> {
 
 /// The coverage guard over `tests/builtins/*.vx` (phase 5).
 fn coverage() -> Outcome {
-    Err("not yet: the coverage guard".into())
+    coverage_of(&root().join("tests/builtins"))
+}
+
+/// vinex's own built-ins: a value case, an error case and a `vinex-rule`
+/// citation each. Every other built-in is Excel-named and needs an
+/// `excel-doc` or `closed-form` reference.
+const VINEX_OWN: &[&str] = &["NUMBER", "UNITOF", "ROWS", "FIRST", "LAST", "PREV", "ROW"];
+
+/// What the characterisation files hold for one built-in.
+#[derive(Default)]
+struct Coverage {
+    values: usize,
+    errors: usize,
+    /// `excel-doc` or `closed-form` references.
+    references: usize,
+    rules: usize,
+}
+
+/// The coverage guard over the `.vx` files directly in `dir`: every
+/// built-in of `functions::BUILTINS` has a value case, an error case and a
+/// reference (above). A case is a top-level declaration with a `# =>`
+/// annotation, or a table's computed column (its cells are its values), whose
+/// formula's outermost call is the built-in. Every failure is listed.
+fn coverage_of(dir: &Path) -> Outcome {
+    let mut found: std::collections::BTreeMap<&str, Coverage> = vinex::functions::BUILTINS
+        .iter()
+        .map(|&b| (b, Coverage::default()))
+        .collect();
+    let mut failures = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "vx"))
+        .collect();
+    files.sort();
+    for path in &files {
+        let file = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
+        let refs = references(&text).map_err(|e| format!("{file}:{e}"))?;
+        for r in &refs {
+            if let RefKind::Rule(section) = &r.kind {
+                if !spec_has_section(section) {
+                    failures.push(format!(
+                        "{file}:{}: SPEC.md has no section §{section}",
+                        r.line
+                    ));
+                }
+            }
+        }
+        let mut cases = declared_cases(&text);
+        cases.extend(column_cases(&text));
+        for (name, call, error) in cases {
+            let Some(c) = found.get_mut(call.as_str()) else {
+                continue;
+            };
+            if error {
+                c.errors += 1;
+            } else {
+                c.values += 1;
+            }
+            for r in refs.iter().filter(|r| r.name == name) {
+                match r.kind {
+                    RefKind::Rule(_) => c.rules += 1,
+                    RefKind::Closed(_) | RefKind::ExcelDoc(..) => c.references += 1,
+                }
+            }
+        }
+    }
+    for (name, c) in &found {
+        let own = VINEX_OWN.contains(name);
+        let shown = match *name {
+            "PREV" => "prev",
+            "ROW" => "row",
+            other => other,
+        };
+        if c.values == 0 {
+            failures.push(format!("{shown}: no value case"));
+        }
+        if c.errors == 0 {
+            failures.push(format!("{shown}: no error case"));
+        }
+        if own && c.rules == 0 {
+            failures.push(format!("{shown}: no vinex-rule citation"));
+        }
+        if !own && c.references == 0 {
+            failures.push(format!("{shown}: no excel-doc or closed-form reference"));
+        }
+    }
+    check(failures.is_empty(), || failures.join("\n"))
+}
+
+/// The top-level annotated declarations whose formula is a call: name, the
+/// called built-in (upper case) and whether the annotation is an error.
+fn declared_cases(text: &str) -> Vec<(String, String, bool)> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with('|'))
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(" = ")?;
+            let (formula, shown) = rest.rsplit_once("# => ")?;
+            let call = outermost_call(formula.trim())?;
+            Some((name.trim().to_string(), call, shown.trim().starts_with('!')))
+        })
+        .collect()
+}
+
+/// The computed columns of every table whose formula is a call: the
+/// column's name, the built-in, and whether a cell shows an error (a column
+/// is a value case when a cell shows a value, an error case when one shows
+/// an error).
+fn column_cases(text: &str) -> Vec<(String, String, bool)> {
+    let cells = |l: &str| -> Vec<String> {
+        let inner = l.trim().trim_start_matches('|').trim_end_matches('|');
+        inner.split('|').map(|c| c.trim().to_string()).collect()
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if !line.starts_with("table ") {
+            continue;
+        }
+        let Some(header) = lines.get(i + 1).filter(|l| l.starts_with('|')) else {
+            continue;
+        };
+        let rows: Vec<Vec<String>> = lines[i + 1..]
+            .iter()
+            .take_while(|l| l.starts_with('|'))
+            .skip(2)
+            .map(|l| cells(l))
+            .collect();
+        for (k, head) in cells(header).iter().enumerate() {
+            let Some((name, formula)) = head.split_once(" = ") else {
+                continue;
+            };
+            let Some(call) = outermost_call(formula.trim()) else {
+                continue;
+            };
+            let shown = rows
+                .iter()
+                .filter_map(|r| r.get(k))
+                .filter(|c| !c.is_empty());
+            let (mut value, mut error) = (false, false);
+            for c in shown {
+                if c.starts_with('!') {
+                    error = true;
+                } else {
+                    value = true;
+                }
+            }
+            if value {
+                out.push((name.trim().to_string(), call.clone(), false));
+            }
+            if error {
+                out.push((name.trim().to_string(), call, true));
+            }
+        }
+    }
+    out
+}
+
+/// The function `formula` calls when the whole formula is one call
+/// (`ROUND(x, 2)`, not `ROUND(x, 2) + 1`), in upper case.
+fn outermost_call(formula: &str) -> Option<String> {
+    let open = formula.find('(')?;
+    let name = &formula[..open];
+    let ident = !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    if !ident {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut chars = formula[open..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => {
+                // Skip the text literal, escapes included.
+                while let Some((_, t)) = chars.next() {
+                    match t {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (open + i + 1 == formula.len()).then(|| name.to_uppercase());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -2626,4 +2822,63 @@ fn the_oracle_checks_a_bool_reference() {
             out.describe()
         );
     }
+}
+
+/// A copy of `tests/builtins/*.vx` in a fresh directory, with `edit` applied
+/// to each file's text.
+fn builtins_copy(test: &str, edit: impl Fn(&str, String) -> String) -> PathBuf {
+    let dir = case_dir(&format!("fixture-{test}"));
+    for entry in std::fs::read_dir(root().join("tests/builtins")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|x| x == "vx") {
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(dir.join(&name), edit(&name, text)).unwrap();
+        }
+    }
+    dir
+}
+
+#[test]
+fn the_coverage_guard_names_a_built_in_without_a_reference() {
+    let dir = builtins_copy("coverage-pi", |name, text| {
+        if name != "maths.vx" {
+            return text;
+        }
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !(l.starts_with("# ref excel-doc PI:") || l.contains("= 3.141592653590")))
+            .collect();
+        kept.join("\n") + "\n"
+    });
+    let e = coverage_of(&dir).unwrap_err();
+    assert!(
+        e.contains("PI: no excel-doc or closed-form reference"),
+        "{e}"
+    );
+    assert!(!e.contains("SIGN"), "{e}");
+}
+
+#[test]
+fn the_coverage_guard_reads_computed_columns_and_lists_every_failure() {
+    let dir = builtins_copy("coverage-prev", |name, text| match name {
+        "tables.vx" => text
+            .replace("previous = prev(amount)", "previous = amount + 0 ")
+            .replace("two_back = prev(amount, 2)", "two_back = amount + 0    "),
+        "logic.vx" => text.replace(
+            "# vinex-rule §5: equal text",
+            "# vinex-rule §99.9: no such section",
+        ),
+        _ => text,
+    });
+    let e = coverage_of(&dir).unwrap_err();
+    for needle in [
+        "prev: no value case",
+        "logic.vx:",
+        ": SPEC.md has no section §99.9",
+    ] {
+        assert!(e.contains(needle), "{needle}: {e}");
+    }
+    assert!(!e.contains("row:"), "{e}");
+    assert_eq!(coverage_of(&root().join("tests/builtins")), Ok(()));
 }

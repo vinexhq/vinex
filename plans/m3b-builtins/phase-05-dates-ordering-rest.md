@@ -182,8 +182,8 @@ error cases (annotation `!code`), and the references above them. Check:
 Failures list every missing item (not only the first).
 
 **Acceptance criteria:**
-- [ ] case 40 passes and leaves `PENDING`
-- [ ] removing the only reference of one built-in from a copy of the files fails the
+- [x] case 40 passes and leaves `PENDING`
+- [x] removing the only reference of one built-in from a copy of the files fails the
       guard naming that built-in
 
 ## Timings (release; Notes, not assertions)
@@ -299,4 +299,24 @@ example says "item 1e30".
   §9.6 and §13.1; `NUMBER`, `UNITOF` §8.3.
 - Files: nine (seven `.vx`, the oracle, the harness's tests), over the cap: the
   built-ins missing an error case live in the files of their groups.
+
+### Task 4
+
+- `coverage_of(dir)` (case 40 calls it on `tests/builtins/`): a case is a top-level
+  declaration with a `# =>` annotation whose formula is one call (`outermost_call`:
+  the name, then its matching `)` at the end, text literals skipped), or a table's
+  computed column whose formula is one call: a value case when a cell shows a value,
+  an error case when one shows an error (`calc --check` recomputes the cells). That is
+  how `prev` and `row`, which work only in a computed column, get value cases. Names
+  are compared in upper case (`prev`, `row` are reported in lower case).
+- References count for the declaration they precede. Excel-named built-ins need an
+  `excel-doc` or `closed-form` reference; `NUMBER`, `UNITOF`, `ROWS`, `FIRST`, `LAST`,
+  `prev`, `row` a `vinex-rule` citation. Every `vinex-rule §N` must name a SPEC heading.
+  Every failure is listed ("PI: no excel-doc or closed-form reference", "prev: no
+  value case", "<file>:<line>: SPEC.md has no section §99.9").
+- Tests: `the_coverage_guard_names_a_built_in_without_a_reference` (a copy of the files
+  without `PI`'s two references; red on a stub), and
+  `the_coverage_guard_reads_computed_columns_and_lists_every_failure` (`prev`'s columns
+  replaced, a rule citing §99.9; seen failing with `row: no value case` when the
+  column reading is switched off).
 
