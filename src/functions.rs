@@ -855,7 +855,16 @@ impl<'d> Evaluator<'d> {
         let converted: Vec<Value>;
         let args = if ctx.excel {
             converted = (args.iter().enumerate())
-                .map(|(i, v)| excel_arg(v, takes(name, i), &self.reg))
+                .map(
+                    |(i, v)| match (name, i, excel_arg(v, takes(name, i), &self.reg)) {
+                        // Microsoft's EDATE page: a start that isn't a valid date is
+                        // #VALUE! (EOMONTH's page: #NUM!, `domain`).
+                        ("EDATE", 0, Value::Error(e)) if e.code == "domain" && !v.is_error() => {
+                            Value::err("type", format!("EDATE's start must be a date: {}", e.msg))
+                        }
+                        (.., v) => v,
+                    },
+                )
                 .collect();
             &converted[..]
         } else {
@@ -4678,6 +4687,19 @@ mod tests {
         );
         assert_eq!(excel("TEXTJOIN(\",\", TRUE, A1:A5)"), "\"5,TRUE,5,46023\"");
         assert_eq!(excel("TEXTJOIN(\",\", FALSE, A1:A3)"), "\"5,,TRUE\"");
+    }
+
+    #[test]
+    fn excel_mode_edate_of_an_invalid_start_is_type_as_excels_value_error() {
+        // Microsoft's pages: EDATE's invalid start is #VALUE!, EOMONTH's #NUM!.
+        assert_eq!(
+            excel("EDATE(-1, 1)"),
+            "!type: EDATE's start must be a date: a date serial must be 0 or more, found -1"
+        );
+        assert_eq!(
+            excel("EOMONTH(-1, 0)"),
+            "!domain: a date serial must be 0 or more, found -1"
+        );
     }
 
     #[test]

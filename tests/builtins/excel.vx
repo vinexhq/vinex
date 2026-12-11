@@ -11,6 +11,7 @@
 # docs OR https://support.microsoft.com/en-us/excel/functions/or-function
 # docs DATE https://support.microsoft.com/en-us/excel/functions/date-function
 # docs EDATE https://support.microsoft.com/en-us/excel/functions/edate-function
+# docs EOMONTH https://support.microsoft.com/office/eomonth-function-7314ffa1-2bc9-4005-9d66-f49db127d628
 # docs NPV https://support.microsoft.com/office/npv-function-8672cb67-2576-4d07-b67b-ac28acf2a568
 
 # The inputs every grid below reads: a number, a bool, numeric text, a date, and
@@ -237,7 +238,9 @@ grid t
   B18: = TEXT(1.5, 0)  # => "2"
 
 # Excel's numeric rules (§10.2): DATE's year, truncation, 0^0, the finance type,
-# ISNUMBER of a date, text conditions.
+# ISNUMBER of a date, text conditions. EDATE's page truncates a fraction of months
+# ("If months is not an integer, it is truncated"), but its example moves by whole
+# months, so B6 and B7 have closed-form references.
 grid x
   A2: 2011-01-15
   A5: 2026-01-01
@@ -251,7 +254,7 @@ grid x
   B4: = DATE(-1, 1, 1)  # => !domain
   # ref closed-form = "a"
   B5: = LEFT("abc", 1.9)  # => "a"
-  # ref excel-doc EDATE: 2011-02-15
+  # ref closed-form = 2011-02-15
   B6: = EDATE(A2, 1.5)  # => 2011-02-15
   # ref closed-form = 2025-12-01
   B7: = EDATE(A5, -1.5)  # => 2025-12-01
@@ -267,6 +270,10 @@ grid x
   B12: = IF("TRUE", 1, 2)  # => 1
   # vinex-rule §10.2: other text is no condition
   B13: = IF("yes", 1, 2)  # => !type
+  # ref excel-doc EDATE: #VALUE!
+  B14: = EDATE(-1, 1)  # => !type
+  # ref excel-doc EOMONTH: #NUM!
+  B15: = EOMONTH(-1, 0)  # => !domain
 
 # Text order (§13.6): the lowercase text by code point, which may differ from
 # Excel's collation (where each of these is TRUE: unverified).

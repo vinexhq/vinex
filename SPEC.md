@@ -1598,7 +1598,9 @@ formulas give Excel's results:
   `YEAR(A9)`, `MONTH(A9)` and `DAY(A9)` of an empty cell are `1900`, `1` and `0`, so
   `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`). A number where a date is
   needed is the date of that serial, its fraction a time of the day
-  (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0 or more, found -1"), as Excel's `#NUM!`.
+  (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0
+  or more, found -1"), as Excel's `#NUM!`, except `EDATE`'s start: `type`, as its page
+  gives `#VALUE!` for a start that isn't a valid date.
   `DATE`'s year from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`); below 0
   or above 9999 is `domain` ([§8.4](#84-dates))
 - a fraction where a whole number is needed is truncated toward zero
@@ -2433,6 +2435,8 @@ importer checks them against Excel's cached values):
 - `VALUE` of an empty cell is `type`, as `VALUE("")`;
 - `PRODUCT` given no number is `1`, the empty product, in Excel mode too (Microsoft's
   `PRODUCT` page doesn't say; Excel is reported to give `0`);
+- a negative serial where a date is needed is `domain`, Excel's `#NUM!` (Microsoft's
+  pages say so only for `EOMONTH`'s start);
 - serial 0 is 1900-01-00, as Excel shows it: `YEAR` `1900`, `MONTH` `1`, `DAY` `0`
   (Microsoft's `DAY` page gives days from 1 to 31);
 - `AVERAGE` counts a given bool or numeric text, as `SUM`, `MAX` and `COUNT` do
