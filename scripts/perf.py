@@ -345,8 +345,8 @@ def concat_multibyte(rows, chars):
 
 
 def date_columns(rows):
-    """`rows` dates spread over 0001…9999, each read by WEEKDAY, EDATE and
-    EOMONTH columns, summed and counted."""
+    """`rows` dates spread over 2000-01-01…9939 (2,900,000 days from 2000),
+    each read by WEEKDAY, EDATE and EOMONTH columns, summed and counted."""
     first = 730120  # 2000-01-01 as a proleptic Gregorian ordinal
     out = ["# vinex 0.1", "table t",
            "| d: date | w = WEEKDAY(d, 2) | e = EDATE(d, 1) | m = EOMONTH(d, -1) |",
@@ -364,14 +364,25 @@ def date_of_ordinal(n):
     return datetime.date.fromordinal(n).isoformat()
 
 
+# The least and greatest of `text_sort`'s texts by code point: random texts
+# are 3 to 12 of these letters, `A` is a prefix of any that starts with `A`,
+# and `é` (U+00E9) is above every other letter.
+SORT_LEAST = "A"
+SORT_GREATEST = "\u00e9" * 14
+
+
 def text_sort(rows):
-    """`rows` random texts (ASCII letters and `é`), sorted both ways."""
+    """`rows` random texts (ASCII letters and `é`) with the least and the
+    greatest in the middle, sorted both ways: `first` and `last` read the
+    least and the greatest."""
     rng = random.Random(5)
     letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\u00e9"
     out = ["# vinex 0.1", "table s", "| name |", "| - |"]
-    for _ in range(rows):
+    for i in range(rows):
+        if i == rows // 2:
+            out += [f"| {SORT_GREATEST} |", f"| {SORT_LEAST} |"]
         out.append("| " + "".join(rng.choice(letters) for _ in range(rng.randint(3, 12))) + " |")
-    out += ["first = FIRST(s sort by name).name", "last = LAST(s sort by name desc).name"]
+    out += ["first = FIRST(s sort by name).name", "last = FIRST(s sort by name desc).name"]
     return "\n".join(out) + "\n"
 
 
@@ -479,7 +490,8 @@ CASES = [
     ("WEEKDAY, EDATE and EOMONTH columns over 1,000,000 dates", "datecols.vx",
      lambda: date_columns(1_000_000), ["get", "{file}", "c"], "2,000,000", TIMEOUT_S),
     ("1,000,000 texts sorted by code point, both ways", "sorttext.vx",
-     lambda: text_sort(1_000_000), ["get", "{file}", "first", "last"], None, TIMEOUT_S),
+     lambda: text_sort(1_000_000), ["get", "{file}", "first", "last"],
+     f'first = "{SORT_LEAST}"\nlast = "{SORT_GREATEST}"', TIMEOUT_S),
 ]
 
 
