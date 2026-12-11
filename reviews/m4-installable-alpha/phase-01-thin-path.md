@@ -257,3 +257,69 @@ commit. `git rebase --exec '<gate>' 0378f44` over the four fix commits: 4 × `PA
 - **F8 (nit), recorded.** Deviation 11 in the phase file: the signed-off design chose a
   target-level `PENDING` list. Case 18 is noted as a candidate pending case for phase 2
   or 4.
+
+## Fix re-review
+
+- **Reviewer:** fresh agent (Claude Opus 5.5), scoped re-review per phases.md step 5d
+- **Commits:** `git diff 0378f44..7040fc0` (cf6fc97, 0509434, cf3ccc7, 7040fc0)
+- **Date:** 2026-12-11
+- **Gates:** author's per-commit result in Resolution (4 × PASS, 719 tests), not re-run.
+
+### Verdict
+
+**No blockers.** F1, F2, F3, F6 and F7 are fixed in the code; F4, F5 and F8 are
+documentation items, out of this diff's scope. Two new nits below.
+
+### What was checked
+
+- **F1.** `cleanup` now removes two quoted variables. Run by hand: `run --dir "$T/a*"`
+  next to `$T/ab/empty/p` and `$T/ab/tampered/p` (a stub installer that fails). Both
+  siblings survive, and `a*/empty` and `a*/tampered` are removed. The new self-test case
+  (`my dir` with `my/precious` and `cwd/dir/tampered/precious`) passes locally. A name
+  other than `tampered`/`empty` passed to `served` would not be tracked, but there is no
+  such caller.
+- **F6.** `pending` checks `HOME` only after the phrase, so a refusing installer that
+  writes is now caught (the `writes` self-test). `entries` fails only if `cd` fails, which
+  `install` would already have hit. PR #8's Release run on the tip (48891204456) shows
+  `ok pending` on all five pending rows with the new check, and `ok 1`…`ok 9` on musl.
+- **F7.** The trap keeps the step's status: under `bash -eo pipefail`, `false` with this
+  trap exits 1 and prints the log (even when `cat` itself fails), `true` exits 0 and prints
+  nothing. `$server` is set before the trap, so `set -u` is safe.
+- **F3.** Groups are `release-pr-<n>` (cancel in progress) and `release-run-<run_id>`
+  otherwise. A push to `main` or a dispatch never shares a group with another run, so it
+  can be neither cancelled nor held pending by another commit's run; a re-run keeps its
+  run id and its own group. The expression evaluated on CI (run 48891204456, success).
+- **F2.** Against the debug binary: `--version`, `-V`, `--json --version` and
+  `--version check nofile.vx` print `vinex 0.1.0`, exit 0; `check --version` exits 2 with
+  `error[usage]` (JSON with `--json`); `eval --version` exits 1 with `unknown-name`, which
+  the spec no longer contradicts. `eval --help` and `check --help` exit 0, as §12 says.
+
+### New findings
+
+#### R1 — nit: `$self` breaks under an exported `CDPATH`, and every `check_self` fails
+- **Where:** `scripts/install-check.sh:29`,
+  `self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"`.
+- **Scenario (reproduced):** `CDPATH=. sh scripts/install-check.sh --self-test`. `cd
+  scripts` finds the directory through `CDPATH` and prints it, so `$self` is two lines;
+  the four `check_self` cases fail with `exit 127: sh: …/scripts\n…/install-check.sh: No
+  such file or directory`. `tests/scripts.rs` runs the relative `scripts/install-check.sh`,
+  so a developer with `export CDPATH=.:…` in their profile sees
+  `install_check_self_test_inverts_pending` fail. CI doesn't set `CDPATH`.
+- **Fix:** `self="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"`, or
+  `cd … >/dev/null`.
+
+#### R2 — nit: the cleanup self-test passes when the inner run never ran
+- **Where:** `scripts/install-check.sh`, `self_test`, the `my dir` case.
+- **Scenario (reproduced):** in R1's run, the inner `sh "$self" run …` exits 127 before
+  `served` creates anything, yet the line is `ok self-test cleanup`: no sibling deleted,
+  nothing left behind. Any change that makes `run` exit before `served` (a wrong `$self`,
+  a usage error, a missing archive) passes the same way.
+- **Fix:** also require the inner run's exit 1 and its
+  `FAIL 1: expected exit 0 / got exit 1: ERROR: something went wrong` line (`has "$out" …`),
+  so the case proves `run` reached the installer, after creating both directories.
+
+### Out of scope (not in this diff)
+
+`ci.yml` keeps `group: ci-${{ github.ref }}` with the comment "every push to main gets a
+complete run", so F3's scenario (a pending push run on `main` cancelled by a newer one)
+still applies to CI. It belongs on `main`, for example with `fix/ci-timing-flakes`.
