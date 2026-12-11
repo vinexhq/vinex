@@ -1761,7 +1761,7 @@ fn cases() -> Vec<Case> {
                         ("YEAR(45000)", "2,023"),
                         ("COUNT(A1:A5)", "2"),
                         ("MAX(A3, 0)", "0"),
-                        ("YEAR(A9)", "1,899"),
+                        ("YEAR(A9)", "1,900"),
                         ("AND(A3)", "true"),
                         ("OR(A1:A4)", "true"),
                         ("AND(A3, A4, A9)", "true"),

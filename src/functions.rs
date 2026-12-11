@@ -707,6 +707,32 @@ fn excel_arg(v: &Value, kind: Takes, reg: &Registry) -> Value {
     }
 }
 
+/// Excel's (year, month, day) of `v` where a date is needed, when it is a
+/// serial from 0 to 60 rather than a date: Excel's calendar counts a 29
+/// February 1900 (serial 60) and shows serial 0 as 1900-01-00 (§10.2).
+fn excel_early_parts(v: &Value, reg: &Registry) -> Option<(i64, i64, i64)> {
+    let n = match v {
+        Value::Date(_) | Value::Error(_) => return None,
+        // Text reads as a data cell: a date's text is that date.
+        Value::Text(t) => match crate::doc::data_literal(t, reg).0 {
+            Some(Value::Num(n)) => n,
+            _ => return None,
+        },
+        _ => match ops::excel_num(v, reg) {
+            Value::Num(n) => n,
+            _ => return None,
+        },
+    };
+    if !n.unit.is_none() {
+        return None;
+    }
+    match n.v.floor().to_integer().to_i64()? {
+        n @ 0..=31 => Some((1900, 1, n)),
+        n @ 32..=60 => Some((1900, 2, n - 31)),
+        _ => None,
+    }
+}
+
 /// The date of Excel serial `n` (§10.2); a fraction is a time of that day.
 fn serial_date(n: &R) -> Value {
     if n.is_negative() {
@@ -820,6 +846,17 @@ impl<'d> Evaluator<'d> {
         // arms below index `args` within these counts.
         if let Some(e) = arity_of(name).and_then(|(lo, hi)| self.arity(name, args.len(), lo, hi)) {
             return Err(e);
+        }
+        // Excel's calendar before 1900-03-01 (§10.2): `YEAR`, `MONTH` and
+        // `DAY` of a serial from 0 to 60.
+        if ctx.excel && matches!(name, "YEAR" | "MONTH" | "DAY") {
+            if let Some((y, m, d)) = excel_early_parts(&args[0], &self.reg) {
+                return Ok(Value::num(int(match name {
+                    "YEAR" => y,
+                    "MONTH" => m,
+                    _ => d,
+                })));
+            }
         }
         // Excel mode converts each argument by what its parameter takes.
         let converted: Vec<Value>;
@@ -4330,6 +4367,32 @@ mod tests {
     }
 
     #[test]
+    fn excel_mode_date_parts_of_a_serial_before_march_1900_are_excels() {
+        // Excel's calendar: serial 1 is 1900-01-01, 60 its 29 February, and
+        // serial 0 (an empty cell) is 1900-01-00.
+        for (formula, want) in [
+            ("YEAR(A9)", "1,900"),
+            ("MONTH(A9)", "1"),
+            ("DAY(A9)", "0"),
+            ("DATE(YEAR(A9), MONTH(A9) + 1, 1)", "1900-02-01"),
+            ("DATE(YEAR(A9), 1, 1)", "1900-01-01"),
+            ("YEAR(TRUE)", "1,900"),
+            ("DAY(TRUE)", "1"),
+            ("DAY(31)", "31"),
+            ("MONTH(32)", "2"),
+            ("DAY(60)", "29"),
+            ("DAY(61)", "1"),
+            ("MONTH(61)", "3"),
+            ("DAY(\"60\")", "29"),
+            // A date is its own day.
+            ("DAY(1900-01-01)", "1"),
+            ("DAY(\"1900-01-01\")", "1"),
+        ] {
+            assert_eq!(excel(formula), want, "{formula}");
+        }
+    }
+
+    #[test]
     fn excel_mode_npv_counts_only_numbers() {
         // Microsoft's NPV page: blanks, booleans and text are ignored, given or
         // in a reference, so A9, A3, TRUE and "5" are not periods (173.5537,
@@ -4388,8 +4451,10 @@ mod tests {
 
     #[test]
     fn excel_mode_reads_a_blank_as_serial_0_where_a_date_is_needed() {
-        assert_eq!(excel("YEAR(A9)"), "1,899");
-        assert_eq!(excel("DAY(A9)"), "30");
+        // Excel's calendar for the date parts (serial 0 is 1900-01-00), vinex's
+        // date elsewhere.
+        assert_eq!(excel("YEAR(A9)"), "1,900");
+        assert_eq!(excel("DAY(A9)"), "0");
         assert_eq!(excel("EDATE(A9, 0)"), "1899-12-30");
     }
 
@@ -4443,8 +4508,8 @@ mod tests {
 
     #[test]
     fn excel_mode_converts_bools_and_text_where_a_date_is_needed() {
-        assert_eq!(excel("YEAR(TRUE)"), "1,899");
-        assert_eq!(excel("DAY(A3)"), "31");
+        assert_eq!(excel("YEAR(TRUE)"), "1,900");
+        assert_eq!(excel("DAY(A3)"), "1");
         assert_eq!(excel("YEAR(\"2026-01-01\")"), "2,026");
         assert_eq!(excel("YEAR(\"46023\")"), "2,026");
         assert_eq!(excel("ABS(\"2026-01-01\")"), "46,023");

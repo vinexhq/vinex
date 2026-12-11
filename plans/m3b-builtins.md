@@ -472,9 +472,11 @@ zero, no trailing zeros or point, no grouping (`1/3` → `0.333333333333333`, `1
 is at least 10¹⁵ or below 10⁻⁹.
 
 **Serials before 1900-03-01** (N1): Excel counts a 29 February 1900 that never was, so its
-serials 1–60 are one more than vinex's, and its serial 0 is "1900-01-00". So in Excel mode
-`YEAR(A9)` of an empty cell is 1899 in vinex and 1900 in Excel, `DAY(A9)` 30 against 0, and
-`YEAR(TRUE)` (serial 1) 1899 against 1900. §13.6 lists them.
+serials 1–60 are one more than vinex's, and its serial 0 is "1900-01-00". In Excel mode
+`YEAR`, `MONTH` and `DAY` of a serial from 0 to 60 read Excel's calendar (phase 6 review
+F2): `YEAR(A9)` of an empty cell is 1900, `DAY(A9)` 0, `YEAR(TRUE)` 1900, so
+`DATE(YEAR(A9), MONTH(A9) + 1, 1)` is 1900-02-01. Other built-ins read such a serial as
+vinex's date; §13.6 lists the difference.
 
 ## 2. Findings
 
@@ -748,7 +750,7 @@ exit 1 and the code; the message where it is given.
 | 39 | 5 | `"a" < "B"`; `"Zebra" < "apple"`; table `n` with `apple`, `Zebra`, `banana`; `get` of `(n sort by name).name` | `false`; `true`; `["Zebra", "apple", "banana"]` |
 | 40 | 5 | coverage guard over `tests/builtins/*.vx` | every Excel-named built-in in `functions::BUILTINS` (with `FLOOR`, `CEILING`) has a value case, an error case and an `excel-doc` or `closed-form` reference; `NUMBER`, `UNITOF`, `ROWS`, `FIRST`, `LAST`, `prev`, `row` a value case, an error case and a SPEC citation; every `vinex-rule §N` names an existing section |
 | 41 | 6 | `x.vx` (§1.5): `get` of `g.B1` … `g.B12`, `g.A6` | exactly §1.5's output, exit 0 |
-| 42 | 6 | grid with `A1: 5`, `A3: true`, `A5: 2026-01-01`, `A9` empty: `= ROUND(A9, 0)`, `= MOD(A9, 2)`, `= LEN(A9)`, `= UPPER(A9)`, `= A5 * 1`, `= YEAR(45000)`, `= COUNT(A1:A5)`, `= MAX(A3, 0)`, `= YEAR(A9)`, `= AND(A3)`, `= OR(A1:A4)` (with `A4: "5"`), `= AND(A3, A4, A9)` | `0`, `0`, `0`, `""`, `46,023`, `2,023`, `2`, `0`, `1,899`, `true`, `true`, `true` |
+| 42 | 6 | grid with `A1: 5`, `A3: true`, `A5: 2026-01-01`, `A9` empty: `= ROUND(A9, 0)`, `= MOD(A9, 2)`, `= LEN(A9)`, `= UPPER(A9)`, `= A5 * 1`, `= YEAR(45000)`, `= COUNT(A1:A5)`, `= MAX(A3, 0)`, `= YEAR(A9)`, `= AND(A3)`, `= OR(A1:A4)` (with `A4: "5"`), `= AND(A3, A4, A9)` | `0`, `0`, `0`, `""`, `46,023`, `2,023`, `2`, `0`, `1,900`, `true`, `true`, `true` |
 | 43 | 6 | grid: `= LEFT("abc", 1.9)`, `= EDATE(A5, 1.5)`, `= 0^0`, `= POWER(A9, 0)`, `= PMT(5%, 30, 100, 0, 2)`, `= IF("yes", 1, 2)`, `= LEN(1/3)`, `= "x" & 1234567`, `= TEXT(A5, "0")` | `"a"`, `2026-02-01`, `domain` ×2, `-6.1954`, `type`, `17`, `"x1234567"`, `"46023"` |
 | 44 | 6 | top level of the same file: `y = TRUE`; `z = ISNUMBER(2026-01-01)`; grid `= ISNUMBER(A5)`; grid `= "a" == "A"` | `unknown-name`, hint "did you mean `true`?"; `false`; `true`; `true` |
 | 45 | 6 | `table t excel` with `a` `TRUE`, `"5"`, empty, and `c = a + 1`, `s = SUM(a)`, `ok = AND(a)` | `c`: `2`, `6`, `1`; `s` in row 1 `0` (a column read in its row is a reference); `ok` in row 1 `true` |

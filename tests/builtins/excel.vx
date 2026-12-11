@@ -51,10 +51,10 @@ grid c
   B7: = ABS(A5)  # => 46,023
   # ref closed-form = !type
   B8: = ABS("x")  # => !type
-  # vinex-rule §13.6: serial 0 is 1899-12-30 (Excel: 1900)
-  B9: = YEAR(A9)  # => 1,899
-  # vinex-rule §13.6: serial 1 is 1899-12-31 (Excel: 1900)
-  B10: = YEAR(TRUE)  # => 1,899
+  # vinex-rule §13.6: serial 0 is 1900-01-00
+  B9: = YEAR(A9)  # => 1,900
+  # ref closed-form = 1900
+  B10: = YEAR(TRUE)  # => 1,900
   # ref closed-form = 2023
   B11: = YEAR(45000)  # => 2,023
   # ref closed-form = 2026
@@ -65,6 +65,14 @@ grid c
   B14: = YEAR("x")  # => !type
   # ref closed-form = 2026-01-01
   B15: = EDATE(A5, A9)  # => 2026-01-01
+  # vinex-rule §13.6: serial 0 is 1900-01-00
+  B16: = DAY(A9)  # => 0
+  # vinex-rule §13.6: serial 0 is 1900-01-00
+  B17: = DATE(YEAR(A9), MONTH(A9) + 1, 1)  # => 1900-02-01
+  # ref closed-form = 29
+  B18: = DAY(60)  # => 29
+  # ref closed-form = 3
+  B19: = MONTH(61)  # => 3
 
 # Dates are serial numbers (§10.2): from 1899-12-30.
 grid s

@@ -1593,9 +1593,12 @@ formulas give Excel's results:
   anywhere else is its serial: `A5 * 1` is `46,023`), in comparisons with numbers
   (`A5 > 40000`), and as function arguments; they display as dates. Excel counts a
   29 February 1900 that never existed, so its serials 1–60 are one more than vinex's
-  and its serial 0 is "1900-01-00". A number where a date is needed is the date of
-  that serial, its fraction a time of the day (`YEAR(45000.5)` is `2,023`); a negative
-  one is `domain` ("a date serial must be 0 or more, found -1"), as Excel's `#NUM!`.
+  and its serial 0 is "1900-01-00". `YEAR`, `MONTH` and `DAY` of a serial from 0 to 60
+  read Excel's calendar, where January 1, 1900 is serial 1 (`DAY(60)` is `29`;
+  `YEAR(A9)`, `MONTH(A9)` and `DAY(A9)` of an empty cell are `1900`, `1` and `0`, so
+  `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`). A number where a date is
+  needed is the date of that serial, its fraction a time of the day
+  (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0 or more, found -1"), as Excel's `#NUM!`.
   `DATE`'s year from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`); below 0
   or above 9999 is `domain` ([§8.4](#84-dates))
 - a fraction where a whole number is needed is truncated toward zero
@@ -1677,7 +1680,7 @@ grid g
   B3: = A2 > 40000          # => true
   B4: = ABS(A9) + LEN(A9)   # => 0
   B5: = YEAR(45000)         # => 2,023
-  B6: = YEAR(A9)            # => 1,899
+  B6: = YEAR(A9)            # => 1,900
   A3: true
   A4: "5"
   B7: = SUM(A3) + MAX(A4, 3)   # => 3
@@ -1690,6 +1693,7 @@ grid g
   B14: = LEFT("abc", 1.9)      # => "a"
   B15: = ISERROR(0^0)          # => true
   B16: = NPV(10%, 110, A3, A9, A4, 121)   # => 200
+  B17: = DATE(YEAR(A9), MONTH(A9) + 1, 1)   # => 1900-02-01
 ```
 
 ### 10.3 Evaluation
@@ -2397,9 +2401,11 @@ Built-ins match Excel unless listed here. Characterisation files cite these entr
 - `FIND` with no match is `not-found` (Excel `#VALUE!`), so `IFNA` catches it;
 - `NPV` returns the first error among its values (Microsoft's `NPV` page: error values
   are ignored);
-- serials before 1900-03-01 differ by one (Excel's 29 February 1900); serial 0 is
-  1899-12-30, so `YEAR(A9)` of an empty cell is 1899 (Excel 1900) and `DAY(A9)` 30
-  (Excel 0); `YEAR(TRUE)` is 1899 (Excel 1900);
+- serials before 1900-03-01 differ by one (Excel's 29 February 1900) everywhere but
+  `YEAR`, `MONTH` and `DAY` of a serial ([§10.2](#102-excel-mode)): a date before
+  1900-03-01 is one less than Excel's serial, and other built-ins read a serial from 0
+  to 60 as vinex's date (`EDATE(A9, 1)` of an empty cell is `1900-01-30`; Excel's
+  serial 31, 1900-01-31); `WEEKDAY` agrees;
 - dates have no time of day: a fraction of a day added to a date is `type` (Excel: a
   date and time);
 - text order may differ from Excel's collation for punctuation and accented letters:
@@ -2416,6 +2422,8 @@ importer checks them against Excel's cached values):
 - the finance `type` in Excel mode: non-zero is `1` (as LibreOffice);
 - `IF("TRUE", …)` accepts the text as a condition;
 - `VALUE` of an empty cell is `type`, as `VALUE("")`;
+- serial 0 is 1900-01-00, as Excel shows it: `YEAR` `1900`, `MONTH` `1`, `DAY` `0`
+  (Microsoft's `DAY` page gives days from 1 to 31);
 - `AVERAGE` counts a given bool or numeric text, as `SUM`, `MAX` and `COUNT` do
   (Microsoft's `AVERAGE` page says they are not counted, against its own rule for
   references).
