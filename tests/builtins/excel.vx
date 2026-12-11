@@ -254,6 +254,8 @@ grid t
   B17: = TEXT(1, A9)  # => ""
   # vinex-rule §10.2: TEXT's format is text, a number its General format
   B18: = TEXT(1.5, 0)  # => "2"
+  # vinex-rule §10.2: only a plain number with a date format is the date of that serial
+  B19: = TEXT(5 USD, "yyyy")  # => !type
 
 # Excel's numeric rules (§10.2): DATE's year, truncation, 0^0, the finance type,
 # ISNUMBER of a date, text conditions. EDATE's page truncates a fraction of months

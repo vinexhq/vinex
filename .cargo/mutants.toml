@@ -29,4 +29,12 @@ exclude_re = [
     # 57): with `+` fewer needles take it, and the search finds nothing in a
     # text shorter than the needle all the same.
     ":57: replace - with \\+ in Evaluator<'d>::text$",
+    # XLOOKUP charges the keys it compares in batches of 1,024 so that a
+    # scan out of steps stops early. These charge the same steps at other
+    # times (each key, or all at the end): a scan out of steps is out of
+    # steps either way, and the result is the same; only how soon a long
+    # scan stops differs.
+    "replace == with != in Evaluator<'d>::xlookup$",
+    "replace % with / in Evaluator<'d>::xlookup$",
+    "replace % with \\+ in Evaluator<'d>::xlookup$",
 ]

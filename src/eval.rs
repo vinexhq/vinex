@@ -4426,6 +4426,16 @@ mod tests {
     }
 
     #[test]
+    fn an_xlookup_counts_the_text_it_returns_once() {
+        // A value of 10,000 bytes found 20 times: about 100 steps for each
+        // return and as many for LEN reading it, 4,204 in all.
+        let decls = format!("big = \"{}\"\nL = [\"x\"]\nV = [big]\n", "a".repeat(10_000));
+        let finds = ["LEN(XLOOKUP(\"x\", L, V))"; 20].join(" + ");
+        assert!(runs_out_of_steps(&decls, &[&finds], 4_000));
+        assert!(!runs_out_of_steps(&decls, &[&finds], 5_000));
+    }
+
+    #[test]
     fn text_given_to_a_built_in_counts_a_step_per_100_bytes() {
         let decls = format!("big = \"{}\"\n", "a".repeat(100_000));
         let lens = ["LEN(big)"; 10].join(" + ");

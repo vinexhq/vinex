@@ -1647,7 +1647,7 @@ formulas give Excel's results:
   quantity with a unit in a character function is `type`; `&`, `CONCAT` and
   `TEXTJOIN` write it as displayed
 - `TEXT` of a date with a number format is its serial (`TEXT(A5, "0")` is
-  `"46023"`), of a number with a date format the date of that serial; a blank is `0`,
+  `"46023"`), of a plain number with a date format the date of that serial; a blank is `0`,
   numeric text is formatted, other text returned unchanged. Its format is text: a
   blank is `""`, a number its General format (`TEXT(1.5, 0)` is `"2"`), and an empty
   format makes `""`
