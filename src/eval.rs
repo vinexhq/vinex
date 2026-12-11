@@ -4401,6 +4401,31 @@ mod tests {
     }
 
     #[test]
+    fn an_xlookup_counts_a_step_per_text_key_and_per_100_bytes_of_it() {
+        // Ten keys of 10,000 bytes: 101 steps each, ten times over.
+        let long = format!(
+            "big = \"{}\"\nL = [{}, \"x\"]\nV = [{}]\n",
+            "a".repeat(10_000),
+            ["big"; 10].join(", "),
+            ["1"; 11].join(", ")
+        );
+        let finds = ["XLOOKUP(\"x\", L, V)"; 10].join(" + ");
+        assert!(!runs_out_of_steps(&long, &["L", "V"], 3_000));
+        assert!(runs_out_of_steps(&long, &[&finds], 3_000));
+        assert!(!runs_out_of_steps(&long, &[&finds], 20_000));
+        // 50,000 short keys: a step each.
+        let keys = (1..=50_000).map(|k| format!("\"k{k}\""));
+        let short = format!("L = [{}]\nN = L\n", keys.collect::<Vec<_>>().join(", "));
+        let budget = 80_000;
+        assert!(!runs_out_of_steps(&short, &["L", "N"], budget));
+        assert!(runs_out_of_steps(
+            &short,
+            &["XLOOKUP(\"none\", L, N)"],
+            budget
+        ));
+    }
+
+    #[test]
     fn text_given_to_a_built_in_counts_a_step_per_100_bytes() {
         let decls = format!("big = \"{}\"\n", "a".repeat(100_000));
         let lens = ["LEN(big)"; 10].join(" + ");

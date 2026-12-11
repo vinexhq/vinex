@@ -41,6 +41,9 @@ first_empty = FIRST([])  # => !not-found
 # vinex-rule §13.1: FIRST of an empty table is `not-found`
 first_empty_table = FIRST(flows where amount > 100)  # => !not-found
 
+# vinex-rule §13.1: LAST is a table's last row
+last_row = LAST(flows).amount  # => 30
+
 # vinex-rule §13.1: LAST is a list's last item
 last_list = LAST([3, 2, 1])  # => 1
 

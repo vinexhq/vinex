@@ -25,4 +25,8 @@ exclude_re = [
     # finds it within the limit, and only costs time.
     "replace > with >= in may_case_map_past_limit$",
     "replace may_case_map_past_limit -> bool with true$",
+    # FIND's early out for a needle longer than the text left (column
+    # 57): with `+` fewer needles take it, and the search finds nothing in a
+    # text shorter than the needle all the same.
+    ":57: replace - with \\+ in Evaluator<'d>::text$",
 ]
