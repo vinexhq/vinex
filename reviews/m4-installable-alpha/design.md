@@ -564,3 +564,17 @@ only partly resolved (R1, R2); B1 and the rest are resolved. The draft-release f
 attestations made before publishing, and dist without `ci` all hold up. In the designed
 flow, no step publishes before a human approval. The gap is outside that flow: a modified
 branch workflow can publish or alter a GitHub Release (R1).
+
+## Changes after re-review
+
+Design draft 3. All seven findings were accepted; none was rejected.
+
+| Finding | How it was handled |
+|---------|--------------------|
+| **R1** | H3 now turns on **immutable releases** before phase 1, so a published release's assets and tag are locked. New **D15 (a)**, recommended: a ruleset on all tags (no creation, update or deletion) with only Repository admin bypassing. No workflow token can create a tag. `draft-release` only drafts, and the human publishes the checked draft, which creates the tag. Publishing triggers the new `publish.yml` (`release: published`): verify, then `crates-io`. This needs no new credential. D15 (b), a GitHub App key in a `release` environment, and (c), accept the risk, are listed with their costs. U9 is now a phase-1 probe: a workflow token's API tag creation, through a ref and through a release, must be refused, or the human picks (b)/(c). §5.3 records what's left: draft assets replaceable before the publish (detected by `verify-release`), branch attestations (refused by the new `--source-ref refs/heads/main` in the user's check), and the human's admin credentials. Goal 3 is reworded to claim only this |
+| **R2** | H4 now lists Contents, Pull requests and Workflows write, Metadata read, and no Actions, Deployments, Environments or Administration. It says the token stops dispatching and approving but, acting as an admin, could still push a tag or publish a draft. It also says the ruleset, not H4, stops workflows. §5.3 matches |
+| **R3** | The tag ruleset's bypass is Repository admin, so the human's deletions in the recovery steps work. On `crates-io`, "Allow administrators to bypass" is off. "Prevent self-review" stays off, because the human both publishes and approves. The `release` environment is gone (D15 (a)) |
+| **R4** | H7's recovery: for alpha.1, also `cargo yank` the version H6 published. Version numbers are never reused. Phase 6 checks what GitHub allows for deleting an immutable release |
+| **R5** | D9 and H2: `git rebase --signoff $(git merge-base origin/main HEAD)`, which signs every commit since the merge base, with the mapping recorded for all of them |
+| **R6** | `global` writes `dist build --artifacts=global --output-format=json` to `target/distrib/dist-manifest.json`. Verified in the POC: the command prints the merged manifest on stdout and writes no such file itself. `draft-release` takes the tag, title and notes from it |
+| **R7** | §11 amends the roadmap's §8 M4 row (D6 no longer a precondition) and §13's "One tag drives every channel" row. The D6 amendment no longer names §13, and §13's "D3 search before M4" stays. The supply-chain line gains immutable releases from M4 |
