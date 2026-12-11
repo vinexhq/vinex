@@ -166,4 +166,39 @@ CLAUDE.md's gate command.
 **Verdict: CHANGES REQUESTED** (S1, S2).
 
 ## Resolution
-_To be filled in by the author._
+
+All findings fixed. Commits 0f9c710..a99e36d. Every one passes the full gate (nextest 716
+passed, clippy for the host and `x86_64-pc-windows-msvc`, fmt, `calc --check SPEC.md`,
+`oracle.py --check tests/builtins/`), checked with `git rebase --exec` from 9c5bf35. The
+gate script uses `set -euo pipefail` and ends its `&&` chain with `&& echo PASS`.
+
+- [x] **S1** (6691095): behaviour kept and specified. The below-range arm of
+  `rounded_quotient` is deliberate. §8.1 bounds results, and `CEILING(1e-9999, 1e9999)`'s
+  result `1e9999` is in range and exact, so making the intermediate quotient `limit` would
+  refuse a representable answer. §13.4 now says, for `MOD`: a quotient `a/b` above
+  10^10000 is `limit`; one below 10^-10000 is no error (`MOD(1e-9999, 1e9999)` is
+  `1e-9999`). For FLOOR/CEILING it says "Units and range as `MOD`", with
+  `FLOOR(1e9999, 1e-9999)` → `limit` and `CEILING(1e-9999, 1e9999)` → `1e9999`. §8.1
+  rule 3 adds that the bound is on results, not the quotient inside these three. A
+  checked example in §13.4 (`tiny = CEILING(1e-9999, 1e9999)  # => 1e9999`) fails
+  `calc --check` when the arm's `(true, true) => 1` is set to `0`. Both `maths.vx` cases
+  now cite the new sentence. No user-visible change.
+- [x] **S2** (0f9c710): `excel.vx` grid `c`, with `A6: 1899-12-31`: `AND(A6)` →
+  `false`, `OR(A6)` → `false`, `XOR(A6, A5)` → `true`, `IF(A6, "t", "f")` → `"f"`,
+  citing §10.2's condition row. With `as_bool`'s arm set to `Value::Date(_) if excel =>
+  Ok(true)`, `characterisation` fails on all four. `OR(A6)` is used instead of the
+  suggested `OR(A6, A5)`, because that one is `true` either way.
+- [x] **N1** (a99e36d): the reason now reads "without `pipefail` a pipe reports the last
+  command's status, so a failing test passes; with it, the cut output still hides which
+  test failed".
+- [x] **N2** (a99e36d): "43 survivors in `src/functions.rs`, 32 of them untested paths".
+- [x] **N3** (a99e36d): "The finance helpers are named for their group:", with the
+  `--re` reason dropped.
+- [x] **N4** (a99e36d): "Not done" no longer lists this review. The phase file says
+  "three refactors and a rename"; design §8 phase 7 and §11 name the rename too.
+- [x] **N5** (a99e36d): the §10.2 table's date row reads "a plain number: the date with
+  that serial", and the example is `YEAR(1899-12-31)` is `1,899`.
+- [x] **N6** (a99e36d): `policies.md`'s N × M rule was the existing one that didn't stop
+  these findings. It now adds that each phase task whose code walks a collection names
+  its N × M shape and target time as an acceptance criterion, timed by the implementer
+  before review. The retrospective's row and "Process changes adopted" point to it.
