@@ -321,7 +321,8 @@ run() {
     case_9
 }
 
-# A target that has no download yet: the installer must refuse this platform.
+# A target that has no download yet: the installer must refuse this platform
+# and leave HOME empty.
 pending() {
     out="$scratch/stdout"
     err="$scratch/stderr"
@@ -335,6 +336,8 @@ pending() {
         failed=1
     elif ! grep -q "there isn't a download for your platform" "$err"; then
         fail "pending $target" "\"there isn't a download for your platform\"" "exit $code: $(cat "$err")"
+    elif in_home=$(entries "$home") && [ -n "$in_home" ]; then
+        fail "pending $target" "nothing installed" "$(list "$in_home")"
     else
         ok "pending $target"
     fi
@@ -382,6 +385,15 @@ EOF
     check_self "run that fails" 1 "FAIL 1: expected exit 0 / got exit 1: ERROR: something went wrong" \
         run "$broken" "$t"
     check_self "pending that is refused" 0 "ok pending $t" pending "$refuses" "$t"
+    writes=$(fresh)
+    cat >"$writes/vinex-installer.sh" <<'EOF'
+mkdir -p "$HOME/.config/vinex" && : >"$HOME/.config/vinex/env.sh"
+echo "ERROR: there isn't a download for your platform x86_64-unknown-linux-musl" >&2
+exit 1
+EOF
+    check_self "pending that writes to HOME" 1 \
+        "FAIL pending $t: expected nothing installed / got .config .config/vinex .config/vinex/env.sh" \
+        pending "$writes" "$t"
 
     # A served directory whose path has a space, run from a directory holding
     # `dir/tampered`: only <dir>/empty and <dir>/tampered are removed.
