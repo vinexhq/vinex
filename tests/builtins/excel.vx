@@ -229,6 +229,10 @@ grid t
   B15: = A9 >= ""  # => true
   # vinex-rule §10.2: a quantity with a unit in a character function is `type`
   B16: = LEN(5 USD)  # => !type
+  # vinex-rule §13.6: in Excel mode TEXT with an empty format is ""
+  B17: = TEXT(1, A9)  # => ""
+  # vinex-rule §10.2: TEXT's format is text, a number its General format
+  B18: = TEXT(1.5, 0)  # => "2"
 
 # Excel's numeric rules (§10.2): DATE's year, truncation, 0^0, the finance type,
 # ISNUMBER of a date, text conditions.

@@ -673,7 +673,8 @@ fn takes(name: &str, i: usize) -> Takes {
         | ("LEFT" | "RIGHT" | "MID" | "TEXTJOIN", 0)
         | ("TEXTJOIN", 2..)
         | ("SUBSTITUTE", 0..=2)
-        | ("FIND", 0 | 1) => Takes::Text,
+        | ("FIND", 0 | 1)
+        | ("TEXT", 1) => Takes::Text,
         _ => Takes::Any,
     }
 }
@@ -2319,6 +2320,10 @@ const TEXT_FORMATS: &str =
 /// date and other text unchanged; a date with a number format is its
 /// serial, a number with a date format the date of that serial.
 fn excel_text_format(v: Value, fmt: &str, reg: &Registry) -> Result<String, Value> {
+    // An empty format makes empty text.
+    if fmt.is_empty() {
+        return Ok(String::new());
+    }
     let v = match v {
         Value::Blank => Value::num(int(0)),
         Value::Text(t) => match crate::doc::data_literal(&t, reg).0 {
@@ -4673,6 +4678,16 @@ mod tests {
         );
         assert_eq!(excel("TEXTJOIN(\",\", TRUE, A1:A5)"), "\"5,TRUE,5,46023\"");
         assert_eq!(excel("TEXTJOIN(\",\", FALSE, A1:A3)"), "\"5,,TRUE\"");
+    }
+
+    #[test]
+    fn excel_mode_text_reads_a_blank_format_as_empty_text() {
+        // §10.2: a blank is "" in every built-in argument, and an empty format
+        // makes empty text.
+        assert_eq!(excel("TEXT(1, A9)"), "\"\"");
+        assert_eq!(excel("TEXT(1, \"\")"), "\"\"");
+        // A number format given as a number is its text (General format).
+        assert_eq!(excel("TEXT(1.5, 0)"), "\"2\"");
     }
 
     #[test]

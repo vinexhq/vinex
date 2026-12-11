@@ -1640,7 +1640,9 @@ formulas give Excel's results:
   `TEXTJOIN` write it as displayed
 - `TEXT` of a date with a number format is its serial (`TEXT(A5, "0")` is
   `"46023"`), of a number with a date format the date of that serial; a blank is `0`,
-  numeric text is formatted, other text returned unchanged
+  numeric text is formatted, other text returned unchanged. Its format is text: a
+  blank is `""`, a number its General format (`TEXT(1.5, 0)` is `"2"`), and an empty
+  format makes `""`
 - **argument coercion**: each built-in argument converts by what the parameter takes
   (table below)
 - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
@@ -1660,7 +1662,8 @@ their arguments themselves (above).
 Numbers are the arguments of the maths and finance functions, `DATE`'s parts and the
 counts and positions of `LEFT`, `RIGHT`, `MID`, `FIND`, `SUBSTITUTE`, `WEEKDAY`,
 `EDATE` and `EOMONTH`; dates the first argument of `YEAR`, `MONTH`, `DAY`, `WEEKDAY`,
-`EDATE`, `EOMONTH` and both of `DAYS`; text the character functions' text, and
+`EDATE`, `EOMONTH` and both of `DAYS`; text the character functions' text, `TEXT`'s
+format, and
 `CONCAT`'s and `TEXTJOIN`'s parts and separator, in a range too; conditions those of
 `IF`, `IFS`, `NOT`, `TEXTJOIN`'s `ignore_empty`, `where` and given arguments of `AND`,
 `OR` and `XOR`. Excel's documented results that vinex doesn't give are listed in
@@ -2417,7 +2420,7 @@ Built-ins match Excel unless listed here. Characterisation files cite these entr
 importer checks them against Excel's cached values):
 - `FLOOR(x, 0)` is `div-zero`;
 - `TEXT` of a negative value that rounds to zero prints no sign; `TEXT` of a bool is
-  `type`;
+  `type`; in Excel mode `TEXT` with an empty format is `""` (`arg` outside it);
 - General format switches to scientific at 10¹⁵ and below 10⁻⁹;
 - the finance `type` in Excel mode: non-zero is `1` (as LibreOffice);
 - `IF("TRUE", …)` accepts the text as a condition;
