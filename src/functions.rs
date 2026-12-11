@@ -3296,6 +3296,18 @@ mod tests {
     }
 
     #[test]
+    fn rounding_an_inexact_value_leaves_it_inexact() {
+        assert_eq!(eval_exact("ROUND(SQRT(2), 2)"), ("1.41".into(), false));
+        assert_eq!(eval_exact("ROUND(2 / 3, 2)"), ("0.67".into(), true));
+    }
+
+    #[test]
+    fn a_remainder_of_an_inexact_value_is_inexact() {
+        assert!(!eval_exact("MOD(SQRT(2), 1)").1);
+        assert!(!eval_exact("MOD(3, SQRT(2))").1);
+    }
+
+    #[test]
     fn an_npv_with_an_inexact_value_is_inexact() {
         let src = "NPV(5%/month, 100 USD/week, 2^0.5 * 1 USD/week)";
         assert!(!eval_exact(src).1, "{src} is exact");

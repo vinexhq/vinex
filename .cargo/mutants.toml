@@ -17,4 +17,7 @@ exclude_re = [
     # no list takes it (its first value has its own unit), and the general
     # path, which sorts by comparison keys, picks the same middle values.
     ":69: replace == with != in Evaluator<'d>::maths$",
+    # MIN and MAX: a best number whose hint is already the join of all the
+    # hints is rebuilt with that same hint, so `true` only costs a clone.
+    "replace match guard hint\\.is_some_and\\(\\|h\\| h != n\\.hint\\) with true in Evaluator<'d>::maths",
 ]

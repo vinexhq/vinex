@@ -665,6 +665,9 @@ product_text = PRODUCT("a")  # => !type
 # vinex-rule §8.3: MAX cannot compare two dimensions
 max_dimensions = MAX(1 USD, 1 kg)  # => !unit-mismatch
 
+# vinex-rule §12.1: outside Excel mode MIN takes no text, in a list either
+min_list_text = MIN([1, "x"])  # => !type
+
 # vinex-rule §12.1: ABS takes a number, not text
 abs_text = ABS("a")  # => !type
 
