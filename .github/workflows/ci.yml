@@ -151,7 +151,8 @@ jobs:
             cargo build --release --target ${{ matrix.target }}
           fi
       # Roadmap §3: every case within the default resource limits, each
-      # within its ceiling and 3x its recorded baseline (scripts/perf.py).
+      # within its limit for this target: 3x its median on this runner,
+      # 1.5x its worst, and its roadmap ceiling (scripts/perf.py).
       - name: Run the performance cases
         shell: bash
         run: |
