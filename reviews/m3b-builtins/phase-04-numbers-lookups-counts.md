@@ -340,3 +340,84 @@ Gates after the fixes: `git rebase --exec` with the full gate (nextest, clippy, 
 `python3 scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every
 case within its limit (new: `xlookupearly.vx` 3.1 s, `countmany.vx` 3.7 s,
 `summany.vx` 4.6 s). Mutation testing not run (deferred to phase 7).
+
+## Fix re-review (2026-12-10)
+
+- **Reviewer:** the same adversarial reviewer agent (Claude Opus 5.5), scoped to the fix
+  diff `b07a3f9..6b4e4ed` and the findings above.
+- **Gates at 6b4e4ed:** `cargo nextest run` (642 passed), clippy, fmt,
+  `calc --check SPEC.md`, the oracle: all green.
+- **Timings:** release, aarch64 laptop. Files regenerated in a private directory. The
+  two 10,000-cell runs ran side by side, so they are slightly pessimistic.
+
+| Finding | Status | Checked |
+|---|---|---|
+| F1 (blocker) | **Fixed**, with one regression (R1) | My scenarios and the paste check are below. |
+| F2 | **Fixed** | 10,000 early `XLOOKUP` cells over 1,000,000 rows: values in **3.75 s** (was `resource` at 7.1 s). Late match: `resource` after 369 s, about 37 ns a compared key, so bounded and under the ~90 ns calibration. |
+| F3 | **Fixed** | 1,000 cells `COUNT(t.a, k)`: 5.7 s (was 24.0 s). `COUNT(t.d, k)`: 4.7 s. 200 cells `COUNTA(t.s, k)`: 2.1 s (was 8.5 s). |
+| F4 | **Fixed** | Case 36 has its own table, which must name exactly `BUILTINS`, and it calls each built-in with the least and the most counts as well as one past each. |
+| F5 | **Fixed** | No hint for `25 EUR > 1 USD/month` or `25 EUR + 1 USD/month`. `EUR` vs `USD` keeps it; `MOD` shares `currency_swap`. |
+| F6 | **Fixed** | 100 cells `SUM(t.a, k)`: 5.75 s (was about 24 s). 10,000 cells: `resource` after **313 s** (claim 306 s), about 31 ns a step. |
+| N1 | Fixed (documented) | SPEC §13.4 states the 34-digit rule, with the `MOD(SQRT(2) * 1e20, 1)` example. |
+| N2 | Fixed | `MOD(4%/month, 1%)` → `unit-mismatch`, hint `1%/month`; same for `1‰`. `MOD(10 USD, 3%)` and `FLOOR(10 USD, 5%)` → `unit-mismatch`. `MOD(10, 3%)` is still 0.01 and `MOD(10 USD, 3)` still 1 USD. |
+| N3 | Fixed | `t limit 1e30` is every row. `t limit 3 / 2`, `t[1.5]`, `t[3 / 2]` give "found 1.5" with the hint wrapping the source. `[1, 2][1e30]` → `ref`. See nit R2. |
+| N4 | Fixed | `MIN(25 EUR, 1 USD)` → "cannot compare EUR with USD", `to EUR`. `MAX(1 USD, 25 EUR)` → `to USD`. Ties keep the first (`MIN(1 m, 100 cm)` is `1 m`; `MIN(100 cm, 1 m)` is `100 cm`). |
+| N5 | Fixed (documented) | SPEC scopes "as Excel" to `MIN`/`MAX`, and states `PRODUCT`'s 1 as vinex's rule. |
+| N6 | Fixed | `LEFT("abc", 2 m)` → "found a quantity in m". |
+
+### F1 checks
+
+- **Whole numbers that only looked whole:**
+  - `LEFT("abcdef", 1.9999999)` → "found 1.9999999", hint `ROUNDDOWN(1.9999999)`.
+  - `DATE(2026, 2.9999999, 1)` → "found 2.9999999".
+  - `LEFT("abcdef", 1e30+0.5)` → "found 1000000000000000000000000000000.5".
+- **The hint wraps the argument as written, so the formula is kept:**
+  - In a file: `n / 2` → `ROUNDDOWN(n / 2)`.
+  - `SQRT(2)`, `150%`, `IF(true, 1.5, 0)`, `1 / 2` (EDATE) are each wrapped as written.
+  - Computed column `LEFT("abc", a / 2)` → `ROUNDDOWN(a / 2)`; `prev(a, n / 2)` →
+    `ROUNDDOWN(n / 2)`.
+  - Inside `fn f(x) = LEFT("abc", x)` → `ROUNDDOWN(x)`, located in the function body,
+    where it pastes.
+  - Parenthesised `(3/2)` → `ROUNDDOWN(3/2)`.
+- **Changed lines checked for regressions:**
+  - `with_round_hint` runs only on a fresh error from `builtin`; arguments that are
+    errors return before it.
+  - The bare `whole` calls left are `prev`, `limit` and indexes, and each maps the
+    argument.
+  - `XLOOKUP` stops mid-scan on the budget and returns `Ok(None)`. That is safe because
+    `limits::step` is sticky, so the caller's `step(0)` stops the evaluation rather than
+    taking the fallback.
+  - `Summing` agrees with `+` for mixed `%`/`‰`/plain values, a unit followed by a plain
+    number (same error), and i64-overflowing money (`SUM(9223372036854775807 USD, 1 USD,
+    0.5 USD)` exact).
+  - JSON unchanged in shape.
+
+### New findings
+
+- **R1 — should-fix (a regression in the F1 fix): a negative fraction is shown as `n/d`.**
+  - **Where:** `src/functions.rs` `not_whole`. `num::parse_decimal` reads unsigned
+    literals only, so `"-1.5"` fails to parse and falls through to the fraction.
+  - **Scenario:**
+
+    | Input | Message ends with | Expected |
+    |---|---|---|
+    | `RIGHT("abc", -1.5)` | "found -3/2" | "found -1.5" |
+    | `ROUND(1.25, -0.5)` | "found -1/2" | "found -0.5" |
+    | `EDATE(2026-01-31, -1.5)` | "found -3/2" | "found -1.5" |
+    | `LEFT("abcdef", -1234567.5)` | "found -2469135/2" | "found -1234567.5" |
+    | `[1, 2, 3][-1.5]` | "found -3/2" | "found -1.5" |
+
+    SPEC §13.4 says "showing it as it is"; `n/d` is reserved for 34 digits that round to
+    a whole number.
+  - **Fix:** test the absolute value (`parse_decimal(decimal.trim_start_matches('-'))`),
+    and add a negative case to `…_is_shown_as_it_is_not_as_displayed`.
+- **R2 — nit: an index beyond `i64` on a list says "row", with grouping commas.**
+  - **Scenario:** `[1, 2][9223372036854775807]` → `ref` "row 9,223,372,036,854,775,807 is
+    out of range (1 to 2)".
+  - "row" names a list item; `[1, 2][5]` says "row 5" too, which predates this phase.
+    The digits are grouped while smaller integers aren't.
+  - **Fix:** say "item" for lists, and write the number without grouping, as the
+    message for smaller ints does.
+
+**Verdict: APPROVE once R1 is fixed.** No blockers remain. R1 is a small should-fix with
+a one-line fix and a test, so it needs no further re-review.
