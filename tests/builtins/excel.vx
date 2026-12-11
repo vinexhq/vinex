@@ -87,6 +87,14 @@ grid c
   B24: = YEAR(A6)  # => 1,899
   # vinex-rule §10.2: text reads as a data cell, so a date's text keeps its parts
   B25: = YEAR("1899-12-31")  # => 1,899
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B26: = AND(A6)  # => false
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B27: = OR(A6)  # => false
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B28: = XOR(A6, A5)  # => true
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B29: = IF(A6, "t", "f")  # => "f"
 
 # Dates are serial numbers (§10.2): from 1899-12-30.
 grid s
