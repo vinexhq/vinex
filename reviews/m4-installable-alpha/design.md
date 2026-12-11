@@ -424,3 +424,143 @@ New in draft 2, for sign-off:
 - H4 (a narrower agent credential) and H8 (Apple enrolment, formerly H7) are new gates.
 
 Rejected: none.
+
+## Re-review
+
+- **Reviewer:** a fresh adversarial reviewer agent (Claude Opus 5.5), not the author
+- **Scope:** `git diff da9afc2..d8699a2 -- plans/m4-installable-alpha.md` (draft 2), judged
+  on the design text against B1, S1–S13, N1–N12, roadmap M4/§3/§9/§10/§11 and
+  `workflow.md`/`design-and-planning.md`. "Changes after review" was not taken as evidence.
+- **Date:** 2026-12-11
+
+### What was checked, and how
+- **dist without its generated CI.** The POC tree (`/private/tmp/m4-poc/vinex`) has the
+  §3.1 config with `hosting = "github"` and no `ci`. Its `target/distrib` holds both
+  installers, `sha256.sum`, the per-archive `.sha256` files, `source.tar.gz` and a
+  per-target `aarch64-apple-darwin-dist-manifest.json`. The captured global manifest
+  (`/private/tmp/m4-poc/global.json`) has `announcement_title` `0.1.0-alpha.1 - 2026-12-11`,
+  `announcement_is_prerelease: true`, and a GitHub body made of the changelog section and
+  then the install tables. So the claim holds: dist 0.34 builds installers, checksums and
+  release notes this way. The only gap is R6.
+- **Installers and draft releases.** The installers hard-code
+  `releases/download/v<version>/…`. A draft's assets aren't served there; they live under
+  an `untagged-…` URL that only pushers can see. The design runs no installer against the
+  draft. Before publishing it compares digests through the API and runs
+  `gh attestation verify`, and the one-liners are first run in `verify-release`, after
+  publishing. That order is right.
+- **Attestations on draft assets.** `attest-build-provenance` attests local files by digest,
+  and `gh attestation verify` looks attestations up by digest. Neither depends on the
+  release's state, so verifying before publishing works.
+- **The empty-`HOME` file set** (`/private/tmp/m4-poc/xdg-home`) is exactly §1.1's seven
+  files. The sh installer's `wget` branch passes no flags that busybox lacks
+  (`wget "$1" -O "$2"`), so case 13 is plausible.
+- **Repository creation:** `created_at` 2026-12-07T23:19:31Z equals the `PublicEvent`, so
+  "public since creation" holds.
+- **The roadmap text** that D13 and D14 amend: §3, §8's table, D3, D6, D8, §10 and §13.
+
+### Original findings
+- **B1:** resolved by D9 (a), H2's explicit yes and `-s` from phase 1. One wording gap
+  remains (R5).
+- **S1:** resolved (D13 and its amendments).
+- **S2:** **partly resolved**. crates.io is now gated technically: the trusted publisher
+  requires environment `crates-io`, and that environment only deploys from `main`. The
+  GitHub Release is not gated (R1), and H4 can't do what it claims (R2).
+- **S3–S13 and N1–N12:** resolved in the design text. S12's dist digests are verified for
+  one asset so far; phase 1 verifies the rest, as stated.
+
+### New findings
+
+**R1 (should-fix): environments gate only the jobs that name them. A branch workflow can
+still publish or alter a GitHub Release with no approval, so Goal 3 overclaims.**
+- **Scenario:** someone with push access (an agent, under D1, from phase 1) pushes a
+  branch. In it, `release.yml` (or a new workflow) gets a job with
+  `permissions: contents: write` that runs on `pull_request` or `push`. The H3 (1) setting,
+  "read repository contents", is only a default. Same-repository events may still request
+  write explicitly; only fork pull requests are capped.
+- The job runs `gh release upload v0.1.0-alpha.1 vinex-installer.sh --clobber`, which
+  swaps the installer of the published alpha. Or it runs `gh release create` for a new
+  tag.
+- Nothing stops it:
+  - no environment is named, so no approval is requested;
+  - uploading to an existing release creates no tag;
+  - the `v*` creation rule either exempts GitHub Actions (U9) or, in U9's fallback,
+    doesn't restrict creation at all.
+- The S12 guarantees don't catch it either. The swapped installer embeds checksums that
+  match whatever archive it names, and §5.3 already says the one-liners rely on HTTPS
+  alone.
+- **Fix:**
+  - In H3, turn on **GitHub immutable releases** now instead of at M12 (§5.1). It fits
+    the draft flow as designed: assets go onto the draft, and publishing locks them and
+    the tag. That closes the "alter a published release" half.
+  - For the "create a new release" half, either restrict `v*` tag creation to an identity
+    whose credential exists only inside the `release` environment (for example a GitHub
+    App key kept as that environment's secret, with only that App in the ruleset's bypass
+    list), or record it in §5.3 as an accepted risk for anyone who can push workflow
+    files.
+  - Reword Goal 3 to match.
+
+**R2 (should-fix): H4's credential, as specified, can't push M4, and it doesn't close the
+residual risk.**
+- **Scenario:** H4 proposes a fine-grained token with "contents and pull-request write
+  only". GitHub refuses a push that creates or updates a file under `.github/workflows/`
+  unless the token also has the **Workflows** permission. Phase 1's first push adds
+  `release.yml`, so the push is rejected and the loop stalls.
+- If Workflows write is granted, R1's path opens, so H4 doesn't "close it technically"
+  (§5.3, H4).
+- **Fix:** list the permissions H4 actually needs: Contents, Pull requests and Workflows
+  write, and no Actions write, Deployments write or Administration. Say that it stops
+  dispatching and approving, and that R1's fix is what stops workflow-based publishing.
+
+**R3 (nit): the recovery path relies on an admin bypass that H3 doesn't configure, and
+leaves on one it should turn off.**
+- **Tag ruleset:** rulesets apply to admins unless the Repository admin role is in the
+  bypass list. H7 says "delete the release and its tag (the ruleset lets you, as admin)".
+  As H3 configures the `v*` ruleset, with "no deletion" and only GitHub Actions possibly
+  bypassing, `gh release delete v0.1.0-alpha.1 --cleanup-tag` fails at the tag.
+- **Environments:** "Allow administrators to bypass configured protection rules" is on by
+  default. An admin credential, the one agents hold without H4, can then start the
+  `release` and `crates-io` jobs without a review.
+- **Fix:** in H3, add Repository admin to the tag ruleset's bypass list (or have H7 say to
+  edit the ruleset), and turn off admin bypass on both environments.
+
+**R4 (nit): H7's recovery is wrong for alpha.1.**
+- **Scenario:** H6 publishes `0.1.0-alpha.1` to crates.io by hand before H7. If
+  `verify-release` then goes red, H7 says "the GitHub release is public and the crate was
+  not published". For alpha.1 the crate *was* published, so the recovery leaves a crate
+  whose GitHub release has been deleted.
+- **Fix:** add "for alpha.1, also `cargo yank` the version H6 published".
+
+**R5 (nit): "M4's three existing commits" is already wrong.**
+- **Scenario:** this re-review adds a fourth commit, and a draft 3 would add more.
+  `git rebase --signoff HEAD~3` (a literal reading of D9 and H2) leaves `5c9c8f3` unsigned,
+  and phase 5's `dco` job names it.
+- **Fix:** say "every commit since the merge base", i.e.
+  `git rebase --signoff $(git merge-base origin/main HEAD)`, and record the mapping for
+  all of them.
+
+**R6 (nit): no job writes `dist-manifest.json`.**
+- **Scenario:** `dist build --artifacts=global` leaves no `dist-manifest.json` in
+  `target/distrib`. The POC's has only the per-target manifest; the merged manifest goes
+  to stdout (`global.json`).
+- §1.3 counts `dist-manifest.json` among the 18 attested assets, and §7 reads the expected
+  version from it. But §3.2's `global` row doesn't produce it, so the upload or the digest
+  comparison comes up one file short.
+- **Fix:** in `global`, write the JSON output of `dist build --artifacts=global
+  --output-format=json` to `target/distrib/dist-manifest.json`. Alternatively, say which
+  job writes it.
+
+**R7 (nit): the roadmap amendments miss two lines and name a wrong one.**
+- **§8's milestone table:** the M4 row still says "M3b; D2, D3, D6, D8, D9 decided", so D6
+  remains a precondition of M4 after D14 (a).
+- **§13:** "D6 row and §13" names §13, which has no domain line. Its "D3 search before M4"
+  stays correct under D14 (a). §13's "One tag drives every channel" no longer matches
+  D3 (a), where a dispatch drives the release and the tag is its output.
+- **Fix:** amend §8's M4 row and §13's "one tag" row, and drop §13 from the D6 amendment.
+
+### Verdict
+
+**No blockers.** 2 should-fix (R1, R2) and 5 nits (R3–R7). Of the original findings, S2 is
+only partly resolved (R1, R2); B1 and the rest are resolved. The draft-release flow, the
+attestations made before publishing, and dist without `ci` all hold up. In the designed
+flow, no step publishes before a human approval. The gap is outside that flow: a modified
+branch workflow can publish or alter a GitHub Release (R1).
