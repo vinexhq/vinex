@@ -281,3 +281,60 @@ NPV skips given booleans and numeric text too (Microsoft's page); `YEAR`/`MONTH`
 of serials 0–60 read Excel's calendar (`YEAR(A9)` is 1900, E2E case 42 changed);
 `PRODUCT` of no number stays 1 (unverified); `TEXT`'s empty format is `""`; `EDATE`'s
 invalid start is `type`; references are references only by syntax.
+
+## Fix re-review
+
+- **Reviewer:** fresh agent (Claude Opus 5.5), scoped fix re-review
+- **Commits:** e05fc75..a2e8ebd
+- **Date:** 2026-12-11
+
+**Verdict: no blockers.** Every finding F1–F11 is resolved; one new nit.
+
+Checked by running each finding's scenario through the debug binary (`vinex calc`
+on files under /private/tmp), plus `calc --check SPEC.md` (passes) and
+`oracle.py --check tests/builtins/` (passes):
+
+- **F1:** `NPV(10%, A1, A9, A6)`, `NPV(10%, A1, A3, A6)` (A3 true), `NPV(10%, A1:A6)`,
+  `NPV(10%, 100, TRUE, "5", 100)` and `NPV(10%, [100, TRUE, 100])` are all 173.5537. A date
+  is its serial, an error (`A2: = 1/0`, given or in a range) still propagates, and
+  `NPV(10%, A9)` is 0, as it was before the phase.
+- **F2/F3:** `YEAR`/`MONTH`/`DAY(A9)` are 1900/1/0, and `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is
+  1900-02-01. The boundaries hold: `DAY(0.99)` 0, `DAY(31.5)` 31, `MONTH(59)`/`DAY(59)` 2/28,
+  `DAY(60.9)` 29, `DAY(61)`/`MONTH(61)` 1/3, `DAY(" 60 ")` 29, `DAY(FALSE)` 0, `DAY(50%)` 0.
+  The fall-through paths are unchanged: `DAY(-0.5)` is `domain`, `DAY("abc")` `type`,
+  `DAY(5 kg)` `type`, `DAY(1e300)` `domain`, `DAY(<error cell>)` the error. The oracle
+  now derives the 1900 calendar from Microsoft's pages, not from vinex.
+- **F4, F7, F8, F11:** the §13.6 entries and the SPEC examples are present and checked.
+  `EDATE(-1, 1)` is `type`, `EOMONTH(-1, 0)` is `domain`, and an error start stays its own
+  error.
+- **F5:** with errors inside the range, `AND`/`OR`/`MAX`/`MIN`/`MEDIAN` return the first
+  error. Empty input behaves as before: `AND([])` true, `OR([])`/`XOR([])` false,
+  `MAX([])` 0, and `AND(A9:A9)`/`OR(A4, A9)` are `arg` in a grid. `MEDIAN` gives the same
+  values on the one-unit path (even/odd counts, percent, `5 kg, 3 kg, 4000 g, 1 kg` =
+  3.5 kg) and on the mixed-unit path (`MEDIAN([1 kg, 2 lb])` = 2.1023 lb, `1, 2, 2 kg` is
+  `unit-mismatch`). The `compare` same-unit fast path is order-equivalent. `--max-steps 1000`
+  stops `AND`/`MAX`/`MEDIAN` over 20,000 cells with `resource`; 100,000 is enough. The
+  long F5 perf run was not repeated.
+- **F6:** `TEXT(1, A9)` and `TEXT("abc", "")` are `""`, `TEXT(1.5, 0)` is `"2"`, and
+  `TEXT(1/0, "")` / `TEXT(1, <error cell>)` keep the error.
+- **F9:** the three doc comments sit on their own functions again.
+- **F10:** the oracle on a scratch file computes `A1: = 2`, `B1: = A1 + 1` as 3 (no false
+  failure).
+
+### New findings
+
+**N1 — nit: the split calendar breaks a date's round trip before 1900-03-01, and §13.6
+states the offset backwards.**
+- **Scenario:** grid `A7: 1900-01-15`, `B1: = DAY(A7 * 1)` → **16**. It was 15 before
+  F2's fix, and Excel gives 15: the oracle, now on Excel's calendar, computes 15 for this
+  expression. `A7 * 1` is vinex's serial 16, and `DAY(16)` now reads Excel's calendar,
+  which gives 16. `DAY(A7)` is still 15. The new §13.6 bullet says "a date before
+  1900-03-01 is one less than Excel's serial", but vinex's serial of 1900-01-15 is 16 and
+  Excel's is 15, so vinex's is one **more**. (§10.2's older "its serials 1–60 are one more
+  than vinex's" is just as ambiguous.)
+- **Impact:** only dates in January and February 1900, so it is a nit. But a reader can't
+  tell from §13.6 which way the offset runs, and it doesn't warn that `DAY`/`MONTH`/`YEAR`
+  of such a date's serial are now a day late.
+- **Fix:** reword §13.6, e.g. "vinex's serial of a date before 1900-03-01 is one more
+  than Excel's, so `DAY(A7 * 1)` with `A7: 1900-01-15` is 16 (Excel 15)", and add it as a
+  `vinex-rule §13.6` case.
