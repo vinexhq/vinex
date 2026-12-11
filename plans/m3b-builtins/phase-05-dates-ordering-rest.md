@@ -200,10 +200,11 @@ fuzz corpora. Expected class: `WEEKDAY` with a type (arity `arg` → value or `d
 Nothing else (the year and ordering rules keep today's values).
 
 ## Phase acceptance
-- [ ] cases 37–40 delivered
-- [ ] full gate green on every commit (`git rebase --exec`)
-- [ ] SPEC §5, §8.4, §13.5 updated; `calc --check SPEC.md` passes
-- [ ] per-group mutants run; survivors listed in the review
+- [x] cases 37–40 delivered
+- [x] full gate green on every commit (`git rebase --exec`)
+- [x] SPEC §5, §8.4, §13.5 updated; `calc --check SPEC.md` passes
+- [ ] per-group mutants run; survivors listed in the review — not run: deferred to
+      phase 7 until the human decides
 - [ ] review in `reviews/m3b-builtins/phase-05-dates-ordering-rest.md`, blockers and
       should-fix resolved; timings, differential and deviations reported
 
@@ -320,3 +321,78 @@ example says "item 1e30".
   replaced, a rule citing §99.9; seen failing with `row: no value case` when the
   column reading is switched off).
 
+
+### Timings (release, aarch64-apple-darwin, 10-core laptop)
+
+Files generated in a private directory: 1,000,000 dates spread over 2000…9940.
+
+- Reading the 1,000,000-date table alone (`COUNT(t.d)`): 1.3 s.
+- One computed column each: `WEEKDAY(d, 2)` then `SUM`: 2.6 s; `EDATE(d, 1)` then
+  `COUNT`: 2.0 s; `EOMONTH(d, -1)` then `COUNT`: 2.0 s; all three columns: 4.0 s. Each
+  row's call is counted: the `WEEKDAY` file is `resource` under `--max-steps 5000000`.
+- **N × M:** 10,000 cells each `COUNT(t.w) + k` over the `WEEKDAY` column: 2.1 s (the
+  count is row-invariant, computed once). 1,000 cells each `COUNT(t.w, k)` (a count
+  per row over the 1,000,000-row column): 3.9 s, phase 4's in-place count; 10,000 of
+  them is the `countmany` class (10^10 steps, `resource` at the default budget). The
+  date built-ins add no per-reader work: each column is computed once.
+- `sort by` a 1,000,000-row text column (3–12 letters, `é` included), both ways
+  (`FIRST(s sort by name)`, `LAST(s sort by name desc)`): 3.9 s, the baseline
+  (behaviour unchanged).
+- `scripts/perf.py` gains two enforced cases, `datecols.vx` (the three columns,
+  4.2 s, ceiling 10 s) and `sorttext.vx` (the sort both ways, 3.9 s, ceiling 10 s).
+  `python3 scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every
+  case within its limit.
+
+### Differential (release builds of `6f5b9e8` and `09aedbc`, `calc - --json`)
+
+Every input through both builds: SPEC.md and README.md (as Markdown), `examples/`,
+HEAD's `tests/builtins/*.vx`, the `calc`, `document` and `markdown` corpora whole, and
+the `eval`, `expr` and `lexer` corpora through `eval --json` (66,375 inputs; 56,224
+run, the rest not UTF-8 text, empty, or holding a NUL, so not an expression).
+**18 differ**, each in an expected class:
+
+- SPEC.md: the new §13.5 example's `WEEKDAY(2026-12-10, 2)` (base: `arg` "WEEKDAY
+  takes 1 argument(s), got 2").
+- `dates.vx` (new): the `WEEKDAY` lines with a type (base: the same `arg`; HEAD: values,
+  `domain` for types 4 and 0, the hinted `arg` for 1.5). `maths.vx`: two negative
+  fractions, "found -1/2" → "found -0.5" (R1).
+- Fuzz: 13 `expr` inputs index a list out of range, "row 288 is out of range (1 to 1)"
+  → "item 288 …" (R2); one `expr` and two `document` inputs pass a negative fraction as
+  `ROUND`'s digits, "found -186627443909291/62500000000" → "found -2986.039102548656"
+  (R1).
+- README.md, `examples/`, `logic.vx`, `tables.vx` and the other characterisation files
+  are identical: the year rule and the text order keep today's values.
+
+### Deviations
+
+For the human: every user-visible change this phase makes beyond the signed-off design
+text, and where the phase stops short of it.
+
+User-visible:
+- **`WEEKDAY`'s type message** (the plan left it open): `domain` "WEEKDAY's type must
+  be 1, 2, 3 or 11 to 17, found 4" (the number as displayed, without grouping). A
+  fractional type is `arg` with the `ROUNDDOWN` hint, as every whole-number argument.
+  Excel mode reads the type the same way until phase 6.
+- **SPEC §8.4 leaves out** the plan's Excel-mode sentence ("a year from 0 to 1899 adds
+  1900"): today's Excel mode takes the year as written, and phase 6 writes the rule
+  with §10.2 (as phase 4 left its Excel-mode clauses).
+- **SPEC §5's ordering bullet doesn't name `MIN` and `MAX`**: they refuse text (`type`
+  "MIN needs numbers or dates, found text"), so the bullet says so instead; it names
+  `<`, `>`, `<=`, `>=` and `sort by`.
+- **Phase 4 re-review fixes:** a negative fraction where a whole number is needed is
+  shown as a decimal ("found -1.5", was "-3/2"); a list index out of range names an
+  item ("item 5 is out of range (1 to 2)", was "row 5") and a number beyond `i64`
+  is written without grouping.
+
+Internal:
+- Task 3 touched nine files (seven `.vx`, the oracle, the harness's tests), over the
+  per-task cap.
+- The harness and the oracle read date and bool references; the oracle computes the
+  date functions, comparisons, lists, the logic functions, `XLOOKUP`, `VALUE`, `SIGN`,
+  `EXP`, `LN`, `LOG10` and `PI`.
+- The coverage guard counts a table's computed column as a case (how `prev` and `row`
+  get value cases); `tests/builtins/tables.vx` is new.
+- Mutation testing not run (deferred to phase 7 pending the human's decision).
+- Lists in the date and maths functions stay `arg` ("the argument must be a date, found
+  list"), as every whole-number argument; only the character functions make a list
+  `type` (phase 3, F3). Unchanged here.
