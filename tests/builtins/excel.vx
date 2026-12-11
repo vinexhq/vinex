@@ -11,6 +11,7 @@
 # docs OR https://support.microsoft.com/en-us/excel/functions/or-function
 # docs DATE https://support.microsoft.com/en-us/excel/functions/date-function
 # docs EDATE https://support.microsoft.com/en-us/excel/functions/edate-function
+# docs NPV https://support.microsoft.com/office/npv-function-8672cb67-2576-4d07-b67b-ac28acf2a568
 
 # The inputs every grid below reads: a number, a bool, numeric text, a date, and
 # `A9` left empty.
@@ -119,6 +120,28 @@ grid r
   B14: = COUNTBLANK(A6:A9)  # => 4
   # vinex-rule §10.2: PRODUCT, AVERAGE and MEDIAN skip a bool from a reference
   B15: = PRODUCT(A3, 2) + AVERAGE(A3, 4) + MEDIAN(A3, 1, 3)  # => 8
+
+# Microsoft's first NPV example: A2 the rate, A3 the cost a year from today, A4:A6
+# the returns. Its page: "only numbers in that array or reference are counted", and
+# empty cells, logical values and text are ignored, given or in a reference.
+grid p
+  A2: 0.1
+  A3: -10000
+  A4: 3000
+  A5: 4200
+  A6: 6800
+  A10: 100
+  A11: true
+  A12: "5"
+  A14: 100
+  # ref excel-doc NPV: 1188.44
+  B1: = NPV(A2, A3, A4, A5, A6)  # => 1,188.4434
+  # ref closed-form = 21000/121
+  B2: = NPV(10%, A10, A13, A14)  # => 173.5537
+  # ref closed-form = 21000/121
+  B3: = NPV(10%, A10, A11, A12, A14)  # => 173.5537
+  # ref closed-form = 21000/121
+  B4: = NPV(10%, 100, TRUE, "5", 100)  # => 173.5537
 
 # Microsoft's MAX and AVERAGE examples: A2:A6 holds 10, 7, 9, 27, 2.
 grid m

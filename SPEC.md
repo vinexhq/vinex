@@ -1617,6 +1617,9 @@ formulas give Excel's results:
   references and skip only text and blanks there: `AND(A3)` is `true`; given no
   logical value at all they are `arg` (Excel's `#VALUE!`): `AND(A9)` of an empty cell.
   Ranges count dates as their serials
+- `NPV`'s values are only numbers, as Microsoft's `NPV` page says: blanks, booleans
+  and text are skipped whether given or read from a reference, so they are not
+  periods (`NPV(10%, 110, A3, A9, A4, 121)` is `200`); dates are their serials
 - `COUNT` skips error arguments, `COUNTA` counts them and `COUNTBLANK`
   doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); `COUNTBLANK`
   counts cells holding `""` too; other functions return the first error
@@ -1641,8 +1644,8 @@ formulas give Excel's results:
   are available
 
 **Argument coercion in Excel mode.** A list, a row, a table or an error is left to
-the built-in; the aggregates, the counts and `AND`, `OR`, `XOR` read their arguments
-themselves (above).
+the built-in; the aggregates, the counts, `AND`, `OR`, `XOR` and `NPV`'s values read
+their arguments themselves (above).
 
 | Parameter takes | blank | bool | text | date | number |
 |-----------------|-------|------|------|------|--------|
@@ -1686,6 +1689,7 @@ grid g
   B13: = IF("TRUE", DATE(26, 1, 1), 0)   # => 1926-01-01
   B14: = LEFT("abc", 1.9)      # => "a"
   B15: = ISERROR(0^0)          # => true
+  B16: = NPV(10%, 110, A3, A9, A4, 121)   # => 200
 ```
 
 ### 10.3 Evaluation
@@ -2391,6 +2395,8 @@ Built-ins match Excel unless listed here. Characterisation files cite these entr
 **In both modes:**
 - character functions count code points (Excel: UTF-16 units; `LEN("👍🏽")` is 2, not 4);
 - `FIND` with no match is `not-found` (Excel `#VALUE!`), so `IFNA` catches it;
+- `NPV` returns the first error among its values (Microsoft's `NPV` page: error values
+  are ignored);
 - serials before 1900-03-01 differ by one (Excel's 29 February 1900); serial 0 is
   1899-12-30, so `YEAR(A9)` of an empty cell is 1899 (Excel 1900) and `DAY(A9)` 30
   (Excel 0); `YEAR(TRUE)` is 1899 (Excel 1900);

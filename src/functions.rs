@@ -658,10 +658,11 @@ fn takes(name: &str, i: usize) -> Takes {
         (
             "ABS" | "SIGN" | "INT" | "SQRT" | "EXP" | "LN" | "LOG10" | "LOG" | "ROUND" | "ROUNDUP"
             | "ROUNDDOWN" | "ROUNDBANK" | "MOD" | "FLOOR" | "CEILING" | "POWER" | "PMT" | "PV"
-            | "FV" | "NPV" | "UNITOF",
+            | "FV" | "UNITOF",
             _,
         )
-        | ("NUMBER", 0) => Takes::Number,
+        // `NPV`'s values read their own arguments (the reference rule).
+        | ("NUMBER" | "NPV", 0) => Takes::Number,
         ("YEAR" | "MONTH" | "DAY" | "DAYS", _) | ("WEEKDAY" | "EDATE" | "EOMONTH", 0) => {
             Takes::Date
         }
@@ -2035,7 +2036,19 @@ impl<'d> Evaluator<'d> {
             name: "NPV",
             first: None,
         };
-        let values = self.numbers(&args[1..], ctx, "NPV")?;
+        // In Excel mode only numbers are cash flows, given or in a range:
+        // blanks, booleans and text are skipped (Microsoft's NPV page).
+        let given: Vec<Value>;
+        let rest = if ctx.excel {
+            given = (args[1..].iter())
+                .filter(|v| !matches!(v, Value::Blank | Value::Bool(_) | Value::Text(_)))
+                .cloned()
+                .collect();
+            &given[..]
+        } else {
+            &args[1..]
+        };
+        let values = self.numbers(rest, ctx, "NPV")?;
         let mut flows = Vec::with_capacity(values.len());
         // The last unit read, with its factor into the rate's period and
         // the money unit it gives: a list's values are classified and
@@ -4314,6 +4327,23 @@ mod tests {
     /// `formula` as a cell of the Excel-mode grid `g` ([`EXCEL_GRID`]).
     fn excel(formula: &str) -> String {
         eval_in(&format!("{EXCEL_GRID}  B1: = {formula}\n"), "g.B1")
+    }
+
+    #[test]
+    fn excel_mode_npv_counts_only_numbers() {
+        // Microsoft's NPV page: blanks, booleans and text are ignored, given or
+        // in a reference, so A9, A3, TRUE and "5" are not periods (173.5537,
+        // not 166.0406).
+        let grid = "grid g\n  A1: 100\n  A3: true\n  A6: 100\n";
+        for formula in [
+            "NPV(10%, A1, A9, A6)",
+            "NPV(10%, A1, A3, A6)",
+            "NPV(10%, A1:A6)",
+            "NPV(10%, 100, TRUE, \"5\", 100)",
+        ] {
+            let got = eval_in(&format!("{grid}  B1: = {formula}\n"), "g.B1");
+            assert!(got.starts_with("173.55"), "{formula} = {got}");
+        }
     }
 
     #[test]

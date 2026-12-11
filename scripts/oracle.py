@@ -350,6 +350,10 @@ def evaluate(e):
         if name in LAZY_FUNCTIONS:
             return LAZY_FUNCTIONS[name](e[2])
         args = [evaluate(a) for a in e[2]]
+        if EXCEL is not None and name == "NPV":
+            # Microsoft's NPV page: empty cells, logical values and text
+            # are ignored; only numbers are cash flows.
+            args = args[:1] + [a for a in args[1:] if not isinstance(a, (Blank, bool, str))]
         if EXCEL is not None:
             args = [excel_arg(name, i, a) for i, a in enumerate(args)]
         if name not in TEXT_FUNCTIONS and name not in RAW_FUNCTIONS:
