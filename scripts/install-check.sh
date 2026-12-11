@@ -25,6 +25,8 @@ usage() {
 }
 
 failed=0
+# This script's absolute path, to run it again from another directory.
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
 ok() {
     echo "ok $1"
@@ -37,11 +39,15 @@ fail() {
 }
 
 scratch=""
-made=""
+# The directories `run` adds to <served-dir>, removed on exit. One variable
+# each: a path may hold spaces or glob characters.
+made_tampered=""
+made_empty=""
 # shellcheck disable=SC2329 # called by the EXIT trap
 cleanup() {
     if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
-    for d in $made; do rm -rf "$d"; done
+    if [ -n "$made_tampered" ]; then rm -rf "$made_tampered"; fi
+    if [ -n "$made_empty" ]; then rm -rf "$made_empty"; fi
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -286,7 +292,10 @@ served() {
         echo "cannot create $dir/$1 (left by an earlier run?)" >&2
         exit 2
     }
-    made="$made $dir/$1"
+    case "$1" in
+    tampered) made_tampered="$dir/$1" ;;
+    empty) made_empty="$dir/$1" ;;
+    esac
 }
 
 run() {
@@ -338,7 +347,7 @@ check_self() {
     want_exit=$2
     want_line=$3
     shift 3
-    sh "$0" "$1" --dir "$2" --url http://127.0.0.1:9 --target "$3" --version 0.0.0 \
+    sh "$self" "$1" --dir "$2" --url http://127.0.0.1:9 --target "$3" --version 0.0.0 \
         >"$out" 2>&1
     got_exit=$?
     if [ "$got_exit" -ne "$want_exit" ] || ! has "$out" "$want_line"; then
@@ -373,6 +382,29 @@ EOF
     check_self "run that fails" 1 "FAIL 1: expected exit 0 / got exit 1: ERROR: something went wrong" \
         run "$broken" "$t"
     check_self "pending that is refused" 0 "ok pending $t" pending "$refuses" "$t"
+
+    # A served directory whose path has a space, run from a directory holding
+    # `dir/tampered`: only <dir>/empty and <dir>/tampered are removed.
+    parent=$(fresh)
+    spaced="$parent/my dir"
+    mkdir -p "$spaced" "$parent/my" "$parent/cwd/dir/tampered"
+    cp "$broken/vinex-installer.sh" "$broken/vinex-$t.tar.gz" "$spaced/"
+    : >"$parent/my/precious"
+    : >"$parent/cwd/dir/tampered/precious"
+    (cd "$parent/cwd" && sh "$self" run --dir "$spaced" --url http://127.0.0.1:9 \
+        --target "$t" --version 0.0.0) >"$out" 2>&1
+    problem=""
+    for f in "$parent/my/precious" "$parent/cwd/dir/tampered/precious"; do
+        [ -e "$f" ] || problem="$problem $f deleted;"
+    done
+    for d in "$spaced/empty" "$spaced/tampered"; do
+        [ -e "$d" ] && problem="$problem $d left behind;"
+    done
+    if [ -n "$problem" ]; then
+        fail "self-test cleanup" "only <dir>/empty and <dir>/tampered removed" "$problem"
+    else
+        ok "self-test cleanup"
+    fi
 }
 
 mode=${1:-}
