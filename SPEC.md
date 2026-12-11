@@ -1939,8 +1939,9 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 Request-level errors are not about a file's content. They stop work on that
 file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 (`check`, `calc`), the others are still processed. With `--json` anywhere on
-the command line they are the JSON report's only error; `--help` and
-`--version` are not errors (they print text and exit 0, `--json` or not):
+the command line they are the JSON report's only error; `--help`, and
+`--version` before the command, are not errors (they print text and exit 0,
+`--json` or not; [§14](#14-cli)):
 
 | Code   | When |
 |--------|------|
@@ -2495,11 +2496,11 @@ with any other file argument, or none, is a usage error). A wrong command line
 (an unknown option, a missing argument) is `error[usage]` followed by the
 command's usage lines, or a JSON report with that one error when `--json` is
 anywhere on the command line (its message names what is wrong, its hint gives
-the tip and usage line); `--help` and `--version` print text and exit 0, and
-`vinex` alone prints the help and exits 2. `vinex --version` (or `-V`), given
-before any command, prints `vinex <version>` and a newline, where `<version>`
-is the release's SemVer version (`vinex 0.1.0-alpha.1`); `--json` doesn't
-change it. After a command it is a usage error. `--json` and the limits may come
+the tip and usage line); `--help` prints text and exits 0, and `vinex` alone
+prints the help and exits 2. `--version` (or `-V`) before the command
+(`vinex --version`, `vinex --json --version`) prints `vinex <version>` and a
+newline, and exits 0; `<version>` is the crate's version, which in a release
+build is the release's SemVer version (`vinex 0.1.0-alpha.1`). `--json` and the limits may come
 before or after the command (`vinex --json check model.vx`).
 Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 

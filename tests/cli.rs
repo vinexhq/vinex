@@ -45,8 +45,8 @@ fn example_model_is_up_to_date() {
 
 #[test]
 fn version_prints_the_name_and_crate_version() {
-    // SPEC §14: before any command, `--version` prints `vinex <version>`
-    // and a newline, `--json` or not; after a command it is a usage error.
+    // SPEC §14: before the command, `--version` prints `vinex <version>`
+    // and a newline, `--json` or not. After `check` it is an unknown option.
     let expected = format!("vinex {}\n", env!("CARGO_PKG_VERSION"));
     for args in [&["--version"][..], &["-V"], &["--json", "--version"]] {
         let (code, out, err) = vinex(args);
