@@ -375,5 +375,52 @@ was pushed, tagged or published.
 **CHANGES REQUESTED.** 1 blocker (B1), 13 should-fix (S1–S13), 12 nits.
 
 ## Resolution
-_Pending: the author records how each finding is addressed (commit sha), or why it is
-rejected._
+All findings accepted; none rejected. How each was handled is in "Changes after review"
+below (design draft 2, committed with this section).
+
+## Changes after review
+
+Design draft 2 (`plans/m4-installable-alpha.md`). The main change addresses S2, S3, S5, S6
+and S12 together. dist's generated `release.yml` is replaced by a hand-written workflow
+that calls `dist build` and `dist plan` (new **D2 (c)**, §3). It runs on pull requests, on
+pushes to `main` and on `workflow_dispatch`, with no tag trigger. Its two publish jobs run
+in protected environments. POC question 4 checked that dist builds, embeds checksums and
+writes release notes with `hosting = "github"` and no `ci`.
+
+| Finding | How it was handled |
+|---------|--------------------|
+| **B1** | **D9 (a)** now covers M4's own branch. Right after H2, and only with the human's explicit yes to D9, the agent runs `git rebase --signoff` over M4's three existing commits: the design, this review, and the revision. All three are `plans/`/`reviews/` only and the human has read them at H2. The old and new SHAs are recorded here. From phase 1 on, every commit uses `-s` (§8), so phase 5's `dco` job meets no unsigned commit. A cutoff (D9 (b)) is rejected in the rationale, because the final rebase on `main` would change the cutoff SHA. If D9 is not (a), there is no rebase and no `-s`. The check runs only on pull-request commits (`base..head`), never on squashed `main`. H2 states the dependency |
+| **S1** | New **D13**: keep the repository public (recommended), or make it private until M12. A private repository can't serve public release downloads or attestations, so that option means no alpha. §11 gives the exact amendments to roadmap D8 ("still private") and roadmap §3 ("`reviews/` absent from `main` at every release"), to be applied only after sign-off. The header records the repository as public since creation |
+| **S2** | (a) crates.io trusted publishing is registered with workflow `release.yml` **and** environment `crates-io` (H6). That environment requires the human as reviewer and allows deployment from `main` only. (b) No tag trigger, so a pushed tag runs nothing. Publishing happens only in `publish-github` (environment `release`, same protections) after a human dispatch and approval. H3 adds a ruleset on `main` (pull request required, required checks, up to date, no force push or deletion) and a `v*` tag ruleset (U9 covers exempting Actions). (c) `permissions: {}` at the top, least privilege per job (§3.2 table), no secrets other than each job's own token, no `secrets: inherit`, `persist-credentials: false`, and Actions' default token set to read (H3). Future secrets go only into environments. The remaining risk, that agents hold the human's credentials, is recorded in §5.3. Optional H4 (a narrower credential for agents) closes it, and `workflow.md` forbids dispatching or approving (§11) |
+| **S3** | Nothing is tested by publishing. Build, install checks and perf run on every pull request, on every push to `main`, and in the release run before approval. The GitHub publish creates a **draft**, attests it, re-downloads and compares digests, and runs `gh attestation verify` before publishing. A failure leaves only a draft. The crates.io skip check is `scripts/crate-published.sh`, tested in CI against `serde 1.0.0`, a nonexistent version and an unreachable index (case 23). An error is never read as "not published". `verify-release.yml` can also be dispatched alone with a tag. The rehearsal repository is now a non-goal, with its reason (§5.1) |
+| **S4** | §1.1 lists the real writes: the seven files in an empty `HOME`, the rule for each rc file, fish always, and `GITHUB_PATH`. Each was confirmed in a new POC run (pre-existing `.bashrc` and `.zshenv`, `GITHUB_PATH`, `NO_MODIFY_PATH`, `UNMANAGED_INSTALL`). Cases run with `GITHUB_PATH` unset in a scratch `HOME`. Case 1 asserts the exact file set. Case 2 starts a login shell with `env -i`. Cases 3–6 cover the rc rules, `GITHUB_PATH`, `NO_MODIFY_PATH` and unmanaged installs. The README gives the unmanaged form for agents |
+| **S5** | The release run builds `main`'s head itself (the squash commit), checks those artifacts and publishes exactly them. The tag is created when the draft is published, at `github.sha`. Pushes to `main` also run the checks, and H3 requires branches to be up to date. No tree comparison is needed (§3.2, "The same bytes") |
+| **S6** | The generated graph is gone, and §3.2's table *is* the job graph, with `needs` for each job. "Failure handling" and H7's recovery cover each outcome: nothing public, a draft left, GitHub public but crate not published, and crate published but `verify-crate` red. No `packages: write` |
+| **S7** | `perf` moves from `ci.yml` into `release.yml`. It runs on the three roadmap runners and times the binary taken from that run's archive: the bytes published on a release run. The roadmap criterion holds unamended (§3.2, phase 2) |
+| **S8** | Case 15 runs under `powershell.exe` 5.1 with `XDG_BIN_HOME` and `LOCALAPPDATA` set to a scratch directory. It asserts the path the installer *reports*, and saves and restores the user `Path`, asserting the exact entry added. Case 16 checks the default against `powershell.exe`'s own `$HOME`. U7 and §1.1 describe the `$HOME` cascade |
+| **S9** | New **D14**: do the trademark search and the npm scope check **now** (H1, before phase 1), and waive the docs domain to M10 (M4's URLs are GitHub's). §11 has the amendment text for the roadmap's D3 and D6 rows. The roadmap is not edited until sign-off |
+| **S10** | `scripts/dco-check.sh` with a fixture-repository test (case 21): signed, unsigned, mismatched name or email, case and space variants, two trailers, merge commits, a web-UI committer. It asserts exit codes and messages. The PENDING inversion of `install-check.sh` has its own `--self-test` (case 25). `release-check.sh` (case 22) and `crate-published.sh` (case 23) are tested the same way |
+| **S11** | Case 13: `alpine:3` with nothing added (busybox `sh`, `wget`, `tar`, `sha256sum`), on both Linux architectures. Case 12 adds a `.tar.xz` control in `debian:bookworm-slim`. Goal 1 now says "glibc or musl hosts: the binary is static" |
+| **S12** | New §5.3 states the guarantees exactly. The one-liners rely on HTTPS. The sh checksum comes from the same release, so it guards against corruption and mirrors only, and is skipped without `sha256sum`. The ps1 installer has no check. `gh attestation verify --signer-workflow …` is the user's own check (§1.3, README, SECURITY). dist is downloaded by URL and checked against digests in `.github/dist-sha256.txt`; each digest is verified once by attestation (done in the POC for aarch64 macOS). There is no `pip install cargo-xwin`, and the U5 fallback pins it with `--require-hashes`. The remaining supply-chain trust is listed as accepted risk. The claim that "attestations cover Windows" is dropped |
+| **S13** | `verify-crate` runs after `publish-crates`: `cargo install vinex --version <v> --locked`, then `vinex --version` (case 29). It is part of H7's human-triggered release, and its failure has a recovery path (yank, then alpha.2) |
+| **N1** | §1.1 shows download-then-`sh` first, then the pipe with its caveat |
+| **N2** | The environment table lists all the variables, with warnings for `INSTALLER_DOWNLOAD_URL` and `VINEX_GITHUB_TOKEN` and the HTTP-mirror note |
+| **N3** | §2's sentence says "given before any command", includes `-V`, and says a later `--version` is a usage error. Case 10 tests `vinex check --version` → exit 2 |
+| **N4** | Bracketed Keep a Changelog headings. POC question 2 verified that dist parses `## [0.1.0-alpha.1] - …` |
+| **N5** | The unknown-version observation is case 28, run only in `verify-release` |
+| **N6** | D1 and §5.3 say that pull-request artifacts can be downloaded by signed-in users. Retention is 7 days |
+| **N7** | `rust-version = "1.100"`, the pinned toolchain's minor version (phase 4) |
+| **N8** | Advisories run on pushes to `main`, daily, on pull requests that change `Cargo.*`, and in `release-check` (blocking). Bans, licences and sources run on every pull request (§4) |
+| **N9** | H3 is "before H5" |
+| **N10** | §3.2 "Versions" says `main` reports the last release's version between releases |
+| **N11** | §11's amendment names notarisation's timing as "its own feature after M4, before M12" |
+| **N12** | D4 covers Windows (PowerShell's `$HOME`). §1.1 and the README give uninstall steps |
+
+New in draft 2, for sign-off:
+- D2 changed meaning: rehearsal → workflow architecture.
+- D3 changed meaning: tag push → dispatch plus approval.
+- D13 and D14 are new.
+- U9 (tag-ruleset bypass) and U12 (pull-request CI time) are new unknowns.
+- H4 (a narrower agent credential) and H8 (Apple enrolment, formerly H7) are new gates.
+
+Rejected: none.
