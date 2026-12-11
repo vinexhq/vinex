@@ -170,7 +170,9 @@ importer against Excel's cached values (roadmap §2, amended §3).
 > - serials before 1900-03-01 differ by one (Excel's 29 February 1900); serial 0 is
 >   1899-12-30, so `YEAR(A9)` of an empty cell is 1899 (Excel 1900) and `DAY(A9)` 30
 >   (Excel 0); `YEAR(TRUE)` is 1899 (Excel 1900);
-> - text order may differ from Excel's collation for accented letters;
+> - text order may differ from Excel's collation for punctuation and accented letters:
+>   Excel mode compares the lowercase text by code point, so `"~" < "a"`, `"é" < "f"` and
+>   `"ß" < "t"` are `false` (Excel's collation: TRUE, unverified);
 > - month and day names are English.
 >
 > **Vinex rules where Excel's result is undocumented** (unverified until the 0.2
@@ -320,6 +322,10 @@ rule, serials, General format, the year rule, truncation, `0^0`, `type` non-zero
 
 Citations in the other files (`§13.2`–`§13.5`, `§5`, `§8.4`) stay valid and are not
 renamed.
+
+Excel-mode text order (phase 5 review F7): characterise grid cells `= "~" < "a"`,
+`= "é" < "f"` and `= "ß" < "t"` (each `false`) in `tests/builtins/excel.vx`, citing
+`vinex-rule §13.6` as unverified against Excel's collation.
 
 Already delivered in phase 5 (review F8): in Excel mode a `DATE` year below 0 or from
 10000 is `domain` ("Excel's DATE takes a year from 0 to 9999, found 10000"), in §8.4 and
