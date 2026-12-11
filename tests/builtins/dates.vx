@@ -47,6 +47,14 @@ date_early = DATE(108, 1, 2)  # => 0108-01-02
 # ref closed-form = 0001-01-01
 date_year_zero = DATE(0, 13, 1)  # => 0001-01-01
 
+# vinex-rule §8.4: the range applies to the result: a year past 9999 brought back by the months
+# ref closed-form = 9999-11-01
+date_year_past = DATE(10000, -1, 1)  # => 9999-11-01
+
+# vinex-rule §8.4: the range applies to the result: a negative year brought forward by the months
+# ref closed-form = 0001-01-01
+date_year_negative = DATE(-1, 25, 1)  # => 0001-01-01
+
 # vinex-rule §8.4: a result before 0001-01-01 is `domain`
 # ref closed-form = !domain
 date_before = DATE(0, 1, 1)  # => !domain

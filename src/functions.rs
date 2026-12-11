@@ -1358,6 +1358,14 @@ impl<'d> Evaluator<'d> {
                     part(1, "the month")?,
                     part(2, "the day")?,
                 );
+                // Microsoft's DATE page: a year below 0 or from 10000 is
+                // #NUM!. Outside Excel mode only the result's range counts.
+                if ctx.excel && (y.is_negative() || y >= BigInt::from(10_000)) {
+                    return Err(Value::err(
+                        "domain",
+                        format!("Excel's DATE takes a year from 0 to 9999, found {y}"),
+                    ));
+                }
                 Value::Date(dates::date(&y, &m, &d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" => {
@@ -2460,6 +2468,19 @@ mod tests {
         assert!(eval("LEFT(\"abc\", 1.5)").starts_with("!arg: "));
         assert!(eval("LEFT(\"abc\", 2 m)").starts_with("!arg: "));
         assert!(eval("PMT(5%, 30, 100, 0, 2)").starts_with("!arg: "));
+    }
+
+    #[test]
+    fn excel_mode_refuses_a_date_year_below_0_or_from_10000() {
+        let grid = "grid g\n  A1: = DATE(10000, -1, 1)\n  A2: = DATE(-1, 25, 1)\n  \
+                    A3: = DATE(9999, 1, 1)";
+        for (cell, year) in [("g.A1", "10000"), ("g.A2", "-1")] {
+            assert_eq!(
+                eval_in(grid, cell),
+                format!("!domain: Excel's DATE takes a year from 0 to 9999, found {year}")
+            );
+        }
+        assert_eq!(eval_in(grid, "g.A3"), "9999-01-01");
     }
 
     #[test]

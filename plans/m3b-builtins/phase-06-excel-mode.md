@@ -151,7 +151,9 @@ importer against Excel's cached values (roadmap §2, amended §3).
 > - blanks are errors where a value is needed ([§9.7](#97-blank-handling)); errors in
 >   arguments ([§12.2](#122-semantics));
 > - a fraction where a whole number is needed is `arg` (Excel truncates);
-> - `DATE` years 0–1899 are those years (Excel adds 1900);
+> - `DATE` years 0–1899 are those years (Excel adds 1900); a year below 0 or from 10000
+>   counts only through the result's range (`DATE(10000, -1, 1)` is `9999-11-01`; Excel
+>   `#NUM!`);
 > - text compares and orders by code point, case-sensitive (Excel: case-insensitive);
 > - `0^0` is `1` (Excel `#NUM!`);
 > - `MOD` is exact within §8.1's range (Excel fails from a quotient of 2²⁷);
@@ -318,6 +320,11 @@ rule, serials, General format, the year rule, truncation, `0^0`, `type` non-zero
 
 Citations in the other files (`§13.2`–`§13.5`, `§5`, `§8.4`) stay valid and are not
 renamed.
+
+Already delivered in phase 5 (review F8): in Excel mode a `DATE` year below 0 or from
+10000 is `domain` ("Excel's DATE takes a year from 0 to 9999, found 10000"), in §8.4 and
+§10.2. This task adds only the +1900 for years 0–1899, and lists `date_year_past` and
+`date_year_negative` (`tests/builtins/dates.vx`) under §13.6.
 
 **Acceptance criteria:**
 - [ ] cases 41, 43, 44 pass and leave `PENDING`

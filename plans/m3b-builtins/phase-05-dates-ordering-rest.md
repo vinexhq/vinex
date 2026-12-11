@@ -390,6 +390,11 @@ User-visible:
   (`t[flag]`) were `arg`. `arg` stays for the wrong number of arguments and for a
   value's form (a fraction where a whole number is needed, a timing flag, a range).
   SPEC §12.1's `type` and `arg` rows say so.
+- **Excel mode refuses a `DATE` year below 0 or from 10000** (review F8, as Microsoft's
+  `DATE` page documents `#NUM!`): `domain` "Excel's DATE takes a year from 0 to 9999,
+  found 10000", ahead of phase 6. Outside Excel mode only the result's range counts
+  (`DATE(10000, -1, 1)` is `9999-11-01`, `DATE(-1, 25, 1)` is `0001-01-01`), written in
+  §8.4; §10.2 names the Excel-mode rule.
 
 Internal:
 - Task 3 touched nine files (seven `.vx`, the oracle, the harness's tests), over the

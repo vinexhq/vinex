@@ -1006,8 +1006,7 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
 Dates range from `0001-01-01` to `9999-12-31` (proleptic Gregorian calendar).
 A computed date outside that range (`DATE(10000, 1, 1)`,
 `2026-01-01 + 10000000 days`, `EDATE(d, n)` past year 9999, `DATE(2026, 1e30, 1)`)
-is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". The range
-applies to the date, not to its parts: `DATE(0, 13, 1)` is `0001-01-01`. In a
+is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". In a
 `date` column, a cell written like a date that isn't one (`2026-02-29`) is a
 `type` error that says why ("2026-02-29 is not a valid date (February 2026
 has 28 days)"); in other columns it stays text. Whole
@@ -1019,8 +1018,11 @@ never overflows or wraps.
 `DATE(year, month, day)` takes the year as written: `DATE(26, 1, 1)` is `0026-01-01`.
 Months and days overflow into the next or previous year or month, as in Excel
 (`DATE(2026, 13, 1)` is `2027-01-01`, `DATE(2026, 2, 29)` is `2026-03-01`,
-`DATE(2026, 0, 0)` is `2025-11-30`), and the range applies to the result:
-`DATE(0, 13, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is a `domain` error.
+`DATE(2026, 0, 0)` is `2025-11-30`), and the range applies to the result, not to
+the year: `DATE(0, 13, 1)` is `0001-01-01`, `DATE(10000, -1, 1)` is `9999-11-01`,
+`DATE(-1, 25, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is a `domain` error. In Excel mode
+([§10.2](#102-excel-mode)) a year below 0 or of 10000 and above is a `domain` error,
+Excel's `#NUM!`: "Excel's DATE takes a year from 0 to 9999, found 10000".
 
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
 - `date + n` and `date - n`, where `n` is a fixed-length time (`days`,
@@ -1576,7 +1578,8 @@ formulas give Excel's results:
   conditions
 - text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
 - dates are serial numbers in arithmetic (date ± number → date,
-  date − date → plain number) and display as dates
+  date − date → plain number) and display as dates; `DATE`'s year must be 0 to
+  9999 ([§8.4](#84-dates))
 - text comparison is case-insensitive
 - `SUM`, `AVERAGE` and the like skip text and booleans inside ranges but
   convert direct arguments, as Excel does
