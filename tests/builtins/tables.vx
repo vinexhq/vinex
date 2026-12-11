@@ -1,0 +1,48 @@
+# vinex 0.1
+# Characterisation: vinex's own table and list built-ins (SPEC §9.5, §9.6, §13.1).
+# `prev` and `row` work only in a computed column: their value cases are the
+# columns of `flows`, whose cells `calc --check` recomputes (a lag before the first
+# row is blank, §9.5).
+
+table flows
+| month: date | amount | n = row() | previous = prev(amount) | two_back = prev(amount, 2) | total = (prev(total) ?? 0) + amount |
+| ----------- | ------ | --------- | ----------------------- | -------------------------- | ----------------------------------- |
+| 2026-01-01  |     10 | 1         |                         |                            | 10                                  |
+| 2026-02-01  |     20 | 2         | 10                      |                            | 30                                  |
+| 2026-03-01  |     30 | 3         | 20                      | 10                         | 60                                  |
+
+# vinex-rule §9.5: `row()` works only inside a table's computed column
+row_outside = row()  # => !arg
+
+# vinex-rule §9.5: `prev()` works only inside a table's computed column
+prev_outside = prev(1)  # => !arg
+
+# vinex-rule §9.6: ROWS counts a table's rows
+rows_table = ROWS(flows)  # => 3
+
+# vinex-rule §9.6: ROWS counts a filtered table's rows
+rows_filtered = ROWS(flows where amount > 15)  # => 2
+
+# vinex-rule §13.1: ROWS counts a list's items
+rows_list = ROWS([1, 2, 3])  # => 3
+
+# vinex-rule §13.1: ROWS takes a table or a list
+rows_number = ROWS(5)  # => !arg
+
+# vinex-rule §9.6: FIRST is a table's first row
+first_row = FIRST(flows).amount  # => 10
+
+# vinex-rule §13.1: FIRST is a list's first item
+first_list = FIRST([3, 2, 1])  # => 3
+
+# vinex-rule §13.1: FIRST of an empty list is `not-found`
+first_empty = FIRST([])  # => !not-found
+
+# vinex-rule §13.1: FIRST of an empty table is `not-found`
+first_empty_table = FIRST(flows where amount > 100)  # => !not-found
+
+# vinex-rule §13.1: LAST is a list's last item
+last_list = LAST([3, 2, 1])  # => 1
+
+# vinex-rule §13.1: LAST takes a table or a list
+last_number = LAST(5)  # => !arg

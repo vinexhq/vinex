@@ -160,10 +160,11 @@ Each gets a value case and an error case.
 - `scripts/oracle.py` (modified)
 
 **Acceptance criteria:**
-- [ ] every built-in listed above has a value case and an error case, with the
+- [x] every built-in listed above has a value case and an error case, with the
       references listed; `cargo nextest run characterisation` and `oracle.py --check` pass
 - [ ] `cargo mutants -f src/functions.rs --re 'dates|logic'` run; survivors either killed
-      by a new case or listed in the review
+      by a new case or listed in the review — **not run**: mutation testing is deferred
+      to phase 7 until the human decides (as in phase 4)
 
 ### Task 4: The coverage guard
 **Files:**
@@ -254,4 +255,48 @@ example says "item 1e30".
   text"), so the bullet says so. Excel mode's lowercase comparison is today's (§10.2).
 - `tests/builtins/logic.vx` (new): 10 `vinex-rule §5` cases, including `sort by` and the
   lowercase-key recipe, and `MIN` of text.
+
+### Task 3
+
+- **Microsoft's pages** (fetched 2026-12-10, `support.microsoft.com/en-us/excel/functions/<name>-function`;
+  `ISBLANK`…`ISTEXT` share `is-functions`). Verified and used as `excel-doc`: every
+  value the plan cites (`DATE`, `WEEKDAY`, `EDATE`, `EOMONTH`, `DAYS` 42, `SIGN`), plus
+  `EDATE(…, 2)`, `DAYS` 364, `YEAR` 2023/2025 (the page's descriptions say 2008 and
+  2010, its results and cells 2023 and 2025), `MONTH` 4, `DAY` 15, `EXP` 2.71828183 and
+  7.3890561, `LN` 4.4543473, 1 and 3, `LOG10` 1.9345, 1 and 5, `PI` 3.141592654, `IFS`'s
+  58 grade ("F") and `#N/A`, `SWITCH`'s four rows (the `WEEKDAY(A2)` one is left out:
+  `A2 = 2` is Excel's serial 2, read through the 1900 leap-year bug), `IFERROR`'s 6
+  and message, the IS functions' `ISBLANK("Gold")`, `ISERROR(#REF!)` (written
+  `ISERROR([1][2])`), `ISNUMBER(4)`, `ISNUMBER(330.92)`, `ISTEXT("Region1")`,
+  `EOMONTH`'s `#NUM!` past the range, and the two `XOR` examples (now with
+  `excel-doc` bool references). **No value on the page** (images only, or a
+  description): `IF`, `IFNA`, `NOT`, `AND`, `OR` — closed-form only.
+- **Harness:** a stated value may be a bool (`# ref closed-form = true`), compared
+  with the JSON `value` of a `bool` (`the_harness_compares_a_bool`, red first);
+  dates and bools share one `Literal` kind.
+- **Oracle** (`the_oracle_computes_logic_lookups_and_the_last_maths`,
+  `the_oracle_checks_a_bool_reference`, both red first): comparisons (`==`, `!=`, `<`,
+  `>`, `<=`, `>=`; text by code point, a unit beside a plain number `unit-mismatch`,
+  other kinds `type`), list literals, bools; lazy `IF`, `IFS`, `SWITCH`, `IFERROR`,
+  `IFNA` and the IS functions (which look at an error); `AND`/`OR`/`XOR` over bools
+  and lists, `NOT`, `XLOOKUP` over lists (same lengths, first match, fallback),
+  `VALUE` of plain numeric text (grouping, percent), `SIGN`, and `EXP`, `LN`, `LOG10`,
+  `PI` at 50 digits (`PI` from its 50-decimal constant). It caught two wrong values I
+  wrote (`LN(2.7182818)` and `EDATE(2023-02-28, 12)`).
+  `the_oracle_refuses_an_expression_outside_its_subset` now uses `ROWS([1, 2])`
+  (`SIGN` is in the subset).
+- **Cases:** `logic.vx` gains the logic functions (47 cases); `dates.vx` `YEAR`,
+  `MONTH`, `DAY`, `EDATE`, `EOMONTH`, `DAYS` (26); `maths.vx` `SIGN`, `EXP`, `LN`,
+  `LOG10`, `PI`, `NUMBER`, `UNITOF` and an error case for `SUM`, `PRODUCT`, `MAX`,
+  `ABS`, `ROUNDUP`, `ROUNDDOWN`, `INT`, `COUNT`, `COUNTA`, `COUNTBLANK`; `text.vx` the
+  `LOWER`/`PROPER`/`TRIM` errors and closed-forms for `VALUE`; `finance.vx` a `PV`
+  error; `lookup.vx` closed-forms for `XLOOKUP`; `tables.vx` (new) `ROWS`, `FIRST`,
+  `LAST`, `prev` and `row`. `prev` and `row` work only in a computed column, so their
+  value cases are `tables.vx`'s `flows` columns (`n = row()`, `previous = prev(amount)`,
+  `two_back = prev(amount, 2)`), whose cells `calc --check` recomputes (a wrong cell
+  is "would change"); their error cases are top-level calls (`arg`).
+- `vinex-rule` sections: `prev`, `row` §9.5 (row functions); `ROWS`, `FIRST`, `LAST`
+  §9.6 and §13.1; `NUMBER`, `UNITOF` §8.3.
+- Files: nine (seven `.vx`, the oracle, the harness's tests), over the cap: the
+  built-ins missing an error case live in the files of their groups.
 

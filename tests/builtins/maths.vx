@@ -24,6 +24,11 @@
 # docs COUNTA https://support.microsoft.com/en-us/excel/functions/counta-function
 # docs COUNTBLANK https://support.microsoft.com/en-us/excel/functions/countblank-function
 # docs XOR https://support.microsoft.com/en-us/excel/functions/xor-function
+# docs SIGN https://support.microsoft.com/en-us/excel/functions/sign-function
+# docs EXP https://support.microsoft.com/en-us/excel/functions/exp-function
+# docs LN https://support.microsoft.com/en-us/excel/functions/ln-function
+# docs LOG10 https://support.microsoft.com/en-us/excel/functions/log10-function
+# docs PI https://support.microsoft.com/en-us/excel/functions/pi-function
 
 # Whole-number arguments (§13.4, decision D3).
 # vinex-rule §13.4: outside Excel mode a fractional length is `arg`
@@ -461,9 +466,12 @@ or_empty = OR([])  # => false
 # vinex-rule §13.4: outside Excel mode XOR of no true/false value is false (Excel #VALUE!)
 xor_empty = XOR([])  # => false
 
-# XOR's page: XOR(3>0, 2<9) and XOR(3>12, 4>6) are FALSE (a bool has no reference form).
+# ref excel-doc XOR: false
+# ref closed-form = false
 xor_doc = XOR(3 > 0, 2 < 9)  # => false
 
+# ref excel-doc XOR: false
+# ref closed-form = false
 xor_doc_none = XOR(3 > 12, 4 > 6)  # => false
 
 # vinex-rule §13.1: XOR is true when an odd number of values are true
@@ -555,3 +563,133 @@ rate_plus_percent = 4%/month + 1%  # => !unit-mismatch
 
 # vinex-rule §8.2: a percent per time has no plain percent
 rate_to_percent = 6%/year to %  # => !unit-mismatch
+
+# SIGN, EXP, LN, LOG10, PI (§13.1). The irrational values are within 10^-12.
+# ref excel-doc SIGN: 1
+# ref closed-form = 1
+sign_doc = SIGN(10)  # => 1
+
+# ref excel-doc SIGN: 0
+# ref closed-form = 0
+sign_doc_zero = SIGN(4 - 4)  # => 0
+
+# ref excel-doc SIGN: -1
+# ref closed-form = -1
+sign_doc_negative = SIGN(-0.00001)  # => -1
+
+# vinex-rule §8.3: SIGN of a quantity is a plain number
+# ref closed-form = -1
+sign_money = SIGN(-5 USD)  # => -1
+
+# vinex-rule §5: SIGN takes a number, not text
+# ref closed-form = !arg
+sign_text = SIGN("a")  # => !arg
+
+# ref excel-doc EXP: 2.71828183
+# ref closed-form ~1e-12 = 2.718281828459
+exp_doc = EXP(1)  # => 2.7183
+
+# ref excel-doc EXP: 7.3890561
+# ref closed-form ~1e-12 = 7.389056098931
+exp_doc_two = EXP(2)  # => 7.3891
+
+# ref closed-form = 1
+exp_zero = EXP(0)  # => 1
+
+# vinex-rule §8.1: a result beyond 10^10000 is `limit`
+# ref closed-form = !limit
+exp_huge = EXP(100000)  # => !limit
+
+# vinex-rule §8.3: EXP takes a plain number
+# ref closed-form = !unit-mismatch
+exp_money = EXP(1 USD)  # => !unit-mismatch
+
+# ref excel-doc LN: 4.4543473
+# ref closed-form ~1e-12 = 4.454347296254
+ln_doc = LN(86)  # => 4.4543
+
+# ref excel-doc LN: 1
+# ref closed-form ~1e-12 = 0.999999989531
+ln_doc_e = LN(2.7182818)  # => 1
+
+# ref excel-doc LN: 3
+# ref closed-form ~1e-12 = 3
+ln_doc_exp = LN(EXP(3))  # => 3
+
+# vinex-rule §12.1: LN(0) is `domain`
+# ref closed-form = !domain
+ln_zero = LN(0)  # => !domain
+
+# ref closed-form = !domain
+ln_negative = LN(-1)  # => !domain
+
+# ref excel-doc LOG10: 1.9345
+# ref closed-form ~1e-12 = 1.934498451244
+log10_doc = LOG10(86)  # => 1.9345
+
+# ref excel-doc LOG10: 1
+# ref closed-form = 1
+log10_doc_ten = LOG10(10)  # => 1
+
+# ref excel-doc LOG10: 5
+# ref closed-form = 5
+log10_doc_big = LOG10(100000)  # => 5
+
+# vinex-rule §12.1: the logarithm of 0 is `domain`
+# ref closed-form = !domain
+log10_zero = LOG10(0)  # => !domain
+
+# ref excel-doc PI: 3.141592654
+# ref closed-form ~1e-12 = 3.141592653590
+pi_doc = PI()  # => 3.1416
+
+# vinex-rule §12.1: PI takes no argument
+pi_argument = PI(1)  # => !arg
+
+# Error cases (§5, §8.3, §12.1).
+# vinex-rule §5: SUM takes numbers, not text
+sum_text = SUM("a")  # => !type
+
+# vinex-rule §8.3: SUM cannot add two dimensions
+sum_dimensions = SUM(1 USD, 1 kg)  # => !unit-mismatch
+
+# vinex-rule §5: PRODUCT takes numbers, not text
+product_text = PRODUCT("a")  # => !type
+
+# vinex-rule §8.3: MAX cannot compare two dimensions
+max_dimensions = MAX(1 USD, 1 kg)  # => !unit-mismatch
+
+# vinex-rule §5: ABS takes a number, not text
+abs_text = ABS("a")  # => !arg
+
+# vinex-rule §13.4: ROUNDUP's digits are a whole number
+roundup_fraction = ROUNDUP(1.25, 0.5)  # => !arg
+
+# vinex-rule §13.4: ROUNDDOWN's digits are a whole number
+rounddown_fraction = ROUNDDOWN(1.25, 0.5)  # => !arg
+
+# vinex-rule §5: INT takes a number, not text
+int_text = INT("a")  # => !arg
+
+# vinex-rule §12.2: COUNT returns an error argument
+count_error = COUNT(1/0)  # => !div-zero
+
+# vinex-rule §12.2: COUNTA returns an error argument
+counta_error = COUNTA(1/0)  # => !div-zero
+
+# vinex-rule §12.2: COUNTBLANK returns an error argument
+countblank_error = COUNTBLANK(1/0)  # => !div-zero
+
+# NUMBER and UNITOF (§8.3).
+# vinex-rule §8.3: NUMBER gives the plain number in a unit
+number_km = NUMBER(1500 m, "km")  # => 1.5
+
+# vinex-rule §8.3: NUMBER cannot convert between dimensions
+number_dimensions = NUMBER(5 USD, "kg")  # => !unit-mismatch
+
+# vinex-rule §8.3: UNITOF of a plain number is the empty text
+unitof_plain = UNITOF(5)  # => ""
+
+# vinex-rule §8.3: UNITOF takes a number
+unitof_text = UNITOF("a")  # => !arg
+

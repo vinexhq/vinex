@@ -359,8 +359,9 @@ enum Number {
     Error(String),
     /// `"text"`, written as vinex shows text: vinex's value is this text.
     Text(String),
-    /// `YYYY-MM-DD`: vinex's value is this date.
-    Date(String),
+    /// A date (`YYYY-MM-DD`) or a bool (`true`, `false`): vinex's value has
+    /// this JSON `type` and `value`.
+    Literal(&'static str, Json),
     /// `#NUM!`, an Excel error value: vinex's value is an error with one of
     /// these codes (SPEC §13.4).
     ExcelError(&'static [&'static str]),
@@ -477,7 +478,7 @@ fn ref_kind(rest: &str) -> Result<RefKind, String> {
                 v.unit.is_none()
                     && matches!(
                         v.number,
-                        Number::Decimal(..) | Number::Text(_) | Number::Date(_)
+                        Number::Decimal(..) | Number::Text(_) | Number::Literal(..)
                     )
             })
             .map(|v| RefKind::ExcelDoc(func.to_string(), v))
@@ -516,10 +517,14 @@ fn parse_stated(s: &str) -> Option<Stated> {
             unit: None,
         });
     }
-    if is_date(s) {
+    let literal = match s {
+        "true" | "false" => Some(("bool", json!(s == "true"))),
+        _ => is_date(s).then(|| ("date", json!(s))),
+    };
+    if let Some((ty, value)) = literal {
         return Some(Stated {
             text: s.to_string(),
-            number: Number::Date(s.to_string()),
+            number: Number::Literal(ty, value),
             unit: None,
         });
     }
@@ -657,11 +662,10 @@ impl Stated {
                 || format!("stated {}, vinex {shown}", self.text),
             );
         }
-        if let Number::Date(date) = &self.number {
-            return check(
-                value["type"] == "date" && value["value"] == date.as_str(),
-                || format!("stated {}, vinex {shown}", self.text),
-            );
+        if let Number::Literal(ty, literal) = &self.number {
+            return check(value["type"] == *ty && value["value"] == *literal, || {
+                format!("stated {}, vinex {shown}", self.text)
+            });
         }
         // An inexact value has no `fraction`: its `value` is the decimal.
         let exact = match value["fraction"].as_str() {
@@ -677,7 +681,7 @@ impl Stated {
             }
             (
                 Some(_),
-                Number::Error(_) | Number::Text(_) | Number::ExcelError(_) | Number::Date(_),
+                Number::Error(_) | Number::Text(_) | Number::ExcelError(_) | Number::Literal(..),
             ) => {
                 unreachable!("checked above")
             }
@@ -689,7 +693,9 @@ impl Stated {
                 let tolerance = BigRational::new(1.into(), BigInt::from(10).pow(12u32));
                 (x - a).abs() <= a.abs() * tolerance
             }
-            Number::Error(_) | Number::Text(_) | Number::ExcelError(_) | Number::Date(_) => false,
+            Number::Error(_) | Number::Text(_) | Number::ExcelError(_) | Number::Literal(..) => {
+                false
+            }
         }) && unit == self.unit.as_deref();
         check(same, || format!("stated {}, vinex {shown}", self.text))
     }
@@ -2062,13 +2068,13 @@ fn the_oracle_refuses_an_expression_outside_its_subset() {
     let f = fixture(
         "oracle-unsupported",
         "u.vx",
-        "# vinex 0.1\n# ref closed-form = -1\nx = SIGN(-4)  # => -1\n",
+        "# vinex 0.1\n# ref closed-form = 2\nx = ROWS([1, 2])  # => 2\n",
     );
     let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
     assert_eq!(out.code, Some(1), "{}", out.describe());
     assert!(
         out.stdout
-            .contains("u.vx:2: x: unsupported expression `SIGN(-4)`"),
+            .contains("u.vx:2: x: unsupported expression `ROWS([1, 2])`"),
         "{}",
         out.describe()
     );
@@ -2297,6 +2303,27 @@ fn the_harness_compares_a_date() {
     }
 }
 
+#[test]
+fn the_harness_compares_a_bool() {
+    let file = |stated: &str| {
+        format!(
+            "# vinex 0.1\n# docs ISNUMBER https://support.microsoft.com/office/x\n\
+             # ref excel-doc ISNUMBER: {stated}\n# ref closed-form = {stated}\n\
+             b = ISNUMBER(4)  # => true\n"
+        )
+    };
+    let right = fixture("bool-right", "a.vx", &file("true"));
+    assert_eq!(check_file(&right), Ok(()));
+    let wrong = fixture("bool-wrong", "a.vx", &file("false"));
+    let e = check_file(&wrong).unwrap_err();
+    for line in [3, 4] {
+        assert!(
+            e.contains(&format!("a.vx:{line}: b: stated false, vinex true")),
+            "{e}"
+        );
+    }
+}
+
 /// The oracle's output lines for `expr`, which it computes.
 fn oracle_lines(expr: &str) -> Vec<String> {
     let out = oracle(&[expr]).unwrap();
@@ -2505,6 +2532,96 @@ fn the_oracle_checks_a_date_reference() {
                 && out
                     .stdout
                     .contains(&format!("d.vx:2: d: stated {stated}, oracle 2011-02-28")),
+            "{}",
+            out.describe()
+        );
+    }
+}
+
+#[test]
+fn the_oracle_computes_logic_lookups_and_the_last_maths() {
+    for (expr, first) in [
+        ("SIGN(-0.00001)", "-1/1"),
+        ("SIGN(4 - 4)", "0/1"),
+        ("SIGN(-5 USD)", "-1/1"),
+        ("SIGN(\"a\")", "!arg"),
+        ("LN(0)", "!domain"),
+        ("LOG10(0)", "!domain"),
+        ("EXP(1 USD)", "!unit-mismatch"),
+        ("EXP(100000)", "!limit"),
+        ("ISNUMBER(4)", "true"),
+        ("ISNUMBER(1 / 0)", "false"),
+        ("ISNUMBER(2026-01-01)", "false"),
+        ("ISTEXT(\"\")", "true"),
+        ("ISBLANK(\"Gold\")", "false"),
+        ("ISERROR(1 / 0)", "true"),
+        ("ISERROR(1)", "false"),
+        ("IF(true, 1, 2)", "1/1"),
+        ("IF(false, 1)", "false"),
+        ("IF(1, 2, 3)", "!type"),
+        ("IF(false, 1 / 0, 2)", "2/1"),
+        ("IFS(58 > 89, \"A\", 58 > 59, \"D\", true, \"F\")", "\"F\""),
+        ("IFS(false, 1)", "!not-found"),
+        (
+            "SWITCH(3, 1, \"Sunday\", 3, \"Tuesday\", \"No match\")",
+            "\"Tuesday\"",
+        ),
+        ("SWITCH(99, 1, \"Sunday\", \"No match\")", "\"No match\""),
+        ("SWITCH(99, 1, \"Sunday\")", "!not-found"),
+        ("SWITCH(\"A\", \"a\", 1, 0)", "0/1"),
+        ("IFERROR(210 / 35, \"e\")", "6/1"),
+        (
+            "IFERROR(55 / 0, \"Error in calculation\")",
+            "\"Error in calculation\"",
+        ),
+        ("IFERROR(1 / 0, 1 / 0)", "!div-zero"),
+        ("IFNA(1 / 0, 0)", "!div-zero"),
+        ("IFNA(XLOOKUP(3, [1], [2]), \"x\")", "\"x\""),
+        ("AND(true, false)", "false"),
+        ("AND([])", "true"),
+        ("OR([false, true])", "true"),
+        ("OR([])", "false"),
+        ("XOR(true, true, true)", "true"),
+        ("AND(1)", "!type"),
+        ("NOT(true)", "false"),
+        ("NOT(1 + 1 == 2)", "false"),
+        ("NOT(1)", "!type"),
+        ("XLOOKUP(2, [1, 2, 2], [10, 20, 30])", "20/1"),
+        ("XLOOKUP(\"B\", [\"a\", \"b\"], [1, 2], 0)", "0/1"),
+        ("XLOOKUP(3, [1, 2], [3, 4])", "!not-found"),
+        ("XLOOKUP(1, [1, 2], [3])", "!arg"),
+        ("VALUE(\"1,000\")", "1000/1"),
+        ("VALUE(\"5%\")", "1/20"),
+        ("VALUE(\"x\")", "!type"),
+    ] {
+        assert_eq!(oracle_lines(expr)[0], first, "{expr}");
+    }
+    for (expr, last) in [
+        ("EXP(1)", "2.7182818284590"),
+        ("LN(86)", "4.4543472962535"),
+        ("LOG10(86)", "1.9344984512436"),
+        ("PI()", "3.1415926535898"),
+    ] {
+        assert_eq!(oracle_lines(expr).last().unwrap(), last, "{expr}");
+    }
+}
+
+#[test]
+fn the_oracle_checks_a_bool_reference() {
+    let file = |stated: &str| {
+        format!("# vinex 0.1\n# ref closed-form = {stated}\nb = ISNUMBER(4)  # => true\n")
+    };
+    let right = fixture("oracle-bool-right", "b.vx", &file("true"));
+    let out = oracle(&["--check", right.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+    for stated in ["false", "1", "\"true\""] {
+        let wrong = fixture("oracle-bool-wrong", "b.vx", &file(stated));
+        let out = oracle(&["--check", wrong.to_str().unwrap()]).unwrap();
+        assert!(
+            out.code == Some(1)
+                && out
+                    .stdout
+                    .contains(&format!("b.vx:2: b: stated {stated}, oracle true")),
             "{}",
             out.describe()
         );

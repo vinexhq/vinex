@@ -138,7 +138,13 @@ def tokens(text):
                 j += 1
             out.append(("id", text[i:j]))
             i = j
-        elif c in "+-*/(),%^":
+        elif text.startswith(("==", "!=", "<=", ">="), i):
+            out.append(("cmp", text[i : i + 2]))
+            i += 2
+        elif c in "<>":
+            out.append(("cmp", c))
+            i += 1
+        elif c in "+-*/(),%^[]":
             out.append((c, c))
             i += 1
         else:
@@ -171,7 +177,7 @@ class Parser:
         return e
 
     def expr(self):
-        e = self.additive()
+        e = self.comparison()
         if self.peek() == ("id", "to"):
             # `<rate> to %/P`
             self.take()
@@ -181,6 +187,13 @@ class Parser:
             if period is None:
                 raise Unsupported("`to %/P` needs a time unit")
             e = ("to_rate", e, period)
+        return e
+
+    def comparison(self):
+        e = self.additive()
+        if self.peek()[0] == "cmp":
+            op = self.take()[1]
+            e = ("cmp", op, e, self.additive())
         return e
 
     def additive(self):
@@ -225,6 +238,16 @@ class Parser:
             return ("lit", self.quantity(self.take()[1]))
         if t[0] in ("str", "date"):
             return ("lit", self.take()[1])
+        if t[0] == "[":
+            self.take()
+            items = []
+            if self.peek()[0] != "]":
+                items.append(self.expr())
+                while self.peek()[0] == ",":
+                    self.take()
+                    items.append(self.expr())
+            self.take("]")
+            return ("list", items)
         if t[0] == "id" and t[1] in ("true", "false"):
             return ("lit", self.take()[1] == "true")
         raise Unsupported(f"unexpected `{t[1]}`")
@@ -279,6 +302,10 @@ def evaluate(e):
     kind = e[0]
     if kind == "lit":
         return e[1]
+    if kind == "list":
+        return [evaluate(x) for x in e[1]]
+    if kind == "cmp":
+        return compare_values(e[1], evaluate(e[2]), evaluate(e[3]))
     if kind == "neg":
         x = number(evaluate(e[1]))
         return Q(-x.v, x.unit)
@@ -310,8 +337,10 @@ def evaluate(e):
         lo, hi = ARITY[name]
         if len(e[2]) < lo or (hi is not None and len(e[2]) > hi):
             raise VxError("arg", f"{name} takes {lo} to {hi} arguments")
+        if name in LAZY_FUNCTIONS:
+            return LAZY_FUNCTIONS[name](e[2])
         args = [evaluate(a) for a in e[2]]
-        if name not in TEXT_FUNCTIONS and name not in DATE_FUNCTIONS:
+        if name not in TEXT_FUNCTIONS and name not in RAW_FUNCTIONS:
             args = [number(a) for a in args]
         return FUNCTIONS[name](args)
     raise Unsupported(kind)
@@ -1074,6 +1103,241 @@ DATE_FUNCTIONS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Logic, lookups and the last maths functions (SPEC §5, §12.1, §13.1, §13.4;
+# Excel's IF, IFS, SWITCH, IFERROR, IFNA, IS functions, SIGN, EXP, LN, LOG10,
+# PI pages). No implicit conversion (§5): a condition is a bool.
+
+
+def kind_of(x):
+    if isinstance(x, bool):
+        return "bool"
+    if isinstance(x, Q):
+        return "number"
+    if isinstance(x, str):
+        return "text"
+    if isinstance(x, datetime.date):
+        return "date"
+    return "list"
+
+
+def ordered(a, b):
+    """`a` and `b` as two values that compare (§5): the same kind; numbers in
+    the same unit (a plain number and a unit are `unit-mismatch`); text by
+    code point, as Python compares `str`."""
+    ka, kb = kind_of(a), kind_of(b)
+    if ka != kb or ka == "list":
+        raise VxError("type", f"cannot compare {ka} with {kb}")
+    if ka == "number":
+        if a.unit != b.unit:
+            if a.plain() or b.plain():
+                raise VxError("unit-mismatch", "a unit and a plain number")
+            raise Unsupported("a comparison across units")
+        return a.v, b.v
+    return a, b
+
+
+def compare_values(op, a, b):
+    x, y = ordered(a, b)
+    return {
+        "==": x == y,
+        "!=": x != y,
+        "<": x < y,
+        ">": x > y,
+        "<=": x <= y,
+        ">=": x >= y,
+    }[op]
+
+
+def matches(a, b):
+    """A lookup's or `SWITCH`'s match: values of other kinds never match."""
+    return kind_of(a) == kind_of(b) and compare_values("==", a, b)
+
+
+def condition(x, what):
+    if not isinstance(x, bool):
+        raise VxError("type", f"{what} must be true or false")
+    return x
+
+
+def lazy_if(args):
+    if condition(evaluate(args[0]), "the IF condition"):
+        return evaluate(args[1])
+    return evaluate(args[2]) if len(args) > 2 else False
+
+
+def lazy_ifs(args):
+    if len(args) % 2:
+        raise VxError("arg", "IFS takes condition, value pairs")
+    for i in range(0, len(args), 2):
+        if condition(evaluate(args[i]), "an IFS condition"):
+            return evaluate(args[i + 1])
+    raise VxError("not-found", "no IFS condition is true")
+
+
+def lazy_switch(args):
+    subject = evaluate(args[0])
+    pairs = args[1:]
+    for i in range(0, len(pairs) - 1, 2):
+        if matches(subject, evaluate(pairs[i])):
+            return evaluate(pairs[i + 1])
+    if len(pairs) % 2:
+        return evaluate(pairs[-1])
+    raise VxError("not-found", "no SWITCH case matches")
+
+
+def caught(arg, codes=None):
+    """`arg`'s value, or the VxError it raises when its code is in `codes`
+    (any code when None)."""
+    try:
+        return evaluate(arg), None
+    except VxError as e:
+        if codes is None or e.code in codes:
+            return None, e
+        raise
+
+
+def lazy_iferror(args):
+    value, error = caught(args[0])
+    return evaluate(args[1]) if error else value
+
+
+def lazy_ifna(args):
+    value, error = caught(args[0], ("not-found",))
+    return evaluate(args[1]) if error else value
+
+
+def is_kind(test):
+    """ISERROR, ISNUMBER, ISTEXT, ISBLANK: they look at an error too."""
+
+    def f(args):
+        value, error = caught(args[0])
+        return test(value, error)
+
+    return f
+
+
+def bools(name, args):
+    out = []
+    for a in args:
+        for x in a if isinstance(a, list) else [a]:
+            if not isinstance(x, bool):
+                raise VxError("type", f"an {name} argument must be true or false")
+            out.append(x)
+    return out
+
+
+def logical_not(args):
+    return not condition(args[0], "the NOT argument")
+
+
+def xlookup(args):
+    key, keys, values = args[:3]
+    if not (isinstance(keys, list) and isinstance(values, list)):
+        raise Unsupported("XLOOKUP of anything but lists")
+    if len(keys) != len(values):
+        raise VxError("arg", "lists of different lengths")
+    for k, v in zip(keys, values):
+        if matches(key, k):
+            return v
+    if len(args) > 3:
+        return args[3]
+    raise VxError("not-found", "no key matches")
+
+
+PLAIN_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
+
+
+def value_of(args):
+    """VALUE: a number or a date as it is; text read as a plain data cell
+    (§9.3: `,` grouping, a percent); anything else is `type`."""
+    x = args[0]
+    if isinstance(x, (Q, datetime.date)) and not isinstance(x, bool):
+        return x
+    if not isinstance(x, str):
+        raise VxError("type", "VALUE takes text, a number or a date")
+    t = x.strip()
+    if not PLAIN_NUMBER.fullmatch(t):
+        if any(c.isalpha() for c in t) and any(c.isdigit() for c in t):
+            raise Unsupported("text that may hold a unit or a date")
+        raise VxError("type", "not a number")
+    v = Fraction(t.rstrip("%").replace(",", ""))
+    return Q(v / 100 if t.endswith("%") else v)
+
+
+def sign(args):
+    x = args[0]
+    if not isinstance(x, Q) or isinstance(x, bool):
+        raise VxError("arg", "the value must be a number")
+    return Q((x.v > 0) - (x.v < 0))
+
+
+def plain(x):
+    if not x.plain():
+        raise VxError("unit-mismatch", "the value must be a plain number")
+    return x.v
+
+
+# §8.1: a result beyond 10^±10000 is `limit`; ln(10) to 50 digits.
+LN_LIMIT = 10000
+
+
+def exponential(args):
+    v = plain(args[0])
+    # |v| · log10(e) past 10000 is out of range (log10(e) < 0.4343).
+    if abs(v) * Fraction(4343, 10000) > LN_LIMIT + 1:
+        raise VxError("limit", "the result is out of range")
+    return Q(Fraction(digits50(lambda d: d(v).exp())))
+
+
+def logarithm_of(base):
+    def f(args):
+        v = plain(args[0])
+        if v <= 0:
+            raise VxError("domain", "a logarithm of a number that isn't positive")
+        if base is None:
+            return Q(Fraction(digits50(lambda d: d(v).ln())))
+        return Q(Fraction(digits50(lambda d: d(v).ln() / d(Fraction(base)).ln())))
+
+    return f
+
+
+# π to 50 decimals.
+PI_50 = Fraction("3.14159265358979323846264338327950288419716939937510")
+
+
+LAZY_FUNCTIONS = {
+    "IF": lazy_if,
+    "IFS": lazy_ifs,
+    "SWITCH": lazy_switch,
+    "IFERROR": lazy_iferror,
+    "IFNA": lazy_ifna,
+    "ISERROR": is_kind(lambda v, e: e is not None),
+    "ISNUMBER": is_kind(lambda v, e: isinstance(v, Q)),
+    "ISTEXT": is_kind(lambda v, e: isinstance(v, str)),
+    # The oracle has no blank values.
+    "ISBLANK": is_kind(lambda v, e: False),
+}
+
+RAW_FUNCTIONS = {
+    **DATE_FUNCTIONS,
+    "AND": lambda args: all(bools("AND", args)),
+    "OR": lambda args: any(bools("OR", args)),
+    "XOR": lambda args: sum(bools("XOR", args)) % 2 == 1,
+    "NOT": logical_not,
+    "XLOOKUP": xlookup,
+    "VALUE": value_of,
+    "SIGN": sign,
+}
+
+LAST_MATHS = {
+    "EXP": exponential,
+    "LN": logarithm_of(None),
+    "LOG10": logarithm_of(10),
+    "PI": lambda args: Q(PI_50),
+}
+
+
 TEXT_FUNCTIONS = {
     "LEN": text_len,
     "LEFT": left,
@@ -1132,6 +1396,26 @@ ARITY = {
     "YEAR": (1, 1),
     "MONTH": (1, 1),
     "DAY": (1, 1),
+    "IF": (2, 3),
+    "IFS": (2, None),
+    "SWITCH": (3, None),
+    "IFERROR": (2, 2),
+    "IFNA": (2, 2),
+    "ISERROR": (1, 1),
+    "ISNUMBER": (1, 1),
+    "ISTEXT": (1, 1),
+    "ISBLANK": (1, 1),
+    "AND": (1, None),
+    "OR": (1, None),
+    "XOR": (1, None),
+    "NOT": (1, 1),
+    "XLOOKUP": (3, 4),
+    "VALUE": (1, 1),
+    "SIGN": (1, 1),
+    "EXP": (1, 1),
+    "LN": (1, 1),
+    "LOG10": (1, 1),
+    "PI": (0, 0),
 }
 FUNCTIONS = {
     "FV": fv,
@@ -1140,7 +1424,9 @@ FUNCTIONS = {
     "NPV": npv,
     **TEXT_FUNCTIONS,
     **MATHS_FUNCTIONS,
-    **DATE_FUNCTIONS,
+    **RAW_FUNCTIONS,
+    **LAST_MATHS,
+    **LAZY_FUNCTIONS,
 }
 
 
@@ -1168,10 +1454,14 @@ def quoted(t):
 def show(x):
     """The value as the oracle prints it: text quoted; a number as the
     fraction (when short) and a 13-place decimal, each with its unit."""
+    if isinstance(x, bool):
+        return "true" if x else "false"
     if isinstance(x, str):
         return quoted(x)
     if isinstance(x, datetime.date):
         return x.isoformat()
+    if isinstance(x, list):
+        raise Unsupported("a list as the result")
     u = unit_text(x.unit)
     suffix = f" {u}" if u else ""
     lines = []
@@ -1222,8 +1512,8 @@ def compute(text, declared=()):
 
 
 def parse_stated(text):
-    """`!code`, `"text"`, `YYYY-MM-DD`, or `<number> [unit]` with a fraction
-    or a decimal.
+    """`!code`, `"text"`, `YYYY-MM-DD`, `true`, `false`, or `<number> [unit]`
+    with a fraction or a decimal.
     Returns (kind, value, places, unit)."""
     if text.startswith("!"):
         return ("error", text[1:], None, None)
@@ -1234,6 +1524,8 @@ def parse_stated(text):
         return ("text", value, None, None)
     if DATE.fullmatch(text):
         return ("date", text, None, None)
+    if text in ("true", "false"):
+        return ("bool", text == "true", None, None)
     number, _, unit = text.partition(" ")
     unit = unit or None
     if "/" in number:
@@ -1251,13 +1543,17 @@ def compare(stated, tolerance, text, declared=()):
         x = compute(text, declared)
     except VxError as e:
         return None if kind == "error" and e.code == value else f"!{e.code}"
+    if isinstance(x, list):
+        raise Unsupported("a list as the result")
+    if isinstance(x, bool):
+        return None if kind == "bool" and x == value else show(x)
     if isinstance(x, str):
         return None if kind == "text" and x == value else quoted(x)
     if isinstance(x, datetime.date):
         return None if kind == "date" and x.isoformat() == value else x.isoformat()
     u = unit_text(x.unit)
     suffix = f" {u}" if u else ""
-    if kind in ("error", "text", "date"):
+    if kind in ("error", "text", "date", "bool"):
         return decimal(x.v, 13) + suffix
     if kind == "fraction":
         same = x.v == value

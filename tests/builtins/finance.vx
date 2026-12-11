@@ -177,3 +177,6 @@ energy_payment = FV(5%, 10, -100 kW*h)  # => !arg
 
 # vinex-rule §13.2: time is read by dimension, however the unit is written
 energy_amount = FV(5%, 10, -100 kWh)  # => !arg
+
+# vinex-rule §13.2: a payment per time needs a rate with a period
+pv_per_time_plain_rate = PV(5%, 10, 100 USD/month)  # => !arg

@@ -5,6 +5,12 @@
 # and a result the page shows as a date or a serial's date is written as vinex shows it.
 # docs DATE https://support.microsoft.com/en-us/excel/functions/date-function
 # docs WEEKDAY https://support.microsoft.com/en-us/excel/functions/weekday-function
+# docs YEAR https://support.microsoft.com/en-us/excel/functions/year-function
+# docs MONTH https://support.microsoft.com/en-us/excel/functions/month-function
+# docs DAY https://support.microsoft.com/en-us/excel/functions/day-function
+# docs EDATE https://support.microsoft.com/en-us/excel/functions/edate-function
+# docs EOMONTH https://support.microsoft.com/en-us/excel/functions/eomonth-function
+# docs DAYS https://support.microsoft.com/en-us/excel/functions/days-function
 
 # DATE (§8.4): months and days roll over as in Excel; the year is the year.
 # ref excel-doc DATE: 2008-01-02
@@ -106,3 +112,108 @@ weekday_type_fraction = WEEKDAY(2026-12-10, 1.5)  # => !arg
 # vinex-rule §13.5: WEEKDAY reads a date, not a number
 # ref closed-form = !arg
 weekday_number = WEEKDAY(45000)  # => !arg
+
+# YEAR, MONTH, DAY (§13.5).
+# ref excel-doc YEAR: 2023
+# ref closed-form = 2023
+year_doc = YEAR(2023-07-05)  # => 2,023
+
+# ref excel-doc YEAR: 2025
+# ref closed-form = 2025
+year_doc_later = YEAR(2025-07-05)  # => 2,025
+
+# ref closed-form = 1
+year_first = YEAR(0001-01-01)  # => 1
+
+# vinex-rule §5: YEAR reads a date, not a serial number
+# ref closed-form = !arg
+year_number = YEAR(45000)  # => !arg
+
+# ref excel-doc MONTH: 4
+# ref closed-form = 4
+month_doc = MONTH(2011-04-15)  # => 4
+
+# vinex-rule §5: MONTH reads a date, not text
+# ref closed-form = !arg
+month_text = MONTH("2011-04-15")  # => !arg
+
+# ref excel-doc DAY: 15
+# ref closed-form = 15
+day_doc = DAY(2011-04-15)  # => 15
+
+# ref closed-form = 29
+day_leap = DAY(2024-02-29)  # => 29
+
+# vinex-rule §5: DAY reads a date, not a number
+# ref closed-form = !arg
+day_number = DAY(15)  # => !arg
+
+# EDATE, EOMONTH (§13.5): calendar months, the day clamped.
+# ref excel-doc EDATE: 2011-02-15
+# ref closed-form = 2011-02-15
+edate_doc = EDATE(2011-01-15, 1)  # => 2011-02-15
+
+# ref excel-doc EDATE: 2010-12-15
+# ref closed-form = 2010-12-15
+edate_doc_before = EDATE(2011-01-15, -1)  # => 2010-12-15
+
+# ref excel-doc EDATE: 2011-03-15
+# ref closed-form = 2011-03-15
+edate_doc_two = EDATE(2011-01-15, 2)  # => 2011-03-15
+
+# vinex-rule §13.5: the day is clamped to the month's last day
+# ref closed-form = 2011-02-28
+edate_clamped = EDATE(2011-01-31, 1)  # => 2011-02-28
+
+# vinex-rule §13.5: a month later than a leap day's month clamps to the 28th
+# ref closed-form = 2025-02-28
+edate_leap = EDATE(2024-02-29, 12)  # => 2025-02-28
+
+# vinex-rule §8.4: a result past 9999-12-31 is `domain`
+# ref closed-form = !domain
+edate_after = EDATE(9999-12-01, 1)  # => !domain
+
+# vinex-rule §5: EDATE reads a date, not a number
+# ref closed-form = !arg
+edate_number = EDATE(40558, 1)  # => !arg
+
+# ref excel-doc EOMONTH: 2011-02-28
+# ref closed-form = 2011-02-28
+eomonth_doc = EOMONTH(2011-01-01, 1)  # => 2011-02-28
+
+# ref excel-doc EOMONTH: 2010-10-31
+# ref closed-form = 2010-10-31
+eomonth_doc_before = EOMONTH(2011-01-01, -3)  # => 2010-10-31
+
+# ref closed-form = 2024-02-29
+eomonth_leap = EOMONTH(2024-02-01, 0)  # => 2024-02-29
+
+# ref closed-form = 9999-12-31
+eomonth_last = EOMONTH(9999-12-01, 0)  # => 9999-12-31
+
+# ref excel-doc EOMONTH: #NUM!
+# ref closed-form = !domain
+eomonth_after = EOMONTH(9999-12-01, 1)  # => !domain
+
+# ref closed-form = !domain
+eomonth_before = EOMONTH(0001-01-15, -1)  # => !domain
+
+# DAYS (§13.1): `end − start` in days.
+# ref excel-doc DAYS: 42
+# ref closed-form = 42 day
+days_doc = DAYS(2021-03-15, 2021-02-01)  # => 42 days
+
+# ref excel-doc DAYS: 364
+# ref closed-form = 364 day
+days_doc_year = DAYS(2021-12-31, 2021-01-01)  # => 364 days
+
+# ref closed-form = -42 day
+days_backwards = DAYS(2021-02-01, 2021-03-15)  # => -42 days
+
+# ref closed-form = 3652058 day
+days_whole_range = DAYS(9999-12-31, 0001-01-01)  # => 3,652,058 days
+
+# vinex-rule §5: DAYS reads dates, not numbers
+# ref closed-form = !arg
+days_number = DAYS(2021-03-15, 5)  # => !arg
+

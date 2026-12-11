@@ -103,12 +103,15 @@ value_number = VALUE(1/3) * 3  # => 1
 value_date = VALUE(2026-01-05)  # => 2026-01-05
 
 # vinex-rule §13.1: VALUE parses text as a data cell does, with `,` grouping
+# ref closed-form = 1234.5
 value_grouped = VALUE("1,234.5")  # => 1,234.5
 
 # vinex-rule §13.1: text a data cell doesn't read is a `type` error
+# ref closed-form = !type
 value_parenthesised = VALUE("(5)")  # => !type
 
 # vinex-rule §13.1: VALUE of a bool is a `type` error
+# ref closed-form = !type
 value_bool = VALUE(true)  # => !type
 
 # Microsoft's documented examples, the cells written in.
@@ -481,3 +484,20 @@ text_date_format_for_number = TEXT(5, "yyyy-mm-dd")  # => !type
 # vinex-rule §13.3: a number format for a date is a `type` error
 # ref closed-form = !type
 text_number_format_for_date = TEXT(2026-03-05, "0")  # => !type
+
+# Character functions refuse what isn't text or a plain number (§13.3).
+# vinex-rule §13.3: a quantity with a unit is a `type` error
+# ref closed-form = !type
+lower_money = LOWER(5 USD)  # => !type
+
+# vinex-rule §13.3: a bool is a `type` error
+# ref closed-form = !type
+proper_bool = PROPER(true)  # => !type
+
+# vinex-rule §13.3: a date is a `type` error
+# ref closed-form = !type
+trim_date = TRIM(2026-01-01)  # => !type
+
+# vinex-rule §13.1: VALUE reads a sign and surrounding spaces
+# ref closed-form = -5
+value_negative = VALUE(" -5 ")  # => -5
