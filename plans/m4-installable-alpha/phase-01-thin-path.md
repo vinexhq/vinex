@@ -310,9 +310,9 @@ text and exit 0", add:
 > `--json` doesn't change it. After a command it is a usage error.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run version_prints_the_name_and_crate_version` passes, and was seen
+- [x] `cargo nextest run version_prints_the_name_and_crate_version` passes, and was seen
       failing.
-- [ ] `cargo run -q -- calc --check SPEC.md` passes.
+- [x] `cargo run -q -- calc --check SPEC.md` passes.
 
 ### Task 2: dist builds the Linux archive and the sh installer locally
 
@@ -332,13 +332,13 @@ can't be built locally, so the local check uses the host target with a temporary
 3. `dist build --artifacts=global --output-format=json > target/distrib/dist-manifest.json`.
 
 **Acceptance criteria:**
-- [ ] In the scratch clone: `target/distrib/` holds `vinex-<host>.tar.gz`, its
+- [x] In the scratch clone: `target/distrib/` holds `vinex-<host>.tar.gz`, its
       `.sha256`, `vinex-installer.sh`, `sha256.sum`, `source.tar.gz` and
       `dist-manifest.json`. `grep -c '"x86_64-unknown-linux-musl-static")'
       vinex-installer.sh` is non-zero with the real config.
-- [ ] Every line of `.github/dist-sha256.txt` was checked against the asset and its
+- [x] Every line of `.github/dist-sha256.txt` was checked against the asset and its
       attestation (7 × exit 0, in the Handover).
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 3: `scripts/install-check.sh` and its self-test (cases 1–9, 25)
 
@@ -359,12 +359,12 @@ Case 9's stub and the `tampered/` and `empty/` directories are created by the sc
 temporary directories it removes on exit (`trap`).
 
 **Acceptance criteria:**
-- [ ] Locally on the host target: `run` prints `ok 1` … `ok 9` and exits 0. Case 9 uses
+- [x] Locally on the host target: `run` prints `ok 1` … `ok 9` and exits 0. Case 9 uses
       the host's own triple in its message.
-- [ ] `--self-test` exits 0. Making `pending` mode accept a success makes it exit 1
+- [x] `--self-test` exits 0. Making `pending` mode accept a success makes it exit 1
       (seen once).
-- [ ] `cargo nextest run install_check_self_test_inverts_pending` passes.
-- [ ] The gate passes.
+- [x] `cargo nextest run install_check_self_test_inverts_pending` passes.
+- [x] The gate passes.
 
 ### Task 4: `release.yml` and `install-check.yml`; the draft pull request
 
@@ -394,17 +394,17 @@ design and phase status>`. End the PR body with the attribution line from the co
 rules. Read every job's result.
 
 **Acceptance criteria:**
-- [ ] In the PR's `release.yml` run:
+- [x] In the PR's `release.yml` run:
   - `build` and `global` are green;
   - `install-check (ubuntu-22.04, x86_64-unknown-linux-musl)` prints `ok 1` … `ok 9`;
   - the five pending rows are green, each having seen the expected failure.
-- [ ] The run's artifact `dist` contains exactly: `dist-manifest.json`, `sha256.sum`,
+- [x] The run's artifact `dist` contains exactly: `dist-manifest.json`, `sha256.sum`,
       `source.tar.gz`, `source.tar.gz.sha256`, `vinex-installer.sh`,
       `vinex-x86_64-unknown-linux-musl.tar.gz` and its `.sha256`.
-- [ ] Case 1's exact stdout and stderr are recorded in the Handover. If the Linux
+- [x] Case 1's exact stdout and stderr are recorded in the Handover. If the Linux
       `downloading` line differs from the design's §1.1, that is recorded as a design
       correction.
-- [ ] A one-off check that the cases can fail in CI: a temporary commit that sets a wrong
+- [x] A one-off check that the cases can fail in CI: a temporary commit that sets a wrong
       expected version makes `install-check` red; the next commit reverts it. Both run
       URLs go in the Handover.
 
@@ -426,21 +426,21 @@ The job **succeeds only if both commands fail** (each refused by the tag ruleset
 read the run, then the next commit removes the job, and push again.
 
 **Acceptance criteria:**
-- [ ] The probe run shows both commands refused, with GitHub's error text pasted into the
+- [x] The probe run shows both commands refused, with GitHub's error text pasted into the
       Handover.
-- [ ] `gh api repos/vinexhq/vinex/git/matching-refs/tags/ruleset-probe` returns `[]`, and
+- [x] `gh api repos/vinexhq/vinex/git/matching-refs/tags/ruleset-probe` returns `[]`, and
       `gh release view ruleset-probe-2 --repo vinexhq/vinex` fails (not found).
-- [ ] If either command **succeeded**: **stop**. Tell the human, who deletes the probe
+- [x] (Not triggered: both were refused.) If either command **succeeded**: **stop**. Tell the human, who deletes the probe
       tag or release. Under the design they then choose D15 (b) (a GitHub App) or (c)
       (accept the risk) before phase 2. Agents don't delete tags or releases.
-- [ ] The job is gone from `release.yml` at the end of the phase.
+- [x] The job is gone from `release.yml` at the end of the phase.
 
 ## Phase acceptance
 
-- [ ] Task 0's settings verified; cases 1–10 and 25 pass; cases 11 and 15 fail as pending
+- [x] Task 0's settings verified; cases 1–10 and 25 pass; cases 11 and 15 fail as pending
       in CI.
-- [ ] The U9 probe was refused.
-- [ ] Gate green on every commit (`git rebase --exec`); every commit signed off
+- [x] The U9 probe was refused.
+- [x] Gate green on every commit (`git rebase --exec`); every commit signed off
       (`git log --format='%(trailers:key=Signed-off-by)' <base>..HEAD` shows one per
       commit).
 - [ ] Adversarial review in `reviews/m4-installable-alpha/phase-01-thin-path.md`, all
@@ -448,7 +448,175 @@ read the run, then the next commit removes the job, and push again.
 
 ## Handover
 
-_Filled in by the author: the commit range, the gate result per commit, the test count,
-the 7 dist digest and attestation checks, task 0's verify output, case 1's exact output,
-the CI run URLs (normal, deliberately red, probe) with per-job results, the probe's error
-texts, and deviations._
+**Commits** (base `173ea6b`, the H3 record; every one signed off once, as
+`git log --format='%(trailers:key=Signed-off-by)' 173ea6b..HEAD` shows):
+
+| Commit | What | Gate |
+|--------|------|------|
+| `cbc09f6` | task 1: `--version` test, SPEC §14 | PASS, 718 tests |
+| `cb2fb53` | task 2: dist config, `.github/dist-sha256.txt` | PASS, 718 tests |
+| `bb15ecb` | task 3: `scripts/install-check.sh`, `tests/scripts.rs` | PASS, 719 tests |
+| `1f66e4c` | task 4: `release.yml`, `install-check.yml` | PASS, 719 tests |
+| `98a63d8` | task 4: deliberately wrong expected version (temporary) | PASS, 719 tests |
+| `47443cd` | task 4: reverts it | PASS, 719 tests |
+| `3523118` | task 5: the tag-creation probe (temporary) | PASS, 719 tests |
+| `5924495` | task 5: removes it | PASS, 719 tests |
+
+Gate: `/private/tmp/m4-gate.sh`, `set -euo pipefail`, steps chained with `&&`, ending in
+`&& echo PASS`, output to a log file: `cargo nextest run`, clippy, fmt,
+`calc --check SPEC.md`, `python3 -I scripts/oracle.py --check tests/builtins/`, Windows
+clippy (`--target x86_64-pc-windows-msvc`). Seen failing once before use (a badly formatted
+dead function appended to `tests/cli.rs`: clippy failed, exit 101, no `PASS`).
+`git rebase --exec '<gate>' 173ea6b` ran it on all eight commits: eight × `PASS`, HEAD
+unchanged. Test count at the tip: **719** (717 before the phase, + case 10, + case 25).
+
+**Task 0** (H3): the verify output is pasted in task 0 above; all six items present.
+
+**dist digests and attestations** (task 2): the 7 assets of dist v0.34.0, downloaded with
+`gh release download` into the empty `/private/tmp/m4-dist-assets`:
+
+| Asset | `shasum -a 256` = line | `gh attestation verify --repo axodotdev/cargo-dist` |
+|-------|:---:|:---:|
+| `cargo-dist-aarch64-apple-darwin.tar.xz` | OK | exit 0 |
+| `cargo-dist-aarch64-unknown-linux-gnu.tar.xz` | OK | exit 0 |
+| `cargo-dist-aarch64-unknown-linux-musl.tar.xz` | OK | exit 0 |
+| `cargo-dist-x86_64-apple-darwin.tar.xz` | OK | exit 0 |
+| `cargo-dist-x86_64-pc-windows-msvc.zip` | OK | exit 0 |
+| `cargo-dist-x86_64-unknown-linux-gnu.tar.xz` | OK | exit 0 |
+| `cargo-dist-x86_64-unknown-linux-musl.tar.xz` | OK | exit 0 |
+
+The lines also match dist's own `sha256.sum`.
+
+**Local host-target build** (task 2, scratch clone `/private/tmp/m4-scratch`, dist from the
+checked aarch64-apple-darwin download, `targets` overridden to `aarch64-apple-darwin` in the
+clone only): `dist build --artifacts=local` 15 s cold (13.6 s compiling), 2 s warm; the
+global build 1 s. `target/distrib/` then held `vinex-aarch64-apple-darwin.tar.gz`, its
+`.sha256`, `vinex-installer.sh`, `sha256.sum`, `source.tar.gz` (+ `.sha256`) and
+`dist-manifest.json`; the installer embeds the archive's checksum. With the real config,
+`dist plan` lists exactly the phase-1 assets and
+`grep -c '"x86_64-unknown-linux-musl-static")' vinex-installer.sh` is 3.
+
+**Script, locally** (task 3, served by `python3 -I -m http.server` on 127.0.0.1): `run`
+prints `ok 1` … `ok 9`, exit 0, in 2.1 s, under both `sh` (bash) and `dash`; case 9 expects
+`aarch64-unknown-freebsd`, the host's CPU. Each case was seen printing `FAIL <n>` with its
+expectation broken (a sed-edited copy of the script). `--self-test` exits 0 in 0.35 s; with
+`pending` made to accept a success it exits 1. `shellcheck -s sh` is clean; actionlint is
+clean on both workflows.
+
+**CI runs** (draft PR https://github.com/vinexhq/vinex/pull/8; `release.yml`):
+
+| Run | Commit | Result |
+|-----|--------|--------|
+| [48877916475](https://github.com/vinexhq/vinex/actions/runs/48877916475) | `1f66e4c` | **success**: build 69 s (cold cache), global 16 s, `install-check (ubuntu-22.04, x86_64-unknown-linux-musl) / run` `ok 1` … `ok 9` (9 s), the five pending rows green |
+| [48879324723](https://github.com/vinexhq/vinex/actions/runs/48879324723) | `98a63d8` (wrong version) | **failure, as intended**: the run row printed `FAIL 2: expected … vinex 0.1.0-wrong 2, exit 0 / got … vinex 0.1.0 2, exit 0`, cases 1, 3–9 ok, exit 1. build, global and four pending rows green; macos-15 cancelled, never started ("The job was not acquired by Runner of type hosted even after multiple attempts"; GitHub: "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times") |
+| [48882244828](https://github.com/vinexhq/vinex/actions/runs/48882244828) | `47443cd` (revert) | run row and four pending rows green, build and global green; macos-15 cancelled again for runner capacity (same annotation), so the run reads "failure" |
+| [48885226649](https://github.com/vinexhq/vinex/actions/runs/48885226649) | `3523118` (probe) | **success**, every job, macos-15 included; `ruleset-probe` green (both commands refused) |
+| [48886167803](https://github.com/vinexhq/vinex/actions/runs/48886167803) | `5924495` (probe removed; the code tip) | **success**, every job: build, global, the run row `ok 1` … `ok 9`, the five pending rows |
+
+Pending rows, the installer's message in each (cases 11 and 15):
+
+| Row | stderr |
+|-----|--------|
+| `ubuntu-22.04-arm` (aarch64-unknown-linux-musl) | `ERROR: there isn't a download for your platform aarch64-unknown-linux-gnu` |
+| `macos-15` (aarch64-apple-darwin) | `ERROR: there isn't a download for your platform aarch64-apple-darwin` |
+| `macos-15-intel` (x86_64-apple-darwin) | `ERROR: there isn't a download for your platform x86_64-apple-darwin` |
+| `windows-2022` (x86_64-pc-windows-msvc), Git Bash `sh` | `ERROR: there isn't a download for your platform x86_64-pc-windows-gnu` |
+| `windows-11-arm` (aarch64-pc-windows-msvc), Git Bash `sh` | `ERROR: there isn't a download for your platform x86_64-pc-windows-gnu` (Git Bash is x64, emulated) |
+
+The installer names the triple it detects, not the target: the arm64 Linux runner is
+glibc, so `-gnu`; Git Bash reports MINGW, so `-pc-windows-gnu`. `pending` asserts the
+`there isn't a download for your platform` part only.
+
+**The `dist` artifact** of run 48877916475 (`gh run download -n dist`): exactly
+`dist-manifest.json`, `sha256.sum`, `source.tar.gz`, `source.tar.gz.sha256`,
+`vinex-installer.sh`, `vinex-x86_64-unknown-linux-musl.tar.gz` (2.2 MB) and its `.sha256`.
+
+**Case 1's exact output** (run 48877916475; `<HOME>` = `/tmp/tmp.yBqn6f1gLc/HQWdKG`).
+stderr:
+
+```text
+downloading vinex 0.1.0 x86_64-unknown-linux-musl-static
+```
+
+stdout:
+
+```text
+installing to <HOME>/.local/bin
+  vinex
+everything's installed!
+
+To add $HOME/.local/bin to your PATH, either restart your shell or run:
+
+    source $HOME/.config/vinex/env.sh (sh, bash, zsh)
+    source $HOME/.config/vinex/env.fish (fish)
+```
+
+The Linux `downloading` line is the design's §1.1 (`…x86_64-unknown-linux-musl-static`):
+no correction.
+
+**The U9 probe** (task 5, run 48885226649, job `ruleset-probe`, `contents: write`, the job's
+`GITHUB_TOKEN`): both commands refused, the job printed `refused: 2 of 2`. GitHub's text:
+
+```text
+gh: Reference update failed (HTTP 422)
+{"message":"Reference update failed","documentation_url":"https://docs.github.com/rest/git/refs#create-a-reference","status":"422"}
+```
+
+for `gh api -X POST …/git/refs` (ref `refs/tags/ruleset-probe-1`), and
+
+```text
+HTTP 422: Validation Failed (https://api.github.com/repos/vinexhq/vinex/releases)
+pre_receive Repository rule violations found
+
+Cannot create ref due to creations being restricted.
+
+
+Published releases must have a valid tag
+```
+
+for `gh release create ruleset-probe-2 … --prerelease`. Afterwards
+`gh api repos/vinexhq/vinex/git/matching-refs/tags/ruleset-probe` returned `[]` and
+`gh release view ruleset-probe-2 --repo vinexhq/vinex` failed with `release not found`
+(exit 1). `5924495` removed the job; `release.yml` has no `ruleset-probe`.
+
+**`ci.yml` on this branch** (not phase 1's checks, recorded because the PR shows them): the
+gates and fuzz jobs pass. The perf ceilings fail intermittently on runner noise, as on
+`main` (whose last three CI runs failed: macOS perf over its ceilings in 48435545506,
+Windows gates in 48815657919): run 48879324713 (`98a63d8`) failed macOS perf (e.g.
+1,000,000-row prev() running balance 9.94 s against 7.56 s); run 48882244839 (`47443cd`)
+failed Windows perf (10,000 cells each MAX a 100,000-cell column of numbers, 33.81 s
+against 30 s; 22.86 s and 28.51 s in other runs). Phase 1 changes no Rust source and no
+build profile CI's perf uses. Phase 2 moves perf into `release.yml` and re-records the
+baselines.
+At the code tip `5924495`, CI run
+[48886167771](https://github.com/vinexhq/vinex/actions/runs/48886167771): gates (ubuntu,
+macOS, Windows), fuzz and three perf rows green; perf (x86_64-pc-windows-msvc) failed on the
+same case, 42.31 s against 30 s. The `main` ruleset requires only the gates and fuzz.
+
+**Deviations from this plan** (all internal; none is user-visible):
+1. `Cargo.toml` also gets `repository = "https://github.com/vinexhq/vinex"`: with
+   `hosting = "github"` and no `ci`, dist 0.34.0 refuses to plan without it ("Github CI
+   support requires you to specify the URL of your repository"). The POC's `dist init` had
+   added it.
+2. The per-target manifest is dist's JSON **stdout** of the local build
+   (`--output-format=json`), saved as `target/distrib/<target>-dist-manifest.json`, as
+   dist's own CI does. `dist build --artifacts=local` writes no manifest file into
+   `target/distrib/` to copy. The global job deletes the per-target manifests before
+   uploading `dist`, so the artifact holds exactly the seven files.
+3. In `install-check.yml` the server and the script run in one step (the server is
+   killed by a `trap` when the step ends), rather than a background server step: nothing
+   outlives the step on any runner. The free port comes from binding port 0 in Python.
+4. Case 9's stub reports FreeBSD on the target's CPU in FreeBSD's words (`amd64` for
+   x86_64, `arm64` for aarch64), so the expected triple follows the target
+   (`x86_64-unknown-freebsd` on the phase-1 runner, as the table says; the host's own CPU
+   locally, as task 3 asks).
+5. `--self-test` checks a third thing besides case 25's two: a pending target the
+   installer refuses is reported `ok` (exit 0), so a script that fails everything can't
+   pass the self-test.
+6. The gate also runs the oracle (`python3 -I scripts/oracle.py --check tests/builtins/`).
+7. The deliberately red commit expects `"$version-wrong"` rather than a literal, which
+   actionlint's shellcheck would flag as an unused variable.
+8. Artifacts of `push` runs keep the repository's default retention (`retention-days: 0`);
+   pull-request runs keep 7 days.
+9. dist runs from its `x86_64-unknown-linux-musl` build on the Linux runners (static; its
+   digest is in the checked file like the others).
