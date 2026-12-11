@@ -1595,11 +1595,19 @@ formulas give Excel's results:
   one is `domain` ("a date serial must be 0 or more, found -1"), as Excel's `#NUM!`.
   `DATE`'s year must be 0 to 9999 ([§8.4](#84-dates))
 - text comparison is case-insensitive
-- `SUM`, `AVERAGE` and the like skip text and booleans inside ranges but
-  convert direct arguments, as Excel does
+- **the reference rule**: `SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX` and
+  `COUNT` skip text and booleans that come from a **reference** — a cell reference or
+  range, or in an `excel` table a column read in its row — and convert them only when
+  given directly, as a literal or a computed value: with `A3: true` and `A4: "5"`,
+  `SUM(A3)` is `0`, `MAX(A4, 3)` is `3`, `SUM(TRUE, 1)` is `2`, `COUNT(TRUE, "5")` is
+  `2`. `AND`, `OR` and `XOR` read booleans and numbers (non-zero is true) from
+  references and skip only text and blanks there: `AND(A3)` is `true`; given no
+  logical value at all they are `arg` (Excel's `#VALUE!`): `AND(A9)` of an empty cell.
+  Ranges count dates as their serials
 - `COUNT` skips error arguments, `COUNTA` counts them and `COUNTBLANK`
-  doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); other
-  functions return the first error ([§12.2](#122-semantics))
+  doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); `COUNTBLANK`
+  counts cells holding `""` too; other functions return the first error
+  ([§12.2](#122-semantics))
 - lookups never match an empty cell, as Excel's don't:
   `XLOOKUP(0, A3:A4, A1:A2, "none")` with `A3:A4` empty is `"none"` (a blank
   key or `SWITCH` subject is `0` or `""`, as in arithmetic and text)
@@ -1641,6 +1649,11 @@ grid g
   B4: = ABS(A9) + LEN(A9)   # => 0
   B5: = YEAR(45000)         # => 2,023
   B6: = YEAR(A9)            # => 1,899
+  A3: true
+  A4: "5"
+  B7: = SUM(A3) + MAX(A4, 3)   # => 3
+  B8: = SUM(TRUE, 1)           # => 2
+  B9: = AND(A3, A4, A9)        # => true
 ```
 
 ### 10.3 Evaluation
@@ -2273,14 +2286,16 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
 - `0^0` and `POWER(0, 0)` are `1`, the mathematical convention; `POWER(0, -1)` is
   `div-zero`.
 - **Counts.** `COUNT` counts numbers (any unit) and dates; `COUNTA` every value but
-  blanks (an error inside a list too); `COUNTBLANK` blanks (`""` is text, not blank).
+  blanks (an error inside a list too); `COUNTBLANK` blanks (`""` is text, not blank,
+  except in Excel mode: [§10.2](#102-excel-mode)).
 - `XLOOKUP`'s lookup and return lists must have the same length, else `arg`, found
   before any item is read: "XLOOKUP's lookup list has 2 items and its return list 1".
 - **Empty inputs.** `SUM` is `0`; `MIN` and `MAX` `0` (as Excel); `PRODUCT` `1`, the
   empty product (Microsoft's page doesn't say what Excel gives; Excel mode follows this
   rule until §13.6 settles it); `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
   `div-zero` (Excel `#DIV/0!`). `AND`, `OR`, `XOR` with no `true`/`false` value are
-  `true`, `false`, `false` (a filter that matches nothing; Excel gives `#VALUE!`).
+  `true`, `false`, `false` (a filter that matches nothing; Excel gives `#VALUE!`, and
+  so does Excel mode, as `arg`: [§10.2](#102-excel-mode)).
 - **Excel's error values** map to vinex codes: `#DIV/0!` → `div-zero`, `#N/A` →
   `not-found`, `#NUM!` → `domain`, `#VALUE!` → `type` or `arg`, `#REF!` → `ref`,
   `#NAME?` → `unknown-name`.

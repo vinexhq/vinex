@@ -1,7 +1,14 @@
 # vinex 0.1
 # Characterisation: Excel mode (SPEC §4.3, §9.3, §10.2, §13.6), in grids and
 # `excel` tables. A grid's references are indented with its cells and name the
-# cell (`g.B1`).
+# cell (`g.B1`). Each excel-doc value was checked against its page on 2026-12-10;
+# a grid holds the page's example data in the page's cells.
+# docs MAX https://support.microsoft.com/en-us/excel/functions/max-function
+# docs AVERAGE https://support.microsoft.com/en-us/excel/functions/average-function
+# docs COUNT https://support.microsoft.com/en-us/excel/functions/count-function
+# docs COUNTBLANK https://support.microsoft.com/en-us/excel/functions/countblank-function
+# docs AND https://support.microsoft.com/en-us/excel/functions/and-function
+# docs OR https://support.microsoft.com/en-us/excel/functions/or-function
 
 # The inputs every grid below reads: a number, a bool, numeric text, a date, and
 # `A9` left empty.
@@ -71,3 +78,79 @@ grid s
   B5: = A5 > 40000  # => true
   # ref closed-form = true
   B6: = A5 == 46023  # => true
+
+# The reference rule (§10.2): text and bools from a reference are skipped by the
+# aggregates, and converted when given directly.
+grid r
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  # vinex-rule §10.2: a bool from a reference is skipped
+  B1: = SUM(A3)  # => 0
+  # vinex-rule §10.2: a given bool is a number
+  B2: = SUM(TRUE, 1)  # => 2
+  # vinex-rule §10.2: numeric text from a reference is skipped
+  B3: = MAX(A4, 3)  # => 3
+  # vinex-rule §10.2: given numeric text is a number
+  B4: = MAX("5", 3)  # => 5
+  # vinex-rule §10.2: a range counts a date as its serial and skips text and bools
+  B5: = SUM(A1:A5)  # => 46,028
+  # vinex-rule §10.2: COUNT counts given bools and numeric text, not given other text
+  B6: = COUNT(TRUE, "5", "x")  # => 2
+  # vinex-rule §10.2: COUNT skips bools and text from a reference
+  B7: = COUNT(A1:A5)  # => 2
+  # vinex-rule §10.2: AND reads a bool from a reference
+  B8: = AND(A3)  # => true
+  # vinex-rule §10.2: AND skips text and blanks from a reference
+  B9: = AND(A3, A4, A9)  # => true
+  # vinex-rule §10.2: OR reads a number from a reference, non-zero is true
+  B10: = OR(A1:A4)  # => true
+  # vinex-rule §10.2: XOR skips text from a reference
+  B11: = XOR(A4, A3)  # => true
+  # ref excel-doc AND: #VALUE!
+  B12: = AND(A9)  # => !arg
+  # ref excel-doc OR: #VALUE!
+  B13: = OR(A4)  # => !arg
+  # vinex-rule §10.2: COUNTBLANK counts a cell holding ""
+  A6: ""
+  B14: = COUNTBLANK(A6:A9)  # => 4
+  # vinex-rule §10.2: PRODUCT, AVERAGE and MEDIAN skip a bool from a reference
+  B15: = PRODUCT(A3, 2) + AVERAGE(A3, 4) + MEDIAN(A3, 1, 3)  # => 8
+
+# Microsoft's MAX and AVERAGE examples: A2:A6 holds 10, 7, 9, 27, 2.
+grid m
+  A2: 10
+  A3: 7
+  A4: 9
+  A5: 27
+  A6: 2
+  # ref excel-doc MAX: 27
+  B1: = MAX(A2:A6)  # => 27
+  # ref excel-doc MAX: 30
+  B2: = MAX(A2:A6, 30)  # => 30
+  # ref excel-doc AVERAGE: 11
+  B3: = AVERAGE(A2:A6)  # => 11
+  # ref excel-doc AVERAGE: 10
+  B4: = AVERAGE(A2:A6, 5)  # => 10
+
+# Microsoft's COUNT example: a date, two numbers, TRUE and #DIV/0!.
+grid n
+  A2: 2008-12-08
+  A3: 19
+  A4: 22.24
+  A5: TRUE
+  A6: = 1/0  # => !div-zero
+  # ref excel-doc COUNT: 3
+  B1: = COUNT(A2:A6)  # => 3
+  # ref excel-doc COUNT: 4
+  B2: = COUNT(A2:A6, 2)  # => 4
+
+# Microsoft's COUNTBLANK example: A2:B4 holds 6, blank, blank, 27, 4, 34.
+grid k
+  A2: 6
+  B3: 27
+  A4: 4
+  B4: 34
+  # ref excel-doc COUNTBLANK: 2
+  C1: = COUNTBLANK(A2:B4)  # => 2

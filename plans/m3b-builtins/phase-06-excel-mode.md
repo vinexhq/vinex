@@ -293,8 +293,8 @@ rule, serials, General format, the year rule, truncation, `0^0`, `type` non-zero
 - `tests/builtins.rs` (modified: `PENDING`)
 
 **Acceptance criteria:**
-- [ ] cases 42 and 45 pass and leave `PENDING`
-- [ ] grid `= SUM(A3)` → `0`, `= SUM(TRUE, 1)` → `2`, `= MAX(A4, 3)` → `3`,
+- [x] cases 42 and 45 pass and leave `PENDING`
+- [x] grid `= SUM(A3)` → `0`, `= SUM(TRUE, 1)` → `2`, `= MAX(A4, 3)` → `3`,
       `= AND(A9)` (only a blank) → `arg`
 
 ### Task 4: General format, serials in text, `TEXT` in Excel mode, comparisons
@@ -405,4 +405,32 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
   and the reverse (`the_oracle_computes_excel_mode_serials`, seen failing with the
   grid's cells switched off). `excel.vx` gains grids `c` (coercion, 15 cases) and `s`
   (serials, 6).
+
+### Task 3
+
+- The evaluator marks references by syntax (`is_reference`): a range, a cell-shaped
+  name in a grid, `other.B2`, or in an `excel` table a column of the row being
+  computed. For the built-ins of `functions::REFERENCE_RULE` (`SUM`, `PRODUCT`,
+  `AVERAGE`, `MEDIAN`, `MIN`, `MAX`, `COUNT`, `AND`, `OR`, `XOR`) a value read from a
+  reference becomes a one-cell range (a one-item list) after the error check, so
+  the error order of §12.2 is unchanged and the functions' existing "inside a
+  range" rule applies. Each entry was seen failing by removing it (`XOR` needed
+  `XOR(A4, A3)`, text from a reference, to fail).
+- `MIN`/`MAX` convert given text and bools (`MAX("5", 3)` is `5`); `COUNT` counts
+  given bools and numeric text; `AND`/`OR`/`XOR` read a date in a range as its serial,
+  skip text and blanks there, and with no logical value are `arg` "AND was given no
+  logical value (Excel's #VALUE!)". `COUNTBLANK` counts `""` in Excel mode.
+- **Microsoft's pages** (fetched 2026-12-10): `MAX` ("Empty cells, logical values, or
+  text in the array or reference are ignored"; "Logical values and text
+  representations of numbers that you type directly into the list of arguments are
+  counted"; 27 and 30), `COUNT` (the same rule; 3 and 4 over its date, 19, 22.24,
+  TRUE, #DIV/0! data), `COUNTBLANK` (`""` counted; 2), `AND`/`OR` (text and empty
+  cells ignored; no logical value `#VALUE!`), `AVERAGE` (11 and 10). Not used:
+  `SUM`'s page has no remarks on references; `AVERAGE`'s page says given logical
+  values and numeric text "are not counted", which contradicts its own reference
+  sentence and `MAX`'s and `COUNT`'s (vinex converts them, as §10.2 says; a 0.2
+  importer check); `COUNT`'s `=COUNT(A5:A6)` example gives 1 over `TRUE` and
+  `#DIV/0!`, against its remarks.
+- `excel.vx` gains grids `r` (the reference rule, 15 cases), `m`, `n`, `k`
+  (Microsoft's `MAX`, `AVERAGE`, `COUNT`, `COUNTBLANK` examples).
 

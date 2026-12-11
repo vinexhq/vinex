@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
-const PENDING: &[&str] = &["41", "42", "43", "44", "45", "46"];
+const PENDING: &[&str] = &["41", "43", "44", "46"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(60);

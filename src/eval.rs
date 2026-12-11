@@ -2172,6 +2172,21 @@ impl<'d> Evaluator<'d> {
                     self.stop(m);
                     return None;
                 }
+                // Excel's reference rule (§10.2): a value read from a
+                // reference is a range of one cell to the functions that
+                // skip text and booleans there.
+                let vals = if ctx.excel && crate::functions::REFERENCE_RULE.contains(&upper) {
+                    let ast = m.frames[f as usize].ast;
+                    (vals.into_iter().zip(args))
+                        .map(|(v, &a)| match v {
+                            Value::List(_) => v,
+                            v if self.is_reference(ast, a, ctx) => Value::List(Rc::new(vec![v])),
+                            v => v,
+                        })
+                        .collect()
+                } else {
+                    vals
+                };
                 let v = self.builtin(upper, vals, ctx);
                 let v = self.with_round_hint(v, m.frames[f as usize].ast, args, ctx.src);
                 // And through the text it makes.
@@ -2186,6 +2201,28 @@ impl<'d> Evaluator<'d> {
                 }
                 Some(v)
             }
+        }
+    }
+
+    /// Whether argument `id` of `ast` is a reference in Excel's sense
+    /// (§10.2): a cell reference or a range, or in an `excel` table a
+    /// column read in its row.
+    fn is_reference(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> bool {
+        match &ast[id] {
+            Node::Range(..) => true,
+            Node::Name(n, _) if excel_bool(n).is_some() => false,
+            Node::Name(n, _) => {
+                (ctx.grid.is_some() && is_cell_ref(n))
+                    || ctx
+                        .row
+                        .is_some_and(|(t, _)| self.doc.tables[t].col(n).is_some())
+            }
+            Node::Member(base, name, _) => {
+                is_cell_ref(name)
+                    && matches!(&ast[*base], Node::Name(g, _) | Node::Top(g, _)
+                        if self.doc.grid_idx.contains_key(&**g))
+            }
+            _ => false,
         }
     }
 

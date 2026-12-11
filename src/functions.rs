@@ -29,6 +29,13 @@ pub const SEE_ERRORS: &[&str] = &["ISERROR", "ISBLANK", "ISNUMBER", "ISTEXT"];
 /// `COUNT` skips it, `COUNTA` counts it, `COUNTBLANK` doesn't (§10.2).
 pub const EXCEL_COUNTS: &[&str] = &["COUNT", "COUNTA", "COUNTBLANK"];
 
+/// Built-ins that, in Excel mode, skip text and booleans read from a
+/// reference and convert given ones (§10.2); `AND`, `OR` and `XOR` read
+/// booleans and numbers from a reference and skip text there.
+pub const REFERENCE_RULE: &[&str] = &[
+    "SUM", "PRODUCT", "AVERAGE", "MEDIAN", "MIN", "MAX", "COUNT", "AND", "OR", "XOR",
+];
+
 /// Built-ins that take a blank argument outside Excel mode: the ones that
 /// look at it and the aggregates, which skip blanks (§9.7). Every other one
 /// given a blank is a `blank` error.
@@ -877,11 +884,20 @@ impl<'d> Evaluator<'d> {
             "NOT" => Value::Bool(!as_bool(&ev(0), ctx.excel, "the NOT argument")?),
             "AND" | "OR" | "XOR" => {
                 let mut bools = Vec::new();
-                for (v, _) in flatten(args.to_vec()) {
-                    if matches!(v, Value::Blank) && ctx.excel {
-                        continue;
-                    }
+                for (v, coll) in flatten(args.to_vec()) {
+                    // Excel reads bools and numbers from a range, a date
+                    // as its serial, and skips text and blanks there.
+                    let v = match v {
+                        Value::Text(_) | Value::Blank if ctx.excel && coll => continue,
+                        Value::Date(d) if ctx.excel => ops::serial(d),
+                        v => v,
+                    };
                     bools.push(as_bool(&v, ctx.excel, &format!("an {name} argument"))?);
+                }
+                if ctx.excel && bools.is_empty() {
+                    return Err(arg_err(format!(
+                        "{name} was given no logical value (Excel's #VALUE!)"
+                    )));
                 }
                 Value::Bool(match name {
                     "AND" => bools.iter().all(|b| *b),
@@ -952,6 +968,13 @@ impl<'d> Evaluator<'d> {
                 // A percent only when every number is one (§8.2).
                 let mut hint: Option<Hint> = None;
                 for (v, coll) in flatten(args.to_vec()) {
+                    // Given text and booleans are numbers in Excel mode.
+                    let v = match v {
+                        Value::Text(_) | Value::Bool(_) if ctx.excel && !coll => {
+                            ops::excel_num(&v, reg)
+                        }
+                        v => v,
+                    };
                     match &v {
                         Value::Error(_) => return Err(v),
                         Value::Blank => continue,
@@ -993,10 +1016,25 @@ impl<'d> Evaluator<'d> {
             }
             "COUNT" | "COUNTA" | "COUNTBLANK" => {
                 let mut n: i64 = 0;
+                // Excel's COUNT counts given bools and numeric text too.
+                if ctx.excel && name == "COUNT" {
+                    for v in args {
+                        n += i64::from(match v {
+                            Value::Bool(_) => true,
+                            Value::Text(_) => matches!(ops::excel_num(v, reg), Value::Num(_)),
+                            _ => false,
+                        });
+                    }
+                }
                 each_flat(args, |v| {
                     n += i64::from(match name {
                         "COUNT" => matches!(v, Value::Num(_) | Value::Date(_)),
                         "COUNTA" => !matches!(v, Value::Blank),
+                        // Excel counts cells holding "" as blank.
+                        _ if ctx.excel => match v {
+                            Value::Text(t) => t.is_empty(),
+                            _ => matches!(v, Value::Blank),
+                        },
                         _ => matches!(v, Value::Blank),
                     })
                 });
@@ -4334,5 +4372,82 @@ mod tests {
             excel("SUBSTITUTE(\"a-b-c\", \"-\", \"+\", \"2\")"),
             "\"a-b+c\""
         );
+    }
+
+    #[test]
+    fn excel_mode_aggregates_skip_text_and_bools_from_a_reference() {
+        assert_eq!(excel("SUM(A3)"), "0");
+        assert_eq!(excel("SUM(A3, A4, A1)"), "5");
+        assert_eq!(excel("SUM(TRUE, 1)"), "2");
+        assert_eq!(excel("SUM(A3 + 0, A4 & \"\")"), "6");
+        assert_eq!(excel("PRODUCT(A3, A4, 2)"), "2");
+        assert_eq!(excel("AVERAGE(A3, A4, 4)"), "4");
+        assert_eq!(excel("MEDIAN(A3, 1, 3)"), "2");
+        assert_eq!(excel("MIN(A3, 2)"), "2");
+        let other = format!("{EXCEL_GRID}grid h\n  B1: = SUM(g.A3, g.A1)\n");
+        assert_eq!(eval_in(&other, "h.B1"), "5");
+    }
+
+    #[test]
+    fn excel_mode_min_and_max_convert_given_text_and_bools_only() {
+        assert_eq!(excel("MAX(A4, 3)"), "3");
+        assert_eq!(excel("MAX(A3, 0)"), "0");
+        assert_eq!(excel("MAX(\"5\", 3)"), "5");
+        assert_eq!(excel("MIN(TRUE, 3)"), "1");
+        assert_eq!(
+            excel("MAX(\"x\", 3)"),
+            "!type: cannot use text \"x\" as a number"
+        );
+    }
+
+    #[test]
+    fn excel_mode_count_counts_given_bools_and_numeric_text_only() {
+        assert_eq!(excel("COUNT(A1:A5)"), "2");
+        assert_eq!(excel("COUNT(A3, A4)"), "0");
+        assert_eq!(excel("COUNT(TRUE, \"5\", \"x\", 1/0, A9)"), "2");
+        assert_eq!(excel("COUNT(\"2026-01-01\")"), "1");
+    }
+
+    #[test]
+    fn excel_mode_logic_reads_bools_and_numbers_from_a_reference_and_skips_text() {
+        assert_eq!(excel("AND(A3)"), "true");
+        assert_eq!(excel("OR(A1:A4)"), "true");
+        assert_eq!(excel("AND(A3, A4, A9)"), "true");
+        assert_eq!(excel("XOR(A1, A3)"), "false");
+        assert_eq!(excel("XOR(A4, A3)"), "true");
+        assert_eq!(excel("AND(A5, A3, 0)"), "false");
+        assert_eq!(
+            excel("AND(A9)"),
+            "!arg: AND was given no logical value (Excel's #VALUE!)"
+        );
+        assert_eq!(
+            excel("OR(A4)"),
+            "!arg: OR was given no logical value (Excel's #VALUE!)"
+        );
+        // Outside Excel mode, no value is a filter that matches nothing.
+        assert_eq!(eval("AND([])"), "true");
+    }
+
+    #[test]
+    fn excel_mode_countblank_counts_empty_text() {
+        let decls = "grid g\n  A1: 5\n  A2: \"\"\n  A4: = \"\"\n  B1: = COUNTBLANK(A1:A4)\n";
+        assert_eq!(eval_in(decls, "g.B1"), "3");
+        assert_eq!(eval("COUNTBLANK([\"\", 1])"), "0");
+    }
+
+    #[test]
+    fn excel_mode_reads_a_column_in_its_row_as_a_reference() {
+        let decls = "table t excel\n| a | c = a + 1 | s = SUM(a) | ok = AND(a) |\n\
+                     | - | - | - | - |\n| TRUE | | | |\n| \"5\" | | | |\n| | | | |\n";
+        for (cell, shown) in [
+            ("t[1].c", "2"),
+            ("t[2].c", "6"),
+            ("t[3].c", "1"),
+            ("t[1].s", "0"),
+            ("t[2].s", "0"),
+            ("t[1].ok", "true"),
+        ] {
+            assert_eq!(eval_in(decls, cell), shown, "{cell}");
+        }
     }
 }
