@@ -224,8 +224,10 @@ HEADROOM = 1.5
 MIN_LIMIT_S = 1.0
 # Targets whose limits are scaled by the runner's speed (see the docstring).
 NORMALISED = {"aarch64-apple-darwin"}
-# Seconds `bench` takes on a runner of TARGET's usual speed.
-BENCH_REF = {}
+# Seconds `bench` takes on a runner of TARGET's usual speed. Provisional,
+# from one job (run 48895035960: 0.770 s, its cases at 1.08 times their
+# medians); refresh it from more jobs as the docstring says.
+BENCH_REF = {"aarch64-apple-darwin": 0.71}
 SPEED_MIN_S = 0.5
 SPEED_CAP = 1.5
 # Runs more of a case over its limit, when enforcing (see `main`).
