@@ -90,6 +90,12 @@ CEILINGS = {
     # summing a 1,000,000-row column with their own `k`, 5.6 s on a laptop
     # (24.0 s before). CI baselines pending, as above.
     "summany.vx": 15.0,
+    # M3b phase 5: WEEKDAY, EDATE and EOMONTH columns over 1,000,000 dates
+    # (4.0 s on a laptop, half of it reading the file), and sorting
+    # 1,000,000 texts by code point, twice (3.9 s). CI baselines pending,
+    # as above.
+    "datecols.vx": 10.0,
+    "sorttext.vx": 10.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -338,6 +344,37 @@ def concat_multibyte(rows, chars):
     return "\n".join(out) + "\n"
 
 
+def date_columns(rows):
+    """`rows` dates spread over 0001…9999, each read by WEEKDAY, EDATE and
+    EOMONTH columns, summed and counted."""
+    first = 730120  # 2000-01-01 as a proleptic Gregorian ordinal
+    out = ["# vinex 0.1", "table t",
+           "| d: date | w = WEEKDAY(d, 2) | e = EDATE(d, 1) | m = EOMONTH(d, -1) |",
+           "| - | - | - | - |"]
+    for i in range(rows):
+        d = date_of_ordinal(first + (i * 7919) % 2_900_000)
+        out.append(f"| {d} | | | |")
+    out += ["n = SUM(t.w)", "c = COUNT(t.e, t.m)"]
+    return "\n".join(out) + "\n"
+
+
+def date_of_ordinal(n):
+    import datetime
+
+    return datetime.date.fromordinal(n).isoformat()
+
+
+def text_sort(rows):
+    """`rows` random texts (ASCII letters and `é`), sorted both ways."""
+    rng = random.Random(5)
+    letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\u00e9"
+    out = ["# vinex 0.1", "table s", "| name |", "| - |"]
+    for _ in range(rows):
+        out.append("| " + "".join(rng.choice(letters) for _ in range(rng.randint(3, 12))) + " |")
+    out += ["first = FIRST(s sort by name).name", "last = LAST(s sort by name desc).name"]
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -438,6 +475,11 @@ CASES = [
     ("CONCAT of 600,000 rows of 10 two-byte characters", "concatmany.vx",
      lambda: concat_multibyte(600_000, 10), ["get", "{file}", "n"], "6,000,000",
      TIMEOUT_S),
+    # M3b phase 5: date built-ins over a large column, and text ordering.
+    ("WEEKDAY, EDATE and EOMONTH columns over 1,000,000 dates", "datecols.vx",
+     lambda: date_columns(1_000_000), ["get", "{file}", "c"], "2,000,000", TIMEOUT_S),
+    ("1,000,000 texts sorted by code point, both ways", "sorttext.vx",
+     lambda: text_sort(1_000_000), ["get", "{file}", "first", "last"], None, TIMEOUT_S),
 ]
 
 
