@@ -451,7 +451,7 @@ fn cases() -> Vec<Case> {
                     format!("u[1].d should be !cycle: {v}")
                 })?;
                 let json = cx.vinex(&["get", "self.vx", "t", "--json"]);
-                json.exit(0)?;
+                json.exit(0)?.all_lacks("annotations-unchecked")?;
                 let c = &json.json()?["values"]["t"]["rows"][0][1];
                 check(
                     c["truncated"] == true && c["display"] == "table (2 rows)",
@@ -459,8 +459,11 @@ fn cases() -> Vec<Case> {
                 )?;
                 cx.vinex(&["get", "self.vx", "t"])
                     .exit(0)?
-                    .all_has("|   1 | table (2 rows) |")?;
-                cx.vinex(&["check", "self.vx"]).exit(1)?;
+                    .all_has("|   1 | table (2 rows) |")?
+                    .all_lacks("warning")?;
+                cx.vinex(&["check", "self.vx"])
+                    .exit(1)?
+                    .all_lacks("warning")?;
                 Ok(Done::Passed)
             },
         },
@@ -472,6 +475,9 @@ fn cases() -> Vec<Case> {
                 // Walked once per path, they would take 2^40 walks and hang
                 // (NO_HANG); the walks are counted by `src/eval.rs`'s
                 // `showing_values_that_hold_each_other_walks_each_list_once`.
+                // And no value is shown that nothing annotates: shown, v40's
+                // 2^40 numbers would run out of memory, and every command
+                // would warn `annotations-unchecked` (c7ce0c1).
                 let mut s = format!("{PRAGMA}v0 = 1\n");
                 for i in 1..=40 {
                     s.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
@@ -485,7 +491,8 @@ fn cases() -> Vec<Case> {
                 ] {
                     cx.vinex(&["eval", "-f", "dag.vx", expr])
                         .exit(0)?
-                        .all_has(shown)?;
+                        .all_has(shown)?
+                        .all_lacks("warning")?;
                 }
                 Ok(Done::Passed)
             },
