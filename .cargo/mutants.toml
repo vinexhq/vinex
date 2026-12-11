@@ -20,4 +20,9 @@ exclude_re = [
     # MIN and MAX: a best number whose hint is already the join of all the
     # hints is rebuilt with that same hint, so `true` only costs a clone.
     "replace match guard hint\\.is_some_and\\(\\|h\\| h != n\\.hint\\) with true in Evaluator<'d>::maths",
+    # A bound that only spares counting a short text's case-mapped characters:
+    # counting it too (`true`, or `>=` at exactly a third of the limit)
+    # finds it within the limit, and only costs time.
+    "replace > with >= in may_case_map_past_limit$",
+    "replace may_case_map_past_limit -> bool with true$",
 ]

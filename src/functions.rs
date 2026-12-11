@@ -1270,11 +1270,11 @@ impl<'d> Evaluator<'d> {
                         format!("{name} needs a positive number"),
                     ));
                 }
-                // Across the whole number range, 16 digits (§8.1).
+                // Across the whole number range, 16 digits (§8.1). LOG10
+                // is LOG to base 10.
                 let v = match name {
                     "EXP" => num::exp(&x).map_err(ops::range_of)?,
                     "LN" => num::ln(&x),
-                    "LOG10" => num::log10(&x),
                     _ => {
                         let base = if args.len() == 2 {
                             plain_arg(&ev(1), "the base", self)?
@@ -1379,10 +1379,8 @@ impl<'d> Evaluator<'d> {
             "LEN" => Value::num(int(raw_text_arg(name, &ev(0), self)?.chars().count() as i64)),
             "UPPER" | "LOWER" | "TRIM" | "PROPER" => {
                 let t = raw_text_arg(name, &ev(0), self)?;
-                // At most three characters for one, so a text of up to a
-                // third of the limit fits; a longer one is counted first.
                 if name != "TRIM"
-                    && t.len().saturating_mul(3) > MAX_TEXT
+                    && may_case_map_past_limit(&t)
                     && case_mapped_len(name, &t) > MAX_TEXT
                 {
                     return Err(text_limit_error());
@@ -2296,6 +2294,14 @@ fn proper(t: &str) -> impl Iterator<Item = char> + '_ {
                 .chain(lower.filter(move |_| letter && !first))
                 .chain(kept)
         })
+}
+
+/// Whether `UPPER`, `LOWER` or `PROPER` of `t` may hold more than
+/// [`MAX_TEXT`] characters: at most three for one, so a text of up to a
+/// third of the limit fits and only a longer one is counted
+/// ([`case_mapped_len`]). A bound, so `>=` would only count more texts.
+fn may_case_map_past_limit(t: &str) -> bool {
+    t.len().saturating_mul(3) > MAX_TEXT
 }
 
 /// The characters `UPPER`, `LOWER` or `PROPER` of `t` holds, counted
