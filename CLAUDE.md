@@ -56,6 +56,9 @@ one exception is the performance job, which measures the shipped release artifac
 cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
 ```
 
+Each check has one owner: the author runs the gates on every commit and records the result;
+reviewers don't re-run them, and commits touching only `reviews/`, `plans/`, `.claude/` or
+`CLAUDE.md` skip them ([phases.md](.claude/rules/phases.md#one-owner-per-check)).
 Without cargo-nextest, `cargo test` is the same gate, slower. The crate has no doctests;
 if one is added, run `cargo test --doc` too (nextest doesn't run them; CI's `cargo test` does).
 

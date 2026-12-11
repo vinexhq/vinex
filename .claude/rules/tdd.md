@@ -11,7 +11,9 @@ All vinex development follows strict test-driven development.
    tests of the code you touched (e.g. `cargo nextest run <module or file>`), not the whole
    suite: a cycle stays fast.
 3. **Refactor** — clean up while those tests stay green.
-4. **Commit gate** — before every commit, the full quality gates. **Green means ALL of:**
+4. **Commit gate** — before every commit, the full quality gates (except commits touching
+   only `reviews/`, `plans/`, `.claude/` or `CLAUDE.md`; see
+   [phases.md](./phases.md#one-owner-per-check)). **Green means ALL of:**
    - `cargo nextest run` passes (the whole suite; `cargo test` without nextest)
    - `cargo clippy --all-targets -- -D warnings` is clean
    - `cargo fmt --all -- --check` is clean

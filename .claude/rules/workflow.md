@@ -58,7 +58,9 @@ cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --al
 
 Never push code that fails any of them. Run them as in [phases.md](./phases.md): a script
 with `set -euo pipefail`, steps chained with `&&`, output never piped through `tail`/`head`,
-and the commit only after them (`<gates> && git commit`).
+and the commit only after them (`<gates> && git commit`). A commit touching only `reviews/`,
+`plans/`, `.claude/` or `CLAUDE.md` needs no gate, and each check has one owner: see
+[phases.md](./phases.md#one-owner-per-check).
 
 ## Verify real behaviour
 
