@@ -2821,16 +2821,21 @@ impl<'d> Evaluator<'d> {
             let e = crate::functions::round_arg(e, 0);
             self.with_round_hint(e, ast, std::slice::from_ref(&idx), src)
         })?;
-        resolve_index(i, n as i64).map_err(|e| match i {
-            // Beyond `i64`, named as written.
-            i64::MIN | i64::MAX => Value::err(
+        let noun = if what == "a list index" {
+            "item"
+        } else {
+            "row"
+        };
+        resolve_index(i, n as i64).ok_or_else(|| {
+            // Beyond `i64`, named as written but without grouping.
+            let written = match i {
+                i64::MIN | i64::MAX => crate::value::display(iv, &self.reg).replace(',', ""),
+                _ => i.to_string(),
+            };
+            Value::err(
                 "ref",
-                format!(
-                    "row {} is out of range (1 to {n})",
-                    crate::value::display(iv, &self.reg)
-                ),
-            ),
-            _ => e,
+                format!("{noun} {written} is out of range (1 to {n})"),
+            )
         })
     }
 }
@@ -3355,16 +3360,10 @@ impl<'d> Evaluator<'d> {
     }
 }
 
-/// 1-based index, negative from the end.
-fn resolve_index(i: i64, n: i64) -> Result<usize, Value> {
+/// 1-based index, negative from the end; `None` when out of range.
+fn resolve_index(i: i64, n: i64) -> Option<usize> {
     let k = if i < 0 { n + i } else { i - 1 };
-    if i == 0 || k < 0 || k >= n {
-        return Err(Value::err(
-            "ref",
-            format!("row {i} is out of range (1 to {n})"),
-        ));
-    }
-    Ok(k as usize)
+    (i != 0 && k >= 0 && k < n).then_some(k as usize)
 }
 
 /// The `parse` error for a grid reference past Excel's sheet (§10.1).

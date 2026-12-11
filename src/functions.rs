@@ -483,7 +483,8 @@ pub(crate) fn round_hint(written: &str) -> String {
 /// number, the fraction (cut after about 1,000 bytes).
 fn not_whole(r: &R) -> String {
     let decimal = num::to_decimal_string(r);
-    if num::parse_decimal(&decimal).is_ok_and(|d| !num::is_integer(&d)) {
+    let magnitude = decimal.strip_prefix('-').unwrap_or(&decimal);
+    if num::parse_decimal(magnitude).is_ok_and(|d| !num::is_integer(&d)) {
         return decimal;
     }
     let mut fraction = format!("{}/{}", r.numer(), r.denom());
@@ -3499,6 +3500,10 @@ mod tests {
             got.starts_with("!arg: the length must be a whole number, found 1.9999999 "),
             "{got}"
         );
+        let got = eval("RIGHT(\"abc\", -1.5)");
+        assert!(got.contains(", found -1.5 "), "{got}");
+        let got = eval("LEFT(\"abcdef\", -1234567.5)");
+        assert!(got.contains(", found -1234567.5 "), "{got}");
         let got = eval("LEFT(\"abcdef\", 1e40 + 0.5)");
         assert!(
             got.starts_with(
@@ -3556,7 +3561,12 @@ mod tests {
         assert_eq!(eval_in(decls, "ROWS(t limit 1e30)"), "2");
         assert_eq!(
             eval("[1, 2][1e30]"),
-            "!ref: row 1e30 is out of range (1 to 2)"
+            "!ref: item 1e30 is out of range (1 to 2)"
+        );
+        assert_eq!(eval("[1, 2][5]"), "!ref: item 5 is out of range (1 to 2)");
+        assert_eq!(
+            eval("[1, 2][9223372036854775807]"),
+            "!ref: item 9223372036854775807 is out of range (1 to 2)"
         );
         assert_eq!(
             eval_in(decls, "t[-1e30]"),
