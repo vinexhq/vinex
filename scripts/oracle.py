@@ -2087,6 +2087,9 @@ def run(argv):
     # Values can have more digits than Python 3.11+ converts by default.
     if hasattr(sys, "set_int_max_str_digits"):
         sys.set_int_max_str_digits(0)
+    # UTF-8 and "\n" whatever the locale or platform (Windows: cp1252, "\r\n").
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", newline="\n")
     try:
         return main(argv)
     except RecursionError:

@@ -1864,6 +1864,11 @@ fn off_by_one(text: &str) -> Result<(String, String), String> {
 /// (Windows). Isolated mode (`-I`): no user site, no script directory on
 /// the path. No interpreter is a failure, not a skip.
 fn python(args: &[&str]) -> Result<Out, String> {
+    python_with(args, &[])
+}
+
+/// `python`, with extra environment variables.
+fn python_with(args: &[&str], env: &[(&str, &str)]) -> Result<Out, String> {
     use std::process::Command;
     static PYTHON: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
     let python = PYTHON.get_or_init(|| {
@@ -1884,6 +1889,7 @@ fn python(args: &[&str]) -> Result<Out, String> {
     let out = Command::new(python)
         .arg("-I")
         .args(args)
+        .envs(env.iter().copied())
         .output()
         .map_err(|e| format!("{python}: {e}"))?;
     Ok(Out {
@@ -2746,6 +2752,20 @@ fn the_oracle_reads_a_plain_numbers_canonical_text() {
     ] {
         assert_eq!(oracle_lines(expr)[0], first, "{expr}");
     }
+}
+
+/// Python writes in the locale's encoding (cp1252 on Windows, Latin-1 here)
+/// and ends lines with `\r\n` on Windows; the oracle always writes UTF-8
+/// lines ending in `\n`, as the tests compare its output byte for byte.
+#[test]
+fn the_oracle_writes_utf8_lines_whatever_the_console_encoding() {
+    let out = python_with(
+        &["scripts/oracle.py", "LOWER(\"ÀB\")"],
+        &[("LC_ALL", "en_US.ISO8859-1")],
+    )
+    .unwrap();
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+    assert_eq!(out.stdout, "\"àb\"\n");
 }
 
 #[test]
