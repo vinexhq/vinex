@@ -33,18 +33,20 @@ Noise:
   42.3 s on Windows, 3.7x its fastest time there). A real slowdown is
   slow every time.
 - On a NORMALISED target (macOS), the whole job runs faster or slower
-  from one runner to the next, so the job's speed is measured: the
-  median, over the timed cases whose median is at least SPEED_MIN_S, of
-  time / median (from 0.6 to 1.6 on the macOS jobs seen). Its limits are
-  multiplied by that speed, kept between 1 and SPEED_CAP. A regression in
-  a few cases doesn't move the median; one that slows every case alike is
-  caught on the other targets, whose jobs keep a steadier speed (at most
-  1.35 on Linux and 1.15 on Windows).
+  from one runner to the next (its cases' median of time / median ran
+  from 0.6 to 1.6 on the macOS jobs seen; at most 1.35 on Linux and 1.15
+  on Windows). There the runner's speed is measured without vinex, so
+  that a slower vinex can't raise its own limits: a fixed Python
+  workload (`bench`), timed before and after the cases, the faster of the
+  two over BENCH_REF[TARGET]. Its limits are multiplied by that speed,
+  kept between 1 and SPEED_CAP, except the roadmap §3 ceilings, which
+  hold as they are. Until BENCH_REF has TARGET, the speed is 1.
 
-To update OBSERVED, collect the "times measured" line (and on macOS the
-"speed" line) of each enforcing perf job over the last ~20 CI runs; for
-each case take the median and the worst, on macOS the worst of time /
-that job's speed.
+To update OBSERVED, collect the "times measured" and "speed" lines of
+each enforcing perf job over the last ~20 CI runs; for each case take the
+median and the worst, on macOS the worst of time / the speed applied (at
+least 1). To update BENCH_REF, take the median over those jobs of the
+benchmark's seconds / the cases' speed (the "speed" line has both).
 """
 
 import itertools
@@ -155,7 +157,9 @@ ROADMAP = {"share.vx", "balance.vx", "grid.vx", "decls.vx"}
 # of runs 48576973567 (2026-12-10, M3a merged) to 48888565626 (2026-12-11):
 # 24 runs on Linux and Windows, 18 on macOS (the others were cancelled
 # before their macOS job finished). On macOS the worst is of time / the
-# job's speed. The musl entry is the mimalloc build, the one that is
+# job's speed, at least 1; those jobs had no benchmark, so their speed is
+# their cases' median of time / median (the code didn't change in ways
+# that moved it). The musl entry is the mimalloc build, the one that is
 # enforced; musl with its own allocator is report-only.
 #
 # Noisy on Windows: 10,000 MAX over 100,000 numbers (11.3 s to 42.3 s on
@@ -218,10 +222,12 @@ OBSERVED = {
 BASELINE_FACTOR = 3
 HEADROOM = 1.5
 MIN_LIMIT_S = 1.0
-# Targets whose limits are scaled by the job's speed (see the docstring).
+# Targets whose limits are scaled by the runner's speed (see the docstring).
 NORMALISED = {"aarch64-apple-darwin"}
+# Seconds `bench` takes on a runner of TARGET's usual speed.
+BENCH_REF = {}
 SPEED_MIN_S = 0.5
-SPEED_CAP = 2.0
+SPEED_CAP = 1.5
 # Runs more of a case over its limit, when enforcing (see `main`).
 RETRIES = 2
 
@@ -704,36 +710,61 @@ def run_case(vinex, path, command, expected, timeout, exit_code=0):
     return elapsed, ""
 
 
-def limit_of(target, filename):
-    """The case's limit in seconds on `target` before the job's speed is
-    applied, or None if the case isn't timed (see the docstring)."""
+def limit_of(target, filename, speed=1.0):
+    """The case's limit in seconds on `target` for a runner of `speed`, or
+    None if the case isn't timed (see the docstring). A roadmap §3
+    ceiling isn't scaled."""
     observed = OBSERVED.get(target, {}).get(filename) if target else None
     if observed is None:
-        return CEILINGS.get(filename)
+        limit = CEILINGS.get(filename)
+        if limit is None or filename in ROADMAP:
+            return limit
+        return limit * speed
     median, worst = observed
-    limit = max(min(BASELINE_FACTOR * median, HEADROOM * worst), MIN_LIMIT_S)
+    limit = max(min(BASELINE_FACTOR * median, HEADROOM * worst), MIN_LIMIT_S) * speed
     if filename in ROADMAP:
         limit = min(limit, CEILINGS[filename])
     return limit
 
 
-def job_speed(target, seconds):
-    """(speed measured or None, speed applied to the limits): the median of
-    time / observed median over the cases of `seconds` (file -> seconds or
-    None) observed to take at least SPEED_MIN_S on `target`. Applied only
-    on a NORMALISED target, between 1 and SPEED_CAP."""
+def bench():
+    """Seconds a fixed Python workload takes here, the best of three: a
+    measure of the runner's speed that doesn't run vinex (sorting,
+    hashing, integer arithmetic and text, on a few MB)."""
+    best = None
+    for _ in range(3):
+        start = time.monotonic()
+        rng = random.Random(11)
+        xs = [rng.random() for _ in range(1_000_000)]
+        xs.sort()
+        squares = {i: i * i for i in range(1_000_000)}
+        total = sum(squares[i] % 7 for i in range(0, 1_000_000, 3))
+        text = ",".join(str(x) for x in xs[::3])
+        total += len(text.split(","))
+        elapsed = time.monotonic() - start
+        best = elapsed if best is None else min(best, elapsed)
+    return best
+
+
+def cases_speed(target, seconds):
+    """The median of time / observed median over the cases of `seconds`
+    (file -> seconds or None) observed to take at least SPEED_MIN_S on
+    `target`, or None: reported, to keep BENCH_REF and OBSERVED current."""
     observed = OBSERVED.get(target, {})
     ratios = [
         s / observed[f][0]
         for f, s in seconds.items()
         if s is not None and f in observed and observed[f][0] >= SPEED_MIN_S
     ]
-    if len(ratios) < 5:
-        return None, 1.0
-    seen = statistics.median(ratios)
-    if target not in NORMALISED:
-        return seen, 1.0
-    return seen, min(SPEED_CAP, max(1.0, seen))
+    return statistics.median(ratios) if len(ratios) >= 5 else None
+
+
+def runner_speed(target, bench_s):
+    """The speed applied to `target`'s limits, from the benchmark's
+    seconds: 1 unless the target is NORMALISED and has a BENCH_REF."""
+    if target not in NORMALISED or target not in BENCH_REF:
+        return 1.0
+    return min(SPEED_CAP, max(1.0, bench_s / BENCH_REF[target]))
 
 
 def main():
@@ -768,15 +799,15 @@ def main():
                     os.remove(path)  # keep at most one large file on disk
             return size, seconds, note
 
+        bench_s = bench() if target else None
         # [case, file size, seconds or None, note, runs]
         results = [[case, *run(case), 1] for case in CASES]
         speed_seen, speed = None, 1.0
         if target:
-            speed_seen, speed = job_speed(target, {r[0][1]: r[2] for r in results})
-        limits = {}
-        for r in results:
-            limit = limit_of(target, r[0][1])
-            limits[r[0][1]] = None if limit is None else limit * speed
+            bench_s = min(bench_s, bench())
+            speed_seen = cases_speed(target, {r[0][1]: r[2] for r in results})
+            speed = runner_speed(target, bench_s)
+        limits = {r[0][1]: limit_of(target, r[0][1], speed) for r in results}
         # Retried after every case has run once (see the docstring).
         for r in results if target else []:
             limit = limits[r[0][1]]
@@ -810,9 +841,11 @@ def main():
     if target is None:
         return 0
     print()
-    if speed_seen is not None:
-        scaled = f"limits scaled by {speed:.2f}" if target in NORMALISED else "not applied"
-        print(f"speed ({target}): {speed_seen:.2f} times the observed medians; {scaled}")
+    seen = f"{speed_seen:.2f}" if speed_seen is not None else "-"
+    print(
+        f"speed ({target}): benchmark {bench_s:.3f} s; cases at {seen} times "
+        f"their observed medians; limits scaled by {speed:.2f}"
+    )
     print(f"times measured ({target}): {measured!r}")
     if failed:
         print(f"perf ({target}): over the limit or not finished: {', '.join(failed)}")
