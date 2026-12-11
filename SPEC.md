@@ -432,6 +432,12 @@ Outside Excel mode there is no implicit conversion between types:
   `IF(seats > 0, …)`.
 - Text comparison is case-sensitive: `"a" == "A"` is `false`. Use
   `LOWER(a) == LOWER(b)` for a case-insensitive comparison.
+- Text orders by Unicode code point, case-sensitive like `==`, in `<`, `>`, `<=`, `>=`
+  and `sort by`: `"Zebra" < "apple"` is `true`. A case-insensitive `<` would disagree
+  with `==`, and collations depend on versioned tables. For another order, sort by a
+  computed column (`key = LOWER(name)`). `MIN` and `MAX` take numbers and dates: text
+  there is a `type` error. Excel mode compares the lowercase text
+  ([§10.2](#102-excel-mode)).
 - The one exception: the character functions (`LEN`, `LEFT`, `RIGHT`, `MID`, `FIND`,
   `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER`, `TRIM`) read a plain number (also a percent
   or per mille) as its canonical text, the JSON `value` of [§14.3](#143-json-output):

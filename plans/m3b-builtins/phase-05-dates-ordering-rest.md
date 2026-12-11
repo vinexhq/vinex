@@ -150,7 +150,7 @@ Each gets a value case and an error case.
 - `tests/builtins.rs` (modified: `PENDING` if 39 was pending)
 
 **Acceptance criteria:**
-- [ ] case 39 passes; `cargo run -q -- calc --check SPEC.md` passes
+- [x] case 39 passes; `cargo run -q -- calc --check SPEC.md` passes
 
 ### Task 3: Characterise the rest of the library
 **Files:**
@@ -243,4 +243,15 @@ example says "item 1e30".
   is on them, as are `DATE(2008, -3, 2)` and `DATE(2008, 1, -15)`, `#NUM!` for a year
   of 10000 or more, and `#NUM!` for a `WEEKDAY` type out of the table. `DATE(108, 1, 2)`
   (Excel 2008-01-02) is a `vinex-rule §8.4` case: vinex gives `0108-01-02`.
+
+### Task 2
+
+- Case 39 already passed (phase 1): no code change; it and `logic.vx` guard today's
+  order. Rust compares `str` by UTF-8 bytes, which is code point order (`"é" > "z"`,
+  U+1F600 after U+FFFF are cases).
+- SPEC §5's bullet names `<`, `>`, `<=`, `>=` and `sort by`, **not `MIN` and `MAX`**
+  as the plan wrote: they refuse text (`type` "MIN needs numbers or dates, found
+  text"), so the bullet says so. Excel mode's lowercase comparison is today's (§10.2).
+- `tests/builtins/logic.vx` (new): 10 `vinex-rule §5` cases, including `sort by` and the
+  lowercase-key recipe, and `MIN` of text.
 

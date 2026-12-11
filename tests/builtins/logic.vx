@@ -1,0 +1,47 @@
+# vinex 0.1
+# Characterisation: text ordering (SPEC §5).
+
+# Text ordering (§5): by Unicode code point, case-sensitive like `==`.
+# vinex-rule §5: an uppercase letter orders before every lowercase one
+upper_first = "a" < "B"  # => false
+
+# vinex-rule §5: code point order, not a collation
+zebra_first = "Zebra" < "apple"  # => true
+
+# vinex-rule §5: a prefix orders first; the empty text before any other
+prefix_first = "" < "a" and "a" < "aa"  # => true
+
+# vinex-rule §5: an accented letter orders by its code point, after `z`
+accent_after = "é" > "z"  # => true
+
+# vinex-rule §5: a character outside the Basic Multilingual Plane orders after U+FFFF
+astral_after = "\u{1F600}" > "\u{FFFF}"  # => true
+
+# vinex-rule §5: equal text is `<=` and `>=` itself
+equal_text = "a" <= "a" and "a" >= "a"  # => true
+
+# vinex-rule §5: text doesn't compare with a number
+text_number = "a" < 1  # => !type
+
+table names
+| name   |
+| ------ |
+| apple  |
+| Zebra  |
+| banana |
+
+# vinex-rule §5: `sort by` orders text by code point
+sorted_names = (names sort by name).name  # => ["Zebra", "apple", "banana"]
+
+table keyed
+| name   | key = LOWER(name) |
+| ------ | ----------------- |
+| apple  | apple             |
+| Zebra  | zebra             |
+| banana | banana            |
+
+# vinex-rule §5: for another order, sort by a computed lowercase key
+sorted_keys = (keyed sort by key).name  # => ["apple", "banana", "Zebra"]
+
+# vinex-rule §5: MIN and MAX take no text
+min_text = MIN("b", "a")  # => !type
