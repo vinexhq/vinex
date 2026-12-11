@@ -3,6 +3,9 @@ name: install-check
 # Installs the calling run's `dist` artifact on a clean runner, served from
 # 127.0.0.1, and runs scripts/install-check.sh (plans/m4-installable-alpha.md
 # §7). This runner never builds vinex. A pending target must be refused.
+# With `container`, the script runs inside a fresh container of that image
+# (host network, so it reaches the server); the image gets only the setup
+# below.
 on:
   workflow_call:
     inputs:
@@ -19,6 +22,14 @@ on:
         type: string
         required: false
         default: ""
+      cases:
+        type: string
+        required: false
+        default: "1,2,3,4,5,6,7,8,9"
+      shell:
+        type: string
+        required: false
+        default: bash
 
 permissions:
   contents: read
@@ -27,11 +38,13 @@ jobs:
   install:
     name: ${{ inputs.pending && 'pending' || 'run' }}
     runs-on: ${{ inputs.runner }}
-    container: ${{ inputs.container }}
     timeout-minutes: 15
     env:
       TARGET: ${{ inputs.target }}
       MODE: ${{ inputs.pending && 'pending' || 'run' }}
+      CONTAINER: ${{ inputs.container }}
+      CASES: ${{ inputs.cases }}
+      LOGIN_SHELL: ${{ inputs.shell }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +83,29 @@ jobs:
           curl -fsS -o /dev/null "$url/vinex-installer.sh"
           if [ "$MODE" = run ]; then
             version=$("$py" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["releases"][0]["app_version"])' "$native/dist-manifest.json")
-            sh scripts/install-check.sh run --dir "$served" --url "$url" --target "$TARGET" --version "$version"
+          fi
+          if [ -n "$CONTAINER" ]; then
+            test "$MODE" = run
+            case "$CONTAINER" in
+            debian:*) setup='apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null' ;;
+            alpine:*) setup=: ;;
+            *) echo "no setup for $CONTAINER"; exit 1 ;;
+            esac
+            docker pull -q "$CONTAINER"
+            # Design D5's premise: can a fresh container of this image
+            # extract a .tar.xz? Recorded, not enforced.
+            ctl=$(mktemp -d)
+            echo control >"$ctl/file.txt"
+            tar -cJf "$ctl/ctl.tar.xz" -C "$ctl" file.txt
+            ctl_status=0
+            docker run --rm -v "$ctl:/c:ro" -w /tmp "$CONTAINER" tar xf /c/ctl.tar.xz >"$ctl/out" 2>&1 || ctl_status=$?
+            echo "control: tar xf ctl.tar.xz in a fresh $CONTAINER: exit $ctl_status"
+            sed 's/^/    control| /' "$ctl/out"
+            docker run --rm --network host -v "$GITHUB_WORKSPACE:/w:ro" -v "$native:/s" \
+              -e URL="$url" -e TARGET -e VERSION="$version" -e CASES -e LOGIN_SHELL \
+              "$CONTAINER" sh -c "$setup"' && sh /w/scripts/install-check.sh run --dir /s --url "$URL" --target "$TARGET" --version "$VERSION" --cases "$CASES" --shell "$LOGIN_SHELL"'
+          elif [ "$MODE" = run ]; then
+            sh scripts/install-check.sh run --dir "$served" --url "$url" --target "$TARGET" --version "$version" --cases "$CASES" --shell "$LOGIN_SHELL"
           else
             sh scripts/install-check.sh pending --dir "$served" --url "$url" --target "$TARGET"
           fi

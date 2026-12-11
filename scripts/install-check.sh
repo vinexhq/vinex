@@ -5,20 +5,24 @@
 # busybox).
 #
 #   sh scripts/install-check.sh run     --dir <served-dir> --url <base-url> --target <triple> --version <v>
+#                                       [--cases <n>,<n>…] [--shell sh|bash]
 #   sh scripts/install-check.sh pending --dir <served-dir> --url <base-url> --target <triple>
 #   sh scripts/install-check.sh --self-test
 #
 # <served-dir> is the directory served at <base-url>: `vinex-installer.sh` and
-# the archives. `run` adds `empty/` and `tampered/` to it while it runs. Each
-# case prints `ok <n>` or `FAIL <n>: expected … / got …`; the script exits 1 if
-# any case failed. `pending` asserts the installer has no download for this
-# platform yet. `--self-test` checks that the script reports both a pending
-# target that installs and a target that fails to install.
+# the archives. `run` adds `empty/` and `tampered/` to it while it runs.
+# `--cases` runs the listed cases in that order (default: 1 to 9); `--shell`
+# is the login shell of case 2 (default: bash). Each case prints `ok <n>` or
+# `FAIL <n>: expected … / got …`; the script exits 1 if any case failed.
+# `pending` asserts the installer has no download for this platform yet.
+# `--self-test` checks that the script reports both a pending target that
+# installs and a target that fails to install.
 
 set -u
 
 usage() {
     echo "usage: sh $0 run --dir <served-dir> --url <base-url> --target <triple> --version <v>" >&2
+    echo "                [--cases <n>,<n>...] [--shell sh|bash]" >&2
     echo "       sh $0 pending --dir <served-dir> --url <base-url> --target <triple>" >&2
     echo "       sh $0 --self-test" >&2
     exit 2
@@ -98,6 +102,7 @@ show() {
 case_1() {
     home=$(fresh)
     install "$home"
+    installed=$home
     want=".config/fish/conf.d/vinex.env.fish
 .config/vinex/env.fish
 .config/vinex/env.sh
@@ -122,13 +127,13 @@ case_1() {
     fi
 }
 
-# After case 1: a login shell with no inherited PATH finds vinex through the
-# line the installer added to .profile.
+# After case 1 (or 13): a login shell with no inherited PATH finds vinex
+# through the line the installer added to .profile.
 case_2() {
-    got=$(env -i HOME="$home" PATH=/usr/bin:/bin bash -lc \
+    got=$(env -i HOME="$installed" PATH=/usr/bin:/bin "$login_shell" -lc \
         'command -v vinex && vinex --version && vinex eval "1 + 1"' 2>&1)
     status=$?
-    want="$home/.local/bin/vinex
+    want="$installed/.local/bin/vinex
 vinex $version
 2"
     if [ "$status" -ne 0 ] || [ "$got" != "$want" ]; then
@@ -287,6 +292,41 @@ EOF
     fi
 }
 
+# A minimal system (Alpine, busybox only): the installer fetched with wget and
+# run by sh installs the static musl archive.
+case_13() {
+    home=$(fresh)
+    work=$(fresh)
+    # shellcheck disable=SC2016 # $1 is expanded by the inner sh
+    (cd "$work" && env -i HOME="$home" PATH="$PATH" SHELL=/bin/sh VINEX_DOWNLOAD_URL="$url" \
+        sh -c 'wget -O vinex-installer.sh "$1/vinex-installer.sh" && sh vinex-installer.sh' \
+        sh "$url") >"$out" 2>"$err"
+    code=$?
+    installed=$home
+    echo "# case 13 (exit $code):"
+    show stdout "$out"
+    show stderr "$err"
+    line="downloading vinex $version $target-static"
+    if [ "$code" -ne 0 ]; then
+        fail 13 "exit 0" "exit $code: $(cat "$err")"
+    elif ! has "$err" "$line"; then
+        fail 13 "stderr line '$line'" "$(cat "$err")"
+    elif [ ! -x "$home/.local/bin/vinex" ]; then
+        fail 13 "$home/.local/bin/vinex" "$(list "$(files "$home")")"
+    else
+        ok 13
+    fi
+}
+
+# After case 1 (or 13), on Linux: the installed binary is static.
+case_14() {
+    got=$(file "$installed/.local/bin/vinex" 2>&1)
+    case "$got" in
+    *"statically linked"* | *"static-pie linked"*) ok 14 ;;
+    *) fail 14 "'statically linked' or 'static-pie linked'" "$got" ;;
+    esac
+}
+
 # Creates <served-dir>/<name>, removed on exit.
 served() {
     mkdir "$dir/$1" || {
@@ -311,15 +351,21 @@ run() {
     cp "$dir/$archive" "$dir/tampered/$archive"
     printf x >>"$dir/tampered/$archive"
     served empty
-    case_1
-    case_2
-    case_3
-    case_4
-    case_5
-    case_6
-    case_7
-    case_8
-    case_9
+    for n in $(echo "$cases" | tr ',' ' '); do
+        case "$n" in
+        1) case_1 ;;
+        2) case_2 ;;
+        3) case_3 ;;
+        4) case_4 ;;
+        5) case_5 ;;
+        6) case_6 ;;
+        7) case_7 ;;
+        8) case_8 ;;
+        9) case_9 ;;
+        13) case_13 ;;
+        14) case_14 ;;
+        esac
+    done
 }
 
 # A target that has no download yet: the installer must refuse this platform
@@ -432,6 +478,10 @@ dir=""
 url=""
 target=""
 version=""
+# The HOME of the last install that case 2 and case 14 check.
+installed=""
+cases=1,2,3,4,5,6,7,8,9
+login_shell=bash
 case "$mode" in
 run | pending)
     while [ $# -gt 0 ]; do
@@ -441,12 +491,30 @@ run | pending)
         --url) url=$2 ;;
         --target) target=$2 ;;
         --version) version=$2 ;;
+        --cases) cases=$2 ;;
+        --shell)
+            case "$2" in
+            sh | bash) login_shell=$2 ;;
+            *) usage ;;
+            esac
+            ;;
         *) usage ;;
         esac
         shift 2
     done
     [ -n "$dir" ] && [ -n "$url" ] && [ -n "$target" ] || usage
     [ "$mode" = pending ] || [ -n "$version" ] || usage
+    case "$cases" in
+    "" | *[!0-9,]*) usage ;;
+    esac
+    count=0
+    for n in $(echo "$cases" | tr ',' ' '); do
+        case "$n" in
+        [1-9] | 13 | 14) count=$((count + 1)) ;;
+        *) usage ;;
+        esac
+    done
+    [ "$count" -gt 0 ] || usage
     [ -f "$dir/vinex-installer.sh" ] || {
         echo "no vinex-installer.sh in $dir" >&2
         exit 2

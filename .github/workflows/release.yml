@@ -160,7 +160,7 @@ jobs:
   # Installs this run's artifacts on clean runners (§7). PENDING: the targets
   # not built yet, where the installer must still refuse the platform.
   install-check:
-    name: install-check (${{ matrix.runner }}, ${{ matrix.target }})
+    name: install-check (${{ matrix.runner }}, ${{ matrix.target }}${{ matrix.container && format(', {0}', matrix.container) || '' }})
     needs: global
     permissions:
       contents: read
@@ -168,15 +168,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false }
-          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false }
+          # Case 14 (a static binary) on the Linux hosts.
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, cases: "1,2,3,4,5,6,7,8,9,14" }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false, cases: "1,2,3,4,5,6,7,8,9,14" }
           - { runner: macos-15, target: aarch64-apple-darwin, pending: false }
           - { runner: macos-15-intel, target: x86_64-apple-darwin, pending: false }
           - { runner: windows-2022, target: x86_64-pc-windows-msvc, pending: true }
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, pending: true }
+          # Minimal containers (cases 12 and 13): Debian slim with only curl
+          # added; Alpine with busybox only, the installer fetched by wget.
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "debian:bookworm-slim", cases: "1,2" }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2", shell: sh }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2", shell: sh }
     uses: ./.github/workflows/install-check.yml
     with:
       runner: ${{ matrix.runner }}
       target: ${{ matrix.target }}
       pending: ${{ matrix.pending }}
-      container: ""
+      container: ${{ matrix.container || '' }}
+      cases: ${{ matrix.cases || '1,2,3,4,5,6,7,8,9' }}
+      shell: ${{ matrix.shell || 'bash' }}
