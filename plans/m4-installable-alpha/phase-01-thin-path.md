@@ -270,8 +270,26 @@ Cases 11–24 and 26–29 arrive in later phases.
 The agent then runs that file's read-only "Verify" block. **If any item is missing, the
 agent stops and asks; it changes no setting itself.**
 
+**Done 2026-12-11.** The human asked the orchestrating agent to apply H3 with their `gh`
+login (admin `viniciusdacal`); it ran the checklist's `gh api` commands (rulesets `tags`
+29323014 and `main` 29323022) and then the Verify block, whose output matched every
+expected value:
+
+```text
+1 immutable releases: {"enabled":true,"enforced_by_owner":false}
+2 workflow token: {"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}
+3 tags: target tag, active, include ["~ALL"], rules creation/update/deletion,
+  bypass [{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]
+4 main: target branch, active, include ["~DEFAULT_BRANCH"],
+  rules deletion/non_fast_forward/pull_request/required_status_checks, merge [squash],
+  checks gates (ubuntu-latest), gates (macos-latest), gates (windows-latest), fuzz; strict true; bypass []
+5 crates-io: can_admins_bypass false, required_reviewers [viniciusdacal] (prevent_self_review false),
+  custom_branch_policies true, policies main (branch) and v* (tag), secrets 0, environments ["crates-io"]
+6 private vulnerability reporting: {"enabled":true}
+```
+
 **Acceptance criteria:**
-- [ ] The "Verify" block's output shows each of the six items, pasted into the Handover.
+- [x] The "Verify" block's output shows each of the six items, pasted into the Handover.
 
 ### Task 1: The `--version` contract (case 10) and SPEC §14
 
