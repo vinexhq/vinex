@@ -315,7 +315,7 @@ def evaluate(e):
     if kind == "lit":
         return e[1]
     if kind == "cell":
-        return EXCEL.get(e[1], BLANK)
+        return read_cell(e[1])
     if EXCEL is not None and kind in ("bin", "neg", "cmp"):
         return excel_operator(e)
     if kind == "cat":
@@ -1586,8 +1586,8 @@ def compute(text, declared=()):
 
 
 # ---------------------------------------------------------------------------
-# Excel mode (SPEC §10.2): a grid's literal cells, dates as serial numbers from
-# 1899-12-30, and each argument converted by what its parameter takes.
+# Excel mode (SPEC §10.2): a grid's cells, dates as serial numbers on Excel's
+# 1900 calendar, and each argument converted by what its parameter takes.
 
 
 class Blank:
@@ -1595,9 +1595,56 @@ class Blank:
 
 
 BLANK = Blank()
-# The literal cells of the grid being checked ({"A1": value}); None outside
-# Excel mode.
+
+
+class Formula:
+    """A formula cell, evaluated when a case reads it."""
+
+    def __init__(self, text, declared):
+        self.text, self.declared = text, declared
+
+
+# The cells of the grid being checked ({"A1": value or Formula}); None
+# outside Excel mode.
 EXCEL = None
+# The formula cells being evaluated: reading one again is a cycle.
+READING = set()
+
+
+def read_cell(ref):
+    """Cell `ref` of the grid being checked: its data, its formula's value, or
+    a blank when nothing is written there."""
+    v = EXCEL.get(ref, BLANK)
+    if not isinstance(v, Formula):
+        return v
+    if ref in READING:
+        raise Unsupported("a cycle of formula cells")
+    READING.add(ref)
+    try:
+        return evaluate(Parser(v.text, v.declared).parse())
+    finally:
+        READING.discard(ref)
+
+
+def grid_cells(lines, declared):
+    """Each grid's cells, by grid name: data cells as Excel mode reads them
+    (SPEC §9.3), formula cells to evaluate when read."""
+    grids, grid = {}, None
+    for line in lines:
+        if line.startswith("grid "):
+            grid = line[len("grid ") :].strip()
+            grids[grid] = {}
+        elif line.strip() and not line[0].isspace():
+            grid = None
+        elif grid and not line.lstrip().startswith("#"):
+            cell = grid_cell(grid, line)
+            if cell:
+                ref, rest = cell[0].split(".")[1], cell[1]
+                if rest.startswith("="):
+                    grids[grid][ref] = Formula(rest[1:].split(" # =>")[0].strip(), declared)
+                else:
+                    grids[grid][ref] = data_cell(rest.split(" #")[0])
+    return grids
 CELL = re.compile(r"[A-Z]{1,3}[0-9]+")
 # Excel's 1900 date system, from Microsoft's pages, not from vinex: "January 1,
 # 1900 is serial number 1" (YEAR, MONTH, DAY) and Excel "incorrectly assumes
@@ -1909,15 +1956,14 @@ def check_lines(path, lines, declared):
     waiting = []  # (line, stated text, tolerance) of closed-form references
     in_block = False
     grid = None  # the grid whose indented lines these are
-    cells = {}  # its literal cells so far
+    grids = grid_cells(lines, declared)
+    cells = {}  # its cells
     for n, line in enumerate(lines, start=1):
         if line.startswith("grid "):
-            grid, cells = line[len("grid ") :].strip(), {}
+            grid = line[len("grid ") :].strip()
+            cells = grids[grid]
         elif line.strip() and not line[0].isspace():
             grid = None
-        literal = grid_cell(grid, line) if grid and not line.lstrip().startswith("#") else None
-        if literal and not literal[1].startswith("="):
-            cells[literal[0].split(".")[1]] = data_cell(literal[1].split(" #")[0])
         # A grid's references are indented with its cells.
         if grid and line.lstrip().startswith("#"):
             line = line.lstrip()

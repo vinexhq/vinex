@@ -2601,6 +2601,32 @@ fn the_oracle_computes_excel_mode_serials() {
     );
 }
 
+/// In a grid the oracle evaluates a formula cell a case reads, and reads a
+/// cell written below the case; it never takes either for an empty cell.
+#[test]
+fn the_oracle_evaluates_the_formula_cells_a_grid_case_reads() {
+    let f = fixture(
+        "oracle-formulas",
+        "g.vx",
+        "# vinex 0.1\ngrid g\n  A1: = 2\n  A2: = A1 * 10\n\
+         \x20 # ref closed-form = 3\n  B1: = A1 + 1\n\
+         \x20 # ref closed-form = 21\n  B2: = A2 + 1\n\
+         \x20 # ref closed-form = 5\n  B3: = C1 + 1\n\
+         \x20 # ref closed-form = 2\n  B4: = A1 - 1\n\
+         \x20 C1: 4\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout
+            .trim_end()
+            .ends_with("g.vx:11: g.B4: stated 2, oracle 1")
+            && out.stdout.lines().count() == 1,
+        "{}",
+        out.describe()
+    );
+}
+
 /// Excel mode writes numbers in Excel's General format (SPEC §10.2).
 #[test]
 fn the_oracle_writes_excel_mode_numbers_in_general_format() {
