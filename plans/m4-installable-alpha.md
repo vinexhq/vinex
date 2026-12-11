@@ -1,9 +1,9 @@
 # M4 — Installable alpha
 
-- **Status:** draft 3, revised after the adversarial design review and its re-review
+- **Status:** **signed off 2026-12-11** (draft 3; every recommendation accepted, D9 = yes;
+  see "Sign-off" below). Reviewed adversarially twice
   (`reviews/m4-installable-alpha/design.md`: B1, S1–S13, N1–N12, then R1–R7; how each was
-  handled is in that file's "Changes after review" and "Changes after re-review"). For
-  human sign-off.
+  handled is in that file's "Changes after review" and "Changes after re-review").
 - **Date:** 2026-12-11
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M4. Release criteria it delivers or starts
   (§3): *Distribution*: binaries for the six targets, each executed in CI; the install
@@ -12,18 +12,54 @@
   *Performance*: measured on the shipped release artifacts (§3 here).
   *Docs and proof*: LICENSE, CHANGELOG, CONTRIBUTING (with roadmap D2's DCO), SECURITY.
   Not here: Homebrew and npm (D6), the signing part of roadmap D9 (D7), minisign (D8).
-- **Roadmap preconditions:** D2 decided (MIT OR Apache-2.0, spec CC BY 4.0, DCO). D3
-  decided, but its trademark search and npm scope check were due "before M4" and aren't
-  recorded in `plans/`; D6 (docs domain) was also due "before M4" and is still open. Both
-  timings are decision D14. D8 says the repository is "still private"; it is public, and
-  has been since it was created (decision D13). D9 decided (macOS notarisation, Windows
-  signing deferred); its timing is D7.
+- **Roadmap preconditions:** met. D2 decided (MIT OR Apache-2.0, spec CC BY 4.0, DCO). D3
+  decided; its trademark screening and npm scope check were done on 2026-12-11 and the
+  name kept (roadmap D3; npm scope `@vinexhq`). D6 (docs domain) moved to M10 (D14). D8
+  records the repository as public since creation (D13). D9 decided (macOS notarisation,
+  Windows signing deferred); its timing is D7. The roadmap amendments of §11 were applied
+  on 2026-12-11.
 - **Verified against:** `2769675` (M3b merged), debug build; POCs on an Apple M1 Pro
   (10 cores, 16 GB), macOS 26.7.3, toolchain 1.100.1, 2026-12-11 (§6). Repository state
   (`gh api`): `vinexhq/vinex` public since creation (`PublicEvent` 2026-12-07T23:19:31Z);
   no branch protection and no rulesets on `main`; every merge to `main` is a squash.
 - **Decision numbering:** `D1`–`D15` are this design's (§9). The roadmap's are written
   "roadmap D9".
+
+## Sign-off
+
+Signed off by the human on **2026-12-11**: every recommendation of §9, with an explicit
+**yes** to D9.
+
+| # | Decision taken |
+|---|----------------|
+| D1 | (b) a draft pull request from phase 1; each phase's CI run is its evidence |
+| D2 | (c) a hand-written `release.yml` that calls `dist build` and `dist plan` |
+| D3 | (a) the human dispatches `release.yml`, then publishes the checked draft; publishing starts `publish.yml` (checks, then `crates-io` approval) |
+| D4 | (b) `$XDG_BIN_HOME`, `$XDG_DATA_HOME/../bin`, `~/.local/bin`; env scripts in `~/.config/vinex/` |
+| D5 | (b) `.tar.gz` Unix archives |
+| D6 | (b) GitHub Releases, the two scripts and crates.io (first version by hand, then trusted publishing); the Homebrew tap moves to M5 |
+| D7 | (b) macOS notarisation after M4, before M12; the alpha ships unsigned |
+| D8 | (b) minisign-signed checksums at M12 |
+| D9 | (a) **yes**: every non-merge pull-request commit carries a `Signed-off-by` matching its author, checked by `scripts/dco-check.sh`; M4's existing commits signed off by one rebase (below); every later commit uses `-s` |
+| D10 | (a) `Copyright (c) 2026 The vinex contributors` |
+| D11 | (a) GitHub private vulnerability reporting only, acknowledged within 7 days, best effort |
+| D12 | (a) `THIRD-PARTY-NOTICES.txt` checked in; CI fails when stale |
+| D13 | (a) the repository stays public; `reviews/` absent from `main` at every release |
+| D14 | (a) trademark search and npm scope check before phase 1 (done); docs domain waived to M10 |
+| D15 | (a) a ruleset on all tags with only Repository admin bypassing; workflows draft, the human publishes |
+
+Human gates done:
+- **H1** (2026-12-11): trademark screening recorded in roadmap D3; the human kept the name
+  "vinex". The npm scope is `@vinexhq` (`@vinex` was taken).
+- **H2** (2026-12-11): this sign-off. The sign-off rebase of D9 follows.
+
+### DCO sign-off rebase
+
+`git rebase --signoff $(git merge-base HEAD origin/main)` over every commit since the merge
+base (`2769675`); old → new SHAs below. Every later commit on this branch uses `git commit
+-s`.
+
+_Mapping recorded in the next commit._
 
 ## Goal
 
@@ -780,7 +816,7 @@ environment, push a tag, publish a release or hold a publishing credential.
 | # | When | Step |
 |---|------|------|
 | H1 | now, before phase 1 (D14) | Roadmap D3's trademark search (USPTO, EUIPO, INPI), or confirm it was done; record the result. *The npm part is done (2026-12-11): `@vinex` was taken, the human created the `vinexhq` organisation (scope `@vinexhq`), and the unscoped `vinex` package name was free.* |
-| H2 | now | Sign off this design: D1–D15, with an explicit yes or no to D9. Under D9 (a) the agent then runs `git rebase --signoff $(git merge-base origin/main HEAD)`, signing off every commit on the branch since the merge base, and records the old and new SHA of each in the review file |
+| H2 | now | Sign off this design: D1–D15, with an explicit yes or no to D9. Under D9 (a) the agent then runs `git rebase --signoff $(git merge-base origin/main HEAD)`, signing off every commit on the branch since the merge base, and records the old and new SHA of each in this design's "Sign-off" section |
 | H3 | before phase 1 | GitHub settings: (1) **immutable releases** on; (2) Actions → workflow permissions "read repository contents"; (3) a ruleset on **all tags**: restrict creations, updates and deletions; bypass list **Repository admin** only, "always" (D15); (4) a ruleset on `main`: pull request required, required checks (`ci.yml`'s `gates` ×3 and `fuzz` now; the agent lists `deny`, `notices`, `dco`, `release.yml`'s `build` ×6, `global`, `install-check`, `perf` ×3 in the pull request, to add before H5), branches up to date, no force push, no deletion; (5) environment `crates-io`: required reviewer you, "Allow administrators to bypass" **off**, "Prevent self-review" off, deployment refs branch `main` and tags `v*`, no secrets; (6) private vulnerability reporting on (D11) |
 | H4 | optional, recommended, before phase 1 | Give agents a fine-grained token for `vinexhq/vinex` with **Contents**, **Pull requests** and **Workflows** write (Workflows is required to push `.github/workflows/`), Metadata read, and **no** Actions, Deployments, Environments or Administration permission. It can push branches and open pull requests; it can't dispatch workflows or approve deployments. It still acts as you, an admin, so it could push a tag or publish a draft (§5.3); only `workflow.md` forbids that. The ruleset (D15), not H4, is what stops workflows from publishing |
 | H5 | after phase 6 | Add the remaining required checks (H3 (4)); review and merge (squash) the M4 pull request |
