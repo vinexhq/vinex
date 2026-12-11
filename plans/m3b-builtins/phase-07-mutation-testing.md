@@ -114,10 +114,10 @@ At the end of this phase `PENDING` is empty.
 - `tests/builtins.rs` (modified: case 46's script part)
 
 **Acceptance criteria:**
-- [ ] on the fixture, `python3 scripts/mutants.py --known tests/mutants/KNOWN.md
+- [x] on the fixture, `python3 scripts/mutants.py --known tests/mutants/KNOWN.md
       tests/mutants/run` exits 1 naming only the unrecorded survivor; with that survivor
       added to the fixture `KNOWN.md` it exits 0
-- [ ] a recorded survivor absent from the run is listed under "now caught" and doesn't
+- [x] a recorded survivor absent from the run is listed under "now caught" and doesn't
       fail
 
 ### Task 2: The scheduled workflow
@@ -210,3 +210,27 @@ the pre-phase build on SPEC.md, README.md (before the README edit), `examples/` 
       should-fix resolved; timings reported
 
 ## Notes (implementation)
+
+**Decision (human, at the start of phase 7):** mutation testing is a weekly scheduled CI
+job (`.github/workflows/mutants.yml`), plus the full local run in this phase and again at
+M12. The per-phase mutation steps that phases 2–6 deferred are dropped, not made up:
+this phase's run over the four files covers that code.
+
+**Task 1.**
+- `scripts/mutants.py` reads `outcomes.json`, which cargo-mutants 27.1.0 writes (with
+  every mutant's name, file, span, function and the duration of each phase); the
+  `missed.txt` + `mutants.json` fallback the phase file allowed for is not needed and not
+  written. A run argument is a `mutants.out` directory or a directory holding one (the
+  CI job's downloaded artifacts are the former).
+- `--root DIR` (default: the current directory) names the checkout whose lines the keys
+  read; the fixture `tests/mutants/` is its own root. Exit codes: 0 every survivor
+  recorded, 1 a survivor neither excluded nor recorded, 2 a run or `KNOWN.md` it can't
+  read (never a traceback, whose exit 1 would read as a survivor).
+- Beyond the phase file: the summary also lists **recorded rows no mutant matches**
+  (rows of a file the runs examined whose key no mutant has: the line was edited, or the
+  mutant is now excluded), reported, not failed; new survivors are printed as rows ready
+  to paste into `KNOWN.md` (a `|` escaped as `\|`, the code-span fence longer than any
+  backtick run inside). Rows of files the runs didn't examine are left alone, so a run of
+  one file can be compared with the whole `KNOWN.md`.
+- Two mutants with the same key (the same mutation twice on one line) share one row.
+- `.gitignore` gains `/mutants.out/` and `/mutants.out.old/` (a sixth file in the task).

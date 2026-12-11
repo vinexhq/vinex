@@ -1872,9 +1872,16 @@ fn cases() -> Vec<Case> {
                     script.to_str().unwrap(),
                     "--known",
                     fixture.join("KNOWN.md").to_str().unwrap(),
+                    "--root",
                     fixture.to_str().unwrap(),
+                    fixture.join("run").to_str().unwrap(),
                 ])?;
-                exit(&out, 1)
+                exit(&out, 1)?;
+                check(
+                    out.stdout.contains("replace / with % in half")
+                        && !out.stdout.contains("replace > with >= in clamp"),
+                    || format!("names the wrong survivors: {}", out.describe()),
+                )
             },
         },
         Case {
@@ -3204,5 +3211,217 @@ fn a_vinex_rule_for_a_vinex_built_in_cites_a_section_that_names_it() {
     assert!(
         e.contains("UNITOF: no vinex-rule citation of a section that names it"),
         "{e}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// scripts/mutants.py: survivors compared with mutants/KNOWN.md (phase 7).
+
+/// A copy of the `tests/mutants` fixture in a fresh directory, with its
+/// `KNOWN.md` replaced by `edit(KNOWN.md)`.
+fn mutants_fixture(test: &str, edit: impl Fn(String) -> String) -> PathBuf {
+    let from = root().join("tests/mutants");
+    let dir = case_dir(&format!("mutants-{test}"));
+    for sub in ["src", "run"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    for file in ["src/sample.rs", "run/outcomes.json"] {
+        std::fs::copy(from.join(file), dir.join(file)).unwrap();
+    }
+    let known = std::fs::read_to_string(from.join("KNOWN.md")).unwrap();
+    std::fs::write(dir.join("KNOWN.md"), edit(known)).unwrap();
+    dir
+}
+
+/// `scripts/mutants.py` on the fixture in `dir`: its `KNOWN.md` and run.
+fn mutants_script(dir: &Path) -> Out {
+    let script = root().join("scripts/mutants.py");
+    let path = |p: &str| dir.join(p).to_str().unwrap().to_string();
+    let (known, src, run) = (path("KNOWN.md"), path(""), path("run"));
+    python(&[
+        script.to_str().unwrap(),
+        "--known",
+        &known,
+        "--root",
+        &src,
+        &run,
+    ])
+    .unwrap()
+}
+
+#[test]
+fn the_mutants_script_fails_on_an_unrecorded_survivor_but_not_a_moved_one() {
+    let dir = mutants_fixture("unrecorded", |known| known);
+    let out = mutants_script(&dir);
+    assert!(
+        out.code == Some(1)
+            && out.stdout.contains("replace / with % in half")
+            && !out.stdout.contains("replace > with >= in clamp"),
+        "{}",
+        out.describe()
+    );
+}
+
+#[test]
+fn the_mutants_script_passes_once_every_survivor_is_recorded() {
+    let dir = mutants_fixture("recorded", |known| {
+        known + "| `src/sample.rs` | `half` | `replace / with % in half` | `n / 2` | 1 | M12 | |\n"
+    });
+    let out = mutants_script(&dir);
+    assert_eq!(out.code, Some(0), "{}", out.describe());
+}
+
+#[test]
+fn the_mutants_script_reports_a_recorded_survivor_now_caught_without_failing() {
+    let dir = mutants_fixture("now-caught", |known| {
+        known
+            + "| `src/sample.rs` | `half` | `replace / with % in half` | `n / 2` | 1 | M12 | |\n\
+               | `src/sample.rs` | `half` | `replace / with * in half` | `n / 2` | 1 | M8 | |\n"
+    });
+    let out = mutants_script(&dir);
+    let caught = out.stdout.split("now caught").nth(1).unwrap_or("");
+    assert!(
+        out.code == Some(0)
+            && caught.contains("replace / with * in half")
+            && !caught.contains("replace / with % in half"),
+        "{}",
+        out.describe()
+    );
+}
+
+/// A fixture whose run missed one mutant: `name` (cargo-mutants'
+/// `file:line:col: description`) in function `function`, which spans
+/// `lines` of `src/sample.rs`, here `source`. `rows` are KNOWN.md's.
+fn one_survivor(
+    test: &str,
+    source: &str,
+    function: (&str, u32, u32),
+    name: &str,
+    rows: &str,
+) -> PathBuf {
+    let line: u32 = name.split(':').nth(1).unwrap().parse().unwrap();
+    let (function, first, last) = function;
+    let mutant = json!({
+        "name": name,
+        "file": "src/sample.rs",
+        "function": {
+            "function_name": function,
+            "span": {"start": {"line": first, "column": 1}, "end": {"line": last, "column": 2}}
+        },
+        "span": {"start": {"line": line, "column": 1}, "end": {"line": line, "column": 2}}
+    });
+    let run = json!({"outcomes": [{"scenario": {"Mutant": mutant}, "summary": "MissedMutant"}]});
+    let dir = mutants_fixture(test, |_| {
+        "| File | Function | Mutation | Source line | Occurrence | Owner | Note |\n\
+         |---|---|---|---|---|---|---|\n"
+            .to_string()
+            + rows
+    });
+    std::fs::write(dir.join("src/sample.rs"), source).unwrap();
+    std::fs::write(dir.join("run/outcomes.json"), run.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn the_mutants_script_tells_identical_lines_of_a_function_apart() {
+    for (occurrence, code) in [(1, 1), (2, 0)] {
+        let dir = one_survivor(
+            "occurrence",
+            "pub fn twice(n: i64) -> i64 {\n    let n = n + 1;\n    let n = n + 1;\n    n\n}\n",
+            ("twice", 1, 5),
+            "src/sample.rs:3:15: replace + with - in twice",
+            &format!(
+                "| `src/sample.rs` | `twice` | `replace + with - in twice` | `let n = n + 1;` \
+                 | {occurrence} | M12 | |\n"
+            ),
+        );
+        let out = mutants_script(&dir);
+        assert_eq!(out.code, Some(code), "{occurrence}: {}", out.describe());
+    }
+}
+
+#[test]
+fn a_new_survivors_row_can_be_pasted_into_known_md() {
+    let source = "pub fn either(a: bool, b: bool) -> bool {\n    a || b || `x` == '`'\n}\n";
+    let name = "src/sample.rs:2:7: replace || with && in either";
+    let dir = one_survivor("paste", source, ("either", 1, 3), name, "");
+    let out = mutants_script(&dir);
+    let row = out
+        .stdout
+        .lines()
+        .find(|l| l.contains("either"))
+        .unwrap_or_else(|| panic!("{}", out.describe()));
+    let dir = one_survivor("paste", source, ("either", 1, 3), name, &format!("{row}\n"));
+    let out = mutants_script(&dir);
+    assert_eq!(out.code, Some(0), "{row}\n{}", out.describe());
+}
+
+#[test]
+fn the_mutants_script_counts_each_files_outcomes() {
+    let dir = mutants_fixture("counts", |known| known);
+    let out = mutants_script(&dir);
+    assert!(
+        out.stdout
+            .contains("| File | Mutants | Caught | Missed | Timeouts | Unviable |\n")
+            && out
+                .stdout
+                .contains("| `src/sample.rs` | 3 | 1 | 2 | 0 | 0 |\n"),
+        "{}",
+        out.describe()
+    );
+}
+
+#[test]
+fn the_mutants_script_reports_each_runs_duration() {
+    let dir = mutants_fixture("durations", |known| known);
+    let out = mutants_script(&dir);
+    assert!(
+        out.stdout
+            .contains("| Run | Mutants | Started | Duration | Mean caught | Mean missed |\n")
+            && out
+                .stdout
+                .contains("| 3 | 2026-12-11T01:00:00Z | 3m 12s | 12 s | 40 s |\n"),
+        "{}",
+        out.describe()
+    );
+}
+
+#[test]
+fn the_mutants_script_rejects_a_run_it_cannot_read() {
+    for (outcomes, message) in [
+        (
+            "{\"outcomes\": [{\"scenario\": {\"Mutant\": {}}}]}",
+            "outcomes.json",
+        ),
+        ("not json", "outcomes.json"),
+    ] {
+        let dir = mutants_fixture("unreadable", |known| known);
+        std::fs::write(dir.join("run/outcomes.json"), outcomes).unwrap();
+        let out = mutants_script(&dir);
+        assert!(
+            out.code == Some(2)
+                && out.stderr.starts_with("mutants.py: ")
+                && out.stderr.contains(message)
+                && !out.stderr.contains("Traceback"),
+            "{outcomes}: {}",
+            out.describe()
+        );
+    }
+}
+
+#[test]
+fn the_mutants_script_reports_a_recorded_row_no_mutant_matches() {
+    let dir = mutants_fixture("stale", |known| {
+        known
+            + "| `src/sample.rs` | `half` | `replace / with % in half` | `n / 2` | 1 | M12 | |\n\
+                 | `src/sample.rs` | `half` | `replace / with % in half` | `n / 3` | 1 | M12 | |\n\
+                 | `src/other.rs` | `f` | `replace f -> i64 with 0` | `1` | 1 | M12 | |\n"
+    });
+    let out = mutants_script(&dir);
+    let stale = out.stdout.split("no mutant matches").nth(1).unwrap_or("");
+    assert!(
+        out.code == Some(0) && stale.contains("`n / 3`") && !stale.contains("other.rs"),
+        "{}",
+        out.describe()
     );
 }
