@@ -59,7 +59,21 @@ Human gates done:
 base (`2769675`); old → new SHAs below. Every later commit on this branch uses `git commit
 -s`.
 
-_Mapping recorded in the next commit._
+Run on 2026-12-11; each commit now ends with
+`Signed-off-by: Vinicius Dacal <viniciusldacal@gmail.com>`, its author.
+
+| Old | New | Commit |
+|-----|-----|--------|
+| `5c9c8f3` | `842a75d` | docs(plans): M4 installable alpha design |
+| `da9afc2` | `9d25130` | docs(reviews): M4 design adversarial review |
+| `d8699a2` | `8a2798c` | docs(plans): M4 design revised after review |
+| `2c09f0e` | `1d96633` | docs(reviews): M4 design re-review |
+| `82bd904` | `e306a4e` | docs(plans): M4 design draft 3 |
+| `d6c7777` | `2b0bc55` | docs(plans): npm scope is @vinexhq (the @vinex scope was taken) |
+| `818fd1e` | `edb784f` | docs(plans): record the VINEX trademark screening |
+| `483ee4e` | `2e85c24` | docs(plans): M4 signed off; roadmap amendments |
+
+SHAs quoted in `reviews/m4-installable-alpha/design.md` are the old ones.
 
 ## Goal
 
