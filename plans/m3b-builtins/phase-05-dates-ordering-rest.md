@@ -370,7 +370,7 @@ text, and where the phase stops short of it.
 
 User-visible:
 - **`WEEKDAY`'s type message** (the plan left it open): `domain` "WEEKDAY's type must
-  be 1, 2, 3 or 11 to 17, found 4" (the number as displayed, without grouping). A
+  be 1, 2, 3 or 11 to 17, found 4" (the number in full, without grouping or rounding: review F6). A
   fractional type is `arg` with the `ROUNDDOWN` hint, as every whole-number argument.
   Excel mode reads the type the same way until phase 6.
 - **SPEC §8.4 leaves out** the plan's Excel-mode sentence ("a year from 0 to 1899 adds

@@ -223,3 +223,51 @@ confirm or accept a wrong value (F1, F2), the vinex-own built-ins' rules aren't 
 spec (F3), and `DATE` contradicts a sentence this phase wrote (F4).
 
 ## Resolution
+
+All findings fixed, each with a reproducing test first (F7 is a plan note; F9 is checked
+by running `perf.py`). Commits c3da96c..69d6b9e; `cargo nextest run` 661 passed, clippy
+(host and `x86_64-pc-windows-msvc`), fmt, `calc --check SPEC.md` and
+`oracle.py --check tests/builtins/` green on every commit from df0dc69 to 69d6b9e
+(`git rebase --exec`; the gate script now fails on a failed test, with `pipefail`). Release
+`perf.py --enforce aarch64-apple-darwin`: every case within its limit (sorttext 3.80 s,
+datecols 3.62 s).
+
+- [x] **F1** (c3da96c): the oracle holds an error inside a list as a value; `XLOOKUP`
+  evaluates its fallback only when nothing matches and skips error candidates;
+  `ISERROR` of a list is `false`; `VALUE(".5")` is `1/2` per §9.3 (text the oracle can't
+  classify is `Unsupported`). Every row of the finding's table is in
+  `the_oracle_computes_logic_lookups_and_the_last_maths`.
+- [x] **F2** (8c49cfe): an `excel-doc F` reference on a case whose outermost call isn't
+  `F` fails ("an excel-doc PI reference on a case that calls SIGN"); the guard counts
+  `closed-form`/`excel-doc` references only on value cases, so an arity-error reference
+  can't be a function's only one. The CONCAT page's `&` example became a plain comment.
+- [x] **F3** (a0dac0d): SPEC now states every rule cited: §13.1 notes for `ROWS`/`FIRST`/
+  `LAST` (`not-found` when empty, `type` otherwise), `UNITOF` of a plain number, `NUMBER`,
+  `IF` without a false value, `IFNA`, `VALUE`'s sign and spaces (with an isolated
+  example); §9.5 `row()`/`prev()` outside a computed column; §9.7 `ISBLANK("")`;
+  §12.1's `not-found` row; §8.3 `SIGN` of a quantity and `NUMBER` across dimensions; §5
+  prefix order, ordering across kinds and bool arguments to `IFS`/`AND`/`OR`/`XOR`/
+  `NOT`. Citations moved to the section that states them (wrong-kind cases to §12.1,
+  `SWITCH`/`XLOOKUP` matching to §12.2, `ROUNDBANK` to §8.1). The guard counts a
+  `vinex-rule` for one of vinex's own built-ins only when its section names the
+  function: the finding's §4.1 scenario now fails
+  (`a_vinex_rule_for_a_vinex_built_in_cites_a_section_that_names_it`).
+- [x] **F4** (6107587): `DATE` reads its parts as big integers and computes the result
+  exactly, so `DATE(2000, 1 + 9.6e18, 1 − 2.92194e20)` is `2000-01-01`.
+- [x] **F5** (f977281, decided): a built-in argument of the wrong kind is `type` (`ABS("a")`,
+  `SIGN("a")`, `YEAR(45000)`, `ROUND(1, true)`, `ROWS(5)`, `LAST(5)`, a bool row index);
+  `arg` stays for the argument count and a value's form. §12.1's `type` and `arg` rows say
+  so; listed under Deviations.
+- [x] **F6** (8029960): the `WEEKDAY` type is read exactly and shown in full ("found
+  1000000000000000000000000000000" for `1e30`).
+- [x] **F7** (61e641b): left to phase 6 as asked; its Task 5 now characterises
+  `"~" < "a"`, `"é" < "f"`, `"ß" < "t"` as `vinex-rule §13.6` unverified cases, and the
+  §13.6 draft lists them.
+- [x] **F8** (f2c3979): `date_year_past` (`DATE(10000, -1, 1)` → `9999-11-01`) and
+  `date_year_negative` (`DATE(-1, 25, 1)` → `0001-01-01`) cite §8.4, which now states the
+  rule. In Excel mode a year below 0 or from 10000 is `domain` ("Excel's DATE takes a year
+  from 0 to 9999, found 10000"), Microsoft's documented `#NUM!`; §10.2 names it. Phase 6
+  keeps only the +1900.
+- [x] **F9** (69d6b9e): the docstring gives the real span (2000–9939); `sorttext.vx` holds
+  a known least and greatest text, `last` reads `FIRST(s sort by name desc)`, and the case
+  states `first = "A"` / `last = "éééééééééééééé"`.
