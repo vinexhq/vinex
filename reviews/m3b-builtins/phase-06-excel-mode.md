@@ -191,4 +191,93 @@
 **Verdict: CHANGES REQUESTED** (1 blocker, 4 should-fix, 6 nits).
 
 ## Resolution
-_To be filled in by the author._
+
+Fixes e05fc75..a2e8ebd, one commit per finding, each green on its own (`git rebase
+--exec` with the full gate: nextest, clippy, fmt, `calc --check SPEC.md`, Windows
+clippy, oracle). 704 tests. `scripts/perf.py --enforce aarch64-apple-darwin`: every
+case within its limit. Microsoft's NPV, PRODUCT, TEXT, YEAR/MONTH/DAY, date-systems,
+1900-leap-year, EDATE and EOMONTH pages were read on 2026-12-11.
+
+- **F1 (blocker): fixed in e05fc75.** Microsoft's NPV page ignores empty cells, logical
+  values and text "representations of numbers" given directly too, not only in a
+  reference, so in Excel mode NPV's values skip blanks, booleans and text wherever they
+  come from (rather than joining the reference rule). Unit test
+  `excel_mode_npv_counts_only_numbers` (seen failing: 166.0406), pinning 173.5537 for
+  `NPV(10%, A1, A9, A6)`, `NPV(10%, A1, A3, A6)`, `NPV(10%, A1:A6)` and
+  `NPV(10%, 100, TRUE, "5", 100)`. `excel.vx` grid `p`: the page's first example in
+  its cells (`excel-doc NPV: 1188.44`) and three closed-form cases (21000/121) that the
+  oracle recomputes with the same rule (seen failing with the oracle's rule removed).
+  SPEC §10.2 (bullet, argument-coercion paragraph, grid example B16) and §13.6: errors
+  among NPV's values are still returned (the page says ignored). vinex has no other
+  cash-flow built-in (no IRR, MIRR, XNPV or XIRR).
+- **F2: fixed in 5ef3598.** Excel mode's `YEAR`, `MONTH` and `DAY` of a serial from 0 to
+  60 read Excel's calendar: serial 1 is 1900-01-01 (YEAR/MONTH/DAY pages), 60 its 29
+  February (the leap-year page), and serial 0 is 1900-01-00, which no page documents
+  (§13.6 lists `DAY` 0 as a vinex rule). `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is
+  1900-02-01. A real date keeps its own parts (`DAY(1900-01-01)` is 1). Unit test
+  `excel_mode_date_parts_of_a_serial_before_march_1900_are_excels` (seen failing:
+  1,899); E2E case 42's `YEAR(A9)` is 1,900 and the design doc says so. Other built-ins
+  still read such a serial as vinex's date (`EDATE(A9, 1)` is 1900-01-30), in §13.6.
+- **F3: fixed in a04986c (before F2).** The oracle derives Excel's 1900 calendar from
+  Microsoft's pages instead of vinex's 1899-12-30: serials count from 1900-01-01 = 1
+  with the 29 February, and date parts of serials 0–60 follow it.
+  `the_oracle_computes_excel_mode_serials` now states 1900, 0, 29 and 3 (seen failing:
+  1899, 30, 28). In that commit `c.B9`/`c.B10` cited §13.6. After F2, `YEAR(TRUE)` is a
+  closed-form 1900 that the oracle computes independently, and serial-0 cases
+  (`YEAR(A9)`, `DAY(A9)`, the F2 scenario) cite `vinex-rule §13.6`.
+- **F4: settled in b1a7984.** Microsoft's PRODUCT page doesn't say what Excel gives
+  with no number, so the empty product stays `1` in Excel mode. §13.4 no longer defers;
+  §13.6 lists it with Excel's reported `0` as unverified. `excel.vx` `r.B16` (seen
+  failing stated as 0) and §13.6's example `B4` pin it.
+- **F5: fixed in f1fd418.** `MIN`/`MAX` and `AND`/`OR`/`XOR` walk a range in place
+  (`each_item`, which `each_number` now uses too; `flatten` is gone), and
+  `AND`/`OR`/`XOR` format their error label once per call, not per item. `MEDIAN` keeps
+  one list of its numbers and selects the middle in place in linear time;
+  mixed units keep the sort. `ops::compare` compares two numbers of one unit directly.
+  Laptop, release:
+
+  | Case | Before | After (perf.py) | Ceiling |
+  |------|--------|-----------------|---------|
+  | 10,000 × `MAX` over 100,000 numbers | 25.7 s | 12.14 s | 30 s |
+  | 10,000 × `MAX` over 100,000 text/booleans | 12.4 s | 2.72 s | 7 s |
+  | 10,000 × `OR` over 100,000 booleans | 46.6 s | 5.57 s | 12 s |
+  | 1,000 × `MEDIAN` over 100,000 distinct numbers | 35.0 s | 2.72 s | 8 s |
+
+  Each still stops with `resource` at `--max-steps 100000000`. Unit test
+  `the_median_is_the_middle_of_values_in_any_order`, covering unsorted, even and
+  mixed-unit inputs, was seen failing with the selection broken (`min_by` for
+  `max_by`).
+- **F6: fixed in 8f9b616.** `TEXT`'s format takes text in Excel mode (blank `""`, a
+  number its General format: `TEXT(1.5, 0)` is `"2"`), and an empty format makes `""`
+  (§13.6, undocumented). Unit test `excel_mode_text_reads_a_blank_format_as_empty_text`
+  (seen failing: `!type`); `excel.vx` `t.B17`, `t.B18`.
+- **F7: documented in 4c50901.** Passing references through `IF`, `prev` or a row lookup
+  isn't cheap, so §13.6 states that a reference is one only by syntax, with a checked
+  case (`SUM(IF(TRUE, A3, 0))` is 1, Excel 0) and `ROWS(A1)` `type` (Excel 1).
+  `excel.vx` `r.B17` was seen failing stated as 0.
+- **F8: fixed in 54f3a98.** In Excel mode `EDATE`'s start that isn't a valid date is
+  `type`, the code SPEC maps `#VALUE!` to and the 0.2 importer compares with cached
+  `#VALUE!`. `EOMONTH`'s page gives `#NUM!`, so it stays `domain`. Unit test
+  `excel_mode_edate_of_an_invalid_start_is_type_as_excels_value_error` (seen failing:
+  `!domain`). `excel.vx` `x.B14` (`excel-doc EDATE: #VALUE!`, seen failing with the
+  mapping disabled) and `x.B15` (`excel-doc EOMONTH: #NUM!`). `x.B6` now has a
+  closed-form reference, and the grid's comment quotes the truncation remark it comes
+  from. §13.6 lists the negative serial's `domain` as undocumented except for
+  `EOMONTH`.
+- **F9: fixed in ee02034.** The three doc comments are back on `work`, `to_text` and
+  `text_format`. A doc comment can't have a failing test; checked with `cargo doc`.
+- **F10: fixed in 8bc313c.** The oracle reads a grid's cells before checking it and
+  evaluates a formula cell when a case reads it; a cycle is `Unsupported`. A cell
+  written below the case is read too. Test
+  `the_oracle_evaluates_the_formula_cells_a_grid_case_reads` (seen failing: "oracle 1"
+  for the reviewer's scenario).
+- **F11: fixed in a2e8ebd.** §10.2 has an isolated `table t excel` example: `SUM(a, b)`
+  skips `TRUE` and `""` read from the row, `SUM(TRUE, b)` counts the given `TRUE`,
+  `COUNT(TRUE, "5")` is 2 and `COUNTBLANK(b)` counts `""`. `calc --check SPEC.md` was
+  seen failing with a wrong cell.
+
+**New user-visible deviations** (also in the phase file's Deviations, items 12–17):
+NPV skips given booleans and numeric text too (Microsoft's page); `YEAR`/`MONTH`/`DAY`
+of serials 0–60 read Excel's calendar (`YEAR(A9)` is 1900, E2E case 42 changed);
+`PRODUCT` of no number stays 1 (unverified); `TEXT`'s empty format is `""`; `EDATE`'s
+invalid start is `type`; references are references only by syntax.

@@ -536,3 +536,23 @@ consistent with SPEC and Microsoft's documentation:
     remarks), not its `=COUNT(A5:A6)` example's 1.
 11. In `tests/builtins/excel.vx` a grid's reference comments are indented with its cells
     (a line at column 0 ends the grid), and the harness and oracle read them so.
+
+### From the review (F1–F11)
+
+12. `NPV` in Excel mode counts only numbers: blanks, booleans and text are skipped,
+    given or from a reference, as Microsoft's `NPV` page says (`NPV(10%, A1, A9, A6)`
+    with `A9` empty is `173.5537`). An error among its values is still returned
+    (§13.6; the page says error values are ignored).
+13. `YEAR`, `MONTH` and `DAY` of a serial from 0 to 60 read Excel's calendar: serial 1
+    is 1900-01-01, 60 its 29 February, serial 0 is 1900-01-00, so `YEAR(A9)` of an
+    empty cell is `1900` (E2E case 42 and the design doc updated), `DAY(A9)` `0`, and
+    `DATE(YEAR(A9), MONTH(A9) + 1, 1)` `1900-02-01`. Other built-ins still read such a
+    serial as vinex's date (`EDATE(A9, 1)` is `1900-01-30`; §13.6).
+14. `PRODUCT` given no number stays `1` in Excel mode; Microsoft's page doesn't say, and
+    §13.6 lists Excel's reported `0` as unverified.
+15. `TEXT`'s format takes text in Excel mode: a blank is `""`, a number its General
+    format (`TEXT(1.5, 0)` is `"2"`), and an empty format makes `""` (§13.6).
+16. `EDATE`'s invalid start (a negative serial) is `type`, as its page gives `#VALUE!`;
+    `EOMONTH`'s stays `domain` (`#NUM!`).
+17. A reference is one only by syntax: `SUM(IF(TRUE, A3, 0))` with `A3: true` is `1`
+    (Excel `0`), as are a value through `prev` or `t[1].a` (§13.6).
