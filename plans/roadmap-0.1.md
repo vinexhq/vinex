@@ -76,9 +76,6 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
       them against Excel's cached values *(amended 2026-12-10, M3b design D1)*
 - [ ] Irrational functions and solvers meet the SPEC §8.1 contract (§6), verified against
       a checked-in mpmath vector file, with identical output on every CI OS
-- [ ] Mutation testing (`cargo-mutants`) on `src/functions.rs`, `src/ops.rs`,
-      `src/units.rs`, `src/num.rs` as a scheduled CI job with recorded duration: at M12,
-      every surviving mutant is either killed or listed as equivalent with a reason
 
 **Robustness and security**
 - [ ] No process abort on any input. Evaluation uses no stack proportional to
@@ -322,8 +319,7 @@ period, `type` as a 0/1 flag, `fv = 0` with a currency), text functions on raw v
 rather than display text, lookups, counts, `MOD`, `TEXT`, `VALUE`, the date range and the
 `DATE` year rule, text ordering, `FLOOR`, `CEILING`, and Excel-mode coercions including
 `TRUE`/`FALSE`. Acceptance: `FV(6%/year, 10 years, -100 USD/month)` → `15,816.95 USD`;
-`LEN(1234567)` → `7`; every built-in has a characterisation test; mutation testing runs and
-its survivors are recorded.
+`LEN(1234567)` → `7`; every built-in has a characterisation test.
 
 **M4 — Installable alpha.** Release pipeline (`cargo-dist`, six targets, install scripts,
 attestations, third-party notices); LICENSE, CONTRIBUTING (DCO), SECURITY, CHANGELOG.
@@ -373,8 +369,7 @@ formula's own table, `share = value / SUM((t where value > 0).value)`, and per-r
 formulas, both quadratic today: M1b phase 5 review N1, N2). Acceptance: the mpmath vector file (every irrational function
 and solver, hard rounding cases, multi-root cash flows such as `[-100, 230, -132]` with a
 stated expected root per guess, and `domain` cases) passes on every CI OS with identical
-output; the `SUMIFS`, `XLOOKUP` and range-criterion performance cases in §3 meet their ceilings;
-mutation testing re-run.
+output; the `SUMIFS`, `XLOOKUP` and range-criterion performance cases in §3 meet their ceilings.
 
 **M9 — CSV import and export.** SPEC §16.5 written in full first; CSV fuzz target.
 Acceptance: fixtures for quoting, embedded newlines, BOM, `;` delimiters, locale decimals,
@@ -394,8 +389,8 @@ claim is "re-scorable", not "reproducible". Built against the M5 build, then re-
 `0.1.0-rc.1` before publishing. A null or negative result doesn't block the release; it
 changes the launch message (D10). API keys stay with the human.
 
-**M12 — Release candidate and launch.** Fuzz soak (§3); final mutation-testing pass;
-contract freeze (SPEC "0.1"); `0.1.0-rc.1` through every channel from one tag; benchmark
+**M12 — Release candidate and launch.** Fuzz soak (§3); contract
+freeze (SPEC "0.1"); `0.1.0-rc.1` through every channel from one tag; benchmark
 re-run; fresh-runner install checks; then `0.1.0`. Human gates: every publish, the
 announcement.
 
@@ -437,6 +432,7 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 | D9 | Signing | macOS notarisation (needs an Apple developer account) — recommended, since browser-downloaded binaries are blocked otherwise; Windows signing deferred, documented. |
 | D10 | Benchmark outcome | Doesn't block the release; publish whatever it shows. |
 | D11 | Rust library API | The crate keeps its library (fuzz targets and tests use it), but every module is `#[doc(hidden)]` and the README states there's no API promise in 0.1. |
+| D12 | Mutation testing | 2026-12-11: mutation testing dropped (cost exceeded value; the characterisation tests with independent references and the oracle stay). |
 
 ## 12. Process changes (applied when this roadmap is signed off)
 

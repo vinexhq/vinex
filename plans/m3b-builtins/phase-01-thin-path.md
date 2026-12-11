@@ -216,8 +216,6 @@ case expects exit 1 and the code (and the message where given). Use `tests/commo
 | 43 | 6 | grid (as 42): `= LEFT("abc", 1.9)`, `= EDATE(A5, 1.5)`, `= 0^0`, `= POWER(A9, 0)`, `= PMT(5%, 30, 100, 0, 2)`, `= IF("yes", 1, 2)`, `= LEN(1/3)`, `= "x" & 1234567`, `= TEXT(A5, "0")` | `"a"`, `2026-02-01`, `domain` ×2, `-6.1954`, `type`, `17`, `"x1234567"`, `"46023"` |
 | 44 | 6 | top level `y = TRUE`; `z = ISNUMBER(2026-01-01)`; grid `= ISNUMBER(A5)`; grid `= "a" == "A"` | `unknown-name`, hint contains "did you mean `true`?"; `false`; `true`; `true` |
 | 45 | 6 | `table t excel` with column `a` rows `TRUE`, `"5"`, empty, and `c = a + 1`, `s = SUM(a)`, `ok = AND(a)` | `c`: `2`, `6`, `1`; `s` in row 1 `0`; `ok` in row 1 `true` |
-| 46 | 7 | `.cargo/mutants.toml`, `.github/workflows/mutants.yml`, `mutants/KNOWN.md`, `scripts/mutants.py` on a fixture `missed.txt` with one recorded survivor at a shifted line and one new one | the config names the four files and `test_tool = "nextest"`; the workflow has a `schedule` and runs `cargo mutants` with `--shard`; no `KNOWN.md` row is for `src/functions.rs`; the script accepts the shifted one and exits 1 naming the new one |
-| 47 | all | `calc --check` on SPEC.md, README.md, every file in `examples/` | exit 0; no diagnostic other than those the phase lists |
 
 `x.vx` for case 41 and its output:
 
@@ -401,8 +399,6 @@ Everything else identical.
   `div-zero`): it now guards those codes while phase 4 changes `MOD`'s plain divisor.
 - Every pending case was run and fails for the reason its phase fixes (seen with
   `VINEX_BUILTINS_VERBOSE=1`); none fails on a test mistake.
-- Case 46's script part asserts only exit 1 on `tests/mutants/`; phase 7 task 1 adds the
-  fixture and the "names the new survivor, not the shifted one" checks.
 - `cargo nextest run builtins` matches no test name (nextest filters on test names, not
   binaries): the focused run is `cargo nextest run --test builtins`.
 

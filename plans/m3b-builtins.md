@@ -4,8 +4,8 @@
   roadmap §3 amended per D1. Design review round 1 (2 blockers, 12 should-fix, 14 nits)
   and its re-review (R1–R7) are answered in `reviews/m3b-builtins/design.md`
 - **Date:** 2026-12-10
-- **Roadmap:** `plans/roadmap-0.1.md`, milestone M3b (release criteria "every built-in has
-  characterisation tests" and "mutation testing"; §6 row for §10.2 / §4.3 `TRUE`/`FALSE`).
+- **Roadmap:** `plans/roadmap-0.1.md`, milestone M3b (release criterion "every built-in has
+  characterisation tests"; §6 row for §10.2 / §4.3 `TRUE`/`FALSE`).
   D1 proposes an amendment to the first criterion's wording (§9).
 - **Audit findings owned** (`plans/prototype-audit.md`, M3b section; scenarios in
   `plans/prototype-audit/area-b.md`): B3 (the `DATE` year rule; the range was done in M1a),
@@ -20,10 +20,9 @@
   `PMT(5%, 10, 100 USD, 10 EUR)` → `-13.83 USD`), against §8.5; **N2** `CONCAT()` takes no
   arguments and returns `""` (missing from the arity table); **N3** the arity table's
   entries for `ROUND…`/`LOG`/`LEFT`/`RIGHT`, `MID`/`SUBSTITUTE`/`DATE`, `PMT`/`PV`/`FV`,
-  the aggregates and `NPV` have no test that fails when they are deleted (mutation POC, §6)
+  the aggregates and `NPV` have no test that fails when they are deleted (POC, §1.7)
 - **Roadmap items owned:** characterisation tests for every existing built-in; `FLOOR` and
-  `CEILING` (listed in §13.1, missing); `TRUE`/`FALSE` in Excel mode; the mutation-testing
-  job and its recorded survivors
+  `CEILING` (listed in §13.1, missing); `TRUE`/`FALSE` in Excel mode
 - **Verified against:** `4db0429` (this branch's base), debug build, 2026-12-10; draft 2's
   new values recomputed with Python `fractions` (§6)
 - **Decision numbering:** `D1`–`D3` are this design's (§9; draft 1's D1 is D3 again, its
@@ -43,9 +42,7 @@
    implicitly.
 4. **Excel mode gives Excel's results** for the coercions §10.2 promises, including
    `TRUE`/`FALSE`, date serials, blanks as `0`/`""`, and references versus literals.
-5. **Tests that can fail.** Mutation testing runs on a schedule and fails on a survivor
-   nobody recorded; every survivor in `src/functions.rs` is killed or excluded as
-   equivalent, the rest are recorded.
+5. *(Dropped 2026-12-11: §1.7, §11.)*
 
 Message and hint wording below is illustrative (roadmap §2); codes, values, display text and
 exit codes are the contract.
@@ -404,29 +401,16 @@ accented text) are `vinex-rule §13.6` cases listed as "unverified against Excel
 mode is unstable in 0.1 until 0.2's importer checks it against Excel's cached values
 (roadmap §2), which is where they get verified. No human check in Excel is needed (D1).
 
-### 1.7 Mutation testing
+### 1.7 Mutation testing (dropped 2026-12-11)
 
-- `.cargo/mutants.toml` limits `cargo-mutants` to `src/functions.rs`, `src/ops.rs`,
-  `src/units.rs` and `src/num.rs` (roadmap §3), uses `test_tool = "nextest"` (the local
-  gate runner since `051d07f`), and lists equivalent mutants in `exclude_re`, each with a
-  comment giving the reason (S10).
-- **`mutants/KNOWN.md`** records the survivors that aren't equivalent, keyed without line
-  or column numbers: file, function, mutation text, the mutated source line's text
-  (trimmed) and its occurrence index among identical lines of that function, plus the owning milestone (M8 or M12) and the date, commit and duration of
-  the run. `scripts/mutants.py` normalises a run's `missed.txt` to those keys and compares.
-- `.github/workflows/mutants.yml`: weekly `schedule` and `workflow_dispatch`, sharded
-  (`--shard k/N`, N set in phase 7 so each shard stays under 60 minutes on
-  `ubuntu-latest`), durations in the job summary. **The job fails on a survivor that is
-  neither excluded nor in `KNOWN.md`**, so a new gap is never silent. It is not a PR gate
-  (a full run is hours, §6).
-- **Per phase:** `src/functions.rs`'s dispatch is split in phase 2 into one function per
-  group (`finance`, `text`, `maths`, `lookups`, `dates`, `logic`; internal, no behaviour
-  change), so a phase runs the mutants of its own built-ins:
-  `cargo mutants -f src/functions.rs --re '<group>'` (and `--in-diff` for code it
-  changed). For characterisation-only cases, "seen failing" (`tdd.md`) is shown by those
-  mutants being caught: survivors are review findings (S9).
-- At the end of M3b no survivor in `src/functions.rs` is in `KNOWN.md`; survivors in the
-  other three files are recorded for M8 and M12 (roadmap §3: all resolved at M12).
+Signed off as a weekly, sharded `cargo-mutants` job over `src/functions.rs`, `src/ops.rs`,
+`src/units.rs` and `src/num.rs`, failing on an unrecorded survivor, with per-phase runs
+in reviews. The design POC (`cargo-mutants` 27.1.0, 10-core laptop, `cargo test`) counted
+1,335 mutants, estimated a full run at about 5.6 hours, and found N3 in one 13-mutant
+shard. The human dropped it on 2026-12-11, during phase 7: its cost exceeded its value,
+and full local runs overloaded the machine until it rebooted. The characterisation tests
+with independent references and `scripts/oracle.py` stay. What phase 7 delivered before
+the decision is in §11 and `plans/m3b-builtins/phase-07-mutation-testing.md`.
 
 ### 1.8 Per-function rules (the answers to the audit's spec questions)
 
@@ -616,7 +600,6 @@ Excel-mode text comparison.
   of rates to pass the 10^±10000 bound, so no real rate table reaches it; §8.5 already
   documents it, and fixing it needs unbounded intermediate arithmetic, which M8's
   precision work may provide. No action in M3b.
-- **Mutation survivors outside `src/functions.rs`**: recorded, not killed (M8, M12).
 - **Excel's 1900 leap-year bug**: not reproduced (§13.6).
 - **Verifying undocumented Excel-mode corners against Excel**: 0.2's importer (roadmap §2).
 
@@ -624,9 +607,6 @@ Excel-mode text comparison.
 
 | Unknown | Resolution |
 |---------|------------|
-| `cargo-mutants` duration on CI | POC (§6): about 5.6 hours of work for the four files on a 10-core laptop with `cargo test`; nextest should cut the missed-mutant time (the full suite runs in 23 s instead of 55 s locally). Phase 7 measures one shard on `ubuntu-latest` and sets N |
-| Equivalent mutants | Phase 7 classifies survivors in `src/functions.rs`, time-boxed; each `exclude_re` entry has a one-line reason a reviewer can check |
-| Slow tests slowing every mutant | Phase 7 measures whether skipping the timing-heavy safety cases in mutant runs loses kills; kept only if it doesn't |
 | Microsoft documentation coverage | Phase 1 checks that every Excel-named built-in's page has at least one example usable as `excel-doc` (the guard of §1.6 enforces it); a built-in without one gets a `closed-form` reference instead |
 | Corpus noise of the new errors | Each phase's differential run (§6, §8) counts the new `arg`/`unit-mismatch`/`type` errors and lists them in the phase report |
 
@@ -659,20 +639,6 @@ checks them exactly; documentation examples anchor the closed forms to Excel; re
 the closed forms in CI makes the references re-checkable. LibreOffice adds nothing these
 don't, and Excel-mode corners nobody documents are left to 0.2's importer, as roadmap §2
 already plans. (D1.)
-
-**Mutation testing.** *Question:* how long does `cargo-mutants` take on the four files, and
-does it find anything? *Tried:* `cargo-mutants` 27.1.0, installed under `/private/tmp`;
-`--list` counts **1,335 mutants**: `src/functions.rs` 254, `src/ops.rs` 167,
-`src/units.rs` 230, `src/num.rs` 684. One shard of `src/functions.rs` (`--shard 0/20`,
-13 mutants, `-j 3`, `cargo test`, debug, 10-core laptop): 6.7 minutes including the
-baseline (17 s build, 99 s tests); caught mutants 13–30 s each (cargo stops at the first
-failing test binary), missed ones 65–107 s (the whole suite). **5 of 13 missed**:
-deleting the arity-table entries for `ROUND…`/`LOG`/`LEFT`/`RIGHT`,
-`MID`/`SUBSTITUTE`/`DATE`, `PMT`/`PV`/`FV`, the aggregates and `NPV` fails no test (N3).
-*Learned:* a full run is about 1,335 × 45 s / 3 ≈ 5.6 hours locally, so a scheduled,
-sharded CI job, not a PR gate; the dispatch in `builtin_inner` is one function, so
-per-phase runs need it split by group (§1.7); the tool already finds real gaps in exactly
-the code this milestone characterises.
 
 **Noise checks** (text scan; the differential runs measure exactly). Calls in SPEC, README
 and `examples/`: `PMT` (§13.2, README), `FV` (§13.2 prose), `LEN` of text and blanks,
@@ -755,8 +721,10 @@ exit 1 and the code; the message where it is given.
 | 43 | 6 | grid: `= LEFT("abc", 1.9)`, `= EDATE(A5, 1.5)`, `= 0^0`, `= POWER(A9, 0)`, `= PMT(5%, 30, 100, 0, 2)`, `= IF("yes", 1, 2)`, `= LEN(1/3)`, `= "x" & 1234567`, `= TEXT(A5, "0")` | `"a"`, `2026-02-01`, `domain` ×2, `-6.1954`, `type`, `17`, `"x1234567"`, `"46023"` |
 | 44 | 6 | top level of the same file: `y = TRUE`; `z = ISNUMBER(2026-01-01)`; grid `= ISNUMBER(A5)`; grid `= "a" == "A"` | `unknown-name`, hint "did you mean `true`?"; `false`; `true`; `true` |
 | 45 | 6 | `table t excel` with `a` `TRUE`, `"5"`, empty, and `c = a + 1`, `s = SUM(a)`, `ok = AND(a)` | `c`: `2`, `6`, `1`; `s` in row 1 `0` (a column read in its row is a reference); `ok` in row 1 `true` |
-| 46 | 7 | `.cargo/mutants.toml`, `.github/workflows/mutants.yml`, `mutants/KNOWN.md`, `scripts/mutants.py` on a fixture `missed.txt` holding one recorded survivor (at a shifted line) and one new one | the config names the four files and `test_tool = "nextest"`; the workflow has a `schedule` and runs `cargo mutants --shard`; no `KNOWN.md` row is for `src/functions.rs`; the script accepts the shifted one and exits 1 naming the new one |
-| 47 | all | SPEC.md, README.md, `examples/` | `calc --check` passes; no diagnostic other than those the phase lists |
+
+Cases 46 and 47 (phase 7's tooling, and `calc --check` on SPEC.md, README.md and
+`examples/`, which `tests/contract.rs` and `tests/text.rs` already run) were removed when
+phase 7 was cut short (§11).
 
 ## 8. Phases
 
@@ -768,9 +736,7 @@ warnings && cargo fmt --all -- --check`; every commit green on its own, checked 
 cases it delivers leave `PENDING`; its built-ins get their characterisation file (or
 section), with references, and `scripts/oracle.py --check` passes. Each exemption-list
 entry gets its own case, seen failing by removing the entry (M3a retrospective).
-Characterisation cases of code the phase doesn't change are "seen failing" through
-mutation (§1.7): `cargo mutants -f src/functions.rs --re '<the phase's groups>'` (from
-phase 2 on), survivors are findings. **Differential run** as in §6. **Timings** with
+**Differential run** as in §6. **Timings** with
 release builds in `scripts/perf.py` or the phase report, never as assertions, including
 the **N × M shape** (`policies.md`), per-item work counted towards `--max-steps`.
 
@@ -789,8 +755,8 @@ Shapes: none new (one conversion per call).
 
 Depends on: phase 1. The period model's longer direction, `type` with a converted payment,
 amounts and per-time values by dimension, one money unit and N1, results (B-S1), plain `0`
-(B-S2), `type` (B-S3), `NPV` values, the `convention` trigger; the dispatch split by group
-and `.cargo/mutants.toml` (so this and later reviews run per-group mutants). SPEC §8.3
+(B-S2), `type` (B-S3), `NPV` values, the `convention` trigger; the dispatch split by group.
+SPEC §8.3
 rule 6, §13.2 (rest, with the isolated example of §3). Acceptance: cases 3–12 (with 4a).
 Shapes: `PMT(5%, 1000000, 100)`, and `FV` with a 10⁹-period `nper` and `k = 12`; 10,000
 cells each `NPV(r, L)` with `L` a 100,000-item list (N × M: finishes or fails with
@@ -843,16 +809,12 @@ Shapes: a 100,000-cell grid chain `= A{n-1} & ""` (General formatting, linear);
 `SUM(A:A)` over 1,000,000 dates; 10,000 cells each `MAX(A1:A100000)` over a column of
 text and booleans (N × M, the reference rule skipping cells).
 
-### Phase 7 — Mutation testing
+### Phase 7 — Cut short (§1.7, §11)
 
-Depends on: phases 1–6. `.github/workflows/mutants.yml` (scheduled, sharded, durations in
-the job summary, failing on an unrecorded survivor); `scripts/mutants.py`; a full run;
-every survivor in `src/functions.rs` killed (a characterisation case that fails with the
-mutant) or excluded as equivalent with a reason; survivors in `src/ops.rs`,
-`src/units.rs`, `src/num.rs` recorded with their owner (M8 or M12) in `mutants/KNOWN.md`;
-README (milestone status, `FLOOR`/`CEILING`, characterisation and mutation testing).
-Acceptance: case 46, and 47 for the whole milestone.
-Shapes: the full run's duration per shard, recorded in `KNOWN.md` and the phase report.
+Depends on: phases 1–6. Planned as the mutation-testing job; dropped on 2026-12-11. It
+delivered tests closing the gaps its runs found in `src/functions.rs`, three refactors
+that remove redundant code, the per-mutant timings (in the phase file), and the README.
+Acceptance: `PENDING` empty, the E2E test passes in full.
 
 ## 9. Decisions for the human
 
@@ -905,9 +867,6 @@ gates) is **unchanged**: no human check is added.
   hint list; `%/month` in messages; `DATE` proleptic outside Excel mode, Excel's rule in it.
 - **Excel mode:** the coercion table with Excel's reference rule, serials from 1899-12-30,
   General format, `TRUE`/`FALSE`.
-- **Mutation testing:** weekly sharded job failing on unrecorded survivors; per-group runs
-  in reviews; `mutants/KNOWN.md` keyed without line numbers; M3b clears
-  `src/functions.rs`.
 - Out of scope: the rate loop beyond 10^±10000 (§4).
 
 ## 10. Built-in inventory
@@ -1000,3 +959,18 @@ in any test or isolated example (`SIGN`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK`, `I
 `POWER`, `OR`, `XOR`, `RIGHT`, `MID`, `LOWER`, `PROPER`, `TRIM`, `FIND`, `MONTH`, `DAY`,
 `WEEKDAY`, `NUMBER`, `UNITOF`), and 3 more only in unit tests (`SUBSTITUTE`, `FIRST`,
 `LAST`).
+
+## 11. Deviations during implementation
+
+Each phase file's notes record its deviations in full (`plans/m3b-builtins/`).
+
+- **Phase 7 cut short (2026-12-11, human decision).** Mutation testing was dropped from
+  vinex (roadmap D12): its cost exceeded its value, and full local runs overloaded the
+  machine until it rebooted. Goal 5, §1.7's job, per-phase runs, `mutants/KNOWN.md`,
+  `scripts/mutants.py`, `.cargo/mutants.toml`, the workflow and E2E cases 46 and 47 are
+  gone. Kept: 22 tests (12 characterisation cases with their references, 10 unit tests)
+  written to close the gaps phase 7's run of `src/functions.rs` found, and three
+  refactors removing redundant code (XLOOKUP's early length check, AND/OR/XOR's date
+  arm, LOG10's own arm). Phases 4–6 never ran their per-phase step (deferred while the
+  human decided); "seen failing" for unchanged code fell back to breaking it by hand
+  (`tdd.md`). No user-visible change.

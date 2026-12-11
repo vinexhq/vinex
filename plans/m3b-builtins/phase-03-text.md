@@ -11,7 +11,7 @@ characterisation harness over `tests/builtins/*.vx` (reference comments
 `# ref closed-form = <value>`, `# ref excel-doc <FUNCTION>: <value>`,
 `# vinex-rule §N: <text>`, checked against `vinex get --json`) and `scripts/oracle.py`.
 Phase 2 finished finance and split `Evaluator::builtin_inner` into per-group methods
-(`finance`, `text`, `maths`, `lookups`, `dates`, `logic`), with `.cargo/mutants.toml`.
+(`finance`, `text`, `maths`, `lookups`, `dates`, `logic`).
 
 This phase makes the text built-ins mean one thing:
 - **character functions read a plain number's canonical text**, not its display (audit
@@ -28,7 +28,7 @@ This phase makes the text built-ins mean one thing:
 `"a" & 1234567` stays `"a1,234,567"` and `LEN("" & 1234567)` is 9 while `LEN(1234567)` is
 7. (The audit's B13 bullet asking `CONCAT` to use raw text is rejected for that reason.)
 
-**Depends on:** phases 1–2 (harness, oracle, dispatch split, mutants config).
+**Depends on:** phases 1–2 (harness, oracle, dispatch split).
 
 ## Rules
 
@@ -54,9 +54,6 @@ This phase makes the text built-ins mean one thing:
   included) is timed on many readers of one large value (10,000 cells reading one
   1,000,000-character text), not only one large value read once; per-item work counts
   towards `--max-steps`. Timings are Notes (release), never assertions.
-- **"Seen failing"** for characterisation of code not changed:
-  `cargo mutants -f src/functions.rs --re 'text' --test-tool nextest`; survivors are
-  review findings.
 - List user-visible deviations at the end of the phase.
 
 ## The rules this phase implements (SPEC text)
@@ -264,7 +261,6 @@ unsupported `TEXT`, `CONCAT()`); `TEXT` values, and `arg` → `type` for kind mi
 - [ ] cases 13–23 delivered
 - [ ] full gate green on every commit (`git rebase --exec`)
 - [ ] SPEC §5, §13.1, §13.3, §14.6 updated; `calc --check SPEC.md` passes
-- [ ] per-group mutants (`--re 'text'`) run; survivors listed in the review
 - [ ] review in `reviews/m3b-builtins/phase-03-text.md`, blockers and should-fix resolved;
       timings, differential and deviations reported
 
@@ -424,28 +420,20 @@ Unchanged: `&`, `CONCAT` and `TEXTJOIN` of numbers (display text), `UPPER(5)`,
 `LEN(10%)`, `FIND("", "abc")`, `VALUE` of text, `TEXT` with the formats the old build
 knew (`#,##0.00`, `0.0%`, the four date formats), `TEXT(1/0, "0.00")`.
 
-### Mutants (last step, after the four tasks)
+### Gaps closed at the end of the phase
 
-`cargo mutants -f src/functions.rs --re 'text|NumberFormat|date_format|format_date|fixed_digits|proper|at_least' --exclude-re 'finance|convention_text' --test-tool nextest -j 3`
-(the text group: the regex is broader than `text` so it reaches the helpers TEXT and the
-character functions call): **21 min**, 180 mutants, 159 caught, 6 unviable, 15 missed.
-
-- `SUBSTITUTE`'s limit guard (6 missed). One was a real bug: the guard compared byte
-  lengths, so `SUBSTITUTE(t, "é", "ab")` on 8,388,608 `é` built 16,777,216 characters
-  with no `limit` error. Fixed in `fix(builtins): SUBSTITUTE counts characters against
-  the text limit`: the check now counts the characters each occurrence adds
-  (`grow != 0`, so no equivalent `>`/`>=` mutant is left), with a test on each side of
-  exactly 10,000,000 characters. The bug predates the phase (task 4 only moved it).
-- `TEXT` of a list, row or table: the no-hint `type` arm (1 missed). Test added.
+- `SUBSTITUTE`'s limit guard compared byte lengths, so `SUBSTITUTE(t, "é", "ab")` on
+  8,388,608 `é` built 16,777,216 characters with no `limit` error. Fixed in
+  `fix(builtins): SUBSTITUTE counts characters against the text limit`: the check now
+  counts the characters each occurrence adds, with a test on each side of exactly
+  10,000,000 characters. The bug predates the phase (task 4 only moved it).
+- `TEXT` of a list, row or table: the no-hint `type` arm. Test added.
 - `TEXT`'s exact length for one-digit months and days, and the date and number
-  `len > MAX_TEXT` boundaries (8 missed): a result of exactly 10,000,000 characters is
-  allowed, one character more is `limit`. Tests added (March/October, day 5/day 10,
-  `"0"` × 10,000,000).
-- The 6 unviable mutants return `Default::default()` for types without one.
+  `len > MAX_TEXT` boundaries: a result of exactly 10,000,000 characters is allowed, one
+  character more is `limit`. Tests added (March/October, day 5/day 10, `"0"` ×
+  10,000,000).
 
-Each new test was seen failing against the mutant it targets (applied by hand), then
-put back. A confirming run on the changed lines (lines 900–919, 1680–1689, 1790–1819 and 1920–1929,
-finance excluded): **5.5 min**, 39 mutants, 39 caught.
+Each new test was seen failing with the code broken by hand, then put back.
 
 ### Deviations
 
@@ -489,8 +477,6 @@ Internal:
   per-task file cap; recorded here.
 - Task 3's `TEXT` panicked on format widths over 65,535; fixed in task 4 with a test.
 - A plain number's canonical text needs no limit check (at most 42 characters).
-- The mutation run's regex is broader than `text`, to reach the helpers the text group
-  calls.
 - `vinex-rule` tags cite §13.3 until phase 6 writes §13.6, as phase 2 cited §13.2.
 - `&` chains still recount characters past 10 MB per operator, as before; each `&`
   copies its text anyway, so the count adds no more than the copy (review F1's note).

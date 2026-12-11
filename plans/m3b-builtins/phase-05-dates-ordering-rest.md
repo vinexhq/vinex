@@ -49,9 +49,6 @@ This phase:
 - **N × M timing rule** (`policies.md`): code that walks a collection is timed on many
   readers of one large value (10,000 cells reading a 1,000,000-item list or a whole
   column); per-item work counts towards `--max-steps`. Timings are Notes, not assertions.
-- **"Seen failing"** for characterisation of code not changed:
-  `cargo mutants -f src/functions.rs --re 'dates|logic' --test-tool nextest`; survivors
-  are review findings.
 - List user-visible deviations at the end of the phase.
 
 ## The rules this phase implements (SPEC text)
@@ -162,9 +159,6 @@ Each gets a value case and an error case.
 **Acceptance criteria:**
 - [x] every built-in listed above has a value case and an error case, with the
       references listed; `cargo nextest run characterisation` and `oracle.py --check` pass
-- [ ] `cargo mutants -f src/functions.rs --re 'dates|logic'` run; survivors either killed
-      by a new case or listed in the review — **not run**: mutation testing is deferred
-      to phase 7 until the human decides (as in phase 4)
 
 ### Task 4: The coverage guard
 **Files:**
@@ -203,8 +197,6 @@ Nothing else (the year and ordering rules keep today's values).
 - [x] cases 37–40 delivered
 - [x] full gate green on every commit (`git rebase --exec`)
 - [x] SPEC §5, §8.4, §13.5 updated; `calc --check SPEC.md` passes
-- [ ] per-group mutants run; survivors listed in the review — not run: deferred to
-      phase 7 until the human decides
 - [ ] review in `reviews/m3b-builtins/phase-05-dates-ordering-rest.md`, blockers and
       should-fix resolved; timings, differential and deviations reported
 
@@ -404,4 +396,3 @@ Internal:
   `EXP`, `LN`, `LOG10` and `PI`.
 - The coverage guard counts a table's computed column as a case (how `prev` and `row`
   get value cases); `tests/builtins/tables.vx` is new.
-- Mutation testing not run (deferred to phase 7 pending the human's decision).

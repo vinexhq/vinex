@@ -62,9 +62,6 @@ importer against Excel's cached values (roadmap §2, amended §3).
 - **N × M timing rule** (`policies.md`): code that walks a collection is timed on many
   readers of one large value (10,000 cells reading a 1,000,000-item list or a whole
   column); per-item work counts towards `--max-steps`. Timings are Notes, not assertions.
-- **"Seen failing"** for unchanged code: `cargo mutants -f src/ops.rs --in-diff <diff>`
-  and `cargo mutants -f src/functions.rs --in-diff <diff>` on the phase's changes;
-  survivors are review findings.
 - List user-visible deviations at the end of the phase.
 
 ## The rules this phase implements (SPEC text)
@@ -356,8 +353,6 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
 - [x] cases 41–45 delivered
 - [x] full gate green on every commit (`git rebase --exec`, from 2b77418 to the perf commit)
 - [x] SPEC §4.3, §9.3, §10.2, §13.6 updated; `calc --check SPEC.md` passes
-- [ ] mutants on the phase diff run; survivors listed in the review — **deferred**:
-      mutation testing (cargo-mutants) is on hold until the human decides; not run
 - [ ] review in `reviews/m3b-builtins/phase-06-excel-mode.md`, blockers and should-fix
       resolved; timings, differential and deviations reported
 

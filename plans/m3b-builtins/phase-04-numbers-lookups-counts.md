@@ -10,7 +10,7 @@ Phase 1 delivered the E2E test `tests/builtins.rs` (undelivered cases in `PENDIN
 characterisation harness over `tests/builtins/*.vx` (reference comments
 `# ref closed-form = <value>`, `# ref excel-doc <FUNCTION>: <value>`,
 `# vinex-rule §N: <text>`) and `scripts/oracle.py`. Phase 2 split
-`Evaluator::builtin_inner` into per-group methods and added `.cargo/mutants.toml`.
+`Evaluator::builtin_inner` into per-group methods.
 Phase 3 did text.
 
 This phase covers maths, lookups and counts:
@@ -31,7 +31,7 @@ This phase covers maths, lookups and counts:
 - a test for every arity-table entry (N3: five entries can be deleted today without a
   test failing).
 
-**Depends on:** phases 1–2 (harness, oracle, dispatch split, mutants config). Independent
+**Depends on:** phases 1–2 (harness, oracle, dispatch split). Independent
 of phase 3.
 
 ## Rules
@@ -58,9 +58,6 @@ of phase 3.
 - **N × M timing rule** (`policies.md`): code that walks a collection is timed on many
   readers of one large value (10,000 cells reading a 1,000,000-item list or a whole
   column); per-item work counts towards `--max-steps`. Timings are Notes, not assertions.
-- **"Seen failing"** for characterisation of code not changed:
-  `cargo mutants -f src/functions.rs --re 'maths|lookups|logic' --test-tool nextest`;
-  survivors are review findings.
 - List user-visible deviations at the end of the phase.
 
 ## The rules this phase implements (SPEC text)
@@ -235,17 +232,14 @@ CEILING LOG COUNT COUNTA COUNTBLANK AVERAGE MEDIAN AND OR XOR NUMBER UNITOF`; `l
 - [x] cases 34, 35 pass and leave `PENDING` (34 left it in task 2)
 - [x] `cargo run -q -- calc --check SPEC.md` passes (the §8.2 example unchanged)
 
-### Task 5: Every arity entry tested; per-group mutants
+### Task 5: Every arity entry tested
 **Files:**
 - `tests/builtins.rs` (modified: case 36 generated from `vinex::functions::arity_of` and
   `BUILTINS`)
-- `tests/builtins/maths.vx`, `tests/builtins/lookup.vx` (modified: cases for survivors)
 
 **Acceptance criteria:**
 - [x] case 36 passes and leaves `PENDING` (or is not pending, if it passed on the base);
       deleting any one `arity_of` entry makes it fail naming that function
-- [ ] `cargo mutants -f src/functions.rs --re 'maths|lookups|logic'` run; result in Notes
-      (deferred to phase 7 pending the human's decision)
 
 ## Timings (release; Notes, not assertions)
 
@@ -268,8 +262,6 @@ errors unchanged. Everything else identical.
 - [x] cases 24–36 delivered (29 a guard)
 - [x] full gate green on every commit (`git rebase --exec`)
 - [x] SPEC §8.2, §8.3, §8.4, §13.4 updated; `calc --check SPEC.md` passes
-- [ ] per-group mutants run; survivors listed in the review (deferred to phase 7
-      pending the human's decision)
 - [ ] review in `reviews/m3b-builtins/phase-04-numbers-lookups-counts.md`, blockers and
       should-fix resolved; timings, differential and deviations reported
 
@@ -418,9 +410,6 @@ before building a searcher (R1: 1,000 rows 6.9 s → 0.6 s; perf case `findneedl
   message). The lazy ones' counts are checked with written calls (`IF(true)`,
   `IF(true, 1, 2, 3)`, `SWITCH(1, 1)`, `IFERROR`/`IFNA` with 1 and 3, `XLOOKUP` with 2
   and 5, `IFS` with an odd count). `PREV` counts are the row functions' and are left out.
-- **Mutation testing not run in this phase**, as the coordinator asked: the human is
-  deciding whether per-phase mutation runs stay, and phase 7 covers it. So the
-  "survivors" files change (`maths.vx`, `lookup.vx` cases for survivors) is not made.
 
 ### Timings (release, aarch64-apple-darwin, 10-core laptop)
 
@@ -508,4 +497,3 @@ Internal:
 - `converts_by_rate` extracted from finance's money check and shared with `MOD`.
 - The oracle now covers the scalar maths functions (`MOD`, `FLOOR`, `CEILING`, the
   roundings, `INT`, `ABS`, `POWER`, `SQRT`, `LOG`, the aggregates of literals).
-- Mutation testing deferred to phase 7 pending the human's decision.

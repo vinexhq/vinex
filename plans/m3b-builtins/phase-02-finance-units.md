@@ -15,8 +15,7 @@ the rule for a payment per a period **shorter** than the rate's
 This phase finishes finance (`FV`, `PV`, `PMT`, `NPV`): the period model in both
 directions, `type` with a converted payment, units by dimension, one money unit with no
 implicit currency conversion, zero rates, `NPV` values per time, the `convention` trigger
-for payments; and it splits the built-in dispatch by group and adds the `cargo-mutants`
-configuration so this and later reviews can run per-group mutants.
+for payments; and it splits the built-in dispatch by group.
 
 Audit findings: B-S1 (nonsense result units), B-S2 (`fv = 0` with a currency), B-S3
 (`type` not a 0/1 flag), N1 (currencies converted through declared rates). Today:
@@ -52,9 +51,6 @@ Audit findings: B-S1 (nonsense result units), B-S2 (`fv = 0` with a currency), B
   readers of one large value (10,000 cells reading a 1,000,000-item list or a whole
   column), not only one large value read once; per-item work counts towards
   `--max-steps`. Timings are Notes (release), never assertions.
-- **Characterisation "seen failing"**: cases for code the phase doesn't change are shown
-  to bite through mutation: `cargo mutants -f src/functions.rs --re 'finance'
-  --test-tool nextest` after task 1; survivors are review findings.
 - List user-visible deviations at the end of the phase.
 
 ## The rules this phase implements (SPEC §13.2, final text)
@@ -189,27 +185,17 @@ treats a non-zero type as 1` (§13.6 is written in phase 6; until then cite §13
 
 ## Tasks
 
-### Task 1: Split the dispatch by group; mutants configuration
+### Task 1: Split the dispatch by group
 **Files:**
 - `src/functions.rs` (modified)
-- `.cargo/mutants.toml` (new)
 
 **What to implement:** `Evaluator::builtin_inner` (one large `match` today) delegates to
 one private method per group — `finance`, `text`, `maths`, `lookups`, `dates`, `logic` —
 each holding its built-ins' arms (keep `builtin_inner` as the dispatcher). No behaviour
-change. `.cargo/mutants.toml`:
-
-```toml
-# Mutation testing (M3b). Equivalent mutants are excluded below, each with its reason.
-examine_globs = ["src/functions.rs", "src/ops.rs", "src/units.rs", "src/num.rs"]
-test_tool = "nextest"
-exclude_re = []
-```
+change.
 
 **Acceptance criteria:**
 - [x] the full gate passes with no test changed
-- [x] `cargo mutants --list -f src/functions.rs --re 'finance'` lists only mutants in the
-      finance group's functions (record the count in Notes)
 
 ### Task 2: Amounts, per-time values, one money unit, `type`
 **Files:**
@@ -292,7 +278,6 @@ each class and list it in Notes.
 - [x] cases 3–12 and 4a delivered
 - [x] full gate green on every commit (`git rebase --exec`)
 - [x] SPEC §8.3 rule 6, §12.1, §13.2 updated; `calc --check SPEC.md` passes
-- [x] per-group mutants (`--re 'finance'`) run; survivors listed in the review
 - [x] review in `reviews/m3b-builtins/phase-02-finance-units.md`, blockers and should-fix
       resolved; timings, differential and deviations reported
 
@@ -306,9 +291,6 @@ each class and list it in Notes.
   `FIRST`, `LAST` in `lookups`.
 - The finance helpers are named for their group so `--re 'finance'` selects them:
   `finance_rate`, `finance_periods`, `finance_payment`, `finance_annuity` (PMT, PV, FV),
-  `finance_div_zero`.
-- `cargo mutants --list -f src/functions.rs --re 'finance'`: 53 mutants, every one in
-  `finance`, `finance_annuity`, `finance_payment`, `finance_periods`, `finance_rate` or
   `finance_div_zero`.
 
 ### Task 2
@@ -419,37 +401,13 @@ each class and list it in Notes.
 - `scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin`: every case
   within its limit (50 s).
 
-### Mutants (`cargo mutants -f src/functions.rs --re 'finance' --test-tool nextest`)
+### Gaps closed at the end of the phase
 
-- At `608370b` (task 1, the code before this phase's behaviour): 53 mutants, 34 caught,
-  4 unviable, **15 missed**: `NPV`'s range-error direction (`base > 1` → `==`, `<`,
-  `>=`) and its `exact` field; `finance_rate`'s time guard → `true` (`5%/kg` taken as a
-  period); `finance_payment`'s `||` → `&&` and `ratio > 1` → `==`/`>=` (code since
-  rewritten); the `year`/`week`/`day`/`h` arms of the start-of-period message (only
-  `month` is tested); `1 + r` → `1 - r`/`1 * r` in the non-integer power (no fractional
-  `nper` is tested); `delete -` in `PMT`'s zero-rate branch (no zero-rate `PMT` is
-  tested). For the review.
-- At `692cc33` (task 4): 89 mutants, 66 caught, 6 unviable, **17 missed**:
-  `finance_rate`'s time guard → `true` (as before); the `month`/`week`/`day`/`h` arms of
-  "payments at the start of each …" and the `year`/`week`/`day`/`h` arms of "… is not a
-  whole number of yearly payments" (only one adjective of each is tested);
-  `finance_money`'s `v` and `unit` fields of the converted `Num` (only told apart by a
-  per-time payment in a unit compatible with, but not equal to, the first one's);
-  `finance_npv`'s `v.exact && f_exact` → `||` and the cache's `!v.unit.is_none()` →
-  `v.unit.is_none()` (the cache result is the same; no test reads `exact` there); the
-  non-integer power's `1 + r` (`+` → `-`, `*`); `finance_annuity`'s `q_exact && r_exact`
-  → `||` (no test checks an inexact `R`'s `exact`); `PMT`'s zero-rate `delete -`. For
-  the review.
-- After the review fixes (S4), at the fix commits: 98 mutants, 83 caught, 7 unviable,
-  8 missed. Tests now pin the zero-rate `PMT`, the rate's time guard, `NPV` values
-  converted to the first value's unit, an inexact `NPV`'s `exact`, and a fractional
-  period count (`FV(5%, 2.5, -100)`, which also kills `q_exact && r_exact` → `||`:
-  `R` is exact there and `q` is not). The match guard of the `to` hint was redundant with
-  its dimension check and is gone. The three left are equivalent and listed in
-  `.cargo/mutants.toml`'s `exclude_re` with reasons: `ratio > 1` → `>=` (periods of one
-  size return first) and the `NPV` cache's two guards (performance only).
-- `num::discounted_sum` and the `SDec` helpers are in `src/num.rs`, outside the
-  `finance` filter; their tests are `num::tests::a_short_discounted_sum_is_exact` and
+- After the review fixes (S4), tests pin the zero-rate `PMT`, the rate's time guard,
+  `NPV` values converted to the first value's unit, an inexact `NPV`'s `exact`, and a
+  fractional period count (`FV(5%, 2.5, -100)`). The match guard of the `to` hint was
+  redundant with its dimension check and is gone.
+- `num::discounted_sum` and the `SDec` helpers are in `src/num.rs`; their tests are `num::tests::a_short_discounted_sum_is_exact` and
   `a_long_discounted_sum_keeps_30_digits_of_its_largest_partial_sum` (renamed, review
   N1), and `a_short_discounted_sum_with_an_inexact_value_is_computed_exactly`.
 
