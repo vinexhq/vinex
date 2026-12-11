@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Case ids not yet delivered. M3b is done when this is empty.
-const PENDING: &[&str] = &["41", "43", "44", "46"];
+const PENDING: &[&str] = &["46"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(60);
@@ -2619,6 +2619,32 @@ fn the_oracle_writes_excel_mode_numbers_in_general_format() {
         out.stdout
             .trim_end()
             .ends_with("g.vx:17: g.B7: stated \"x1,234,567\", oracle \"x1234567\"")
+            && out.stdout.lines().count() == 1,
+        "{}",
+        out.describe()
+    );
+}
+
+/// Excel mode's DATE adds 1900 to a year from 0 to 1899 and a fraction
+/// where a whole number is needed is truncated (SPEC §10.2).
+#[test]
+fn the_oracle_applies_excel_modes_date_year_and_truncation() {
+    let f = fixture(
+        "oracle-whole",
+        "g.vx",
+        "# vinex 0.1\ngrid g\n  A5: 2026-01-01\n\
+         \x20 # ref closed-form = 1926-01-01\n  B1: = DATE(26, 1, 1)\n\
+         \x20 # ref closed-form = !domain\n  B2: = DATE(10000, 1, 1)\n\
+         \x20 # ref closed-form = \"a\"\n  B3: = LEFT(\"abc\", 1.9)\n\
+         \x20 # ref closed-form = 2025-12-01\n  B4: = EDATE(A5, -1.5)\n\
+         \x20 # ref closed-form = 0026-01-01\n  B5: = DATE(26, 1, 1)\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout
+            .trim_end()
+            .ends_with("g.vx:12: g.B5: stated 0026-01-01, oracle 1926-01-01")
             && out.stdout.lines().count() == 1,
         "{}",
         out.describe()

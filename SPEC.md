@@ -1025,8 +1025,10 @@ Months and days overflow into the next or previous year or month, as in Excel
 `DATE(2026, 0, 0)` is `2025-11-30`), and the range applies to the result, not to
 the year: `DATE(0, 13, 1)` is `0001-01-01`, `DATE(10000, -1, 1)` is `9999-11-01`,
 `DATE(-1, 25, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is a `domain` error. In Excel mode
-([§10.2](#102-excel-mode)) a year below 0 or of 10000 and above is a `domain` error,
-Excel's `#NUM!`: "Excel's DATE takes a year from 0 to 9999, found 10000".
+([§10.2](#102-excel-mode)) a year from 0 to 1899 adds 1900, as Excel does
+(`DATE(108, 1, 2)` is `2008-01-02`), and a year below 0 or of 10000 and above is a
+`domain` error, Excel's `#NUM!`: "Excel's DATE takes a year from 0 to 9999, found
+10000".
 
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
 - `date + n` and `date - n`, where `n` is a fixed-length time (`days`,
@@ -1583,7 +1585,8 @@ formulas give Excel's results:
 - blanks are `0` in arithmetic and `""` in text, in operators and in every built-in
   argument (`ABS(A9)` of an empty cell is `0`)
 - `TRUE` and `FALSE` (any case) are booleans ([§4.3](#43-identifiers-and-keywords)),
-  `1`/`0` in arithmetic; numbers are true when non-zero in conditions
+  `1`/`0` in arithmetic; numbers are true when non-zero in conditions, and the text
+  `"TRUE"`/`"FALSE"` (any case) too (`IF("TRUE", 1, 2)` is `1`; other text is `type`)
 - text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
 - **dates are serial numbers**, counted in days from 1899-12-30 (`2026-01-01` is
   46023): in arithmetic (date ± number → date, date − date → plain number, a date
@@ -1593,7 +1596,14 @@ formulas give Excel's results:
   and its serial 0 is "1900-01-00". A number where a date is needed is the date of
   that serial, its fraction a time of the day (`YEAR(45000.5)` is `2,023`); a negative
   one is `domain` ("a date serial must be 0 or more, found -1"), as Excel's `#NUM!`.
-  `DATE`'s year must be 0 to 9999 ([§8.4](#84-dates))
+  `DATE`'s year from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`); below 0
+  or above 9999 is `domain` ([§8.4](#84-dates))
+- a fraction where a whole number is needed is truncated toward zero
+  (`LEFT("abc", 1.9)` is `"a"`, `EDATE(d, 1.5)` moves one month): the arguments
+  [§13.4](#134-numbers-lookups-and-counts) lists, except `prev`'s lag, a list index and
+  `limit`, which aren't Excel's
+- `0^0` and `POWER(0, 0)` are `domain` (Excel's `#NUM!`); the finance `type` is `1`
+  when non-zero; `ISNUMBER(date)` is `true`
 - text comparison compares the lowercase text (`"A" < "a"` is `false`,
   `"a" == "A"` is `true`); `sort by` is stable, so equal keys keep their order. A
   blank compared with text, a bool or a number is `""`, `FALSE` or `0`
@@ -1639,13 +1649,16 @@ themselves (above).
 | a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5, `"2026-01-01"` → 46023), else `type` | its serial | — |
 | text | `""` | `"TRUE"` / `"FALSE"` | — | its serial, General | General format |
 | a date | serial 0 (`1899-12-30`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | the date with that serial |
-| a condition | `false` | — | — | — | non-zero is `true` |
+| a condition | `false` | — | `"TRUE"`/`"FALSE"` in any case, else `type` | its serial: non-zero is `true` | non-zero is `true` |
 
 Numbers are the arguments of the maths and finance functions, `DATE`'s parts and the
 counts and positions of `LEFT`, `RIGHT`, `MID`, `FIND`, `SUBSTITUTE`, `WEEKDAY`,
 `EDATE` and `EOMONTH`; dates the first argument of `YEAR`, `MONTH`, `DAY`, `WEEKDAY`,
 `EDATE`, `EOMONTH` and both of `DAYS`; text the character functions' text, and
-`CONCAT`'s and `TEXTJOIN`'s parts and separator, in a range too.
+`CONCAT`'s and `TEXTJOIN`'s parts and separator, in a range too; conditions those of
+`IF`, `IFS`, `NOT`, `TEXTJOIN`'s `ignore_empty`, `where` and given arguments of `AND`,
+`OR` and `XOR`. Excel's documented results that vinex doesn't give are listed in
+[§13.6](#136-differences-from-excel).
 
 What stays vinex: exact arithmetic, operator precedence (the importer adds
 parentheses where Excel differs) and the no-implicit-currency rule. A grid
@@ -1670,6 +1683,9 @@ grid g
   B10: = "x" & 1/3             # => "x0.333333333333333"
   B11: = TEXT(A2, "0")         # => "46023"
   B12: = A9 >= ""              # => true
+  B13: = IF("TRUE", DATE(26, 1, 1), 0)   # => 1926-01-01
+  B14: = LEFT("abc", 1.9)      # => "a"
+  B15: = ISERROR(0^0)          # => true
 ```
 
 ### 10.3 Evaluation
@@ -2170,7 +2186,7 @@ quiet = IF(false, 1)                   # => false
     (`NPV(5%/month, 100 USD/month)` is `95.24 USD`); a longer period is `arg`.
 - **`type`** (the payment timing) is `0` (end of period) or `1` (start); anything else
   is `arg` "the payment timing must be 0 (end of period) or 1 (start of period),
-  found 2".
+  found 2" (in Excel mode any non-zero number is `1`: [§10.2](#102-excel-mode)).
 - **Results.** `FV`, `PV` and `NPV` are amounts in the money unit (`USD`, `USD/seat`,
   `kg`, plain). `PMT` (and `IPMT`, `PPMT`) is the money unit per period when the rate
   has one (`USD/month`; `month^-1` for plain money) and the unit alone otherwise. Excel's
@@ -2299,8 +2315,8 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
   `CEILING(-2.5, 2)` `-2`. A positive `x` with a negative `s` is `domain`.
   `CEILING(x, 0)` is `0`, as Excel; `FLOOR(x, 0)` is `div-zero` (Excel's `#DIV/0!`).
   Units as `MOD`; the result keeps `x`'s percent (`FLOOR(12.5%, 1%)` is `12%`).
-- `0^0` and `POWER(0, 0)` are `1`, the mathematical convention; `POWER(0, -1)` is
-  `div-zero`.
+- `0^0` and `POWER(0, 0)` are `1`, the mathematical convention (in Excel mode
+  `domain`, Excel's `#NUM!`: [§10.2](#102-excel-mode)); `POWER(0, -1)` is `div-zero`.
 - **Counts.** `COUNT` counts numbers (any unit) and dates; `COUNTA` every value but
   blanks (an error inside a list too); `COUNTBLANK` blanks (`""` is text, not blank,
   except in Excel mode: [§10.2](#102-excel-mode)).
@@ -2344,6 +2360,68 @@ none   = AND([])                   # => true
 early  = DATE(26, 1, 1)               # => 0026-01-01
 wrap   = DATE(2026, 13, 1)            # => 2027-01-01
 monday = WEEKDAY(2026-12-10, 2)       # => 4
+```
+
+### 13.6 Differences from Excel
+
+Built-ins match Excel unless listed here. Characterisation files cite these entries.
+
+**Outside Excel mode:**
+- exact arithmetic instead of 15-digit floating point ([§8.1](#81-exact-arithmetic));
+- no implicit conversion ([§5](#5-values-and-types)) except a plain number's canonical
+  text in character functions, so a bool, a date or a quantity there is `type` (Excel:
+  `LEFT(TRUE, 1)` is `"T"`; `LEN` of a date counts its serial);
+- blanks are errors where a value is needed ([§9.7](#97-blank-handling)); errors in
+  arguments ([§12.2](#122-semantics));
+- a fraction where a whole number is needed is `arg` (Excel truncates);
+- `DATE` years 0–1899 are those years (Excel adds 1900); a year below 0 or from 10000
+  counts only through the result's range (`DATE(10000, -1, 1)` is `9999-11-01`; Excel
+  `#NUM!`);
+- text compares and orders by code point, case-sensitive (Excel: case-insensitive);
+- `0^0` is `1` (Excel `#NUM!`);
+- `MOD` is exact within [§8.1](#81-exact-arithmetic)'s range (Excel fails from a
+  quotient of 2²⁷);
+- `TEXT` of text is `type`; the finance `type` other than 0 or 1 is `arg`;
+  `ISNUMBER(date)` is `false`;
+- `&`, `CONCAT`, `TEXTJOIN` use display text (Excel: General format);
+- `AND`, `OR`, `XOR` with no logical value are `true`, `false`, `false` (Excel
+  `#VALUE!`);
+- finance arguments carry units and periods ([§13.2](#132-finance-functions-and-units)).
+
+**In both modes:**
+- character functions count code points (Excel: UTF-16 units; `LEN("👍🏽")` is 2, not 4);
+- `FIND` with no match is `not-found` (Excel `#VALUE!`), so `IFNA` catches it;
+- serials before 1900-03-01 differ by one (Excel's 29 February 1900); serial 0 is
+  1899-12-30, so `YEAR(A9)` of an empty cell is 1899 (Excel 1900) and `DAY(A9)` 30
+  (Excel 0); `YEAR(TRUE)` is 1899 (Excel 1900);
+- dates have no time of day: a fraction of a day added to a date is `type` (Excel: a
+  date and time);
+- text order may differ from Excel's collation for punctuation and accented letters:
+  Excel mode compares the lowercase text by code point, so `"~" < "a"`, `"é" < "f"` and
+  `"ß" < "t"` are `false` (Excel's collation: TRUE, unverified);
+- month and day names are English.
+
+**Vinex rules where Excel's result is undocumented** (unverified until the 0.2
+importer checks them against Excel's cached values):
+- `FLOOR(x, 0)` is `div-zero`;
+- `TEXT` of a negative value that rounds to zero prints no sign; `TEXT` of a bool is
+  `type`;
+- General format switches to scientific at 10¹⁵ and below 10⁻⁹;
+- the finance `type` in Excel mode: non-zero is `1` (as LibreOffice);
+- `IF("TRUE", …)` accepts the text as a condition;
+- `VALUE` of an empty cell is `type`, as `VALUE("")`;
+- `AVERAGE` counts a given bool or numeric text, as `SUM`, `MAX` and `COUNT` do
+  (Microsoft's `AVERAGE` page says they are not counted, against its own rule for
+  references).
+
+```vinex isolated
+# vinex 0.1
+early = DATE(26, 1, 1)        # => 0026-01-01
+zero  = 0^0                   # => 1
+grid g
+  B1: = DATE(26, 1, 1)        # => 1926-01-01
+  B2: = ISERROR(0^0)          # => true
+  B3: = "é" < "f"             # => false
 ```
 
 ---

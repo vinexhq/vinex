@@ -1075,8 +1075,14 @@ def from_ordinal(n):
 
 
 def date_of(args):
-    """Excel: the month and the day roll over; the range applies to the result."""
+    """Excel: the month and the day roll over; the range applies to the result.
+    In Excel mode (Excel's DATE page) a year from 0 to 1899 adds 1900, and one
+    below 0 or from 10000 is #NUM!."""
     y, m, d = (whole(a, "a date part") for a in args)
+    if EXCEL is not None:
+        if not 0 <= y <= 9999:
+            raise VxError("domain", "Excel's DATE takes a year from 0 to 9999")
+        y += 1900 if y < 1900 else 0
     return from_ordinal(first_of_month(y, m) + d - 1)
 
 
@@ -1701,10 +1707,31 @@ EXCEL_TEXTS = {
 EXCEL_DATES = {"YEAR": "*", "MONTH": "*", "DAY": "*", "DAYS": "*", "WEEKDAY": 0, "EDATE": 0, "EOMONTH": 0}
 
 
+# The whole-number parameters ("*": all), whose fractions Excel truncates.
+EXCEL_WHOLES = {
+    "DATE": "*",
+    "LEFT": (1,),
+    "RIGHT": (1,),
+    "MID": (1, 2),
+    "FIND": (2,),
+    "SUBSTITUTE": (3,),
+    "ROUND": (1,),
+    "ROUNDUP": (1,),
+    "ROUNDDOWN": (1,),
+    "ROUNDBANK": (1,),
+    "WEEKDAY": (1,),
+    "EDATE": (1,),
+    "EOMONTH": (1,),
+}
+
+
 def excel_arg(name, i, x):
     """Argument `i` of `name` as Excel mode converts it (SPEC §10.2)."""
     if isinstance(x, list):
         return x
+    if EXCEL_WHOLES.get(name) == "*" or i in EXCEL_WHOLES.get(name, ()):
+        x = excel_number(x)
+        return Q(math.trunc(x.v), x.unit) if x.plain() else x
     if EXCEL_DATES.get(name) in ("*", i):
         return excel_date(x)
     if name in EXCEL_TEXTS:

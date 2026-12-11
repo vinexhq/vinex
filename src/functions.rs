@@ -635,6 +635,10 @@ impl Money<'_> {
 #[derive(Clone, Copy, PartialEq)]
 enum Takes {
     Number,
+    /// A whole number: a fraction is truncated toward zero.
+    Whole,
+    /// The finance `type`: a non-zero number is 1 (as LibreOffice).
+    Timing,
     Text,
     Date,
     /// Anything: the built-in reads its argument itself.
@@ -644,17 +648,20 @@ enum Takes {
 /// What parameter `i` of built-in `name` takes (§10.2).
 fn takes(name: &str, i: usize) -> Takes {
     match (name, i) {
-        (
-            "ABS" | "SIGN" | "INT" | "SQRT" | "EXP" | "LN" | "LOG10" | "LOG" | "ROUND" | "ROUNDUP"
-            | "ROUNDDOWN" | "ROUNDBANK" | "MOD" | "FLOOR" | "CEILING" | "POWER" | "PMT" | "PV"
-            | "FV" | "NPV" | "DATE" | "UNITOF",
-            _,
-        )
-        | ("NUMBER", 0)
+        ("ROUND" | "ROUNDUP" | "ROUNDDOWN" | "ROUNDBANK", 1)
+        | ("DATE", _)
         | ("LEFT" | "RIGHT" | "WEEKDAY" | "EDATE" | "EOMONTH", 1)
         | ("MID", 1 | 2)
         | ("FIND", 2)
-        | ("SUBSTITUTE", 3) => Takes::Number,
+        | ("SUBSTITUTE", 3) => Takes::Whole,
+        ("PMT" | "PV" | "FV", 4) => Takes::Timing,
+        (
+            "ABS" | "SIGN" | "INT" | "SQRT" | "EXP" | "LN" | "LOG10" | "LOG" | "ROUND" | "ROUNDUP"
+            | "ROUNDDOWN" | "ROUNDBANK" | "MOD" | "FLOOR" | "CEILING" | "POWER" | "PMT" | "PV"
+            | "FV" | "NPV" | "UNITOF",
+            _,
+        )
+        | ("NUMBER", 0) => Takes::Number,
         ("YEAR" | "MONTH" | "DAY" | "DAYS", _) | ("WEEKDAY" | "EDATE" | "EOMONTH", 0) => {
             Takes::Date
         }
@@ -674,6 +681,14 @@ fn excel_arg(v: &Value, kind: Takes, reg: &Registry) -> Value {
         (Takes::Number, Value::Blank | Value::Bool(_) | Value::Text(_) | Value::Date(_)) => {
             ops::excel_num(v, reg)
         }
+        (Takes::Timing, _) => match excel_arg(v, Takes::Number, reg) {
+            Value::Num(n) if n.unit.is_none() && !n.v.is_zero() => Value::num(int(1)),
+            n => n,
+        },
+        (Takes::Whole, _) => match excel_arg(v, Takes::Number, reg) {
+            Value::Num(n) if n.unit.is_none() && !n.v.is_integer() => Value::num(n.v.trunc()),
+            n => n,
+        },
         (Takes::Text, _) => excel_part(v.clone(), true),
         (Takes::Date, Value::Blank) => Value::Date(dates::SERIAL_0),
         (Takes::Date, Value::Num(n)) if n.unit.is_none() => serial_date(&n.v),
@@ -893,7 +908,10 @@ impl<'d> Evaluator<'d> {
                 Value::Bool(match name {
                     "ISERROR" => v.is_error(),
                     "ISBLANK" => matches!(v, Value::Blank),
-                    "ISNUMBER" => matches!(v, Value::Num(_)),
+                    // A date is a number, its serial, in Excel mode (§10.2).
+                    "ISNUMBER" => {
+                        matches!(v, Value::Num(_)) || (ctx.excel && matches!(v, Value::Date(_)))
+                    }
                     _ => matches!(v, Value::Text(_)),
                 })
             }
@@ -1142,11 +1160,14 @@ impl<'d> Evaluator<'d> {
                     ..x
                 })?)
             }
-            "POWER" => Value::from(ops::pow(
-                &num_arg(&ev(0), "the base")?,
-                &num_arg(&ev(1), "the exponent")?,
-                reg,
-            )?),
+            "POWER" => {
+                let pow = if ctx.excel { ops::excel_pow } else { ops::pow };
+                Value::from(pow(
+                    &num_arg(&ev(0), "the base")?,
+                    &num_arg(&ev(1), "the exponent")?,
+                    reg,
+                )?)
+            }
             "SQRT" => {
                 let n = num_arg(&ev(0), "the value")?;
                 if n.v.is_negative() {
@@ -1507,6 +1528,11 @@ impl<'d> Evaluator<'d> {
                         format!("Excel's DATE takes a year from 0 to 9999, found {y}"),
                     ));
                 }
+                // And a year from 0 to 1899 is 1900 years later.
+                let y = match ctx.excel && y < BigInt::from(1900) {
+                    true => y + 1900,
+                    false => y,
+                };
                 Value::Date(dates::date(&y, &m, &d).ok_or_else(date_range_error)?)
             }
             "YEAR" | "MONTH" | "DAY" => {
@@ -4554,6 +4580,84 @@ mod tests {
         assert_eq!(
             eval_in(decls, "TEXTJOIN(\",\", true, (t sort by name).name)"),
             "\"A,B,a,b\""
+        );
+    }
+
+    #[test]
+    fn excel_mode_date_adds_1900_to_a_year_from_0_to_1899() {
+        assert_eq!(excel("DATE(26, 1, 1)"), "1926-01-01");
+        assert_eq!(excel("DATE(108, 1, 2)"), "2008-01-02");
+        assert_eq!(excel("DATE(0, 1, 1)"), "1900-01-01");
+        assert_eq!(excel("DATE(1899, 12, 31)"), "3799-12-31");
+        assert_eq!(excel("DATE(1900, 1, 1)"), "1900-01-01");
+        assert_eq!(eval("DATE(26, 1, 1)"), "0026-01-01");
+    }
+
+    #[test]
+    fn excel_mode_truncates_a_fraction_where_a_whole_number_is_needed() {
+        assert_eq!(excel("LEFT(\"abc\", 1.9)"), "\"a\"");
+        assert_eq!(excel("EDATE(A5, 1.5)"), "2026-02-01");
+        assert_eq!(excel("EDATE(A5, -1.5)"), "2025-12-01");
+        assert_eq!(excel("ROUND(1.25, 1.9)"), "1.3");
+        assert_eq!(excel("MID(\"abcdef\", 2.7, 2.2)"), "\"bc\"");
+        assert_eq!(excel("DATE(2026.9, 1.5, 1.99)"), "2026-01-01");
+        assert_eq!(excel("WEEKDAY(A5, 2.5)"), "4");
+        assert_eq!(
+            excel("SUBSTITUTE(\"a-b-c\", \"-\", \"+\", 2.5)"),
+            "\"a-b+c\""
+        );
+        assert_eq!(excel("FIND(\"c\", \"abc\", 1.5)"), "3");
+        assert_eq!(excel("RIGHT(\"abc\", 1.5)"), "\"c\"");
+    }
+
+    #[test]
+    fn excel_mode_0_to_the_power_0_is_a_domain_error() {
+        let msg = "!domain: 0^0 is Excel's #NUM!";
+        assert_eq!(excel("0^0"), msg);
+        assert_eq!(excel("POWER(A9, 0)"), msg);
+        assert_eq!(excel("POWER(0, A9)"), msg);
+        assert_eq!(excel("0^1"), "0");
+        assert_eq!(eval("0^0"), "1");
+        assert_eq!(eval("POWER(0, 0)"), "1");
+    }
+
+    #[test]
+    fn excel_mode_reads_a_non_zero_payment_timing_as_1() {
+        let start = excel("PMT(5%, 30, 100, 0, 1)");
+        assert_eq!(start, "-6.1954");
+        for timing in ["2", "-0.5", "TRUE", "\"3\""] {
+            assert_eq!(
+                excel(&format!("PMT(5%, 30, 100, 0, {timing})")),
+                start,
+                "{timing}"
+            );
+        }
+        assert_eq!(excel("PMT(5%, 30, 100, 0, A9)"), excel("PMT(5%, 30, 100)"));
+        assert!(eval("PMT(5%, 30, 100, 0, 2)").starts_with("!arg: "));
+    }
+
+    #[test]
+    fn excel_mode_isnumber_of_a_date_is_true() {
+        assert_eq!(excel("ISNUMBER(A5)"), "true");
+        assert_eq!(excel("ISNUMBER(A4)"), "false");
+        assert_eq!(eval("ISNUMBER(2026-01-01)"), "false");
+    }
+
+    #[test]
+    fn excel_mode_conditions_read_the_text_true_or_false_and_dates() {
+        assert_eq!(excel("IF(\"TRUE\", 1, 2)"), "1");
+        assert_eq!(excel("IF(\"false\", 1, 2)"), "2");
+        assert_eq!(excel("NOT(\"True\")"), "false");
+        assert_eq!(excel("IFS(\"FALSE\", 1, \"TRUE\", 2)"), "2");
+        assert_eq!(excel("AND(\"TRUE\", 1)"), "true");
+        assert_eq!(excel("IF(A5, 1, 2)"), "1");
+        assert_eq!(
+            excel("IF(\"yes\", 1, 2)"),
+            "!type: the IF condition must be true or false, found text"
+        );
+        assert_eq!(
+            eval("IF(\"TRUE\", 1, 2)"),
+            "!type: the IF condition must be true or false, found text"
         );
     }
 }

@@ -333,8 +333,8 @@ Already delivered in phase 5 (review F8): in Excel mode a `DATE` year below 0 or
 `date_year_negative` (`tests/builtins/dates.vx`) under §13.6.
 
 **Acceptance criteria:**
-- [ ] cases 41, 43, 44 pass and leave `PENDING`
-- [ ] `cargo run -q -- calc --check SPEC.md` passes; the coverage guard (case 40) passes
+- [x] cases 41, 43, 44 pass and leave `PENDING`
+- [x] `cargo run -q -- calc --check SPEC.md` passes; the coverage guard (case 40) passes
 
 ## Timings (release; Notes, not assertions)
 
@@ -459,3 +459,25 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
   comparisons (`the_oracle_writes_excel_mode_numbers_in_general_format`, seen failing
   with the scientific threshold moved). `excel.vx` gains grid `t` (16 cases).
 
+### Task 5
+
+- `DATE` in Excel mode adds 1900 to a year from 0 to 1899 (`DATE(108, 1, 2)` is
+  2008-01-02, Microsoft's example); the phase-5 `domain` below 0 and from 10000 stays.
+- Truncation: a parameter that takes a whole number (`takes` → `Whole`: `LEFT`'s count,
+  `ROUND`'s digits, `EDATE`'s months, `DATE`'s parts, …) truncates toward zero in
+  Excel mode (`EDATE`: "If months is not an integer, it is truncated"). Only built-in
+  arguments: `prev`'s lag, a list index and `limit` keep `arg`.
+- `0^0` (the operator and `POWER`) is `domain` "0^0 is Excel's #NUM!" (`ops::excel_pow`);
+  Microsoft's `POWER` page says nothing about it, so it cites §13.6.
+- Finance `type` (`Takes::Timing`): any non-zero number is 1. `ISNUMBER` of a date is
+  `true`. A condition reads text `TRUE`/`FALSE` (any case) as the bool and a date as
+  true when its serial is non-zero (other text stays `type`).
+- SPEC: §10.2's remaining bullets (year, truncation, `0^0`, finance `type`, `ISNUMBER`)
+  and its isolated grid example, §8.4, §13.2, §13.4, and the new §13.6 with its lists
+  (outside Excel mode, both modes, undocumented) and an isolated example.
+- **Oracle:** `EXCEL_WHOLES` and the `DATE` year rule
+  (`the_oracle_applies_excel_modes_date_year_and_truncation`, seen failing). `excel.vx`
+  gains grids `x` (numeric rules) and `o` (text order, F7: `"~" < "a"`, `"é" < "f"`,
+  `"ß" < "t"`, each `false`, citing `vinex-rule §13.6` as unverified against Excel's
+  collation); `dates.vx` cites §13.6 on `date_early`, `date_year_past` and
+  `date_year_negative`. `PENDING` is now `["46"]` (phase 7).

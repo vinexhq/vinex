@@ -120,6 +120,14 @@ pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
     })
 }
 
+/// `a^b` in Excel mode, where `0^0` is `#NUM!` (§10.2).
+pub fn excel_pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
+    if a.v.is_zero() && b.v.is_zero() {
+        return Err(Value::err("domain", "0^0 is Excel's #NUM!"));
+    }
+    pow(a, b, reg)
+}
+
 pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
     if !reg.dims(&b.unit).is_empty() {
         return Err(Value::err(
@@ -453,6 +461,7 @@ pub fn binary(op: BinOp, a: Value, b: Value, reg: &Registry, excel: bool) -> Val
                 (BinOp::Add | BinOp::Sub, Value::Num(x), Value::Num(y)) => add(x, y, reg, sub),
                 (BinOp::Mul, Value::Num(x), Value::Num(y)) => mul(x, y, reg, false),
                 (BinOp::Div, Value::Num(x), Value::Num(y)) => mul(x, y, reg, true),
+                (BinOp::Pow, Value::Num(x), Value::Num(y)) if excel => excel_pow(x, y, reg),
                 (BinOp::Pow, Value::Num(x), Value::Num(y)) => pow(x, y, reg),
                 (BinOp::Add | BinOp::Sub, Value::Date(d), Value::Num(n)) => {
                     return date_shift(*d, n, reg, excel, sub)
@@ -708,13 +717,20 @@ pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
     }
 }
 
-/// Truthiness for conditions: strict needs bool; Excel mode accepts numbers.
+/// Truthiness for conditions: strict needs bool; Excel mode accepts numbers,
+/// dates and the text `TRUE` or `FALSE` (§10.2).
 pub fn as_bool(v: &Value, excel: bool, what: &str) -> Result<bool, Value> {
     match v {
         Value::Bool(b) => Ok(*b),
         Value::Error(_) => Err(v.clone()),
         Value::Num(n) if excel => Ok(!n.v.is_zero()),
         Value::Blank if excel => Ok(false),
+        // Excel mode's conditions read the text TRUE or FALSE in any case,
+        // and a date as its serial (§10.2).
+        Value::Text(t) if excel && crate::eval::excel_bool(t).is_some() => {
+            Ok(crate::eval::excel_bool(t).expect("checked"))
+        }
+        Value::Date(d) if excel => Ok(*d != crate::dates::SERIAL_0),
         Value::Blank => Err(Value::err_hint(
             "blank",
             format!("{what} is blank"),

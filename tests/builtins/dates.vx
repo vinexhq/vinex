@@ -40,6 +40,7 @@ date_leap = DATE(2026, 2, 29)  # => 2026-03-01
 date_zeros = DATE(2026, 0, 0)  # => 2025-11-30
 
 # vinex-rule §8.4: the year is taken as written (Excel adds 1900 to 108)
+# vinex-rule §13.6: outside Excel mode DATE years 0–1899 are those years
 # ref closed-form = 0108-01-02
 date_early = DATE(108, 1, 2)  # => 0108-01-02
 
@@ -48,10 +49,12 @@ date_early = DATE(108, 1, 2)  # => 0108-01-02
 date_year_zero = DATE(0, 13, 1)  # => 0001-01-01
 
 # vinex-rule §8.4: the range applies to the result: a year past 9999 brought back by the months
+# vinex-rule §13.6: outside Excel mode a year from 10000 counts only through the result's range
 # ref closed-form = 9999-11-01
 date_year_past = DATE(10000, -1, 1)  # => 9999-11-01
 
 # vinex-rule §8.4: the range applies to the result: a negative year brought forward by the months
+# vinex-rule §13.6: outside Excel mode a year below 0 counts only through the result's range
 # ref closed-form = 0001-01-01
 date_year_negative = DATE(-1, 25, 1)  # => 0001-01-01
 

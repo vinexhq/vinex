@@ -9,6 +9,8 @@
 # docs COUNTBLANK https://support.microsoft.com/en-us/excel/functions/countblank-function
 # docs AND https://support.microsoft.com/en-us/excel/functions/and-function
 # docs OR https://support.microsoft.com/en-us/excel/functions/or-function
+# docs DATE https://support.microsoft.com/en-us/excel/functions/date-function
+# docs EDATE https://support.microsoft.com/en-us/excel/functions/edate-function
 
 # The inputs every grid below reads: a number, a bool, numeric text, a date, and
 # `A9` left empty.
@@ -194,3 +196,45 @@ grid t
   B15: = A9 >= ""  # => true
   # vinex-rule §10.2: a quantity with a unit in a character function is `type`
   B16: = LEN(5 USD)  # => !type
+
+# Excel's numeric rules (§10.2): DATE's year, truncation, 0^0, the finance type,
+# ISNUMBER of a date, text conditions.
+grid x
+  A2: 2011-01-15
+  A5: 2026-01-01
+  # ref closed-form = 1926-01-01
+  B1: = DATE(26, 1, 1)  # => 1926-01-01
+  # ref excel-doc DATE: 2008-01-02
+  B2: = DATE(108, 1, 2)  # => 2008-01-02
+  # ref excel-doc DATE: #NUM!
+  B3: = DATE(10000, 1, 1)  # => !domain
+  # ref excel-doc DATE: #NUM!
+  B4: = DATE(-1, 1, 1)  # => !domain
+  # ref closed-form = "a"
+  B5: = LEFT("abc", 1.9)  # => "a"
+  # ref excel-doc EDATE: 2011-02-15
+  B6: = EDATE(A2, 1.5)  # => 2011-02-15
+  # ref closed-form = 2025-12-01
+  B7: = EDATE(A5, -1.5)  # => 2025-12-01
+  # vinex-rule §10.2: 0^0 is Excel's #NUM!
+  B8: = 0^0  # => !domain
+  # vinex-rule §10.2: POWER(0, 0) is Excel's #NUM!, a blank base being 0
+  B9: = POWER(A9, 0)  # => !domain
+  # vinex-rule §13.6: the finance type in Excel mode: non-zero is 1 (as LibreOffice)
+  B10: = PMT(5%, 30, 100, 0, 2)  # => -6.1954
+  # vinex-rule §10.2: ISNUMBER of a date is true in Excel mode
+  B11: = ISNUMBER(A5)  # => true
+  # vinex-rule §13.6: IF accepts the text TRUE as a condition
+  B12: = IF("TRUE", 1, 2)  # => 1
+  # vinex-rule §10.2: other text is no condition
+  B13: = IF("yes", 1, 2)  # => !type
+
+# Text order (§13.6): the lowercase text by code point, which may differ from
+# Excel's collation (where each of these is TRUE: unverified).
+grid o
+  # vinex-rule §13.6: `~` is after `a` by code point
+  B1: = "~" < "a"  # => false
+  # vinex-rule §13.6: `é` is after `f` by code point
+  B2: = "é" < "f"  # => false
+  # vinex-rule §13.6: `ß` is after `t` by code point
+  B3: = "ß" < "t"  # => false
