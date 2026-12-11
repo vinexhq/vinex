@@ -56,7 +56,9 @@ When assigned a feature with an approved design and phase plans:
 cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
 ```
 
-Never push code that fails any of them.
+Never push code that fails any of them. Run them as in [phases.md](./phases.md): a script
+with `set -euo pipefail`, steps chained with `&&`, output never piped through `tail`/`head`,
+and the commit only after them (`<gates> && git commit`).
 
 ## Verify real behaviour
 

@@ -55,6 +55,12 @@ For each phase:
    `cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check`
    Every commit must be green on its own, not only the last one. Check a range with
    `git rebase --exec '<gates>' <base>` before handing the phase to review.
+   A gate script starts with `set -euo pipefail` and chains its steps with `&&`, never
+   `;`; its output goes to a log file, never through `tail` or `head` (a pipe reports the
+   last command's status, so a failing test passes). Commit with `<gates> && git commit`.
+   The `&&` chain is the script's last command (anything after it joins the chain with
+   `&&`): `set -e` ignores a failure inside a chain that is followed by other commands.
+   Before relying on a new gate script, see it exit non-zero with a step made to fail.
 3. **Commit** the phase.
 4. **Adversarial review** — spawn a fresh reviewer agent (never review your own phase in the
    same context). Give it the diff (`git diff <first>^..<last>`), the phase file and the spec
