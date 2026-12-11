@@ -1,0 +1,232 @@
+# vinex 0.1
+# Characterisation: text ordering and logic (SPEC §5, §12.1, §12.2, §13.1).
+# Each excel-doc value was checked against its page on 2026-12-10; a cell the page
+# reads is written as its value (IFERROR's quota and units, the IS functions' data).
+# The IF, IFNA, NOT, AND and OR pages state no value (their data are images): their
+# cases are closed-form only.
+# docs IFS https://support.microsoft.com/en-us/excel/functions/ifs-function
+# docs SWITCH https://support.microsoft.com/en-us/excel/functions/switch-function
+# docs IFERROR https://support.microsoft.com/en-us/excel/functions/iferror-function
+# docs ISBLANK https://support.microsoft.com/en-us/excel/functions/is-functions
+# docs ISERROR https://support.microsoft.com/en-us/excel/functions/is-functions
+# docs ISNUMBER https://support.microsoft.com/en-us/excel/functions/is-functions
+# docs ISTEXT https://support.microsoft.com/en-us/excel/functions/is-functions
+
+# Text ordering (§5): by Unicode code point, case-sensitive like `==`.
+# vinex-rule §5: an uppercase letter orders before every lowercase one
+upper_first = "a" < "B"  # => false
+
+# vinex-rule §5: code point order, not a collation
+zebra_first = "Zebra" < "apple"  # => true
+
+# vinex-rule §5: a prefix orders first; the empty text before any other
+prefix_first = "" < "a" and "a" < "aa"  # => true
+
+# vinex-rule §5: an accented letter orders by its code point, after `z`
+accent_after = "é" > "z"  # => true
+
+# vinex-rule §5: a character outside the Basic Multilingual Plane orders after U+FFFF
+astral_after = "\u{1F600}" > "\u{FFFF}"  # => true
+
+# vinex-rule §5: equal text is `<=` and `>=` itself
+equal_text = "a" <= "a" and "a" >= "a"  # => true
+
+# vinex-rule §5: text doesn't compare with a number
+text_number = "a" < 1  # => !type
+
+table names
+| name   |
+| ------ |
+| apple  |
+| Zebra  |
+| banana |
+
+# vinex-rule §5: `sort by` orders text by code point
+sorted_names = (names sort by name).name  # => ["Zebra", "apple", "banana"]
+
+table keyed
+| name   | key = LOWER(name) |
+| ------ | ----------------- |
+| apple  | apple             |
+| Zebra  | zebra             |
+| banana | banana            |
+
+# vinex-rule §5: for another order, sort by a computed lowercase key
+sorted_keys = (keyed sort by key).name  # => ["apple", "banana", "Zebra"]
+
+# vinex-rule §5: MIN and MAX take no text
+min_text = MIN("b", "a")  # => !type
+
+# IF, IFS, SWITCH (§7.3, §13.1): conditions are bools (§5).
+# ref closed-form = 1
+if_true = IF(true, 1, 2)  # => 1
+
+# ref closed-form = "Within Budget"
+if_false = IF(90 > 100, "Over Budget", "Within Budget")  # => "Within Budget"
+
+# vinex-rule §13.1: IF without a value for false gives false, as Excel
+# ref closed-form = false
+if_no_else = IF(false, 1)  # => false
+
+# vinex-rule §12.2: the branch not taken is not evaluated
+# ref closed-form = 2
+if_lazy = IF(false, 1 / 0, 2)  # => 2
+
+# vinex-rule §5: a condition is a bool, not a number
+# ref closed-form = !type
+if_number = IF(1, 2, 3)  # => !type
+
+# ref excel-doc IFS: "F"
+# ref closed-form = "F"
+ifs_doc = IFS(58 > 89, "A", 58 > 79, "B", 58 > 69, "C", 58 > 59, "D", true, "F")  # => "F"
+
+# ref closed-form = "B"
+ifs_second = IFS(85 > 89, "A", 85 > 79, "B", true, "F")  # => "B"
+
+# ref excel-doc IFS: #N/A
+# ref closed-form = !not-found
+ifs_none = IFS(false, 1, 1 > 2, 2)  # => !not-found
+
+# vinex-rule §5: an IFS condition is a bool
+# ref closed-form = !type
+ifs_number = IFS(1, 2)  # => !type
+
+# vinex-rule §12.1: IFS takes condition, value pairs
+ifs_odd = IFS(true, 1, false)  # => !arg
+
+# ref excel-doc SWITCH: #N/A
+# ref closed-form = !not-found
+switch_doc_none = SWITCH(99, 1, "Sunday", 2, "Monday", 3, "Tuesday")  # => !not-found
+
+# ref excel-doc SWITCH: "No match"
+# ref closed-form = "No match"
+switch_doc_default = SWITCH(99, 1, "Sunday", 2, "Monday", 3, "Tuesday", "No match")  # => "No match"
+
+# ref excel-doc SWITCH: "weekday"
+# ref closed-form = "weekday"
+switch_doc_weekday = SWITCH(2, 1, "Sunday", 7, "Saturday", "weekday")  # => "weekday"
+
+# ref excel-doc SWITCH: "Tuesday"
+# ref closed-form = "Tuesday"
+switch_doc_match = SWITCH(3, 1, "Sunday", 2, "Monday", 3, "Tuesday", "No match")  # => "Tuesday"
+
+# vinex-rule §12.2: SWITCH matches text as == does, case-sensitively
+# ref closed-form = 0
+switch_case = SWITCH("A", "a", 1, 0)  # => 0
+
+# IFERROR, IFNA (§12.2).
+# ref excel-doc IFERROR: 6
+# ref closed-form = 6
+iferror_doc = IFERROR(210 / 35, "Error in calculation")  # => 6
+
+# ref excel-doc IFERROR: "Error in calculation"
+# ref closed-form = "Error in calculation"
+iferror_doc_error = IFERROR(55 / 0, "Error in calculation")  # => "Error in calculation"
+
+# vinex-rule §12.2: an error in the fallback is the result
+# ref closed-form = !div-zero
+iferror_fallback_error = IFERROR(1 / 0, 1 / 0)  # => !div-zero
+
+# ref closed-form = "Not found"
+ifna_not_found = IFNA(XLOOKUP("Seattle", ["Boston"], [1]), "Not found")  # => "Not found"
+
+# ref closed-form = 5
+ifna_value = IFNA(5, 0)  # => 5
+
+# vinex-rule §13.1: IFNA catches only `not-found`
+# ref closed-form = !div-zero
+ifna_other_error = IFNA(1 / 0, 0)  # => !div-zero
+
+# AND, OR, NOT (§13.1, §13.4).
+# ref closed-form = false
+and_both = AND(true, false)  # => false
+
+# ref closed-form = true
+and_list = AND(true, [true, 2 > 1])  # => true
+
+# vinex-rule §5: an AND argument is a bool
+# ref closed-form = !type
+and_number = AND(1)  # => !type
+
+# ref closed-form = true
+or_list = OR([false, true])  # => true
+
+# vinex-rule §5: an OR argument is a bool
+# ref closed-form = !type
+or_text = OR("a")  # => !type
+
+# vinex-rule §5: outside Excel mode a list's text is no bool either
+and_list_text = AND([true, "x"])  # => !type
+
+# ref closed-form = true
+xor_one = XOR(true, false)  # => true
+
+# vinex-rule §5: an XOR argument is a bool
+# ref closed-form = !type
+xor_number = XOR(1)  # => !type
+
+# ref closed-form = false
+not_doc = NOT(1 + 1 == 2)  # => false
+
+# ref closed-form = true
+not_false = NOT(50 > 100)  # => true
+
+# vinex-rule §5: NOT takes a bool
+# ref closed-form = !type
+not_number = NOT(1)  # => !type
+
+# ISBLANK, ISERROR, ISNUMBER, ISTEXT (§9.7, §12.2): they look at an error too.
+# ref excel-doc ISBLANK: false
+# ref closed-form = false
+isblank_doc = ISBLANK("Gold")  # => false
+
+# vinex-rule §9.7: empty text is not blank
+# ref closed-form = false
+isblank_empty_text = ISBLANK("")  # => false
+
+# vinex-rule §9.7: a blank is blank
+isblank_blank = ISBLANK(blank)  # => true
+
+# vinex-rule §12.1: ISBLANK takes one argument
+isblank_two = ISBLANK(1, 2)  # => !arg
+
+# ref excel-doc ISERROR: true
+iserror_doc = ISERROR([1][2])  # => true
+
+# ref closed-form = true
+iserror_div = ISERROR(1 / 0)  # => true
+
+# ref closed-form = false
+iserror_value = ISERROR(1)  # => false
+
+# vinex-rule §12.1: ISERROR takes one argument
+iserror_none = ISERROR()  # => !arg
+
+# ref excel-doc ISNUMBER: true
+# ref closed-form = true
+isnumber_doc = ISNUMBER(4)  # => true
+
+# ref excel-doc ISNUMBER: true
+# ref closed-form = true
+isnumber_doc_cell = ISNUMBER(330.92)  # => true
+
+# vinex-rule §5: a quantity is a number, a date isn't
+# ref closed-form = false
+isnumber_date = ISNUMBER(2026-01-01)  # => false
+
+# ref closed-form = false
+isnumber_error = ISNUMBER(1 / 0)  # => false
+
+# vinex-rule §12.1: ISNUMBER takes one argument
+isnumber_two = ISNUMBER(1, 2)  # => !arg
+
+# ref excel-doc ISTEXT: true
+# ref closed-form = true
+istext_doc = ISTEXT("Region1")  # => true
+
+# ref closed-form = false
+istext_number = ISTEXT(1)  # => false
+
+# vinex-rule §12.1: ISTEXT takes one argument
+istext_two = ISTEXT(1, 2)  # => !arg
+

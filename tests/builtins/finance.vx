@@ -1,0 +1,182 @@
+# vinex 0.1
+# Characterisation: finance (SPEC §13.2).
+# docs FV https://support.microsoft.com/office/fv-function-2eef9f44-a084-4c61-bdd8-4fe4bb1b71b3
+# docs PMT https://support.microsoft.com/office/pmt-function-0214da64-9a63-4996-bc20-214433fa6441
+# docs PV https://support.microsoft.com/office/pv-function-23879d31-0e02-4321-be01-da16e8168cbd
+# docs NPV https://support.microsoft.com/office/npv-function-8672cb67-2576-4d07-b67b-ac28acf2a568
+
+# ref excel-doc FV: 2581.40
+# ref closed-form = 2643357055037623453414407/1024000000000000000000
+fv_doc = FV(0.06/12, 10, -200, -500, 1)  # => 2,581.4034
+
+# ref excel-doc FV: 12682.50
+# ref closed-form = 126825030131969720661201/10000000000000000000
+fv_monthly = FV(0.12/12, 12, -1000)  # => 12,682.503
+
+# ref excel-doc FV: 82846.25
+# ref closed-form = 82846.2463718995
+fv_start = FV(0.11/12, 35, -2000, 0, 1)  # => 82,846.2464
+
+# ref excel-doc PMT: -1037.03
+# ref closed-form = -1232535590067343702800200/1188522132260155542003
+pmt_doc = PMT(0.08/12, 10, 10000)  # => -1,037.0321
+
+# ref excel-doc PMT: -1030.16
+# ref closed-form = -408124367571968113510000/396174044086718514001
+pmt_start = PMT(0.08/12, 10, 10000, 0, 1)  # => -1,030.1643
+
+# ref excel-doc PV: -59777.15
+# ref closed-form = -59777.1458511880
+pv_doc = PV(0.08/12, 240, 500)  # => -59,777.1459
+
+# ref excel-doc NPV: 1188.44
+# ref closed-form = 17400000/14641
+npv_doc = NPV(10%, -10000, 3000, 4200, 6800)  # => 1,188.4434
+
+# vinex-rule §13.2: PMT with zero periods is a `domain` error
+zero_periods = PMT(5%, 0, 100)  # => !domain
+
+# A payment per a shorter period than the rate's: Excel's FV(6%, 10, -1200).
+# ref closed-form = 15816.95 USD
+saved = FV(6%/year, 10 years, -100 USD/month)  # => 15,816.95 USD
+
+# ref closed-form = 8832.10 USD
+pv_monthly = PV(6%/year, 10 years, -100 USD/month)  # => 8,832.10 USD
+
+# ref closed-form = !arg
+start = FV(6%/year, 10 years, -100 USD/month, 0 USD, 1)  # => !arg
+
+# Amounts: the result is in the money unit, never per time (B-S1).
+# ref closed-form = 25743740121837683/19531250000000
+fv_plain_years = FV(6%/year, 10 years, -100)  # => 1,318.0795
+
+# ref closed-form = 252632317396990233762642401/204800000000000000000000 USD
+fv_amount = FV(0.5%/month, 12 months, -100 USD)  # => 1,233.56 USD
+
+# ref closed-form = 6439880978201/5120000000 kg
+fv_kg = FV(5%, 10, -100 kg)  # => 1,257.7893 kg
+
+# ref closed-form = -83399404891005/6439880978201
+pmt_plain = PMT(5%, 10, 100)  # => -12.9505
+
+# PMT is the money unit per period: `month^-1` for plain money.
+# ref closed-form = -1798.6515754582572 month^-1
+pmt_plain_period = PMT(0.5%/month, 360, 300000)  # => -1,798.6516 month^-1
+
+# A plain 0 goes with any unit (B-S2).
+# ref closed-form = -1789.7030601574698 USD/month
+pmt_start_zero = PMT(0.5%/month, 360 months, 300000 USD, 0, 1)  # => -1,789.70 USD/month
+
+# ref closed-form = -22098334710081733812000244445552555498100/3566908465117164100520051333566036654601
+pmt_type_one = PMT(5%, 30, 100, 0, 1)  # => -6.1954
+
+# vinex-rule §13.2: the payment timing is 0 (end of period) or 1 (start of period)
+type_two = PMT(5%, 30, 100, 0, 2)  # => !arg
+
+# ref closed-form = !arg
+pv_per_time = PMT(0.5%/month, 360, 300000 USD/month)  # => !arg
+
+# ref closed-form = !arg
+pmt_per_time_plain_rate = FV(5%, 10, -100 USD/month)  # => !arg
+
+# ref closed-form = !arg
+pmt_time_exponent = FV(0.5%/month, 10, -100 years)  # => !arg
+
+# Declared so that the currency rule below is tested with a rate vinex could use.
+rate EUR = 1.1 USD
+
+# vinex-rule §13.2: currencies never convert in a finance call, even with a declared rate
+mixed_currencies = PMT(5%, 10, 100 USD, 10 EUR)  # => !unit-mismatch
+
+# vinex-rule §13.2: a plain number other than 0 beside a quantity is a mismatch
+plain_beside = PMT(5%, 10, 100 USD, 10)  # => !unit-mismatch
+
+# A payment per a longer period earns from the end of its own period:
+# k = 12 months a payment, R = 1.005^12 - 1 a year (verified separately as
+# the sum of 12000 * 1.005^(360 - 12j), j = 1..30).
+# ref closed-form = 977189.3769443082086 USD
+yearly = FV(0.5%/month, 30 years, -12000 USD/year)  # => 977,189.38 USD
+
+# ref closed-form = 977189.3769443082086 USD
+yearly_count = FV(0.5%/month, 360, -12000 USD/year)  # => 977,189.38 USD
+
+# ref closed-form = 1037460.2794914668028 USD
+yearly_start = FV(0.5%/month, 30 years, -12000 USD/year, 0, 1)  # => 1,037,460.28 USD
+
+# ref closed-form = 162254.4082064010299 USD
+yearly_pv = PV(0.5%/month, 30 years, -12000 USD/year)  # => 162,254.41 USD
+
+# ref closed-form = 1200 USD
+one_year = FV(0.5%/month, 1 year, -1200 USD/year)  # => 1,200 USD
+
+# A week is 7 days, a month 365.2425 / 12 days: -434.8125 USD a month.
+# ref closed-form = 436775.6968964399374 USD
+weekly = FV(0.5%/month, 30 years, -100 USD/week)  # => 436,775.70 USD
+
+# ref closed-form = 16387.9346806462646 USD
+monthly = FV(6%/year to %/month, 10 years, -100 USD/month)  # => 16,387.93 USD
+
+# With no growth per payment period, each of the 30 payments is added.
+# ref closed-form = 360000 USD
+no_growth = FV(0%/month, 30 years, -12000 USD/year)  # => 360,000 USD
+
+# ref closed-form = 360000 USD
+no_growth_start = FV(0%/month, 30 years, -12000 USD/year, 0, 1)  # => 360,000 USD
+
+# ref closed-form = 360000 USD
+no_growth_pv = PV(0%/month, 30 years, -12000 USD/year)  # => 360,000 USD
+
+# ref closed-form = 1000
+no_rate = FV(0%, 10, -100)  # => 1,000
+
+# A base unit of the file's own is money like any other.
+unit seat
+
+# ref closed-form = -83399404891005/6439880978201 USD/seat
+per_seat = PMT(5%, 10, 100 USD/seat)  # => -12.95 USD/seat
+
+# ref closed-form = !arg
+partial_year = FV(0.5%/month, 30.5 years, -12000 USD/year)  # => !arg
+
+# ref closed-form = !arg
+partial_period = FV(1%/week, 52, -100 USD/month)  # => !arg
+
+# ref closed-form = !arg
+squared_period = FV(5%, 10, -100 USD/month^2)  # => !arg
+
+# Each NPV value is one period's cash flow: an amount, or per a time no longer
+# than the rate's period, converted to it.
+# ref closed-form = 2000/21 USD
+npv_monthly = NPV(5%/month, 100 USD/month)  # => 95.24 USD
+
+# ref closed-form = 8000/7 USD
+npv_summed = NPV(5%/year, 100 USD/month)  # => 1,142.86 USD
+
+# A plain 0 goes with any unit.
+# ref closed-form = 2000/11 USD
+npv_zero = NPV(10%, 0, 110 USD, 121 USD)  # => 181.82 USD
+
+# ref closed-form = !arg
+npv_plain_rate = NPV(5%, 100 USD/month)  # => !arg
+
+# ref closed-form = !arg
+npv_longer = NPV(5%/month, 100 USD/year)  # => !arg
+
+# vinex-rule §13.2: a plain number other than 0 beside a quantity is a mismatch
+npv_plain_beside = NPV(10%, 110 USD, 121)  # => !unit-mismatch
+
+# Periods of one size are one period, whatever their names.
+unit qtr = 3 months
+unit quarter = 3 months
+
+# ref closed-form = 83685272684360901/100000000000000 USD
+same_size_period = FV(1%/qtr, 8, -100 USD/quarter, 0, 1)  # => 836.85 USD
+
+# vinex-rule §13.2: time is read by dimension: energy has time exponent -2
+energy_payment = FV(5%, 10, -100 kW*h)  # => !arg
+
+# vinex-rule §13.2: time is read by dimension, however the unit is written
+energy_amount = FV(5%, 10, -100 kWh)  # => !arg
+
+# vinex-rule §13.2: a payment per time needs a rate with a period
+pv_per_time_plain_rate = PV(5%, 10, 100 USD/month)  # => !arg

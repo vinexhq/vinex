@@ -1,0 +1,314 @@
+# vinex 0.1
+# Characterisation: Excel mode (SPEC §4.3, §9.3, §10.2, §13.6), in grids and
+# `excel` tables. A grid's references are indented with its cells and name the
+# cell (`g.B1`). Each excel-doc value was checked against its page on 2026-12-10;
+# a grid holds the page's example data in the page's cells.
+# docs MAX https://support.microsoft.com/en-us/excel/functions/max-function
+# docs AVERAGE https://support.microsoft.com/en-us/excel/functions/average-function
+# docs COUNT https://support.microsoft.com/en-us/excel/functions/count-function
+# docs COUNTBLANK https://support.microsoft.com/en-us/excel/functions/countblank-function
+# docs AND https://support.microsoft.com/en-us/excel/functions/and-function
+# docs OR https://support.microsoft.com/en-us/excel/functions/or-function
+# docs DATE https://support.microsoft.com/en-us/excel/functions/date-function
+# docs EDATE https://support.microsoft.com/en-us/excel/functions/edate-function
+# docs EOMONTH https://support.microsoft.com/office/eomonth-function-7314ffa1-2bc9-4005-9d66-f49db127d628
+# docs NPV https://support.microsoft.com/office/npv-function-8672cb67-2576-4d07-b67b-ac28acf2a568
+
+# The inputs every grid below reads: a number, a bool, numeric text, a date, and
+# `A9` left empty.
+grid g
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  A6: TRUE
+  A7: False
+  # vinex-rule §4.3: in Excel mode `TRUE`, in any case, is the boolean
+  B1: = TRUE + 1  # => 2
+  # vinex-rule §4.3: in Excel mode `FALSE`, in any case, is the boolean
+  B2: = fAlSe  # => false
+  # vinex-rule §9.3: an Excel-mode cell `TRUE` or `FALSE`, in any case, is a boolean
+  B3: = A6 + A7  # => 1
+
+# Coercion (§10.2): each argument converts by what its parameter takes.
+grid c
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  # ref closed-form = 0
+  B1: = ABS(A9)  # => 0
+  # ref closed-form = 0
+  B2: = ROUND(A9, 0)  # => 0
+  # vinex-rule §10.2: a blank where text is needed is ""
+  B3: = LEN(A9)  # => 0
+  # vinex-rule §10.2: a blank where text is needed is ""
+  B4: = UPPER(A9)  # => ""
+  # ref closed-form = 1
+  B5: = ABS(A3)  # => 1
+  # ref closed-form = 5
+  B6: = ABS(A4)  # => 5
+  # ref closed-form = 46023
+  B7: = ABS(A5)  # => 46,023
+  # ref closed-form = !type
+  B8: = ABS("x")  # => !type
+  # vinex-rule §13.6: serial 0 is 1900-01-00
+  B9: = YEAR(A9)  # => 1,900
+  # ref closed-form = 1900
+  B10: = YEAR(TRUE)  # => 1,900
+  # ref closed-form = 2023
+  B11: = YEAR(45000)  # => 2,023
+  # ref closed-form = 2026
+  B12: = YEAR("2026-01-01")  # => 2,026
+  # ref closed-form = !domain
+  B13: = YEAR(-1)  # => !domain
+  # ref closed-form = !type
+  B14: = YEAR("x")  # => !type
+  # ref closed-form = 2026-01-01
+  B15: = EDATE(A5, A9)  # => 2026-01-01
+  # vinex-rule §13.6: serial 0 is 1900-01-00
+  B16: = DAY(A9)  # => 0
+  # vinex-rule §13.6: serial 0 is 1900-01-00
+  B17: = DATE(YEAR(A9), MONTH(A9) + 1, 1)  # => 1900-02-01
+  # ref closed-form = 29
+  B18: = DAY(60)  # => 29
+  # ref closed-form = 3
+  B19: = MONTH(61)  # => 3
+  # vinex-rule §10.2: a bool where a date is needed is serial 1 or 0
+  B20: = DAYS(TRUE, FALSE)  # => 1
+  # vinex-rule §10.2: a number with a unit where a date is needed is `type`
+  B21: = YEAR(5 USD)  # => !type
+  # vinex-rule §10.2: text that reads as a number with a unit is no date: `type`
+  B22: = YEAR("5 USD")  # => !type
+  # vinex-rule §10.2: only a plain fraction is truncated where a whole number is needed
+  B23: = LEFT("abcdef", 2.5 kg)  # => !arg
+  # vinex-rule §10.2: Excel's parts are a serial's; a date keeps its own
+  A6: 1899-12-31
+  B24: = YEAR(A6)  # => 1,899
+  # vinex-rule §10.2: text reads as a data cell, so a date's text keeps its parts
+  B25: = YEAR("1899-12-31")  # => 1,899
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B26: = AND(A6)  # => false
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B27: = OR(A6)  # => false
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B28: = XOR(A6, A5)  # => true
+  # vinex-rule §10.2: a date as a condition is its serial: non-zero is `true`
+  B29: = IF(A6, "t", "f")  # => "f"
+
+# Dates are serial numbers (§10.2): from 1899-12-30.
+grid s
+  A5: 2026-01-01
+  A7: 1900-01-15
+  # ref closed-form = 46023
+  B1: = A5 * 1  # => 46,023
+  # ref closed-form = 77
+  B2: = 46100 - A5  # => 77
+  # ref closed-form = 2026-02-01
+  B3: = A5 + 31  # => 2026-02-01
+  # ref closed-form = 0
+  B4: = A5 - A5  # => 0
+  # ref closed-form = true
+  B5: = A5 > 40000  # => true
+  # ref closed-form = true
+  B6: = A5 == 46023  # => true
+  # ref closed-form = 15
+  B7: = DAY(A7 * 1)  # => 15
+  # ref closed-form = 1900-01-15
+  B8: = EDATE(15, 0)  # => 1900-01-15
+
+# The reference rule (§10.2): text and bools from a reference are skipped by the
+# aggregates, and converted when given directly.
+grid r
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  # vinex-rule §10.2: a bool from a reference is skipped
+  B1: = SUM(A3)  # => 0
+  # vinex-rule §10.2: a given bool is a number
+  B2: = SUM(TRUE, 1)  # => 2
+  # vinex-rule §10.2: numeric text from a reference is skipped
+  B3: = MAX(A4, 3)  # => 3
+  # vinex-rule §10.2: given numeric text is a number
+  B4: = MAX("5", 3)  # => 5
+  # vinex-rule §10.2: a range counts a date as its serial and skips text and bools
+  B5: = SUM(A1:A5)  # => 46,028
+  # vinex-rule §10.2: COUNT counts given bools and numeric text, not given other text
+  B6: = COUNT(TRUE, "5", "x")  # => 2
+  # vinex-rule §10.2: COUNT skips bools and text from a reference
+  B7: = COUNT(A1:A5)  # => 2
+  # vinex-rule §10.2: AND reads a bool from a reference
+  B8: = AND(A3)  # => true
+  # vinex-rule §10.2: AND skips text and blanks from a reference
+  B9: = AND(A3, A4, A9)  # => true
+  # vinex-rule §10.2: OR reads a number from a reference, non-zero is true
+  B10: = OR(A1:A4)  # => true
+  # vinex-rule §10.2: XOR skips text from a reference
+  B11: = XOR(A4, A3)  # => true
+  # ref excel-doc AND: #VALUE!
+  B12: = AND(A9)  # => !arg
+  # ref excel-doc OR: #VALUE!
+  B13: = OR(A4)  # => !arg
+  # vinex-rule §10.2: COUNTBLANK counts a cell holding ""
+  A6: ""
+  B14: = COUNTBLANK(A6:A9)  # => 4
+  # vinex-rule §10.2: PRODUCT, AVERAGE and MEDIAN skip a bool from a reference
+  B15: = PRODUCT(A3, 2) + AVERAGE(A3, 4) + MEDIAN(A3, 1, 3)  # => 8
+  # vinex-rule §13.6: PRODUCT given no number is 1, the empty product
+  B16: = PRODUCT(A3, A9)  # => 1
+  # vinex-rule §13.6: a reference is one only by syntax, so IF's result is a given value
+  B17: = SUM(IF(TRUE, A3, 0))  # => 1
+
+# Microsoft's first NPV example: A2 the rate, A3 the cost a year from today, A4:A6
+# the returns. Its page: "only numbers in that array or reference are counted", and
+# empty cells, logical values and text are ignored, given or in a reference.
+grid p
+  A2: 0.1
+  A3: -10000
+  A4: 3000
+  A5: 4200
+  A6: 6800
+  A10: 100
+  A11: true
+  A12: "5"
+  A14: 100
+  # ref excel-doc NPV: 1188.44
+  B1: = NPV(A2, A3, A4, A5, A6)  # => 1,188.4434
+  # ref closed-form = 21000/121
+  B2: = NPV(10%, A10, A13, A14)  # => 173.5537
+  # ref closed-form = 21000/121
+  B3: = NPV(10%, A10, A11, A12, A14)  # => 173.5537
+  # ref closed-form = 21000/121
+  B4: = NPV(10%, 100, TRUE, "5", 100)  # => 173.5537
+
+# Microsoft's MAX and AVERAGE examples: A2:A6 holds 10, 7, 9, 27, 2.
+grid m
+  A2: 10
+  A3: 7
+  A4: 9
+  A5: 27
+  A6: 2
+  # ref excel-doc MAX: 27
+  B1: = MAX(A2:A6)  # => 27
+  # ref excel-doc MAX: 30
+  B2: = MAX(A2:A6, 30)  # => 30
+  # ref excel-doc AVERAGE: 11
+  B3: = AVERAGE(A2:A6)  # => 11
+  # ref excel-doc AVERAGE: 10
+  B4: = AVERAGE(A2:A6, 5)  # => 10
+
+# Microsoft's COUNT example: a date, two numbers, TRUE and #DIV/0!.
+grid n
+  A2: 2008-12-08
+  A3: 19
+  A4: 22.24
+  A5: TRUE
+  A6: = 1/0  # => !div-zero
+  # ref excel-doc COUNT: 3
+  B1: = COUNT(A2:A6)  # => 3
+  # ref excel-doc COUNT: 4
+  B2: = COUNT(A2:A6, 2)  # => 4
+
+# Microsoft's COUNTBLANK example: A2:B4 holds 6, blank, blank, 27, 4, 34.
+grid k
+  A2: 6
+  B3: 27
+  A4: 4
+  B4: 34
+  # ref excel-doc COUNTBLANK: 2
+  C1: = COUNTBLANK(A2:B4)  # => 2
+
+# Text (§10.2): numbers in Excel's General format, bools as TRUE/FALSE, dates
+# as their serials; text compares in lowercase.
+grid t
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  # ref closed-form = "x0.333333333333333"
+  B1: = "x" & 1/3  # => "x0.333333333333333"
+  # ref closed-form = "x1234567"
+  B2: = "x" & 1234567  # => "x1234567"
+  # ref closed-form = "x1.23456789012346E+17"
+  B3: = "x" & 123456789012345678  # => "x1.23456789012346E+17"
+  # ref closed-form = "x1E-10"
+  B4: = "x" & 1/10000000000  # => "x1E-10"
+  # ref closed-form = "TRUE46023"
+  B5: = A3 & A5 & A9  # => "TRUE46023"
+  # ref closed-form = 17
+  B6: = LEN(1/3)  # => 17
+  # ref closed-form = "T"
+  B7: = LEFT(TRUE, 1)  # => "T"
+  # ref closed-form = 5
+  B8: = LEN(A5)  # => 5
+  # vinex-rule §10.2: CONCAT writes a range's numbers, bools and dates as Excel does
+  B9: = CONCAT(A1:A5)  # => "5TRUE546023"
+  # vinex-rule §10.2: TEXT of a date with a number format is its serial
+  B10: = TEXT(A5, "0")  # => "46023"
+  # vinex-rule §10.2: TEXT of a number with a date format is the date of that serial
+  B11: = TEXT(46023, "yyyy-mm-dd")  # => "2026-01-01"
+  # vinex-rule §10.2: TEXT formats numeric text and returns other text unchanged
+  B12: = TEXT(A4, "0.00") & TEXT("abc", "0")  # => "5.00abc"
+  # ref closed-form = false
+  B13: = "A" < "a"  # => false
+  # ref closed-form = true
+  B14: = "a" == "A"  # => true
+  # ref closed-form = true
+  B15: = A9 >= ""  # => true
+  # vinex-rule §10.2: a quantity with a unit in a character function is `type`
+  B16: = LEN(5 USD)  # => !type
+  # vinex-rule §13.6: in Excel mode TEXT with an empty format is ""
+  B17: = TEXT(1, A9)  # => ""
+  # vinex-rule §10.2: TEXT's format is text, a number its General format
+  B18: = TEXT(1.5, 0)  # => "2"
+  # vinex-rule §10.2: only a plain number with a date format is the date of that serial
+  B19: = TEXT(5 USD, "yyyy")  # => !type
+
+# Excel's numeric rules (§10.2): DATE's year, truncation, 0^0, the finance type,
+# ISNUMBER of a date, text conditions. EDATE's page truncates a fraction of months
+# ("If months is not an integer, it is truncated"), but its example moves by whole
+# months, so B6 and B7 have closed-form references.
+grid x
+  A2: 2011-01-15
+  A5: 2026-01-01
+  # ref closed-form = 1926-01-01
+  B1: = DATE(26, 1, 1)  # => 1926-01-01
+  # ref excel-doc DATE: 2008-01-02
+  B2: = DATE(108, 1, 2)  # => 2008-01-02
+  # ref excel-doc DATE: #NUM!
+  B3: = DATE(10000, 1, 1)  # => !domain
+  # ref excel-doc DATE: #NUM!
+  B4: = DATE(-1, 1, 1)  # => !domain
+  # ref closed-form = "a"
+  B5: = LEFT("abc", 1.9)  # => "a"
+  # ref closed-form = 2011-02-15
+  B6: = EDATE(A2, 1.5)  # => 2011-02-15
+  # ref closed-form = 2025-12-01
+  B7: = EDATE(A5, -1.5)  # => 2025-12-01
+  # vinex-rule §10.2: 0^0 is Excel's #NUM!
+  B8: = 0^0  # => !domain
+  # vinex-rule §10.2: POWER(0, 0) is Excel's #NUM!, a blank base being 0
+  B9: = POWER(A9, 0)  # => !domain
+  # vinex-rule §13.6: the finance type in Excel mode: non-zero is 1 (as LibreOffice)
+  B10: = PMT(5%, 30, 100, 0, 2)  # => -6.1954
+  # vinex-rule §10.2: ISNUMBER of a date is true in Excel mode
+  B11: = ISNUMBER(A5)  # => true
+  # vinex-rule §13.6: IF accepts the text TRUE as a condition
+  B12: = IF("TRUE", 1, 2)  # => 1
+  # vinex-rule §10.2: other text is no condition
+  B13: = IF("yes", 1, 2)  # => !type
+  # ref excel-doc EDATE: #VALUE!
+  B14: = EDATE(-1, 1)  # => !type
+  # ref excel-doc EOMONTH: #NUM!
+  B15: = EOMONTH(-1, 0)  # => !domain
+
+# Text order (§13.6): the lowercase text by code point, which may differ from
+# Excel's collation (where each of these is TRUE: unverified).
+grid o
+  # vinex-rule §13.6: `~` is after `a` by code point
+  B1: = "~" < "a"  # => false
+  # vinex-rule §13.6: `é` is after `f` by code point
+  B2: = "é" < "f"  # => false
+  # vinex-rule §13.6: `ß` is after `t` by code point
+  B3: = "ß" < "t"  # => false

@@ -31,6 +31,13 @@ tried hard to break it and couldn't.
 
 **Verify, don't assume:** build it and run it. Write the `.vx` file or command that breaks it.
 
+**Don't repeat the author's checks.** The full gate, per-commit checks, `perf.py` and
+differentials are recorded in the phase file's Handover; don't re-run them (CI re-checks
+the tip). Spend the time on scenarios that break the change and on focused tests
+(`cargo nextest run <filter>`). Re-run a recorded check only to test a specific suspicion,
+and say which. A missing or doubtful Handover entry is a finding. Your review file needs no
+gate before it is committed.
+
 **Report** each finding as:
 - **Severity:** blocker / should-fix / nit
 - **Where:** file:line or spec section

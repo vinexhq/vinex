@@ -1523,7 +1523,10 @@ fn cmd_set(
                     Value::Text(t) => vinex::value::text_cell(t, &ev.reg),
                     _ => typed.to_string(),
                 };
-                (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
+                (
+                    doc::literal_cell(&shown, &table.cols[c], &ev.reg, table.excel),
+                    shown,
+                )
             }
             (None, Some(f)) => {
                 if write && vinex::text::needs_escape(&f) {
@@ -1550,7 +1553,10 @@ fn cmd_set(
             (None, None) if typed.is_empty() => (CellContent::Blank, String::new()),
             (None, None) => {
                 let shown = vinex::value::text_cell(typed, &ev.reg);
-                (doc::literal_cell(&shown, &table.cols[c], &ev.reg), shown)
+                (
+                    doc::literal_cell(&shown, &table.cols[c], &ev.reg, table.excel),
+                    shown,
+                )
             }
         };
         // A literal converted into the column's unit between calendar and

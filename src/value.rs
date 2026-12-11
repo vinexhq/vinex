@@ -105,6 +105,9 @@ pub struct ErrInfo {
     /// It wins at the point of reading, like `cycle` and `unknown-name`: a
     /// static `ref` error (§12.2).
     pub wins: bool,
+    /// The argument, by index, that must be a whole number and isn't: the
+    /// evaluator writes the hint to round it, with its source (§13.4).
+    pub round_arg: Option<usize>,
 }
 
 /// A place an error passed through on its way to a value (§12.2 `cause`).
@@ -165,6 +168,7 @@ impl VxError {
                 hint,
                 origin,
                 wins: false,
+                round_arg: None,
             }),
             link: None,
         }
@@ -631,16 +635,33 @@ pub fn escape_controls(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub fn quote(s: &str) -> String {
+    quote_within(s, usize::MAX)
+}
+
+/// `s` quoted, escapes and all, while it fits in `cap` bytes; past that,
+/// cut after the last whole character or escape that fits, with `…` for
+/// the closing quote.
+fn quote_within(s: &str, cap: usize) -> String {
     let mut out = String::from("\"");
+    let mut buf = [0; 4];
     for (i, c) in s.char_indices() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if escaped_at(s, i, c) => out.push_str(&crate::text::escaped_char(c)),
-            _ => out.push(c),
+        let escape;
+        let piece = match c {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\t' => "\\t",
+            c if escaped_at(s, i, c) => {
+                escape = crate::text::escaped_char(c);
+                escape.as_str()
+            }
+            c => c.encode_utf8(&mut buf),
+        };
+        if out.len() + piece.len() > cap {
+            out.push('…');
+            return out;
         }
+        out.push_str(piece);
     }
     out.push('"');
     out
@@ -684,6 +705,13 @@ pub fn display_brief(v: &Value, reg: &Registry) -> String {
         out.text.push('…');
     }
     out.text
+}
+
+/// `s` quoted for a message, as [`display_brief`] shows a text: cut with
+/// `…` after about 1,000 bytes, without quoting the rest; shown whole, with
+/// its closing quote, when it fits.
+pub fn quote_brief(s: &str) -> String {
+    quote_within(s, 1000)
 }
 
 /// [`display_around`] as text (§11.2), or a `limit` error when it would be
@@ -1034,6 +1062,21 @@ impl ListErrors {
             }
             self.walked.insert(ptr, (items.clone(), depth, first));
         }
+    }
+}
+
+/// The text Excel mode makes of a plain number, a bool, a date or a blank
+/// (§10.2): the number's General format (`num::general`), `TRUE` or
+/// `FALSE`, the date's serial, `""`. `None` for any other value.
+pub fn excel_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Num(n) if n.unit.is_none() => Some(crate::num::general(&n.v)),
+        Value::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.into()),
+        Value::Date(d) => Some(crate::num::general(&crate::num::int(
+            crate::dates::excel_serial(*d),
+        ))),
+        Value::Blank => Some(String::new()),
+        _ => None,
     }
 }
 

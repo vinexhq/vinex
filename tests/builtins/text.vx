@@ -1,0 +1,503 @@
+# vinex 0.1
+# Characterisation: text (SPEC §5, §13.1, §13.3).
+# Each excel-doc value was checked against its page on 2026-12-10. FIND's page is
+# retired; its rules are SPEC's and its cases closed-form.
+# docs CONCAT https://support.microsoft.com/office/concat-function-9b1a9a3f-94ff-41af-9736-694cbd6b4ca2
+# docs TEXTJOIN https://support.microsoft.com/office/textjoin-function-357b449a-ec91-49d0-80c3-0e8fc845691c
+# docs LEN https://support.microsoft.com/office/29236f94-cedc-429d-affd-b5e33d2c67cb
+# docs LEFT https://support.microsoft.com/office/9203d2d2-7960-479b-84c6-1ea52b99640c
+# docs RIGHT https://support.microsoft.com/office/240267ee-9afa-4639-a02b-f19e1786cf2f
+# docs MID https://support.microsoft.com/office/mid-midb-functions-d5f9e25c-d7d6-472e-b568-4ecb12433028
+# docs UPPER https://support.microsoft.com/office/c11f29b3-d1a3-4537-8df6-04d0049963d6
+# docs LOWER https://support.microsoft.com/office/3f21df02-a80c-44b2-afaf-81358f9fdeb4
+# docs PROPER https://support.microsoft.com/office/proper-function-52a5a283-e8b2-49be-8506-b2887b889f94
+# docs TRIM https://support.microsoft.com/office/trim-function-410388fa-c5df-49c6-b16c-9e5630b479f9
+# docs SUBSTITUTE https://support.microsoft.com/office/6434944e-a904-4336-a9b0-1e58df3bc332
+# docs TEXT https://support.microsoft.com/office/text-function-20d5ac4d-7b94-49fd-bb38-93d29371225c
+
+# Character functions read a plain number's canonical text (§13.3, §14.3).
+# ref closed-form = 7
+len_number = LEN(1234567)  # => 7
+
+# ref closed-form = 36
+len_third = LEN(1/3)  # => 36
+
+# ref closed-form = 3
+len_percent = LEN(10%)  # => 3
+
+# ref closed-form = 4
+len_tiny = LEN(0.0000001)  # => 4
+
+# ref closed-form = 4
+len_huge = LEN(10000000000000000000000000000000000)  # => 4
+
+# ref closed-form = 35
+len_long = LEN(-1000000000000000000000000000000000)  # => 35
+
+# ref closed-form = "12"
+left_number = LEFT(1234.5, 2)  # => "12"
+
+# ref closed-form = "4.5"
+right_number = RIGHT(1234.5, 3)  # => "4.5"
+
+# ref closed-form = "1428"
+mid_number = MID(1/7, 3, 4)  # => "1428"
+
+# ref closed-form = 5
+find_number = FIND(5, 12345)  # => 5
+
+# ref closed-form = "1934"
+substitute_number = SUBSTITUTE(1234, 2, 9)  # => "1934"
+
+# ref closed-form = "5"
+upper_number = UPPER(5)  # => "5"
+
+# ref closed-form = "0.25"
+lower_percent = LOWER(25%)  # => "0.25"
+
+# Text.
+# ref closed-form = 3
+len_text = LEN("abc")  # => 3
+
+# ref closed-form = "a"
+left_default = LEFT("abc")  # => "a"
+
+# ref closed-form = "c"
+right_default = RIGHT("abc")  # => "c"
+
+# ref closed-form = "abc"
+left_beyond = LEFT("abc", 10)  # => "abc"
+
+# vinex-rule §13.3: case mapping is Unicode's full mapping, which may change the length (Excel's page doesn't say; §13.6 in phase 6)
+# ref closed-form = "STRASSE"
+upper_text = UPPER("Straße")  # => "STRASSE"
+
+# ref closed-form = "àb"
+lower_text = LOWER("ÀB")  # => "àb"
+
+# A quantity, a date or a bool is no text (§5).
+# vinex-rule §13.3: a quantity with a unit in a character function is a `type` error
+# ref closed-form = !type
+len_quantity = LEN(5 USD)  # => !type
+
+# vinex-rule §13.3: outside Excel mode a bool in a character function is a `type` error
+# ref closed-form = !type
+len_bool = LEN(true)  # => !type
+
+# vinex-rule §13.3: outside Excel mode a date in a character function is a `type` error
+# ref closed-form = !type
+upper_date = UPPER(2026-01-05)  # => !type
+
+# `&` builds labels from display text (§11.2).
+# vinex-rule §13.3: `&` shows a number as displayed, grouped
+label = "a" & 1234567  # => "a1,234,567"
+
+# vinex-rule §13.3: `LEN("" & 1234567)` counts the display's 9 characters
+len_label = LEN("" & 1234567)  # => 9
+
+# VALUE (§13.1).
+# vinex-rule §13.1: VALUE of a number is that number, exactly
+value_number = VALUE(1/3) * 3  # => 1
+
+# vinex-rule §13.1: VALUE of a date is that date
+value_date = VALUE(2026-01-05)  # => 2026-01-05
+
+# vinex-rule §13.1: VALUE parses text as a data cell does, with `,` grouping
+# ref closed-form = 1234.5
+value_grouped = VALUE("1,234.5")  # => 1,234.5
+
+# vinex-rule §13.1: text a data cell doesn't read is a `type` error
+# ref closed-form = !type
+value_parenthesised = VALUE("(5)")  # => !type
+
+# vinex-rule §13.1: VALUE of a bool is a `type` error
+# ref closed-form = !type
+value_bool = VALUE(true)  # => !type
+
+# Microsoft's documented examples, the cells written in.
+# ref excel-doc LEN: 11
+# ref closed-form = 11
+len_doc = LEN("Phoenix, AZ")  # => 11
+
+# ref excel-doc LEN: 0
+# ref closed-form = 0
+len_doc_empty = LEN("")  # => 0
+
+# ref excel-doc LEFT: "Sale"
+# ref closed-form = "Sale"
+left_doc = LEFT("Sale Price", 4)  # => "Sale"
+
+# ref excel-doc LEFT: "S"
+# ref closed-form = "S"
+left_doc_default = LEFT("Sweden")  # => "S"
+
+# ref excel-doc RIGHT: "Price"
+# ref closed-form = "Price"
+right_doc = RIGHT("Sale Price", 5)  # => "Price"
+
+# ref excel-doc RIGHT: "r"
+# ref closed-form = "r"
+right_doc_default = RIGHT("Stock Number")  # => "r"
+
+# ref excel-doc MID: "Fluid"
+# ref closed-form = "Fluid"
+mid_doc = MID("Fluid Flow", 1, 5)  # => "Fluid"
+
+# ref excel-doc MID: "Flow"
+# ref closed-form = "Flow"
+mid_doc_rest = MID("Fluid Flow", 7, 20)  # => "Flow"
+
+# ref excel-doc MID: ""
+# ref closed-form = ""
+mid_doc_beyond = MID("Fluid Flow", 20, 5)  # => ""
+
+# ref excel-doc UPPER: "TOTAL"
+# ref closed-form = "TOTAL"
+upper_doc = UPPER("total")  # => "TOTAL"
+
+# ref excel-doc UPPER: "YIELD"
+# ref closed-form = "YIELD"
+upper_doc_capital = UPPER("Yield")  # => "YIELD"
+
+# ref excel-doc LOWER: "e. e. cummings"
+# ref closed-form = "e. e. cummings"
+lower_doc = LOWER("E. E. Cummings")  # => "e. e. cummings"
+
+# ref excel-doc LOWER: "apt. 2b"
+# ref closed-form = "apt. 2b"
+lower_doc_digit = LOWER("Apt. 2B")  # => "apt. 2b"
+
+# ref excel-doc PROPER: "This Is A Title"
+# ref closed-form = "This Is A Title"
+proper_doc = PROPER("this is a TITLE")  # => "This Is A Title"
+
+# ref excel-doc PROPER: "2-Way Street"
+# ref closed-form = "2-Way Street"
+proper_doc_digit = PROPER("2-way street")  # => "2-Way Street"
+
+# ref excel-doc PROPER: "76Budget"
+# ref closed-form = "76Budget"
+proper_doc_after_digits = PROPER("76BudGet")  # => "76Budget"
+
+# ref excel-doc TRIM: "First Quarter Earnings"
+# ref closed-form = "First Quarter Earnings"
+trim_doc = TRIM(" First Quarter Earnings ")  # => "First Quarter Earnings"
+
+# ref excel-doc SUBSTITUTE: "Cost Data"
+# ref closed-form = "Cost Data"
+substitute_doc = SUBSTITUTE("Sales Data", "Sales", "Cost")  # => "Cost Data"
+
+# ref excel-doc SUBSTITUTE: "Quarter 2, 2008"
+# ref closed-form = "Quarter 2, 2008"
+substitute_doc_first = SUBSTITUTE("Quarter 1, 2008", "1", "2", 1)  # => "Quarter 2, 2008"
+
+# ref excel-doc SUBSTITUTE: "Quarter 1, 2012"
+# ref closed-form = "Quarter 1, 2012"
+substitute_doc_third = SUBSTITUTE("Quarter 1, 2011", "1", "2", 3)  # => "Quarter 1, 2012"
+
+# ref excel-doc CONCAT: "The sun will come up tomorrow."
+# ref closed-form = "The sun will come up tomorrow."
+concat_doc = CONCAT("The", " ", "sun", " ", "will", " ", "come", " ", "up", " ", "tomorrow.")  # => "The sun will come up tomorrow."
+
+# ref excel-doc CONCAT: "Stream population for brook trout species is 32/mile."
+concat_doc_number = CONCAT("Stream population for ", "brook trout", " ", "species", " is ", 32, "/mile.")  # => "Stream population for brook trout species is 32/mile."
+
+# ref excel-doc CONCAT: "Hauser, Andreas"
+# ref closed-form = "Hauser, Andreas"
+concat_doc_comma = CONCAT("Hauser", ", ", "Andreas")  # => "Hauser, Andreas"
+
+# CONCAT's page shows the `&` operator giving "Fourth & Pine" (an operator, not CONCAT).
+concat_doc_ampersand = "Fourth" & " & " & "Pine"  # => "Fourth & Pine"
+
+# ref excel-doc TEXTJOIN: "US Dollar, Australian Dollar, Chinese Yuan, Hong Kong Dollar, Israeli Shekel, South Korean Won, Russian Ruble"
+textjoin_doc = TEXTJOIN(", ", true, ["US Dollar", "Australian Dollar", "Chinese Yuan", "Hong Kong Dollar", "Israeli Shekel", "South Korean Won", "Russian Ruble"])  # => "US Dollar, Australian Dollar, Chinese Yuan, Hong Kong Dollar, Israeli Shekel, South Korean Won, Russian Ruble"
+
+# ref excel-doc TEXTJOIN: "a1, b1, a2, b2, a4, b4, a5, b5, a6, b6, a7, b7"
+textjoin_doc_skip = TEXTJOIN(", ", true, ["a1", "b1", "a2", "b2", "", "", "a4", "b4", "a5", "b5", "a6", "b6", "a7", "b7"])  # => "a1, b1, a2, b2, a4, b4, a5, b5, a6, b6, a7, b7"
+
+# ref excel-doc TEXTJOIN: "a1, b1, a2, b2, , , a4, b4, a5, b5, a6, b6, a7, b7"
+textjoin_doc_keep = TEXTJOIN(", ", false, ["a1", "b1", "a2", "b2", "", "", "a4", "b4", "a5", "b5", "a6", "b6", "a7", "b7"])  # => "a1, b1, a2, b2, , , a4, b4, a5, b5, a6, b6, a7, b7"
+
+# Excel's text rules (§13.3).
+# ref closed-form = "Hello-World O'Neil 2-Way"
+proper_after_non_letters = PROPER("hello-world o'neil 2-way")  # => "Hello-World O'Neil 2-Way"
+
+# ref closed-form = "École  Über"
+proper_accented = PROPER("éCOLE  ÜBER")  # => "École  Über"
+
+# ref closed-form = "a \t b"
+trim_spaces_only = TRIM("  a \t b  ")  # => "a \t b"
+
+# ref closed-form = ""
+trim_all_spaces = TRIM("   ")  # => ""
+
+# ref closed-form = ""
+left_zero = LEFT("abc", 0)  # => ""
+
+# ref closed-form = !arg
+left_negative = LEFT("abc", -1)  # => !arg
+
+# ref closed-form = !arg
+right_negative = RIGHT("abc", -1)  # => !arg
+
+# ref closed-form = !arg
+mid_start_zero = MID("abcdef", 0, 2)  # => !arg
+
+# ref closed-form = !arg
+mid_negative = MID("abcdef", 2, -1)  # => !arg
+
+# ref closed-form = "abc"
+substitute_empty = SUBSTITUTE("abc", "", "x")  # => "abc"
+
+# ref closed-form = "a-b+c"
+substitute_second = SUBSTITUTE("a-b-c", "-", "+", 2)  # => "a-b+c"
+
+# ref closed-form = "a-b-c"
+substitute_missing_instance = SUBSTITUTE("a-b-c", "-", "+", 3)  # => "a-b-c"
+
+# vinex-rule §13.3: instances are counted from the left without overlaps (Excel's page doesn't say; §13.6 in phase 6)
+# ref closed-form = "aab"
+substitute_no_overlap = SUBSTITUTE("aaaa", "aa", "b", 2)  # => "aab"
+
+# ref closed-form = !arg
+substitute_instance_zero = SUBSTITUTE("a-b", "-", "+", 0)  # => !arg
+
+# ref closed-form = 1
+find_doc = FIND("M", "Miriam McGovern")  # => 1
+
+# ref closed-form = 8
+find_doc_start = FIND("M", "Miriam McGovern", 3)  # => 8
+
+# ref closed-form = 4
+find_from = FIND("b", "abcb", 3)  # => 4
+
+# ref closed-form = 1
+find_empty = FIND("", "abc")  # => 1
+
+# ref closed-form = 4
+find_empty_at_end = FIND("", "abc", 4)  # => 4
+
+# ref closed-form = !arg
+find_beyond = FIND("b", "abc", 5)  # => !arg
+
+# ref closed-form = !arg
+find_start_zero = FIND("b", "abc", 0)  # => !arg
+
+# vinex-rule §13.3: no match is `not-found` (Excel gives #VALUE!), so IFNA catches it
+# ref closed-form = !not-found
+find_none = FIND("a", "b")  # => !not-found
+
+# vinex-rule §13.3: FIND is case-sensitive
+# ref closed-form = !not-found
+find_case = FIND("gloves", "Gloves (Youth)", 1)  # => !not-found
+
+# vinex-rule §13.3: CONCAT takes at least one argument
+# ref closed-form = !arg
+concat_none = CONCAT()  # => !arg
+
+# vinex-rule §13.3: characters are Unicode code points
+# ref closed-form = 2
+len_code_points = LEN("👍🏽")  # => 2
+
+# vinex-rule §13.3: TEXTJOIN's ignore_empty is a bool
+textjoin_not_bool = TEXTJOIN(", ", "yes", "a")  # => !type
+
+# TEXT (§13.3); Microsoft's examples, the dates' for 2016-10-12.
+# ref excel-doc TEXT: "1234.56"
+# ref closed-form = "1234.56"
+text_doc_fixed = TEXT(1234.56, "0.00")  # => "1234.56"
+
+# ref excel-doc TEXT: "1,235"
+# ref closed-form = "1,235"
+text_doc_grouped = TEXT(1234.56, "#,##0")  # => "1,235"
+
+# ref excel-doc TEXT: "-1,234.56"
+# ref closed-form = "-1,234.56"
+text_doc_negative = TEXT(-1234.56, "#,##0.00")  # => "-1,234.56"
+
+# ref excel-doc TEXT: "24%"
+# ref closed-form = "24%"
+text_doc_percent = TEXT(0.244740088, "0%")  # => "24%"
+
+# ref excel-doc TEXT: "24.5%"
+# ref closed-form = "24.5%"
+text_doc_percent_1 = TEXT(0.244740088, "0.0%")  # => "24.5%"
+
+# ref excel-doc TEXT: "24.47%"
+# ref closed-form = "24.47%"
+text_doc_percent_2 = TEXT(0.244740088, "0.00%")  # => "24.47%"
+
+# ref excel-doc TEXT: "28.5%"
+# ref closed-form = "28.5%"
+text_doc_percent_popular = TEXT(0.285, "0.0%")  # => "28.5%"
+
+# ref excel-doc TEXT: "12,200,000"
+# ref closed-form = "12,200,000"
+text_doc_thousands = TEXT(12200000, "#,###")  # => "12,200,000"
+
+# ref excel-doc TEXT: "12,200,000.00"
+# ref closed-form = "12,200,000.00"
+text_doc_thousands_decimals = TEXT(12200000, "0,000.00")  # => "12,200,000.00"
+
+# ref excel-doc TEXT: "0001234"
+# ref closed-form = "0001234"
+text_doc_leading_zeros = TEXT(1234, "0000000")  # => "0001234"
+
+# ref excel-doc TEXT: "00001"
+# ref closed-form = "00001"
+text_doc_zip_1 = TEXT(1, "00000")  # => "00001"
+
+# ref excel-doc TEXT: "00012"
+# ref closed-form = "00012"
+text_doc_zip_12 = TEXT(12, "00000")  # => "00012"
+
+# ref excel-doc TEXT: "12345"
+# ref closed-form = "12345"
+text_doc_zip_12345 = TEXT(12345, "00000")  # => "12345"
+
+# ref excel-doc TEXT: "10"
+# ref closed-form = "10"
+text_doc_date_m = TEXT(2016-10-12, "m")  # => "10"
+
+# ref excel-doc TEXT: "10"
+# ref closed-form = "10"
+text_doc_date_mm = TEXT(2016-10-12, "mm")  # => "10"
+
+# ref excel-doc TEXT: "Oct"
+# ref closed-form = "Oct"
+text_doc_date_mmm = TEXT(2016-10-12, "mmm")  # => "Oct"
+
+# ref excel-doc TEXT: "October"
+# ref closed-form = "October"
+text_doc_date_mmmm = TEXT(2016-10-12, "mmmm")  # => "October"
+
+# ref excel-doc TEXT: "12"
+# ref closed-form = "12"
+text_doc_date_d = TEXT(2016-10-12, "d")  # => "12"
+
+# ref excel-doc TEXT: "12"
+# ref closed-form = "12"
+text_doc_date_dd = TEXT(2016-10-12, "dd")  # => "12"
+
+# ref excel-doc TEXT: "Wed"
+# ref closed-form = "Wed"
+text_doc_date_ddd = TEXT(2016-10-12, "ddd")  # => "Wed"
+
+# ref excel-doc TEXT: "Wednesday"
+# ref closed-form = "Wednesday"
+text_doc_date_dddd = TEXT(2016-10-12, "dddd")  # => "Wednesday"
+
+# ref excel-doc TEXT: "16"
+# ref closed-form = "16"
+text_doc_date_yy = TEXT(2016-10-12, "yy")  # => "16"
+
+# ref excel-doc TEXT: "2016"
+# ref closed-form = "2016"
+text_doc_date_yyyy = TEXT(2016-10-12, "yyyy")  # => "2016"
+
+# ref closed-form = "05"
+text_two_zeros = TEXT(5, "00")  # => "05"
+
+# ref closed-form = "005.0"
+text_three_zeros_point = TEXT(5, "000.0")  # => "005.0"
+
+# ref closed-form = "5.0"
+text_optional_decimal = TEXT(5, "0.0#")  # => "5.0"
+
+# ref closed-form = "5.26"
+text_optional_decimal_used = TEXT(5.255, "0.0#")  # => "5.26"
+
+# ref closed-form = ""
+text_zero_hash = TEXT(0, "#")  # => ""
+
+# ref closed-form = "5."
+text_point_only = TEXT(5, "0.")  # => "5."
+
+# ref closed-form = "5."
+text_point_hashes = TEXT(5, "0.##")  # => "5."
+
+# ref closed-form = ".50"
+text_no_integer_zero = TEXT(0.5, "#.00")  # => ".50"
+
+# ref closed-form = "1,234.57"
+text_grouped_decimals = TEXT(1234.567, "#,##0.00")  # => "1,234.57"
+
+# ref closed-form = "1,234,567"
+text_grouped_zeros = TEXT(1234567, "0,000")  # => "1,234,567"
+
+# ref closed-form = "0,005"
+text_grouped_padding = TEXT(5, "0,000")  # => "0,005"
+
+# ref closed-form = "-3"
+text_half_away = TEXT(-2.5, "0")  # => "-3"
+
+# vinex-rule §13.3: a negative value whose printed digits are all zero prints no sign (Excel's result is undocumented; §13.6 in phase 6)
+# ref closed-form = "0"
+text_negative_zero = TEXT(-0.4, "0")  # => "0"
+
+# ref closed-form = "10.00"
+text_carry = TEXT(9.995, "0.00")  # => "10.00"
+
+# ref closed-form = "12.5%"
+text_percent = TEXT(0.125, "0.0%")  # => "12.5%"
+
+# ref closed-form = "5.00"
+text_quantity = TEXT(5 USD, "0.00")  # => "5.00"
+
+# ref closed-form = "Thursday 5 March 2026"
+text_long_date = TEXT(2026-03-05, "dddd d mmmm yyyy")  # => "Thursday 5 March 2026"
+
+# ref closed-form = "05/03/26"
+text_short_date = TEXT(2026-03-05, "dd/mm/yy")  # => "05/03/26"
+
+# ref closed-form = "2026-03-05"
+text_upper_codes = TEXT(2026-03-05, "YYYY-MM-DD")  # => "2026-03-05"
+
+# ref closed-form = "Mar 2026"
+text_month_year = TEXT(2026-03-05, "mmm yyyy")  # => "Mar 2026"
+
+# ref closed-form = "Thu, 5.3.26"
+text_separators = TEXT(2026-03-05, "ddd, d.m.yy")  # => "Thu, 5.3.26"
+
+# ref closed-form = !arg
+text_unsupported = TEXT(5, "0.0 USD")  # => !arg
+
+# ref closed-form = !arg
+text_three_ys = TEXT(2026-03-05, "yyy")  # => !arg
+
+# vinex-rule §13.3: a `,` at the end of `int` (Excel's scaling comma, 12200 there) is `arg`
+# ref closed-form = !arg
+text_scaling_comma = TEXT(12200000, "#,")  # => !arg
+
+# vinex-rule §13.3: TEXT of text is a `type` error
+# ref closed-form = !type
+text_of_text = TEXT("abc", "0")  # => !type
+
+# vinex-rule §13.3: TEXT of a bool is a `type` error
+# ref closed-form = !type
+text_of_bool = TEXT(true, "0")  # => !type
+
+# vinex-rule §13.3: a date format for a number is a `type` error
+# ref closed-form = !type
+text_date_format_for_number = TEXT(5, "yyyy-mm-dd")  # => !type
+
+# vinex-rule §13.3: a number format for a date is a `type` error
+# ref closed-form = !type
+text_number_format_for_date = TEXT(2026-03-05, "0")  # => !type
+
+# Character functions refuse what isn't text or a plain number (§13.3).
+# vinex-rule §13.3: a quantity with a unit is a `type` error
+# ref closed-form = !type
+lower_money = LOWER(5 USD)  # => !type
+
+# vinex-rule §13.3: a bool is a `type` error
+# ref closed-form = !type
+proper_bool = PROPER(true)  # => !type
+
+# vinex-rule §13.3: a date is a `type` error
+# ref closed-form = !type
+trim_date = TRIM(2026-01-01)  # => !type
+
+# vinex-rule §13.1: VALUE reads a sign and surrounding spaces
+# ref closed-form = -5
+value_negative = VALUE(" -5 ")  # => -5

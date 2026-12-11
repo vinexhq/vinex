@@ -1591,6 +1591,10 @@ impl<'d> Evaluator<'d> {
             Node::Bool(b, _) => Value::Bool(*b),
             Node::Date(d, _) => Value::Date(*d),
             Node::Blank(_) => Value::Blank,
+            // Excel mode's booleans, in any case; `$TRUE` is a name (§4.3).
+            Node::Name(n, _) if ctx.excel && excel_bool(n).is_some() => {
+                Value::Bool(excel_bool(n).expect("checked"))
+            }
             Node::Name(n, span) | Node::Top(n, span) | Node::At(n, span) => {
                 let found = match &ast[id] {
                     Node::Name(..) => self.lookup(n, span.get(), &scope),
@@ -1861,30 +1865,32 @@ impl<'d> Evaluator<'d> {
             (Node::Index(_, idx, _), _) => {
                 let iv = m.pop();
                 match m.pop() {
-                    Value::Table(t) => match ops::as_int(&iv, "a row index")
-                        .and_then(|i| resolve_index(i, t.rows.len() as i64))
-                    {
-                        Ok(r) => Value::Row(Rc::new(t.row(r))),
-                        // Not a number: say why it was read as an index (§7.4).
-                        Err(Value::Error(e)) if !matches!(iv, Value::Num(_) | Value::Error(_)) => {
-                            let written = self.source(ctx.src).slice(ast[*idx].span()).trim();
-                            let col = t.cols.first().map_or("col", String::as_str);
-                            let mut e = (*e).clone();
-                            e.hint = Some(format!(
-                                "`[{}]` names no column of the table, so it is a row index; \
+                    Value::Table(t) => {
+                        match self.index_of(&iv, "a row index", t.rows.len(), ast, *idx, ctx.src) {
+                            Ok(r) => Value::Row(Rc::new(t.row(r))),
+                            // Not a number: say why it was read as an index (§7.4).
+                            Err(Value::Error(e))
+                                if !matches!(iv, Value::Num(_) | Value::Error(_)) =>
+                            {
+                                let written = self.source(ctx.src).slice(ast[*idx].span()).trim();
+                                let col = t.cols.first().map_or("col", String::as_str);
+                                let mut e = (*e).clone();
+                                e.hint = Some(format!(
+                                    "`[{}]` names no column of the table, so it is a row index; \
                                  a row condition names one, as in `[{col} == …]`",
-                                crate::text::brief(written)
-                            ));
-                            Value::Error(Rc::new(e))
+                                    crate::text::brief(written)
+                                ));
+                                Value::Error(Rc::new(e))
+                            }
+                            Err(e) => e,
                         }
-                        Err(e) => e,
-                    },
-                    Value::List(items) => match ops::as_int(&iv, "a list index")
-                        .and_then(|i| resolve_index(i, items.len() as i64))
-                    {
-                        Ok(i) => items[i].clone(),
-                        Err(e) => e,
-                    },
+                    }
+                    Value::List(items) => {
+                        match self.index_of(&iv, "a list index", items.len(), ast, *idx, ctx.src) {
+                            Ok(i) => items[i].clone(),
+                            Err(e) => e,
+                        }
+                    }
                     other => other,
                 }
             }
@@ -1943,9 +1949,17 @@ impl<'d> Evaluator<'d> {
                 }
                 Err(e) => e,
             },
-            (Node::Limit(..), _) => {
+            (Node::Limit(_, count, _), _) => {
                 let n = m.pop();
-                match (m.pop(), ops::as_int(&n, "`limit`")) {
+                let whole = crate::functions::whole(&n, "`limit`", &self.reg).map_err(|e| {
+                    self.with_round_hint(
+                        crate::functions::round_arg(e, 0),
+                        ast,
+                        std::slice::from_ref(count),
+                        ctx.src,
+                    )
+                });
+                match (m.pop(), whole) {
                     (Value::Table(t), Ok(n)) if n >= 0 => {
                         let n = (n as usize).min(t.rows.len());
                         let rows = match &t.rows {
@@ -2099,11 +2113,14 @@ impl<'d> Evaluator<'d> {
                 if let Some(e) = vals.iter().find(|v| v.is_error()) {
                     return Some(e.clone());
                 }
-                if !crate::limits::step(work(&vals)) {
+                // It checks the lists' lengths before any item is read
+                // (§13.4), and counts the keys it compares as it goes.
+                let found = self.xlookup(&vals[0], &vals[1], &vals[2], excel);
+                if !crate::limits::step(0) {
                     self.stop(m);
                     return None;
                 }
-                match self.xlookup(&vals[0], &vals[1], &vals[2], excel) {
+                match found {
                     Ok(Some(v)) => Some(v),
                     Ok(None) if args.len() == 4 => {
                         m.tail(f, id, args[3]);
@@ -2152,13 +2169,69 @@ impl<'d> Evaluator<'d> {
                     self.stop(m);
                     return None;
                 }
+                // Excel's reference rule (§10.2): a value read from a
+                // reference is a range of one cell to the functions that
+                // skip text and booleans there.
+                let vals = if ctx.excel && crate::functions::REFERENCE_RULE.contains(&upper) {
+                    let ast = m.frames[f as usize].ast;
+                    (vals.into_iter().zip(args))
+                        .map(|(v, &a)| match v {
+                            Value::List(_) => v,
+                            v if self.is_reference(ast, a, ctx) => Value::List(Rc::new(vec![v])),
+                            v => v,
+                        })
+                        .collect()
+                } else {
+                    vals
+                };
                 let v = self.builtin(upper, vals, ctx);
+                let v = self.with_round_hint(v, m.frames[f as usize].ast, args, ctx.src);
+                // And through the text it makes.
+                if let Value::Text(s) = &v {
+                    if !crate::limits::step((s.len() / TEXT_STEP) as u64) {
+                        self.stop(m);
+                        return None;
+                    }
+                }
                 if let Some(k) = key {
                     self.range_calls.borrow_mut().insert(k, v.clone());
                 }
                 Some(v)
             }
         }
+    }
+
+    /// Whether argument `id` of `ast` is a reference in Excel's sense
+    /// (§10.2): a cell reference or a range, or in an `excel` table a
+    /// column read in its row.
+    fn is_reference(&self, ast: &Expr, id: NodeId, ctx: Ctx) -> bool {
+        match &ast[id] {
+            Node::Range(..) => true,
+            Node::Name(n, _) if excel_bool(n).is_some() => false,
+            Node::Name(n, _) => {
+                (ctx.grid.is_some() && is_cell_ref(n))
+                    || ctx
+                        .row
+                        .is_some_and(|(t, _)| self.doc.tables[t].col(n).is_some())
+            }
+            Node::Member(base, name, _) => {
+                is_cell_ref(name)
+                    && matches!(&ast[*base], Node::Name(g, _) | Node::Top(g, _)
+                        if self.doc.grid_idx.contains_key(&**g))
+            }
+            _ => false,
+        }
+    }
+
+    /// A whole-number argument's error with the hint to round it as written
+    /// (§13.4), so that pasting it keeps the formula.
+    fn with_round_hint(&self, v: Value, ast: &Expr, args: &[NodeId], src: usize) -> Value {
+        let Value::Error(e) = &v else { return v };
+        let Some(&arg) = e.round_arg.and_then(|i| args.get(i)) else {
+            return v;
+        };
+        let written = self.source(src).slice(ast[arg].span()).trim();
+        Value::err_hint("arg", e.msg.clone(), crate::functions::round_hint(written))
     }
 
     /// Tests the next row of a `where` or `t[pred]`, or finishes.
@@ -2288,6 +2361,11 @@ impl<'d> Evaluator<'d> {
                 crate::functions::TABLE_TEXT_HINT,
             );
         }
+        // Excel mode writes numbers, bools and dates as Excel does (§10.2).
+        let (a, b) = match excel {
+            true => (excel_scalar_text(a), excel_scalar_text(b)),
+            false => (a, b),
+        };
         // The left side's text grows in place: a long `&` chain copies each
         // part once.
         let mut left = match a {
@@ -2319,18 +2397,33 @@ impl<'d> Evaluator<'d> {
             }
             _ => None,
         };
+        // `/month` when the left side is a percent per time (`4%/month`).
+        let pct_per_lhs = match &av {
+            Value::Num(n) if n.hint.is_some() => reg.display_per(&n.unit),
+            _ => None,
+        };
         let r = ops::binary(op, av, bv, reg, ctx.excel);
-        // Hint for `price + 7%` (§8.2).
+        // Hint for `price + 7%` and `4%/month + 1%` (§8.2).
         if let (Value::Error(err), Some(p), BinOp::Add | BinOp::Sub) = (&r, pct_rhs, op) {
             if err.code == "unit-mismatch" && err.hint.is_none() {
                 let left = self.source(ctx.src).slice(ast[a].span()).trim().to_string();
-                let (verb, sign) = if op == BinOp::Add {
-                    ("increase", "+")
-                } else {
-                    ("decrease", "-")
+                let add = op == BinOp::Add;
+                let sign = if add { "+" } else { "-" };
+                let hint = match pct_per_lhs {
+                    Some(per) => {
+                        let verb = if add { "add" } else { "subtract" };
+                        let words = per.trim_start_matches('/').replace('/', " per ");
+                        format!(
+                            "to {verb} percentage points per {words}, write `{left} {sign} {p}{per}`"
+                        )
+                    }
+                    None => {
+                        let verb = if add { "increase" } else { "decrease" };
+                        format!("to {verb} by {p}, write  {left} * (1 {sign} {p})")
+                    }
                 };
                 let mut err = (**err).clone();
-                err.hint = Some(format!("to {verb} by {p}, write  {left} * (1 {sign} {p})"));
+                err.hint = Some(hint);
                 return Value::Error(Rc::new(err));
             }
         }
@@ -2671,9 +2764,13 @@ impl<'d> Evaluator<'d> {
             unreachable!("checked by prev()")
         };
         let c = self.doc.tables[t].col(col).expect("checked by prev()");
-        let k = match ops::as_int(lag, "the prev() lag") {
+        let k = match crate::functions::whole(lag, "the prev() lag", &self.reg) {
             Ok(k) => k,
-            Err(e) => return self.done(m, f, id, e),
+            Err(e) => {
+                let e = crate::functions::round_arg(e, 1);
+                let e = self.with_round_hint(e, frame.ast, args, frame.scope.ctx.src);
+                return self.done(m, f, id, e);
+            }
         };
         if k < 1 {
             let e = crate::functions::arg_err("the prev() lag must be at least 1");
@@ -2739,9 +2836,50 @@ impl<'d> Evaluator<'d> {
     }
 
     /// The row of declared table `t` that index value `i` selects.
-    fn row_of(&self, t: usize, i: &Value) -> Result<usize, Value> {
-        let n = self.doc.tables[t].rows.len() as i64;
-        resolve_index(ops::as_int(i, "a row index")?, n)
+    fn row_of(
+        &self,
+        t: usize,
+        i: &Value,
+        ast: &Expr,
+        sel: NodeId,
+        src: usize,
+    ) -> Result<usize, Value> {
+        let n = self.doc.tables[t].rows.len();
+        self.index_of(i, "a row index", n, ast, sel, src)
+    }
+
+    /// The item or row of `n` that index value `iv`, written at `idx`,
+    /// selects: a whole number of any size (§8.4), from the end when
+    /// negative; a fraction hints to round it as written.
+    fn index_of(
+        &self,
+        iv: &Value,
+        what: &str,
+        n: usize,
+        ast: &Expr,
+        idx: NodeId,
+        src: usize,
+    ) -> Result<usize, Value> {
+        let i = crate::functions::whole(iv, what, &self.reg).map_err(|e| {
+            let e = crate::functions::round_arg(e, 0);
+            self.with_round_hint(e, ast, std::slice::from_ref(&idx), src)
+        })?;
+        let noun = if what == "a list index" {
+            "item"
+        } else {
+            "row"
+        };
+        resolve_index(i, n as i64).ok_or_else(|| {
+            // Beyond `i64`, named as written but without grouping.
+            let written = match i {
+                i64::MIN | i64::MAX => crate::value::display(iv, &self.reg).replace(',', ""),
+                _ => i.to_string(),
+            };
+            Value::err(
+                "ref",
+                format!("{noun} {written} is out of range (1 to {n})"),
+            )
+        })
     }
 }
 
@@ -3100,7 +3238,6 @@ fn settle(v: Value, taint: Option<Value>) -> Value {
     }
 }
 
-/// The steps a built-in takes over `args`: one per value in them.
 /// `span` of `text` widened over the parentheses it leaves out (a
 /// parenthesised operand's span doesn't cover them), so it is balanced.
 fn balanced(text: &str, (mut s, mut e): Span) -> Span {
@@ -3189,15 +3326,53 @@ fn one_line(text: &str) -> String {
     out
 }
 
+/// `v` as Excel mode's text when it is a plain number, a bool, a date or a
+/// blank ([`crate::value::excel_text`]); any other value unchanged.
+fn excel_scalar_text(v: Value) -> Value {
+    match crate::value::excel_text(&v) {
+        Some(t) => Value::Text(t),
+        None => v,
+    }
+}
+
+/// The boolean an Excel-mode name `TRUE` or `FALSE`, in any letter case,
+/// stands for (§4.3).
+pub(crate) fn excel_bool(name: &str) -> Option<bool> {
+    if name.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if name.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The steps a built-in takes over `args`: one per value in them, and one
+/// more per [`TEXT_STEP`] bytes of a text it reads, given or in a list
+/// (§14.6); the text it makes is counted once made.
 fn work(args: &[Value]) -> u64 {
+    let bytes = |items: &[Value]| -> usize {
+        items
+            .iter()
+            .map(|v| match v {
+                Value::Text(s) => s.len(),
+                _ => 0,
+            })
+            .sum()
+    };
     let size = |v: &Value| match v {
-        Value::List(items) => items.len(),
+        Value::List(items) => items.len() + bytes(items) / TEXT_STEP,
         Value::Table(t) => t.rows.len() * t.cols.len(),
         Value::Row(r) => r.cols.len(),
+        Value::Text(s) => 1 + s.len() / TEXT_STEP,
         _ => 1,
     };
     args.iter().map(|v| size(v) as u64).sum()
 }
+
+/// The bytes of text a built-in reads or makes in one evaluation step: a
+/// step is roughly 100 ns, and scanning a byte under 1 ns.
+pub(crate) const TEXT_STEP: usize = 100;
 
 fn as_table(v: Value) -> Result<Rc<TableVal>, Value> {
     match v {
@@ -3222,7 +3397,7 @@ impl<'d> Evaluator<'d> {
         let ctx = Ctx::top(src);
         let view = Rc::new(self.view(t));
         if !ast.is_condition_with(sel, &view.cols, &self.cols_of(ast)) {
-            return self.row_of(t, &self.eval_at(ast, sel, ctx));
+            return self.row_of(t, &self.eval_at(ast, sel, ctx), ast, sel, src);
         }
         let mut found = Vec::new();
         for i in 0..view.rows.len() {
@@ -3249,16 +3424,10 @@ impl<'d> Evaluator<'d> {
     }
 }
 
-/// 1-based index, negative from the end.
-fn resolve_index(i: i64, n: i64) -> Result<usize, Value> {
+/// 1-based index, negative from the end; `None` when out of range.
+fn resolve_index(i: i64, n: i64) -> Option<usize> {
     let k = if i < 0 { n + i } else { i - 1 };
-    if i == 0 || k < 0 || k >= n {
-        return Err(Value::err(
-            "ref",
-            format!("row {i} is out of range (1 to {n})"),
-        ));
-    }
-    Ok(k as usize)
+    (i != 0 && k >= 0 && k < n).then_some(k as usize)
 }
 
 /// The `parse` error for a grid reference past Excel's sheet (§10.1).
@@ -3333,6 +3502,50 @@ mod tests {
         };
         let (frames, omitted) = e.cause();
         (frames.iter().map(|f| ev.frame_name(f)).collect(), omitted)
+    }
+
+    #[test]
+    fn a_fractional_prev_lag_is_an_arg_error_with_a_hint() {
+        let decls = "table t\n| a | p = prev(a, 1.5) |\n| - | - |\n| 1 | |\n| 2 | |\n";
+        let got = results_in_small_stack(decls.into(), vec!["t[2].p".into()]);
+        assert!(
+            got[0].starts_with("!arg: the prev() lag must be a whole number, found 1.5 @"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_fractional_prev_lag_hints_to_round_the_lag_as_written() {
+        let decls = "n = 3\ntable t\n| a | p = prev(a, n / 2) |\n| - | - |\n| 1 | |\n| 2 | |\n";
+        let lines: Vec<SrcLine> = decls
+            .lines()
+            .enumerate()
+            .map(|(no, text)| SrcLine::new(no, text))
+            .collect();
+        let doc = parse_doc(&lines);
+        let mut ev = Evaluator::new(&doc);
+        let id = ev.add_source(Source {
+            text: "t[2].p".into(),
+            map: vec![(0, usize::MAX, 0)],
+        });
+        let e = parse_expression("t[2].p", &ev.reg).unwrap();
+        let Value::Error(e) = ev.eval(&e, Ctx::top(id)) else {
+            panic!("not an error")
+        };
+        assert_eq!(
+            e.hint.as_deref(),
+            Some(
+                "round it first: `ROUNDDOWN(n / 2)` (toward zero, as Excel does) \
+                 or `ROUND(n / 2)`"
+            )
+        );
+    }
+
+    #[test]
+    fn a_prev_lag_of_any_size_reads_before_the_first_row() {
+        let decls = "table t\n| a | p = prev(a, 1e30) ?? 0 |\n| - | - |\n| 1 | |\n";
+        let got = results_in_small_stack(decls.into(), vec!["t[1].p".into()]);
+        assert_eq!(got, ["0"]);
     }
 
     #[test]
@@ -4066,7 +4279,7 @@ mod tests {
             "LEN(TEXTJOIN(t19, true, \"a\", \"b\", \"c\"))",
             "LEN(SUBSTITUTE(t19, \"a\", \"aa\"))",
             "LEN(UPPER(s19))",
-            "LEN(SUBSTITUTE(t19, \"\", \"a\"))",
+            "LEN(SUBSTITUTE(t19, \"a\", t19, 1))",
         ];
         let got = results_in_small_stack(decls, srcs.iter().map(|s| s.to_string()).collect());
         for (src, g) in srcs.iter().zip(&got) {
@@ -4156,6 +4369,105 @@ mod tests {
         assert!(!runs_out_of_steps(&decls, &["l"], 3_000));
         assert!(runs_out_of_steps(&decls, &[&sums], 3_000));
         assert!(!runs_out_of_steps(&decls, &[&sums], 20_000));
+    }
+
+    #[test]
+    fn xlookup_lists_of_different_lengths_fail_before_any_item_is_read() {
+        let list = |n: usize| format!("[{}]", vec!["1"; n].join(", "));
+        let decls = format!(
+            "L = {}\nM = {}\nN = {}\n",
+            list(50_000),
+            list(49_999),
+            list(50_000)
+        );
+        // Building two lists fits the budget; comparing every key doesn't.
+        let budget = 140_000;
+        assert!(!runs_out_of_steps(&decls, &["L", "N"], budget));
+        assert!(runs_out_of_steps(&decls, &["XLOOKUP(2, L, N)"], budget));
+        assert!(!runs_out_of_steps(&decls, &["XLOOKUP(1, L, M)"], budget));
+    }
+
+    #[test]
+    fn an_xlookup_counts_the_keys_it_compares_not_its_lists() {
+        let list = (1..=50_000).map(|k| k.to_string()).collect::<Vec<_>>();
+        let decls = format!("L = [{}]\nN = L\n", list.join(", "));
+        // Building the list fits the budget, and so does finding its first
+        // key; comparing all 50,000 keys doesn't.
+        let budget = 80_000;
+        assert!(!runs_out_of_steps(&decls, &["L", "N"], budget));
+        assert!(!runs_out_of_steps(&decls, &["XLOOKUP(1, L, N)"], budget));
+        assert!(runs_out_of_steps(&decls, &["XLOOKUP(50000, L, N)"], budget));
+        assert!(runs_out_of_steps(&decls, &["XLOOKUP(0, L, N)"], budget));
+    }
+
+    #[test]
+    fn an_xlookup_counts_a_step_per_text_key_and_per_100_bytes_of_it() {
+        // Ten keys of 10,000 bytes: 101 steps each, ten times over.
+        let long = format!(
+            "big = \"{}\"\nL = [{}, \"x\"]\nV = [{}]\n",
+            "a".repeat(10_000),
+            ["big"; 10].join(", "),
+            ["1"; 11].join(", ")
+        );
+        let finds = ["XLOOKUP(\"x\", L, V)"; 10].join(" + ");
+        assert!(!runs_out_of_steps(&long, &["L", "V"], 3_000));
+        assert!(runs_out_of_steps(&long, &[&finds], 3_000));
+        assert!(!runs_out_of_steps(&long, &[&finds], 20_000));
+        // 50,000 short keys: a step each.
+        let keys = (1..=50_000).map(|k| format!("\"k{k}\""));
+        let short = format!("L = [{}]\nN = L\n", keys.collect::<Vec<_>>().join(", "));
+        let budget = 80_000;
+        assert!(!runs_out_of_steps(&short, &["L", "N"], budget));
+        assert!(runs_out_of_steps(
+            &short,
+            &["XLOOKUP(\"none\", L, N)"],
+            budget
+        ));
+    }
+
+    #[test]
+    fn an_xlookup_counts_the_text_it_returns_once() {
+        // A value of 10,000 bytes found 20 times: about 100 steps for each
+        // return and as many for LEN reading it, 4,204 in all.
+        let decls = format!("big = \"{}\"\nL = [\"x\"]\nV = [big]\n", "a".repeat(10_000));
+        let finds = ["LEN(XLOOKUP(\"x\", L, V))"; 20].join(" + ");
+        assert!(runs_out_of_steps(&decls, &[&finds], 4_000));
+        assert!(!runs_out_of_steps(&decls, &[&finds], 5_000));
+    }
+
+    #[test]
+    fn text_given_to_a_built_in_counts_a_step_per_100_bytes() {
+        let decls = format!("big = \"{}\"\n", "a".repeat(100_000));
+        let lens = ["LEN(big)"; 10].join(" + ");
+        assert!(!runs_out_of_steps(&decls, &["big"], 3_000));
+        assert!(runs_out_of_steps(&decls, &[&lens], 3_000));
+        assert!(!runs_out_of_steps(&decls, &[&lens], 20_000));
+    }
+
+    #[test]
+    fn text_in_a_list_given_to_a_built_in_counts_a_step_per_100_bytes() {
+        // 10 texts of 10,000 bytes in a list: 1,000 steps each time.
+        let decls = format!(
+            "big = \"{}\"\nL = [{}]\n",
+            "a".repeat(10_000),
+            ["big"; 10].join(", ")
+        );
+        let counts = vec!["COUNTA(L)"; 10];
+        assert!(runs_out_of_steps(&decls, &counts, 3_000));
+        assert!(!runs_out_of_steps(&decls, &counts, 20_000));
+    }
+
+    #[test]
+    fn text_a_built_in_makes_counts_a_step_per_100_bytes() {
+        // 1,000 characters each made 100: 100,000 bytes.
+        let decls = format!(
+            "s = \"{}\"\nr = \"{}\"\n",
+            "a".repeat(1_000),
+            "b".repeat(100)
+        );
+        let made = vec!["SUBSTITUTE(s, \"a\", r)"; 10];
+        assert!(runs_out_of_steps(&decls, &made, 3_000));
+        assert!(!runs_out_of_steps(&decls, &made, 20_000));
     }
 
     #[test]
@@ -4310,12 +4622,12 @@ table t
             ["\"c\"", "\"b\"", "\"b\""]
         );
         let got = shown(decls, &["t[flag]", "t[plan]", "t[n > 1]"]);
-        assert!(got[0].starts_with("!arg: a row index must be a whole number, found bool"));
+        assert!(got[0].starts_with("!type: a row index must be a whole number, found bool"));
         assert!(
             got[1].starts_with("!type: the row condition must be true or false, found text"),
             "{got:?}"
         );
-        assert!(got[2].starts_with("!arg: a row index must be a whole number, found bool"));
+        assert!(got[2].starts_with("!type: a row index must be a whole number, found bool"));
     }
 
     #[test]

@@ -12,7 +12,9 @@ and fix the spec first if the spec is what changes.
 
 - Rust (2021 edition), single crate: library (`src/lib.rs`) + binary (`src/main.rs`)
 - Exact arithmetic: `num-rational` / `num-bigint`; CLI: `clap`; JSON: `serde_json`
-- Linter: clippy · Formatter: rustfmt · Tests: `cargo test`
+- Linter: clippy · Formatter: rustfmt · Tests: `cargo nextest run` locally (`cargo install cargo-nextest --locked`), `cargo test` in CI
+- Python 3, standard library only, is a development requirement: `scripts/oracle.py`
+  (the tests run it, through `python3` or else `python`) and `scripts/perf.py`
 
 ## Layout
 
@@ -25,6 +27,7 @@ and fix the spec first if the spec is what changes.
 | `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, safe file I/O and the write engine, CLI |
 | `src/markdown.rs` | `vinex` blocks in Markdown, found per CommonMark (`pulldown-cmark`) and mapped back to file bytes (SPEC §14.5) |
 | `tests/cli.rs` | end-to-end tests through the binary |
+| `tests/builtins.rs`, `tests/builtins/` | M3b acceptance test; the built-ins' characterisation files, whose `closed-form` references `scripts/oracle.py` recomputes |
 | `tests/safety.rs` | M1a acceptance test: every crash, hang and unsafe-write case, through the binary |
 | `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown; run in CI), known findings in `fuzz/KNOWN.md` |
 | `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
@@ -34,10 +37,14 @@ and fix the spec first if the spec is what changes.
 
 ```bash
 cargo build
-cargo test                                   # unit + CLI tests (includes SPEC.md conformance)
+cargo nextest run                            # unit + CLI tests (includes SPEC.md conformance), in parallel
+cargo nextest run <filter>                   # just the tests whose name matches, for a TDD cycle
+cargo nextest run --test builtins <filter>   # …within one test file (a filter matches test names, not files)
+cargo test                                   # the same suite one binary at a time (CI; also runs doctests)
 cargo clippy --all-targets -- -D warnings    # lint
 cargo fmt --all -- --check                   # format check (cargo fmt --all to fix)
 cargo run -q -- calc --check SPEC.md         # every spec example recomputes to what's written
+python3 -I scripts/oracle.py --check tests/builtins/   # closed-form references recompute (CI: Linux)
 ```
 
 Never use `--release` for quality gates — debug builds catch the same issues, faster. The
@@ -46,8 +53,14 @@ one exception is the performance job, which measures the shipped release artifac
 ## Quality gates (must all pass before every commit)
 
 ```bash
-cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
+cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check
 ```
+
+Each check has one owner: the author runs the gates on every commit and records the result;
+reviewers don't re-run them, and commits touching only `reviews/`, `plans/`, `.claude/` or
+`CLAUDE.md` skip them ([phases.md](.claude/rules/phases.md#one-owner-per-check)).
+Without cargo-nextest, `cargo test` is the same gate, slower. The crate has no doctests;
+if one is added, run `cargo test --doc` too (nextest doesn't run them; CI's `cargo test` does).
 
 ## Git
 

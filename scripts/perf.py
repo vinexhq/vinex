@@ -52,6 +52,71 @@ CEILINGS = {
     # M3a phase 7 review F8: each value holding a shared list with errors
     # is named once, not once per error (out of memory if it were).
     "holders.vx": 3.0,
+    # M3b phase 3: each FIND reads its text once, from its start (N x M:
+    # 10,000 cells over one 1,000,000-character text; 5.2 s on a laptop,
+    # about 12 s expected on the Windows runner, 2.3x slower). Quadratic,
+    # it would take hours. CI baselines pending: record them from the
+    # next perf job.
+    "findmany.vx": 30.0,
+    # M3b phase 3 review F1: CONCAT counts each part's characters once
+    # (48 s before, quadratic past 10 MB; 1.7 s on a laptop, about 4 s
+    # expected on Windows). CI baselines pending, as above.
+    "concatmany.vx": 10.0,
+    # M3b phase 3 fix re-review R1: a needle longer than the text is not
+    # found before a searcher is built over it (6.9 s for 1,000 rows
+    # before, so about 70 s for these 10,000; 0.9 s after). CI baselines
+    # pending, as above.
+    "findneedle.vx": 10.0,
+    # M3b phase 4: XLOOKUP's lists of different lengths fail before an item
+    # is read (10,000 cells over a 1,000,000-row table: 2.3 s on a laptop,
+    # mostly reading the file; reading the lists, it would run out of
+    # steps). And a lookup near the end of a column costs a step per item
+    # (1,000 cells over 100,000 rows). CI baselines pending, as above.
+    "xlookuplengths.vx": 15.0,
+    "xlookupmany.vx": 15.0,
+    # M3b phase 4 review F2: XLOOKUP counts the keys it compares, so 10,000
+    # early matches in a 1,000,000-row column fit the step budget (it was
+    # `resource` after 7.3 s, counting both lists per call; 3.6 s after on
+    # a laptop). CI baselines pending, as above.
+    "xlookupearly.vx": 15.0,
+    # M3b phase 4 review F3: COUNT counts a column in place, without
+    # copying it, so 1,000 cells each counting a 1,000,000-row column with
+    # their own `k` take 3.3 s on a laptop (24.5 s before). CI baselines
+    # pending, as above.
+    "countmany.vx": 10.0,
+    # M3b phase 4 review F6: SUM reads in place and adds whole numbers of
+    # one unit as machine integers, about 39 ns an item (221 ns before,
+    # 2.5 times the ~90 ns a step the budget assumes): 100 cells each
+    # summing a 1,000,000-row column with their own `k`, 5.6 s on a laptop
+    # (24.0 s before). CI baselines pending, as above.
+    "summany.vx": 15.0,
+    # M3b phase 5: WEEKDAY, EDATE and EOMONTH columns over 1,000,000 dates
+    # (4.0 s on a laptop, half of it reading the file), and sorting
+    # 1,000,000 texts by code point, twice (3.9 s). CI baselines pending,
+    # as above.
+    "datecols.vx": 10.0,
+    "sorttext.vx": 10.0,
+    # M3b phase 6: Excel mode. A 100,000-cell text chain in General format
+    # (0.2 s on a laptop), SUM over 1,000,000 date cells as serials (1.5 s,
+    # mostly reading the file) and 10,000 rows of an excel table each
+    # AND(a). And N x M: 10,000 cells each MAX over a 100,000-cell column of
+    # text and booleans, skipped one by one in place (2.7 s on a laptop, 1e9
+    # items; 12.3 s copying them, before review F5). CI baselines pending,
+    # as above.
+    "exceltext.vx": 3.0,
+    "excelserials.vx": 6.0,
+    "excelmax.vx": 7.0,
+    # M3b phase 6 review F5: MIN/MAX and AND/OR/XOR walk a range in place,
+    # and MEDIAN selects its middle in place from one list of the numbers
+    # (no sort): 10,000 cells each MAX over 100,000 numbers 11.6 s on a
+    # laptop (25.7 s before; 1e9 items), 10,000 each OR over 100,000
+    # booleans 4.5 s (46.6 s before), 1,000 each MEDIAN over 100,000
+    # distinct numbers 3.0 s (35.0 s sorting them before). Ceilings about
+    # 2.5 times the laptop, the Windows runner's factor.
+    "excelmaxnum.vx": 30.0,
+    "excelor.vx": 12.0,
+    "excelmedian.vx": 8.0,
+    "exceland.vx": 2.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -260,6 +325,142 @@ def text_of_list(rows, items):
     return "\n".join(out) + "\n"
 
 
+def find_in_one_text(rows, chars):
+    """`rows` cells each looking, from its own start, for a number that a
+    `chars`-character text doesn't hold: every one reads it to the end."""
+    out = ["# vinex 0.1", 'big = "' + "x" * chars + '"', "table t",
+           "| k | at = IFNA(FIND(k, big, k), 0) |", "| - | - |"]
+    out += [f"| {i} | |" for i in range(1, rows + 1)]
+    out.append("n = COUNT(t.at)")
+    return "\n".join(out) + "\n"
+
+
+def find_long_needle(rows, chars):
+    """`rows` cells each looking for one `chars`-character text in a short
+    one: the needle is longer than the text, so it isn't searched for."""
+    out = ["# vinex 0.1", 'big = "' + "x" * chars + '"', "table t",
+           '| k | at = IFNA(FIND(big, "y" & k), 0) |', "| - | - |"]
+    out += [f"| {i} | |" for i in range(1, rows + 1)]
+    out.append("n = COUNT(t.at)")
+    return "\n".join(out) + "\n"
+
+
+def xlookup_readers(rows, readers, formula):
+    """A `rows`-row table `t` (`a`, `b`) and `readers` cells each computing
+    `formula` (with `k`, the reader's number) from it."""
+    out = ["# vinex 0.1", "table t", "| a | b |", "| - | - |"]
+    out += [f"| {i} | {2 * i} |" for i in range(rows)]
+    out += ["table r", f"| k | c = {formula} |", "| - | - |"]
+    out += [f"| {i} | |" for i in range(1, readers + 1)]
+    out.append("n = COUNT(r.c)")
+    return "\n".join(out) + "\n"
+
+
+def concat_multibyte(rows, chars):
+    """`CONCAT` of a `rows`-row column of `chars` two-byte characters each:
+    past 10 MB, every part counted against the text limit once."""
+    out = ["# vinex 0.1", "table t", "| s |", "| - |"]
+    out += ["| " + "\u00e9" * chars + " |"] * rows
+    out.append("n = LEN(CONCAT(t.s))")
+    return "\n".join(out) + "\n"
+
+
+def date_columns(rows):
+    """`rows` dates spread over 2000-01-01…9939 (2,900,000 days from 2000),
+    each read by WEEKDAY, EDATE and EOMONTH columns, summed and counted."""
+    first = 730120  # 2000-01-01 as a proleptic Gregorian ordinal
+    out = ["# vinex 0.1", "table t",
+           "| d: date | w = WEEKDAY(d, 2) | e = EDATE(d, 1) | m = EOMONTH(d, -1) |",
+           "| - | - | - | - |"]
+    for i in range(rows):
+        d = date_of_ordinal(first + (i * 7919) % 2_900_000)
+        out.append(f"| {d} | | | |")
+    out += ["n = SUM(t.w)", "c = COUNT(t.e, t.m)"]
+    return "\n".join(out) + "\n"
+
+
+def date_of_ordinal(n):
+    import datetime
+
+    return datetime.date.fromordinal(n).isoformat()
+
+
+# The least and greatest of `text_sort`'s texts by code point: random texts
+# are 3 to 12 of these letters, `A` is a prefix of any that starts with `A`,
+# and `é` (U+00E9) is above every other letter.
+SORT_LEAST = "A"
+SORT_GREATEST = "\u00e9" * 14
+
+
+def text_sort(rows):
+    """`rows` random texts (ASCII letters and `é`) with the least and the
+    greatest in the middle, sorted both ways: `first` and `last` read the
+    least and the greatest."""
+    rng = random.Random(5)
+    letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\u00e9"
+    out = ["# vinex 0.1", "table s", "| name |", "| - |"]
+    for i in range(rows):
+        if i == rows // 2:
+            out += [f"| {SORT_GREATEST} |", f"| {SORT_LEAST} |"]
+        out.append("| " + "".join(rng.choice(letters) for _ in range(rng.randint(3, 12))) + " |")
+    out += ["first = FIRST(s sort by name).name", "last = FIRST(s sort by name desc).name"]
+    return "\n".join(out) + "\n"
+
+
+def excel_text_chain(cells):
+    """An Excel-mode text chain: A1 = 1/3, A{n} = A{n-1} & "" (each step
+    writes its number, then its text, in General format)."""
+    out = ["# vinex 0.1", "grid g", "  A1: = 1/3"]
+    out += [f'  A{n}: = A{n - 1} & ""' for n in range(2, cells + 1)]
+    out.append(f"last = g.A{cells}")
+    return "\n".join(out) + "\n"
+
+
+def excel_serial(days):
+    """The Excel serial of 2000-01-01 plus `days` (2000-01-01 is 36526)."""
+    return 36526 + days
+
+
+def excel_date_cells(cells):
+    """`cells` date cells in a grid summed as serials with `SUM(A1:A…)`."""
+    import datetime
+
+    first = datetime.date(2000, 1, 1)
+    out = ["# vinex 0.1", "grid g"]
+    out += [f"  A{i}: {(first + datetime.timedelta(days=i % 3000)).isoformat()}"
+            for i in range(1, cells + 1)]
+    out += [f"  B1: = SUM(A1:A{cells})", "total = g.B1"]
+    return "\n".join(out) + "\n"
+
+
+def excel_date_total(cells):
+    return sum(excel_serial(i % 3000) for i in range(1, cells + 1))
+
+
+def excel_readers(rows, readers, cell, formula, total):
+    """A grid column A of `rows` cells (`cell(i)` for row i) and `readers`
+    cells each computing `formula` with its own row `k`, so no two formulas
+    are the same and none is shared; `total` reads every reader."""
+    out = ["# vinex 0.1", "grid g"]
+    out += [f"  A{i}: {cell(i)}" for i in range(1, rows + 1)]
+    out += [f"  B{k}: = {formula.format(k=k, rows=rows)}" for k in range(1, readers + 1)]
+    out += [f"  C1: = {total.format(readers=readers)}", "total = g.C1"]
+    return "\n".join(out) + "\n"
+
+
+def text_and_bools(rows):
+    """Text and booleans the reference rule skips, with one number, 5, last."""
+    return lambda i: 5 if i == rows else ("x", "TRUE", "FALSE")[i % 3]
+
+
+def excel_and_rows(rows):
+    """An `excel` table of `rows` rows each `AND(a)` of its own cell."""
+    out = ["# vinex 0.1", "table t excel", "| a | b = IF(AND(a), 1, 0) |", "| - | - |"]
+    out += [f"| {('TRUE', 'FALSE')[i % 2]} | |" for i in range(rows)]
+    out.append("n = SUM(t.b)")
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -333,6 +534,66 @@ CASES = [
     ("300 values each holding a 100,000-error list, `check --json`", "holders.vx",
      lambda: list_holders(300, 100_000), ["check", "--json", "{file}"],
      '{"schema":1,"ok":false,', TIMEOUT_S, 1),
+    # M3b phase 3: text built-ins on many cells reading one large text.
+    ("10,000 cells each FIND in one 1,000,000-character text", "findmany.vx",
+     lambda: find_in_one_text(10_000, 1_000_000), ["get", "{file}", "n"], "10,000",
+     TIMEOUT_S),
+    ("10,000 cells each FIND a 1,000,000-character needle in a short text",
+     "findneedle.vx", lambda: find_long_needle(10_000, 1_000_000), ["get", "{file}", "n"],
+     "10,000", TIMEOUT_S),
+    # M3b phase 4: lookups walking a column, read by many cells.
+    ("10,000 cells each XLOOKUP with lists of different lengths (1,000,000 rows)",
+     "xlookuplengths.vx",
+     lambda: xlookup_readers(1_000_000, 10_000, "IFERROR(XLOOKUP(k, t.a, [k]), 0)"),
+     ["get", "{file}", "n"], "10,000", TIMEOUT_S),
+    ("10,000 cells each XLOOKUP near the start of a 1,000,000-row column",
+     "xlookupearly.vx", lambda: xlookup_readers(1_000_000, 10_000, "XLOOKUP(k, t.a, t.b)"),
+     ["get", "{file}", "n"], "10,000", TIMEOUT_S),
+    ("1,000 cells each COUNT a 1,000,000-row column and their own number",
+     "countmany.vx", lambda: xlookup_readers(1_000_000, 1_000, "COUNT(t.a, k)"),
+     ["get", "{file}", "n"], "1,000", TIMEOUT_S),
+    ("100 cells each SUM a 1,000,000-row column and their own number",
+     "summany.vx", lambda: xlookup_readers(1_000_000, 100, "SUM(t.a, k)"),
+     ["get", "{file}", "n"], "100", TIMEOUT_S),
+    ("1,000 cells each XLOOKUP near the end of a 100,000-row column", "xlookupmany.vx",
+     lambda: xlookup_readers(100_000, 1_000, "XLOOKUP(98999 + k, t.a, t.b)"),
+     ["get", "{file}", "n"], "1,000", TIMEOUT_S),
+    ("CONCAT of 600,000 rows of 10 two-byte characters", "concatmany.vx",
+     lambda: concat_multibyte(600_000, 10), ["get", "{file}", "n"], "6,000,000",
+     TIMEOUT_S),
+    # M3b phase 5: date built-ins over a large column, and text ordering.
+    ("WEEKDAY, EDATE and EOMONTH columns over 1,000,000 dates", "datecols.vx",
+     lambda: date_columns(1_000_000), ["get", "{file}", "c"], "2,000,000", TIMEOUT_S),
+    ("1,000,000 texts sorted by code point, both ways", "sorttext.vx",
+     lambda: text_sort(1_000_000), ["get", "{file}", "first", "last"],
+     f'first = "{SORT_LEAST}"\nlast = "{SORT_GREATEST}"', TIMEOUT_S),
+    # M3b phase 6: Excel mode (grids and `excel` tables).
+    ("100,000-cell Excel-mode text chain, `= A{n-1} & \"\"`", "exceltext.vx",
+     lambda: excel_text_chain(100_000), ["get", "{file}", "last"],
+     '"0.333333333333333"', TIMEOUT_S),
+    ("SUM over 1,000,000 date cells (serials)", "excelserials.vx",
+     lambda: excel_date_cells(1_000_000), ["get", "{file}", "total"],
+     f"{excel_date_total(1_000_000):,}", TIMEOUT_S),
+    ("10,000 cells each MAX a 100,000-cell column of text and booleans",
+     "excelmax.vx",
+     lambda: excel_readers(100_000, 10_000, text_and_bools(100_000),
+                           "MAX(A1:A{rows}, -{k})", "SUM(B1:B{readers})"),
+     ["get", "{file}", "total"], "50,000", TIMEOUT_S),
+    # M3b phase 6 review F5: MIN/MAX, MEDIAN and AND/OR/XOR read in place.
+    ("10,000 cells each MAX a 100,000-cell column of numbers", "excelmaxnum.vx",
+     lambda: excel_readers(100_000, 10_000, lambda i: 5 if i == 100_000 else i % 3,
+                           "MAX(A1:A{rows}, -{k})", "SUM(B1:B{readers})"),
+     ["get", "{file}", "total"], "50,000", TIMEOUT_S),
+    ("10,000 cells each OR a 100,000-cell column of booleans", "excelor.vx",
+     lambda: excel_readers(100_000, 10_000, lambda i: "TRUE" if i % 7 else "FALSE",
+                           "OR(A1:A{rows}, -{k})", "AND(B1:B{readers})"),
+     ["get", "{file}", "total"], "true", TIMEOUT_S),
+    ("1,000 cells each MEDIAN a 100,000-cell column of numbers", "excelmedian.vx",
+     lambda: excel_readers(100_000, 1_000, lambda i: (i * 7919) % 100_003,
+                           "MEDIAN(A1:A{rows}, -{k})", "COUNT(B1:B{readers})"),
+     ["get", "{file}", "total"], "1,000", TIMEOUT_S),
+    ("10,000 rows of an excel table each AND(a)", "exceland.vx",
+     lambda: excel_and_rows(10_000), ["get", "{file}", "n"], "5,000", TIMEOUT_S),
 ]
 
 

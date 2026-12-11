@@ -283,6 +283,10 @@ show up immediately as a nonsensical unit.
   Spell one out (`rho`). Most Greek letters (`α β δ μ σ τ φ ω Δ Σ Ω`) look
   like no Latin letter and are quiet.
 - **Reserved words** (never usable as names): `and or not true false blank`.
+  In Excel mode (grids and `excel` tables, [§10.2](#102-excel-mode)) `TRUE` and
+  `FALSE`, in any letter case, are the booleans in formulas; `$TRUE` reaches a
+  top-level value of that name. Outside Excel mode `TRUE` is an ordinary name (an
+  undeclared `TRUE` is `unknown-name` with the hint "did you mean `true`?").
 - Keywords, reserved or contextual, are ASCII: a name whose NFKC form is one
   (`𝐭𝐫𝐮𝐞`, `ｔｏ`), or whose UTS #39 skeleton is one's (`truе` or `lіmit`,
   with a Cyrillic letter), is a `parse` error ("looks like the keyword
@@ -429,9 +433,23 @@ Outside Excel mode there is no implicit conversion between types:
 - `"5" + 1` is a `type` error; use `VALUE("5") + 1`.
 - `true + 1` is a `type` error; use `IF(flag, 1, 0)`.
 - `IF(seats, …)` is a `type` error: conditions must be `bool`. Write
-  `IF(seats > 0, …)`.
+  `IF(seats > 0, …)`. So must the conditions of `IFS` and the arguments of `AND`,
+  `OR`, `XOR` and `NOT` (`AND(1)` is a `type` error).
 - Text comparison is case-sensitive: `"a" == "A"` is `false`. Use
   `LOWER(a) == LOWER(b)` for a case-insensitive comparison.
+- Text orders by Unicode code point, case-sensitive like `==`, in `<`, `>`, `<=`, `>=`
+  and `sort by`: `"Zebra" < "apple"` is `true`. Text compares code point by code
+  point, so a prefix orders first (`"" < "a"`, `"a" < "aa"`). Values of different
+  kinds don't order: `"a" < 1` is a `type` error. A case-insensitive `<` would disagree
+  with `==`, and collations depend on versioned tables. For another order, sort by a
+  computed column (`key = LOWER(name)`). `MIN` and `MAX` take numbers and dates: text
+  there is a `type` error. Excel mode compares the lowercase text
+  ([§10.2](#102-excel-mode)).
+- The one exception: the character functions (`LEN`, `LEFT`, `RIGHT`, `MID`, `FIND`,
+  `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER`, `TRIM`) read a plain number (also a percent
+  or per mille) as its canonical text, the JSON `value` of [§14.3](#143-json-output):
+  `LEN(1234567)` is `7`. A quantity with a unit, a date or a bool there is a `type`
+  error ([§13.3](#133-text-functions)).
 
 Grids and `excel` tables use Excel's rules instead ([§10.2](#102-excel-mode)).
 
@@ -656,7 +674,7 @@ looks backwards, so it can never make one.
 | 5 | `*`, `/` | left | |
 | 6 | `+`, `-` | left | |
 | 7 | `to` | — | Unit conversion ([§7.2](#72-conversion-with-to)). |
-| 8 | `&` | left | Text concatenation; numbers are formatted with their display rules. |
+| 8 | `&` | left | Text concatenation; numbers are formatted with their display rules (in Excel mode, Excel's General format: [§10.2](#102-excel-mode)). |
 | 9 | `==` `!=` `<` `<=` `>` `>=` | none | `<>` accepted as `!=`; `fmt` rewrites it. Chaining `a < b < c` is a parse error. |
 | 10 | `not` | — | |
 | 11 | `and` | left | Short-circuit. |
@@ -754,11 +772,19 @@ Three rules bound every number:
    any size uses repeated squaring, about log₂ n multiplications; once past
    the bound, intermediate values carry 34 + ⌈log₁₀ n⌉ + 10 digits, so at
    least 30 digits of the result are correct. Finance compounding
-   (`(1 + rate)^n` in `PMT`, `PV`, `FV`, `NPV`) uses the same power.
+   (`(1 + rate)^n` in `PMT`, `PV`, `FV`) uses the same power. `NPV` adds its
+   values from the last, dividing by `1 + rate` after each: computed exactly
+   while `(1 + rate)^n` and the sum stay within the bound (then rounded to
+   34 digits if any value is inexact), otherwise with the same working
+   digits, so its error is below 10⁻³⁰ of the largest partial sum (not of
+   the result, which cancellation can make far smaller): a few operations
+   per value, and a tail too small to count is never built.
 3. **A fixed magnitude range.** Every non-zero number has magnitude between
    10⁻¹⁰⁰⁰⁰ and 10¹⁰⁰⁰⁰, bounds included. A result outside it is a `limit`
    error ("result is out of range (beyond 10^10000)", or "below
-   10^-10000"); powers are refused before they are built.
+   10^-10000"); powers are refused before they are built. The bound is on
+   results: the quotient inside `MOD`, `FLOOR` and `CEILING` may be smaller
+   ([§13.4](#134-numbers-lookups-and-counts)).
 
 Literals are exact as written: their limit is 1,000 written digits
 ([§4.4](#44-literals)), so `1e5000` is exact, while `1e5000 + 1`, an operation
@@ -809,11 +835,19 @@ c = ROUND(1234.5678, -2)                   # => 1,200
 ### 8.2 Percent
 
 `7%` is the number `0.07` with a percent **display hint**. The hint is kept by
-`+`/`-` between two percent values, by `to %`, by the aggregates `SUM`,
-`MIN`, `MAX`, `AVERAGE` and `MEDIAN` when every number they read is a percent
-(`MIN(5%, 1)` is `0.05`), and by functions that change or pick one value
-(`ABS`, `ROUND` and its kin, `FIRST`, `LAST`, `XLOOKUP`, `IF`), which keep that
-value's hint; any other operation drops it.
+`+`/`-` between two percent values, by `to %`; by `SUM`, `MIN`, `MAX`, `AVERAGE`
+and `MEDIAN` when every number they read is a percent (`MIN(5%, 1)` is `0.05`); by
+the functions that change or pick one value, which keep that value's hint: `ABS`,
+`ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK`, `INT`, `FLOOR` and `CEILING` (the first
+argument's), `FIRST`, `LAST`, `XLOOKUP`, `IF`, `IFS`, `SWITCH`, `IFERROR`, `IFNA`,
+`VALUE`; and by `MOD` when both arguments are percents. Every other operation drops it
+(`PRODUCT(10%, 20%)` is `0.02`).
+
+A percent per time is written as such in messages and by `UNITOF`, never as its
+unit (`year^-1`): `UNITOF(6%/year)` is `"%/year"`, so `NUMBER(x, UNITOF(x))` is `6`;
+`4%/month + 1%` is "cannot add %/month and a dimensionless percent", hint "to add
+percentage points per month, write `4%/month + 1%/month`"; `6%/year to %` is "cannot
+convert %/year to %", hint "to a monthly rate: `to %/month`".
 
 Per mille works the same way: `5‰` is `0.005` shown as per mille, `to ‰`
 converts, and a `‰` column scales bare numbers by 1/1000 ([§9.2](#92-header-cells)).
@@ -933,11 +967,17 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
 3. Currencies and custom base units (`unit seat`) are separate dimensions and
    never convert implicitly ([§8.5](#85-currencies)).
 4. `x to unit` converts within a dimension, and otherwise raises
-   `unit-mismatch`. `x / 1 km` or `NUMBER(x, "km")` gives a plain number.
+   `unit-mismatch`. `x / 1 km` or `NUMBER(x, "km")` gives a plain number;
+   `NUMBER` converts as `to` does, so `NUMBER(5 USD, "kg")` is `unit-mismatch`.
 5. Functions declare how units flow: `SUM`, `MIN`, `MAX` need compatible
    units; `SQRT` halves exponents (`SQRT(9 m^2)` → `3 m`) and raises
    `unit-mismatch` if any exponent is odd; `LN`, `EXP`, `LOG` and trigonometry
-   need dimensionless arguments. Finance functions: [§13.2](#132-finance-functions-and-units).
+   need dimensionless arguments; `SIGN` gives a plain number (`SIGN(-5 USD)` is
+   `-1`). Finance functions: [§13.2](#132-finance-functions-and-units).
+   `MOD`, `FLOOR` and `CEILING` keep their first argument's unit; the second is in a
+   compatible unit (converted, first unit wins) or plain, taken in the first's unit
+   (`MOD(10 USD, 3)` is `1 USD`). A percent isn't taken in a unit, as with `+`:
+   `MOD(4%/month, 1%)` is `unit-mismatch` with the hint `1%/month`.
 6. **Calendar and fixed time.** `month` is 1/12 of a 365.2425-day year, which
    is not a calendar month. A conversion between calendar time (`month`,
    `year`, and units declared from them, `unit quarter = 3 months`) and
@@ -947,8 +987,10 @@ upper case, or that differs from a code by case alone (`3 usd` → `USD`).
    Every conversion counts: a unit literal that combines them (`20 days/month`,
    `1 h*month`, also in a cell or read by `VALUE`); `to`; aligning units for `+`, `-` and comparisons,
    including those made by `where`, `sort by` and `t[pred]`; the first unit
-   winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments
-   (`PMT(0.5%/month, 52 weeks, 1000 USD)`); `SUM`, `MIN` and `MAX` over mixed
+   winning in `*` and `/` (`1 day * 5 USD/month`); finance period arguments,
+   payments and `NPV` values (`PMT(0.5%/month, 52 weeks, 1000 USD)`,
+   `FV(0.5%/month, 30 years, -100 USD/week)`,
+   [§13.2](#132-finance-functions-and-units)); `SUM`, `MIN` and `MAX` over mixed
    units; a data cell converted into its column's unit (`1 month` in a
    `d: days` column); a computed column's result converted into its header's
    unit (`d: days = m`). The warning is given once per formula (or column, for
@@ -974,9 +1016,21 @@ is a `domain` error: "date is out of range (0001-01-01 to 9999-12-31)". In a
 `date` column, a cell written like a date that isn't one (`2026-02-29`) is a
 `type` error that says why ("2026-02-29 is not a valid date (February 2026
 has 28 days)"); in other columns it stays text. Whole
-numbers of any size are accepted as years, months and days; only a fraction
-is an `arg` error. Arithmetic on dates
+numbers of any size are accepted as years, months and days; a fraction is an
+`arg` error. The same holds for every built-in argument that must be a whole
+number ([§13.4](#134-numbers-lookups-and-counts)). Arithmetic on dates
 never overflows or wraps.
+
+`DATE(year, month, day)` takes the year as written: `DATE(26, 1, 1)` is `0026-01-01`.
+Months and days overflow into the next or previous year or month, as in Excel
+(`DATE(2026, 13, 1)` is `2027-01-01`, `DATE(2026, 2, 29)` is `2026-03-01`,
+`DATE(2026, 0, 0)` is `2025-11-30`), and the range applies to the result, not to
+the year: `DATE(0, 13, 1)` is `0001-01-01`, `DATE(10000, -1, 1)` is `9999-11-01`,
+`DATE(-1, 25, 1)` is `0001-01-01`, `DATE(0, 1, 1)` is a `domain` error. In Excel mode
+([§10.2](#102-excel-mode)) a year from 0 to 1899 adds 1900, as Excel does
+(`DATE(108, 1, 2)` is `2008-01-02`), and a year below 0 or of 10000 and above is a
+`domain` error, Excel's `#NUM!`: "Excel's DATE takes a year from 0 to 9999, found
+10000".
 
 - `date - date` → number in `days`. `DAYS(end, start)` returns the same.
 - `date + n` and `date - n`, where `n` is a fixed-length time (`days`,
@@ -1009,7 +1063,10 @@ total    = us_price + (eu_price to USD)  # => 56 USD
 ```
 
 `us_price + eu_price` would be `error[unit-mismatch]` with the hint
-"convert one side with `to USD`".
+"convert one side with `to USD`", and so would `us_price > eu_price` (a comparison
+hints the left side's currency too; `MIN`, `MAX` and the other built-ins that compare
+take the arguments in the order written). The hint is given only when the two sides
+differ by a currency alone: `25 EUR > 1 USD/month` has none.
 
 - `rate X = n Y` declares that 1 X = n Y. Rates work in both directions
   (`to EUR` from USD divides by 1.08).
@@ -1202,6 +1259,9 @@ grouped   = people[1].n     # => 1,204,000
 comma     = people[2].n     # => "0,001"
 ```
 
+In a grid or an `excel` table ([§10.2](#102-excel-mode)), a cell `TRUE` or `FALSE`
+(any letter case, unquoted) is a boolean, except in a `: text` column.
+
 Quote text that would otherwise parse as something else: `"12"`, `"true"`.
 A quoted cell uses the text escapes of [§4.4](#44-literals) (`\"`, `\\`,
 `\n`, `\t`, `\u{…}`), and in any cell `|` is written `\|`. Any other escape in
@@ -1310,6 +1370,8 @@ Row functions:
   `k` rows back. Before the first row the result is `blank`, so a starting
   value is written with `??`.
 - `row()`: the current 1-based row number.
+- Outside a table's computed column or cell formula, `row()` and `prev()` are an
+  `arg` error: "row() only works inside a table's computed column" (`prev()` the same).
 - Inside a row condition, `row()` and `prev()` still mean the row of the
   computed column or cell formula, never the row being tested (a tested row
   of a filtered or sorted table has no "previous row"):
@@ -1439,7 +1501,8 @@ text, so using a `blank` is a `blank` error:
   lookup list never match.
 
 `x ?? d`, the branches of `IF`, `IFS` and `SWITCH`, and the values of
-`IFERROR` and `IFNA` pass a blank through. Use `x ?? 0` to opt into a
+`IFERROR` and `IFNA` pass a blank through. The empty text `""` is text, not a
+blank: `ISBLANK("")` is `false`. Use `x ?? 0` to opt into a
 default.
 
 ```vinex isolated
@@ -1448,6 +1511,7 @@ x     = blank
 total = SUM([1, x, 2])                    # => 3
 size  = IFERROR(LEN(x), 0)                # => 0
 known = ISBLANK(x)                        # => true
+empty = ISBLANK("")                       # => false
 found = XLOOKUP(2, [x, 2], ["a", "b"])    # => "b"
 same  = ISERROR(x == blank)               # => true
 ```
@@ -1520,28 +1584,143 @@ column_a = SUM(g.A:A)   # => 3
 Inside grids and `excel` tables, values follow Excel's rules so imported
 formulas give Excel's results:
 
-- blanks are `0` in arithmetic and `""` in text
-- `TRUE`/`FALSE` are `1`/`0` in arithmetic; numbers are true when non-zero in
-  conditions
+- blanks are `0` in arithmetic and `""` in text, in operators and in every built-in
+  argument (`ABS(A9)` of an empty cell is `0`)
+- `TRUE` and `FALSE` (any case) are booleans ([§4.3](#43-identifiers-and-keywords)),
+  `1`/`0` in arithmetic; numbers are true when non-zero in conditions, and the text
+  `"TRUE"`/`"FALSE"` (any case) too (`IF("TRUE", 1, 2)` is `1`; other text is `type`)
 - text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
-- dates are serial numbers in arithmetic (date ± number → date,
-  date − date → plain number) and display as dates
-- text comparison is case-insensitive
-- `SUM`, `AVERAGE` and the like skip text and booleans inside ranges but
-  convert direct arguments, as Excel does
+- **dates are serial numbers** on Excel's calendar, where January 1, 1900 is serial 1
+  (`2026-01-01` is 46023): in arithmetic (date ± number → date, date − date → plain
+  number, a date anywhere else is its serial: `A5 * 1` is `46,023`), in comparisons
+  with numbers (`A5 > 40000`), and as function arguments; they display as dates.
+  Excel counts a 29 February 1900 that never existed (serial 60), so from 1900-03-01
+  (serial 61) a serial is one more than the days since 1900-01-01, and its serial 0
+  is "1900-01-00". As a date, serial 60 is `1900-02-28` and serial 0 `1899-12-31`;
+  `YEAR`, `MONTH` and `DAY` of those serials give Excel's parts (`DAY(60)` is `29`;
+  `YEAR(A9)`, `MONTH(A9)` and `DAY(A9)` of an empty cell are `1900`, `1` and `0`, so
+  `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`; a date, or its text, keeps its
+  own: `YEAR(1899-12-31)` is `1,899`), and `WEEKDAY` before
+  1900-03-01 gives Excel's weekday, a day early. A plain number where a date
+  is needed is the date of that serial, its fraction a time of the day
+  (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0
+  or more, found -1"), as Excel's `#NUM!`, except `EDATE`'s start: `type`, as its page
+  gives `#VALUE!` for a start that isn't a valid date. A bool is serial 1 or 0
+  (`DAYS(TRUE, FALSE)` is `1`); a number with a unit, given or read from text, is no
+  serial: `type` (`YEAR(5 USD)`, `YEAR("5 USD")`).
+  `DATE`'s year from 0 to 1899 adds 1900 (`DATE(26, 1, 1)` is `1926-01-01`); below 0
+  or above 9999 is `domain` ([§8.4](#84-dates))
+- a plain fraction where a whole number is needed is truncated toward zero
+  (`LEFT("abc", 1.9)` is `"a"`, `EDATE(d, 1.5)` moves one month; one with a unit is
+  `arg`, as outside Excel mode): the arguments
+  [§13.4](#134-numbers-lookups-and-counts) lists, except `prev`'s lag, a list index and
+  `limit`, which aren't Excel's
+- `0^0` and `POWER(0, 0)` are `domain` (Excel's `#NUM!`); the finance `type` is `1`
+  when non-zero; `ISNUMBER(date)` is `true`
+- text comparison compares the lowercase text (`"A" < "a"` is `false`,
+  `"a" == "A"` is `true`); `sort by` is stable, so equal keys keep their order. A
+  blank compared with text, a bool or a number is `""`, `FALSE` or `0`
+  (`A9 >= ""` is `true`)
+- **the reference rule**: `SUM`, `PRODUCT`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX` and
+  `COUNT` skip text and booleans that come from a **reference** — a cell reference or
+  range, or in an `excel` table a column read in its row — and convert them only when
+  given directly, as a literal or a computed value: with `A3: true` and `A4: "5"`,
+  `SUM(A3)` is `0`, `MAX(A4, 3)` is `3`, `SUM(TRUE, 1)` is `2`, `COUNT(TRUE, "5")` is
+  `2`. `AND`, `OR` and `XOR` read booleans and numbers (non-zero is true) from
+  references and skip only text and blanks there: `AND(A3)` is `true`; given no
+  logical value at all they are `arg` (Excel's `#VALUE!`): `AND(A9)` of an empty cell.
+  Ranges count dates as their serials
+- `NPV`'s values are only numbers, as Microsoft's `NPV` page says: blanks, booleans
+  and text are skipped whether given or read from a reference, so they are not
+  periods (`NPV(10%, 110, A3, A9, A4, 121)` is `200`); dates are their serials
 - `COUNT` skips error arguments, `COUNTA` counts them and `COUNTBLANK`
-  doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); other
-  functions return the first error ([§12.2](#122-semantics))
+  doesn't, as Excel does (`COUNT(A1, A2)` with `A2` an error is `1`); `COUNTBLANK`
+  counts cells holding `""` too; other functions return the first error
+  ([§12.2](#122-semantics))
 - lookups never match an empty cell, as Excel's don't:
   `XLOOKUP(0, A3:A4, A1:A2, "none")` with `A3:A4` empty is `"none"` (a blank
   key or `SWITCH` subject is `0` or `""`, as in arithmetic and text)
-- `&` formats numbers with Excel's General format
+- `&`, `CONCAT`, `TEXTJOIN` and the character functions format numbers with Excel's
+  **General format**: at most 15 significant digits, rounded half away from zero, no
+  trailing zeros or point, no grouping (`"x" & 1/3` is `"x0.333333333333333"`,
+  `"x" & 1234567` is `"x1234567"`, `LEN(1/3)` is `17`); scientific
+  (`1.23456789012346E+17`, `1E-10`) when the rounded magnitude is at least 10¹⁵ or
+  below 10⁻⁹. Booleans are `"TRUE"`/`"FALSE"`, dates their serial, blanks `""`. A
+  quantity with a unit in a character function is `type`; `&`, `CONCAT` and
+  `TEXTJOIN` write it as displayed
+- `TEXT` of a date with a number format is its serial (`TEXT(A5, "0")` is
+  `"46023"`), of a plain number with a date format the date of that serial; a blank is `0`,
+  numeric text is formatted, other text returned unchanged. Its format is text: a
+  blank is `""`, a number its General format (`TEXT(1.5, 0)` is `"2"`), and an empty
+  format makes `""`
+- **argument coercion**: each built-in argument converts by what the parameter takes
+  (table below)
 - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
   are available
+
+**Argument coercion in Excel mode.** A list, a row, a table or an error is left to
+the built-in; the aggregates, the counts, `AND`, `OR`, `XOR` and `NPV`'s values read
+their arguments themselves (above).
+
+| Parameter takes | blank | bool | text | date | number |
+|-----------------|-------|------|------|------|--------|
+| a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5, `"2026-01-01"` → 46023), else `type` | its serial | — |
+| text | `""` | `"TRUE"` / `"FALSE"` | — | its serial, General | General format |
+| a date | serial 0 (`1899-12-31`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | a plain number: the date with that serial |
+| a condition | `false` | — | `"TRUE"`/`"FALSE"` in any case, else `type` | its serial: non-zero is `true` | non-zero is `true` |
+
+Numbers are the arguments of the maths and finance functions, `DATE`'s parts and the
+counts and positions of `LEFT`, `RIGHT`, `MID`, `FIND`, `SUBSTITUTE`, `WEEKDAY`,
+`EDATE` and `EOMONTH`; dates the first argument of `YEAR`, `MONTH`, `DAY`, `WEEKDAY`,
+`EDATE`, `EOMONTH` and both of `DAYS`; text the character functions' text, `TEXT`'s
+format, and
+`CONCAT`'s and `TEXTJOIN`'s parts and separator, in a range too; conditions those of
+`IF`, `IFS`, `NOT`, `TEXTJOIN`'s `ignore_empty`, `where` and given arguments of `AND`,
+`OR` and `XOR`. Excel's documented results that vinex doesn't give are listed in
+[§13.6](#136-differences-from-excel).
 
 What stays vinex: exact arithmetic, operator precedence (the importer adds
 parentheses where Excel differs) and the no-implicit-currency rule. A grid
 produced by the faithful import pass has no units.
+
+```vinex isolated
+# vinex 0.1
+grid g
+  A1: TRUE
+  A2: 2026-01-01
+  B1: = A1 + true + False   # => 2
+  B2: = A2 * 1              # => 46,023
+  B3: = A2 > 40000          # => true
+  B4: = ABS(A9) + LEN(A9)   # => 0
+  B5: = YEAR(45000)         # => 2,023
+  B6: = YEAR(A9)            # => 1,900
+  A3: true
+  A4: "5"
+  B7: = SUM(A3) + MAX(A4, 3)   # => 3
+  B8: = SUM(TRUE, 1)           # => 2
+  B9: = AND(A3, A4, A9)        # => true
+  B10: = "x" & 1/3             # => "x0.333333333333333"
+  B11: = TEXT(A2, "0")         # => "46023"
+  B12: = A9 >= ""              # => true
+  B13: = IF("TRUE", DATE(26, 1, 1), 0)   # => 1926-01-01
+  B14: = LEFT("abc", 1.9)      # => "a"
+  B15: = ISERROR(0^0)          # => true
+  B16: = NPV(10%, 110, A3, A9, A4, 121)   # => 200
+  B17: = DATE(YEAR(A9), MONTH(A9) + 1, 1)   # => 1900-02-01
+```
+
+In an `excel` table a column read in its row is a reference: `SUM(a, b)` skips the
+`TRUE` in `a` and the `""` in `b`, while `SUM(TRUE, b)` counts the given `TRUE`;
+`COUNT` counts given booleans and numeric text, and `COUNTBLANK` counts the `""`.
+
+```vinex isolated
+# vinex 0.1
+table t excel
+| a    | b   | s = SUM(a, b) | g = SUM(TRUE, b) | n = COUNT(TRUE, "5") | k = COUNTBLANK(b) |
+| ---- | --- | ------------- | ---------------- | -------------------- | ----------------- |
+| TRUE | 5   | 5             | 6                | 2                    | 0                 |
+| 3    | ""  | 3             | 1                | 2                    | 1                 |
+```
 
 ### 10.3 Evaluation
 
@@ -1746,15 +1925,15 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 | `rate-conflict`  | static  | Declared rates disagree around a loop ([§8.5](#85-currencies)): one error per component of currencies connected by rates, at the last rate on a loop in file order, listing the rates on loops; hint "vinex converts through a tree of rates; keep one path between two currencies by deleting one of the rates on the loop". Every conversion between two currencies of that component is this error. |
 | `import`         | static  | Missing file, path outside the project root, or import cycle. |
 | `fence-attribute` | static | A ```` ```vinex ```` fence with an attribute other than `isolated` or `skip` (e.g. ```` ```vinex isolate ````), or a lone carriage return on its fence line; the block is not evaluated ([§14.5](#145-markdown-files)). |
-| `type`           | runtime | Wrong value type for the operation. |
+| `type`           | runtime | Wrong value type for the operation, including a built-in argument of the wrong kind: text, a bool or a date where a number is needed (`ABS("a")`, `ROUND(1, true)`), a number or text where a date is needed (`YEAR(45000)`), a value that isn't a table or list where one is needed (`ROWS(5)`). |
 | `unit-mismatch`  | runtime | Incompatible dimensions or currencies. |
 | `div-zero`       | runtime | Division by zero. |
 | `blank`          | runtime | Using a blank outside Excel mode: arithmetic, comparison, `to`, a built-in's argument or a lookup key ([§9.7](#97-blank-handling)). |
-| `not-found`      | runtime | Lookup or `t[pred]` matched nothing (Excel `#N/A`). |
+| `not-found`      | runtime | Lookup, `FIND` or `t[pred]` matched nothing (Excel `#N/A`; `#VALUE!` for `FIND`), or `FIRST` or `LAST` of an empty table or list ([§13.1](#131-functions)). |
 | `ambiguous`      | runtime | `t[pred]` matched more than one row. |
 | `ref`            | both    | Invalid row index, column or cell. A column named after `.`, `sort by` or `select` on a **known shape** is checked without evaluating, wherever it is written (`IF(false, SUM(items.qtty), 1)`): "no column `qtty` in `items`", hint the closest column (or the columns), at the column name. The known shapes, exhaustively: a declared table; a value whose formula is a known shape; `where`, `sort by`, `limit` and `select` of a known shape; and its rows `t[i]` and `t[pred]`. Nothing else — function results, `IF`/`IFERROR` results, parameters, lists — is a known shape; a column missing there is found when evaluating, an ordinary `ref`. A static `ref` wins at the point of reading ([§12.2](#122-semantics)). |
-| `arg`            | runtime | Wrong number or kind of function arguments. |
-| `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, or a date out of range ([§8.4](#84-dates)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
+| `arg`            | runtime | The wrong number of function arguments, or an argument of the right kind whose form a built-in doesn't accept: a fraction where a whole number is needed ([§13.4](#134-numbers-lookups-and-counts)), a value outside the allowed range (`LEFT("abc", -1)`). For finance functions ([§13.2](#132-finance-functions-and-units)): a payment timing other than 0 or 1; a present or future value that isn't an amount (`300000 USD/month`); a payment or `NPV` value whose time exponent is neither 0 nor −1, or one per time with a rate that has no period; an `NPV` value per a longer period than the rate's; a payment per a longer period than the rate's that isn't a whole number of periods, or a period count that isn't a whole number of such payments; `type` 1 with a payment per a shorter period. |
+| `domain`         | both    | Maths domain error (`SQRT(-1)`, `LN(0)`), a solver didn't converge, a date out of range ([§8.4](#84-dates)), or a `WEEKDAY` type Excel doesn't have ([§13.5](#135-date-functions)). Static for a unit size or rate that isn't positive ([§6.3](#63-units-and-rates)). |
 | `limit`          | both    | Structural limit exceeded ([§14.6](#146-limits-and-safety); a file or stdin larger than 50 MB is static, at line 1, and nothing from it is printed), a result beyond 10^±10000 ([§8.1](#81-exact-arithmetic)) or a unit exponent beyond ±100 ([§8.3](#83-units)). Nesting deeper than 256 ([§4.5](#45-lines-and-continuation)) is static. A number beyond the literal limits ([§4.4](#44-literals)) is static in an expression, a runtime error value when it is read from a data or grid cell or by `VALUE()` (so `IFERROR(VALUE("1e999999"), 0)` is `0`), and a request-level `limit` error (exit 2) in a CLI value ([§14.1](#141-commands)). |
 
 Request-level errors are not about a file's content. They stop work on that
@@ -1943,13 +2122,27 @@ as described in [§8.3](#83-units).
 
 Notes:
 
-- `TEXT(x, format)` accepts a subset of Excel format codes: `0`, `0.00`,
-  `#,##0`, `#,##0.00`, `0%`, `0.0%`, `yyyy-mm-dd`, `dd/mm/yyyy`, `mmm yyyy`.
-  This is a function for building text; it does not change how annotations
+- Optional arguments: `LEFT(t, [n])`, `RIGHT(t, [n])`, `FIND(needle, text, [start])`,
+  `SUBSTITUTE(text, old, new, [instance])` ([§13.3](#133-text-functions)),
+  `WEEKDAY(date, [type])` ([§13.5](#135-date-functions)).
+- `TEXT(x, format)` formats a number or a date with a subset of Excel's format codes
+  ([§13.3](#133-text-functions)). It builds text; it doesn't change how annotations
   display ([§17](#17-open-questions)).
-- `VALUE(text)` parses what a data cell accepts ([§9.3](#93-data-cells)):
+- `VALUE(x)` parses text as a data cell does ([§9.3](#93-data-cells)):
   numbers with optional `,` grouping, percents, quantities with units and
-  dates. Anything else is a `type` error.
+  dates; anything else is a `type` error (`VALUE("(5)")`). A number or a date
+  is returned unchanged, exactly (`VALUE(1/3) * 3` is `1`); a bool, a list, a row
+  or a table is a `type` error. Spaces around the text are ignored and a leading `-`
+  negates: `VALUE(" -5 ")` is `-5`.
+- `IF(c, x)` without a value for false gives `false` when `c` is false, as in Excel.
+  `IFNA(x, d)` catches only `not-found` (Excel's `#N/A`); other errors pass through.
+- `ROWS(x)` is the number of rows of a table or items of a list; `FIRST(x)` and
+  `LAST(x)` are its first and last row or item, `not-found` when it has none
+  ("the table is empty", "the list is empty"). Any other value is a `type` error
+  (`ROWS(5)`).
+- `NUMBER(x, "unit")` is `x` in `unit` as a plain number ([§8.3](#83-units));
+  `UNITOF(x)` is the text of `x`'s unit, `""` for a plain number
+  ([§8.2](#82-percent) for a percent per time).
 - `DAYS` returns a quantity in `days` outside Excel mode and a plain number
   in Excel mode, matching `date - date` in each context.
 - **Not provided:** `TODAY NOW RAND RANDBETWEEN` (non-deterministic). Calling
@@ -1963,19 +2156,75 @@ as_of = IFERROR(TODAY(), 2026-12-07)  # !unknown-name: TODAY() is not available
 n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 ```
 
+```vinex isolated
+# vinex 0.1
+count = ROWS([3, 2, 1])                # => 3
+top   = FIRST([3, 2, 1])               # => 3
+none  = IFNA(LAST([]), 0)              # => 0
+unit  = UNITOF(5)                      # => ""
+quiet = IF(false, 1)                   # => false
+```
+
 ### 13.2 Finance functions and units
 
-- **Rate arguments** are either dimensionless (a rate per period, Excel style)
-  or a percent per time (`6%/year`, `0.5%/month`).
-- When the rate has a time unit, a **period-count argument** (`nper`) may be a
-  time quantity. It is converted to the rate's period (`30 years` with a
-  `%/month` rate becomes `360`). A plain number is taken as a count of periods.
-  A time quantity with a dimensionless rate (`PMT(0.5%, 30 years, loan)`) is an
-  `arg` error with the hint "give the rate a period: `0.5%/month`".
-- **Results** carry the currency of the money arguments. Per-period results
-  (`PMT`, `IPMT`, `PPMT`) are `currency/period` when the rate has a period,
-  and plain currency otherwise. Excel's sign convention is kept (payments are
-  negative).
+- **Rate arguments** are either dimensionless (a rate per period, Excel style) or a
+  percent per time (`6%/year`, `0.5%/month`). The rate's time unit is **the period**:
+  interest is added at the end of each period.
+- When the rate has a period, a **period-count argument** (`nper`) may be a time
+  quantity, converted to the rate's period (`30 years` with a `%/month` rate is `360`).
+  A plain number is a count of periods. A time quantity with a dimensionless rate
+  (`PMT(0.5%, 360 months, loan)`) is an `arg` error with the hint "give the rate a
+  period: `0.5%/month`" (the rate as displayed, per the count's unit).
+- **Amounts and values per time.** Let *time exponent* be the exponent of time in a
+  unit's dimensions, however the unit is written. An **amount** has time exponent 0 (a
+  currency, a plain number, `kg`, `USD/seat`); a value **per time** has −1 (`USD/month`,
+  `km/h`), and its period is the one time unit it is written per (`W/kJ`, per time but
+  per no time unit, is `arg` "… is per time but names no period"). Energy (`kWh`,
+  `kW*h`) has time exponent −2, so it is neither. `pv` and `fv` are amounts
+  (`PMT(0.5%/month, 360, 300000 USD/month)` is `arg`, hint "an amount has no period:
+  write `300000 USD`"). `pmt` and the values of `NPV` are amounts (one per period) or
+  per time; any other time exponent is `arg`. A value per time with a dimensionless rate
+  is `arg` ("give the rate a period: `5%/month`").
+- **One unit of money.** The money of one call (`pv`, `fv`, `pmt` without its period,
+  every `NPV` value) has one unit, of any dimension: compatible units convert to the
+  first one given; currencies never convert ([§8.5](#85-currencies)), so
+  `PMT(5%, 10, 100 USD, 10 EUR)` is `unit-mismatch` even with a declared rate (with
+  one, the hint "convert one of them with `to USD` first"; a hint is given only when
+  following it gives a value). A plain `0` goes with any unit; another
+  plain number beside a quantity is `unit-mismatch` (`PMT(5%, 10, 100 USD, 10)`: hint
+  "write `10 USD`").
+- **A payment per time** whose period `Q` differs in size from the rate's period `P`. A
+  payment earns interest from the first period end at or after it is paid:
+  - `Q` shorter than `P` (monthly payments, yearly rate): the payments made during a
+    period are summed and earn from the period's end, which is converting the payment's
+    unit: `FV(6%/year, 10 years, -100 USD/month)` is Excel's `FV(6%, 10, -1200)`,
+    `15,816.95 USD`. `type` must be 0: with every payment earning from its period's
+    end, `type` 1 would give the same value and silently be ignored, so it is `arg`
+    with the hint "give the rate the payment's period: `6%/year to %/month`".
+  - `Q` longer than `P` (yearly payments, monthly rate): each payment earns from the end
+    of its own period. With `k = Q/P` periods per payment, `n` periods and `N = n/k`
+    payments, Excel's formula applies at the rate per payment period
+    `R = (1 + r)^k − 1`:
+    `FV = −(pv·(1 + r)^n + pmt·(1 + R·type)·((1 + r)^n − 1) / R)`,
+    `PV = −(fv + pmt·(1 + R·type)·((1 + r)^n − 1) / R) / (1 + r)^n`.
+    `k` and `N` must be whole numbers, else `arg` ("30.5 years is not a whole number of
+    yearly payments"; "a month is not a whole number of weeks").
+  - `Q` the same size as `P`: Excel's formula unchanged, whatever their names (with
+    `unit qtr = 3 months` and `unit quarter = 3 months`, `USD/quarter` payments and a
+    `%/qtr` rate are one period).
+  - **When `R = 0`** (a zero rate, or −200% with an even `k`) each payment is added:
+    `FV = −(pv·(1 + r)^n + pmt·N)`, `PV = −(fv + pmt·N) / (1 + r)^n`; `type` makes no
+    difference. `FV(0%/month, 30 years, -12000 USD/year)` is `360,000 USD`.
+  - The values of `NPV` are each one period's cash flow: a value per a period shorter
+    than or equal to the rate's is converted to the rate's period
+    (`NPV(5%/month, 100 USD/month)` is `95.24 USD`); a longer period is `arg`.
+- **`type`** (the payment timing) is `0` (end of period) or `1` (start); anything else
+  is `arg` "the payment timing must be 0 (end of period) or 1 (start of period),
+  found 2" (in Excel mode any non-zero number is `1`: [§10.2](#102-excel-mode)).
+- **Results.** `FV`, `PV` and `NPV` are amounts in the money unit (`USD`, `USD/seat`,
+  `kg`, plain). `PMT` (and `IPMT`, `PPMT`) is the money unit per period when the rate
+  has one (`USD/month`; `month^-1` for plain money) and the unit alone otherwise. Excel's
+  sign convention is kept (payments are negative).
 - `IRR` returns a dimensionless per-period rate; `XIRR` returns `%/year`.
 - **Zero periods and zero divisors.** `PMT` with zero periods is a `domain`
   error ("PMT needs a non-zero number of periods"); `FV` and `PV` with zero
@@ -1991,7 +2240,246 @@ n = IFERROR(FOO(1), 0)                # !unknown-name: unknown function `FOO`
 ```vinex isolated
 # vinex 0.1
 loan    = 300_000 USD
-payment = PMT(6%/year to %/month, 30 years, loan)  # => -1,798.65 USD/month
+payment = PMT(6%/year to %/month, 30 years, loan)          # => -1,798.65 USD/month
+due     = PMT(0.5%/month, 360 months, loan, 0, 1)          # => -1,789.70 USD/month
+saved   = FV(6%/year, 10 years, -100 USD/month)            # => 15,816.95 USD
+monthly = FV(6%/year to %/month, 10 years, -100 USD/month) # => 16,387.93 USD
+yearly  = FV(0.5%/month, 30 years, -12000 USD/year)        # => 977,189.38 USD
+```
+
+### 13.3 Text functions
+
+- **What they read.** Character functions read text, and a plain number as its
+  canonical text ([§5](#5-values-and-types)): at most 34 significant digits, no
+  grouping, scientific when the decimal exponent is outside −6…33 (`LEN(1/3)` is `36`:
+  `0.3333…` with 34 threes; `LEN(10%)` is `3`: `0.1`). The text of an inexact number may
+  change when the 34-digit precision contract lands. A quantity with a unit is a `type`
+  error with a hint (`LEN(5 USD)`: "for its digits use `TEXT(x, "0.00")`; for the
+  number, `NUMBER(x, "USD")`"), and so, outside Excel mode, are a date (hint
+  `TEXT(x, "yyyy-mm-dd")`) and a bool (hint `IF(x, "yes", "no")`); in Excel mode they,
+  and numbers, are text as Excel writes them ([§10.2](#102-excel-mode)). A list, a row or a table is
+  `type` in every mode, as it is for `TEXT` and `VALUE`: `LEN([1, 2])` "LEN takes text,
+  found list" (hint `TEXTJOIN(", ", true, x)`), a row with the hint to read one of its
+  cells (`x.name`), a table "cannot make text of a table".
+- `&`, `CONCAT` and `TEXTJOIN` build labels from display text
+  ([§11.2](#112-display-rules)): `"a" & 1234567` is `"a1,234,567"`, so
+  `LEN("" & 1234567)` is `9` while `LEN(1234567)` is `7`. `CONCAT` takes at least one
+  argument.
+- **Characters** are Unicode code points, in every mode: `LEN("👍🏽")` is `2` (Excel
+  counts UTF-16 units: 4).
+- `UPPER`, `LOWER` and `PROPER` use Unicode's full case mappings, which may change the
+  length: `UPPER("Straße")` is `"STRASSE"` (Excel's page doesn't document this).
+- `PROPER` capitalises a letter that follows a non-letter and lowercases the others:
+  `PROPER("hello-world o'neil 2-way")` is `"Hello-World O'Neil 2-Way"`. A letter is a
+  Unicode `Alphabetic` character; a combining mark (General Category M) is part of the
+  letter before it, so a decomposed `"e\u{301}cole"` gives `"E\u{301}cole"`, as the
+  composed `"école"` gives `"École"`.
+- `TRIM` removes leading and trailing spaces (U+0020) and collapses inner runs of spaces
+  to one; tabs and other whitespace stay: `TRIM("  a \t b  ")` is `"a \t b"`.
+- `LEFT(t, [n])`, `RIGHT(t, [n])`: `n` ≥ 0 (default 1); `MID(t, start, n)`: `start` ≥ 1,
+  `n` ≥ 0; otherwise `arg` ("the start must be 1 or more, found 0"). A length beyond
+  the text takes the rest of it, and a start beyond it gives `""`.
+- `SUBSTITUTE(t, old, new, [instance])`: an empty `old` returns `t`; `instance` ≥ 1
+  replaces only that occurrence, counted from the left without overlaps
+  (`SUBSTITUTE("a-b-c", "-", "+", 2)` is `"a-b+c"`, `SUBSTITUTE("aaaa", "aa", "b", 2)`
+  is `"aab"`; Excel's page doesn't say how it counts overlaps); `instance` < 1 is `arg`.
+- `FIND(needle, text, [start])`: case-sensitive; `start` from 1 to `LEN(text) + 1`, else
+  `arg`; an empty needle gives `start`; no match is `not-found` (so `IFNA` catches it;
+  Excel gives `#VALUE!`).
+- **`TEXT(x, format)`** for numbers: the format is `int [ "." frac ] [ "%" ]`.
+  - `int` is `#`s then `0`s; a `,` between two placeholders turns on thousands
+    grouping (`#,##0`, `0,000`); a `,` at either end of `int` (Excel's scaling comma)
+    is `arg`. `frac` is `0`s then `#`s. At least one placeholder in all.
+  - `0`s set the minimum digits, `#`s the optional decimals; the value is rounded half
+    away from zero to the maximum decimals. With a `.` in the format the point is always
+    printed (`TEXT(5, "0.##")` and `TEXT(5, "0.")` are `"5."`, as Excel). With no `0` in
+    `int`, an integer part of 0 prints nothing (`TEXT(0, "#")` is `""`,
+    `TEXT(0.5, "#.00")` is `".50"`).
+  - A negative value whose printed digits are all zero prints no sign
+    (`TEXT(-0.4, "0")` is `"0"`; Excel's result is undocumented). `%` multiplies by 100 (`TEXT(0.125, "0.0%")` is
+    `"12.5%"`). A quantity is formatted in its own unit, the unit not written
+    (`TEXT(5 USD, "0.00")` is `"5.00"`).
+- **`TEXT` for dates**: the tokens `yyyy yy mmmm mmm mm m dddd ddd dd d`, matched
+  case-insensitively (`"YYYY-MM-DD"` works), separated by `-`, `/`, `.`, `,` or spaces;
+  English names; `m` and `mm` are months (vinex has no times).
+  `TEXT(2026-03-05, "dddd d mmmm yyyy")` is `"Thursday 5 March 2026"`.
+- **`TEXT` mismatches** are `type` with a hint: a date format for a number (hint: a
+  number format such as `"0.00"`), a number format for a date (`"yyyy-mm-dd"`), text
+  (`VALUE(x)`) or a bool (`IF(x, 1, 0)`) as `x`, and a format that isn't text
+  (`TEXT(1234.5, 0.00)`: "TEXT's format is text, found number", hint: write the format
+  in quotes, such as `"0.00"`, or `"yyyy-mm-dd"` for a date), in every mode. Any other
+  format is `arg`, listing the supported forms ("supported: 0, #, #,##0, 0.00, 0.0#, 0%,
+  and dates such as yyyy-mm-dd or d mmm yyyy").
+
+```vinex isolated
+# vinex 0.1
+digits = LEN(1234567)               # => 7
+label  = LEN("" & 1234567)          # => 9
+third  = VALUE(1/3) * 3             # => 1
+name   = PROPER("o'neil 2-way")     # => "O'Neil 2-Way"
+second = SUBSTITUTE("a-b-c", "-", "+", 2)  # => "a-b+c"
+money  = TEXT(1234.567, "#,##0.00") # => "1,234.57"
+day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
+```
+
+### 13.4 Numbers, lookups and counts
+
+- **Whole-number arguments.** `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK` digits,
+  `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`'s
+  parts, `EDATE`/`EOMONTH` months, `WEEKDAY`'s type and `prev(col, k)`'s lag must be whole
+  numbers, of any size (`LEFT("abc", 1e30)` is `"abc"`; a `prev` lag beyond the first
+  row is blank), and so must a list or row index and `limit` (`t limit 1e30` is every
+  row; `[1, 2][1e30]` is `ref` "item 1e30 is out of range (1 to 2)"). Outside Excel mode a fraction is `arg`, showing it as it is, not as
+  displayed (`LEFT(s, 1.9999999)`: "found 1.9999999"; a fraction whose 34 digits
+  round to a whole number is written as one, `n/d`), with the hint to round the
+  argument as written: `LEFT(s, n / 2)` with `n = 3` is "the length must be a whole
+  number, found 1.5", hint "round it first: `ROUNDDOWN(n / 2)` (toward zero, as Excel
+  does) or `ROUND(n / 2)`".
+- `MOD(a, b) = a − b·FLOOR(a/b)`: the result has the divisor's sign (`MOD(-3, 2)` is
+  `1`, `MOD(3, -2)` is `-1`); `b = 0` is `div-zero`. Units: [§8.3](#83-units) rule 5; a
+  plain `a` with a unit `b`, other dimensions and two currencies are `unit-mismatch`
+  ("MOD cannot mix USD and EUR", with the hint `to USD` when a rate is declared). A
+  percent when both are percents (`MOD(25%, 10%)` is `5%`). Exact within
+  [§8.1](#81-exact-arithmetic)'s range (Excel fails from a quotient of 2²⁷); a quotient
+  `a/b` above 10^10000 in size is `limit`, and one below 10^-10000 is no error, since
+  §8.1 bounds results, not this intermediate quotient (`MOD(1e-9999, 1e9999)` is
+  `1e-9999`). An inexact argument is taken as its 34-digit
+  value, so its remainder is that value's and inexact too: `MOD(SQRT(2) * 1e20, 1)` is
+  `0` (Excel gives `#NUM!`).
+- `FLOOR(x, s) = s·⌊x/s⌋` and `CEILING(x, s) = s·⌈x/s⌉`, both arguments required:
+  `FLOOR(-2.5, -2)` is `-2`, `FLOOR(-2.5, 2)` `-4`, `CEILING(-2.5, -2)` `-4`,
+  `CEILING(-2.5, 2)` `-2`. A positive `x` with a negative `s` is `domain`.
+  `CEILING(x, 0)` is `0`, as Excel; `FLOOR(x, 0)` is `div-zero` (Excel's `#DIV/0!`).
+  Units and range as `MOD`: `FLOOR(1e9999, 1e-9999)` is `limit`, while
+  `CEILING(1e-9999, 1e9999)` is `1e9999`, however small `x/s` is. The result keeps `x`'s
+  percent (`FLOOR(12.5%, 1%)` is `12%`).
+- `0^0` and `POWER(0, 0)` are `1`, the mathematical convention (in Excel mode
+  `domain`, Excel's `#NUM!`: [§10.2](#102-excel-mode)); `POWER(0, -1)` is `div-zero`.
+- **Counts.** `COUNT` counts numbers (any unit) and dates; `COUNTA` every value but
+  blanks (an error inside a list too); `COUNTBLANK` blanks (`""` is text, not blank,
+  except in Excel mode: [§10.2](#102-excel-mode)).
+- `XLOOKUP`'s lookup and return lists must have the same length, else `arg`, found
+  before any item is read: "XLOOKUP's lookup list has 2 items and its return list 1".
+- **Empty inputs.** `SUM` is `0`; `MIN` and `MAX` `0` (as Excel); `PRODUCT` `1`, the
+  empty product, in Excel mode too ([§13.6](#136-differences-from-excel));
+  `AVERAGE` is `div-zero`; `MEDIAN` is `domain` (Excel `#NUM!`); `LOG(x, 1)` is
+  `div-zero` (Excel `#DIV/0!`). `AND`, `OR`, `XOR` with no `true`/`false` value are
+  `true`, `false`, `false` (a filter that matches nothing; Excel gives `#VALUE!`, and
+  so does Excel mode, as `arg`: [§10.2](#102-excel-mode)).
+- **Excel's error values** map to vinex codes: `#DIV/0!` → `div-zero`, `#N/A` →
+  `not-found`, `#NUM!` → `domain`, `#VALUE!` → `type` or `arg`, `#REF!` → `ref`,
+  `#NAME?` → `unknown-name`.
+
+```vinex isolated
+# vinex 0.1
+change = MOD(10 USD, 3)            # => 1 USD
+price  = FLOOR(12.34 USD, 0.05)    # => 12.30 USD
+up     = CEILING(-2.5, 2)          # => -2
+dated  = COUNT([2026-01-01, 1])    # => 2
+none   = AND([])                   # => true
+tiny   = CEILING(1e-9999, 1e9999)  # => 1e9999
+```
+
+### 13.5 Date functions
+
+- `DATE`: [§8.4](#84-dates). Its parts are whole numbers
+  ([§13.4](#134-numbers-lookups-and-counts)).
+- `WEEKDAY(date, [type])` with Excel's types: `1` (the default) Sunday = 1 … Saturday
+  = 7; `2` Monday = 1 … Sunday = 7; `3` Monday = 0 … Sunday = 6; `11`–`17` Monday,
+  Tuesday … Sunday = 1. Any other type is `domain` (Excel's `#NUM!`): "WEEKDAY's type
+  must be 1, 2, 3 or 11 to 17, found 4".
+- `EDATE(date, months)` and `EOMONTH(date, months)` move by calendar months (the day is
+  clamped to the month's last day; `EOMONTH` gives the last day); `months` is a whole
+  number.
+- `YEAR`, `MONTH`, `DAY` read a date's parts; `DAYS(end, start)` is `end − start`
+  ([§13.1](#131-functions)).
+
+```vinex isolated
+# vinex 0.1
+early  = DATE(26, 1, 1)               # => 0026-01-01
+wrap   = DATE(2026, 13, 1)            # => 2027-01-01
+monday = WEEKDAY(2026-12-10, 2)       # => 4
+```
+
+### 13.6 Differences from Excel
+
+Built-ins match Excel unless listed here. Characterisation files cite these entries.
+
+**Outside Excel mode:**
+- exact arithmetic instead of 15-digit floating point ([§8.1](#81-exact-arithmetic));
+- no implicit conversion ([§5](#5-values-and-types)) except a plain number's canonical
+  text in character functions, so a bool, a date or a quantity there is `type` (Excel:
+  `LEFT(TRUE, 1)` is `"T"`; `LEN` of a date counts its serial);
+- blanks are errors where a value is needed ([§9.7](#97-blank-handling)); errors in
+  arguments ([§12.2](#122-semantics));
+- a fraction where a whole number is needed is `arg` (Excel truncates);
+- `DATE` years 0–1899 are those years (Excel adds 1900); a year below 0 or from 10000
+  counts only through the result's range (`DATE(10000, -1, 1)` is `9999-11-01`; Excel
+  `#NUM!`);
+- text compares and orders by code point, case-sensitive (Excel: case-insensitive);
+- `0^0` is `1` (Excel `#NUM!`);
+- `MOD` is exact within [§8.1](#81-exact-arithmetic)'s range (Excel fails from a
+  quotient of 2²⁷);
+- `TEXT` of text is `type`; the finance `type` other than 0 or 1 is `arg`;
+  `ISNUMBER(date)` is `false`;
+- `&`, `CONCAT`, `TEXTJOIN` use display text (Excel: General format);
+- `AND`, `OR`, `XOR` with no logical value are `true`, `false`, `false` (Excel
+  `#VALUE!`);
+- finance arguments carry units and periods ([§13.2](#132-finance-functions-and-units)).
+
+**In both modes:**
+- character functions count code points (Excel: UTF-16 units; `LEN("👍🏽")` is 2, not 4);
+- `FIND` with no match is `not-found` (Excel `#VALUE!`), so `IFNA` catches it;
+- `NPV` returns the first error among its values (Microsoft's `NPV` page: error values
+  are ignored);
+- Excel's 29 February 1900 (serial 60) is no date in vinex ([§10.2](#102-excel-mode)):
+  as a date it is `1900-02-28`, so `WEEKDAY(60)` is `3` (Excel `4`), and a date moved
+  by days, or two dates' difference, counts real days across it (`1900-03-01 -
+  1900-02-28` is `1`, Excel `2`); a date before 1899-12-31 has a negative serial
+  (Excel has none);
+- in Excel mode a reference is one only by its syntax ([§10.2](#102-excel-mode)'s
+  reference rule): a cell reference, a range, `grid.B2`, or in an `excel` table a
+  column read in its row. A value that reaches a built-in through `IF`, `prev`, a row
+  (`t[1].a`) or a user function is a given value, so `SUM(IF(TRUE, A3, 0))` with
+  `A3: true` is `1` (Excel's `IF` returns the reference: `0`), and `ROWS(A1)` of one
+  cell is `type` (Excel `1`);
+- dates have no time of day: a fraction of a day added to a date is `type` (Excel: a
+  date and time);
+- text order may differ from Excel's collation for punctuation and accented letters:
+  Excel mode compares the lowercase text by code point, so `"~" < "a"`, `"é" < "f"` and
+  `"ß" < "t"` are `false` (Excel's collation: TRUE, unverified);
+- month and day names are English.
+
+**Vinex rules where Excel's result is undocumented** (unverified until the 0.2
+importer checks them against Excel's cached values):
+- `FLOOR(x, 0)` is `div-zero`;
+- `TEXT` of a negative value that rounds to zero prints no sign; `TEXT` of a bool is
+  `type`; in Excel mode `TEXT` with an empty format is `""` (`arg` outside it);
+- General format switches to scientific at 10¹⁵ and below 10⁻⁹;
+- the finance `type` in Excel mode: non-zero is `1` (as LibreOffice);
+- `IF("TRUE", …)` accepts the text as a condition;
+- `VALUE` of an empty cell is `type`, as `VALUE("")`;
+- `PRODUCT` given no number is `1`, the empty product, in Excel mode too (Microsoft's
+  `PRODUCT` page doesn't say; Excel is reported to give `0`);
+- a negative serial where a date is needed is `domain`, Excel's `#NUM!` (Microsoft's
+  pages say so only for `EOMONTH`'s start);
+- serial 0 is 1900-01-00, as Excel shows it: `YEAR` `1900`, `MONTH` `1`, `DAY` `0`
+  (Microsoft's `DAY` page gives days from 1 to 31);
+- `AVERAGE` counts a given bool or numeric text, as `SUM`, `MAX` and `COUNT` do
+  (Microsoft's `AVERAGE` page says they are not counted, against its own rule for
+  references).
+
+```vinex isolated
+# vinex 0.1
+early = DATE(26, 1, 1)        # => 0026-01-01
+zero  = 0^0                   # => 1
+grid g
+  A3: true
+  B1: = DATE(26, 1, 1)        # => 1926-01-01
+  B2: = ISERROR(0^0)          # => true
+  B3: = "é" < "f"             # => false
+  B4: = PRODUCT(A9)           # => 1
+  B5: = SUM(IF(TRUE, A3, 0))  # => 1
 ```
 
 ---
@@ -2369,7 +2857,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   | Rows in a table | 10,000,000 | static, at the first row beyond; the table holds no rows and is a `limit` error wherever it is read |
   | Items in a list, arguments in a call | 10,000,000 | static, at the first item beyond |
   | Cells in a grid range | 1,000,000 | the range is a `limit` error |
-  | Characters in a text | 10,000,000 | static for a literal; otherwise the value is a `limit` error: a data cell, or text made by `&`, `CONCAT`, `TEXTJOIN`, `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER` or from a value's display ([§11.2](#112-display-rules)), found before the text is built |
+  | Characters in a text | 10,000,000 | static for a literal; otherwise the value is a `limit` error: a data cell, or text made by `&`, `CONCAT`, `TEXTJOIN`, `SUBSTITUTE`, `UPPER`, `LOWER`, `PROPER`, `TEXT`, from a value's display ([§11.2](#112-display-rules)) or as the canonical text of a number a character function reads ([§13.3](#133-text-functions)), found before the text is built (`TEXT(1e9999, "0")` is 10,000 digits, within the limit) |
 
   A message that shows a value (`XLOOKUP`'s "… not found") cuts its display
   after about 1,000 characters with `…`.
@@ -2389,7 +2877,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
   A step is a node of an expression evaluated, a cell a column, range or table
   operator reads, or a value given to a built-in (`SUM` over 1,000 values
-  takes 1,000 steps). The default is roughly 15 minutes of work: it stops
+  takes 1,000 steps; `XLOOKUP` counts the keys it compares and the value it
+  returns, so an early match is cheap), with one more for every 100 bytes
+  (UTF-8) of a text a built-in is given (alone or in a list) or makes (`LEN` of a 1,000,000-character text takes about
+  10,000). The default is roughly 15 minutes of work: it stops
   runaway formulas, not real models; `--timeout` is the usual way to bound
   time. Once the time is up, every file not yet done fails. Memory is every byte vinex has
   allocated, reading and parsing included, checked at every step and while

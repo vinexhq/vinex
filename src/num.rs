@@ -532,6 +532,154 @@ fn range_to_pow(e: NumError) -> PowError {
     }
 }
 
+/// Σ vᵢ / base^i, i = 1…n: Excel's `NPV` of `values` (each with whether it
+/// is exact) for `base` = 1 + rate ≠ 0 (§8.1). By Horner's rule from the
+/// last value: each step adds a value and divides by `base`, so a long series
+/// costs a few small operations per value, never a power per value (one
+/// `pow_int(base, n)` decides whether the exact path can fit). Computed
+/// exactly while `base^n` and the sum stay within the 1,000-digit bound,
+/// whatever the values' exactness (the result is exact when every value
+/// is, else rounded to 34 digits); otherwise carried with
+/// 34 + ⌈log10 n⌉ + 10 digits and rounded to 34, so the error is below
+/// 10^-30 of the largest partial sum (not of the result, which
+/// cancellation can make much smaller). Terms too small to count are never
+/// built: a long series at a positive rate is never out of range for its
+/// tiny tail.
+pub fn discounted_sum(values: &[(R, bool)], base: &R) -> Result<(R, bool), NumError> {
+    let inv = recip(base);
+    let n = BigInt::from(values.len());
+    if matches!(pow_int(base, &n), Ok((_, true))) {
+        let mut s = R::zero();
+        let mut fits = true;
+        for (v, _) in values.iter().rev() {
+            s = mul(&add(&s, v, true)?, &inv, true)?;
+            if too_big(&s) {
+                fits = false;
+                break;
+            }
+        }
+        if fits {
+            return Ok(if values.iter().all(|(_, e)| *e) {
+                (s, true)
+            } else {
+                (round_sig(&s, SIG_DIGITS), false)
+            });
+        }
+    }
+    let p = (SIG_DIGITS as u64 + (log2_int(&n) * std::f64::consts::LOG10_2).ceil() as u64 + 10)
+        .min(1_100) as u32;
+    let inv = SDec::of(&inv, p);
+    let mut s = SDec::zero();
+    for (v, _) in values.iter().rev() {
+        s = s.add(&SDec::of(v, p), p).mul(&inv, p);
+    }
+    let v = s.to_r().map_err(|e| match e {
+        PowError::OutOfRange { above } => NumError::OutOfRange { above },
+        PowError::DivZero => NumError::OutOfRange { above: true },
+    })?;
+    Ok((round_sig(&v, SIG_DIGITS), false))
+}
+
+/// A signed decimal `m × 10^k` for the working digits of
+/// [`discounted_sum`].
+struct SDec {
+    m: BigInt,
+    k: i64,
+}
+
+impl SDec {
+    fn zero() -> SDec {
+        SDec {
+            m: BigInt::zero(),
+            k: 0,
+        }
+    }
+
+    /// `r` to `p` significant digits.
+    fn of(r: &R, p: u32) -> SDec {
+        if r.is_zero() {
+            return SDec::zero();
+        }
+        if r.denom().is_one() && digits_at_most(r.numer(), p as u64) {
+            return SDec {
+                m: r.numer().clone(),
+                k: 0,
+            };
+        }
+        let (m, k) = sig_digits(r, p);
+        SDec { m, k }
+    }
+
+    /// Rounded half to even to `p` digits.
+    fn round(self, p: u32) -> SDec {
+        let negative = self.m.is_negative();
+        let d = Dec {
+            m: self.m.abs(),
+            k: self.k,
+        }
+        .round(p);
+        SDec {
+            m: if negative { -d.m } else { d.m },
+            k: d.k,
+        }
+    }
+
+    /// Exponent of the leading digit.
+    fn lead(&self) -> i64 {
+        self.k + decimal_digits(&self.m) as i64 - 1
+    }
+
+    /// `self + o`; `o` is dropped when it doesn't reach the `p`th digit.
+    fn add(self, o: &SDec, p: u32) -> SDec {
+        if o.m.is_zero() {
+            return self;
+        }
+        if self.m.is_zero() {
+            return SDec {
+                m: o.m.clone(),
+                k: o.k,
+            };
+        }
+        // A term more than p + 2 digits below the other doesn't reach
+        // its rounding digit.
+        let (la, lb) = (self.lead(), o.lead());
+        if la - lb > p as i64 + 2 {
+            return self;
+        }
+        if lb - la > p as i64 + 2 {
+            return SDec {
+                m: o.m.clone(),
+                k: o.k,
+            };
+        }
+        // Not rounded: the product that follows rounds once.
+        let k = self.k.min(o.k);
+        let m = self.m * pow10((self.k - k) as u32) + &o.m * pow10((o.k - k) as u32);
+        SDec { m, k }
+    }
+
+    fn mul(self, o: &SDec, p: u32) -> SDec {
+        SDec {
+            m: self.m * &o.m,
+            k: self.k + o.k,
+        }
+        .round(p)
+    }
+
+    /// The value, refused (before it is built) when beyond 10^±10000.
+    fn to_r(&self) -> Result<R, PowError> {
+        if self.m.is_zero() {
+            return Ok(R::zero());
+        }
+        let v = Dec {
+            m: self.m.abs(),
+            k: self.k,
+        }
+        .to_r()?;
+        Ok(if self.m.is_negative() { -v } else { v })
+    }
+}
+
 /// A positive decimal `m × 10^k` for inexact work.
 #[derive(Clone, Debug)]
 struct Dec {
@@ -884,6 +1032,25 @@ pub fn to_decimal_string(r: &R) -> String {
 /// `1.60694e60`, `-2.5e-8` (§11.2). Integer arithmetic on `r`'s own size:
 /// never all the digits of a value near 10^±10000.
 pub fn scientific(r: &R, p: u32) -> String {
+    let (q, e) = sig_half_away(r, p);
+    let all = q.to_string();
+    let digits = all.trim_end_matches('0');
+    let mut s = String::new();
+    if r.is_negative() {
+        s.push('-');
+    }
+    s.push_str(&digits[..1]);
+    if digits.len() > 1 {
+        s.push('.');
+        s.push_str(&digits[1..]);
+    }
+    s.push_str(&format!("e{e}"));
+    s
+}
+
+/// |r| ≠ 0 rounded half away from zero to `p` significant digits: those
+/// digits, and the decimal exponent of the first.
+fn sig_half_away(r: &R, p: u32) -> (BigInt, i64) {
     let mut e = floor_log10(r);
     let shift = p as i64 - 1 - e;
     let (n, d) = (r.numer().abs(), r.denom().clone());
@@ -900,18 +1067,47 @@ pub fn scientific(r: &R, p: u32) -> String {
         q = pow10(p - 1);
         e += 1;
     }
+    (q, e)
+}
+
+/// Excel's General format, as Excel mode writes a number as text (§10.2):
+/// at most 15 significant digits, rounded half away from zero, no trailing
+/// zeros or point, no grouping; scientific (`1.23456789012346E+17`,
+/// `1E-10`) when the rounded magnitude is at least 10^15 or below 10^-9.
+pub fn general(r: &R) -> String {
+    if r.is_zero() {
+        return "0".into();
+    }
+    let (q, e) = sig_half_away(r, 15);
     let all = q.to_string();
     let digits = all.trim_end_matches('0');
     let mut s = String::new();
     if r.is_negative() {
         s.push('-');
     }
-    s.push_str(&digits[..1]);
-    if digits.len() > 1 {
-        s.push('.');
-        s.push_str(&digits[1..]);
+    if !(-9..15).contains(&e) {
+        s.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            s.push('.');
+            s.push_str(&digits[1..]);
+        }
+        let sign = if e < 0 { '-' } else { '+' };
+        s.push_str(&format!("E{sign}{:02}", e.unsigned_abs()));
+    } else if e >= 0 {
+        let int_len = e as usize + 1;
+        if digits.len() <= int_len {
+            s.push_str(digits);
+            s.push_str(&"0".repeat(int_len - digits.len()));
+        } else {
+            s.push_str(&digits[..int_len]);
+            s.push('.');
+            s.push_str(&digits[int_len..]);
+        }
+    } else {
+        s.push_str("0.");
+        s.push_str(&"0".repeat((-e - 1) as usize));
+        s.push_str(digits);
     }
-    s.push_str(&format!("e{e}"));
     s
 }
 
@@ -1090,6 +1286,35 @@ pub fn exact_sqrt(r: &R) -> Option<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excels_general_format_keeps_15_significant_digits() {
+        let general_of = |s: &str| match s.strip_prefix('-') {
+            Some(m) => general(&-parse_decimal(m).unwrap()),
+            None => general(&parse_decimal(s).unwrap()),
+        };
+        for (n, shown) in [
+            ("0", "0"),
+            ("1234567", "1234567"),
+            ("-2.5", "-2.5"),
+            ("0.1", "0.1"),
+            ("123456789012345", "123456789012345"),
+            ("0.000000001", "0.000000001"),
+            ("123456789012345678", "1.23456789012346E+17"),
+            ("1000000000000000", "1E+15"),
+            ("999999999999999.5", "1E+15"),
+            ("0.0000000001", "1E-10"),
+            ("-0.00000000012345", "-1.2345E-10"),
+            ("2.0000000000000004", "2"),
+            ("0.12345678901234567", "0.123456789012346"),
+        ] {
+            assert_eq!(general_of(n), shown, "{n}");
+        }
+        assert_eq!(general(&pow10r(100)), "1E+100");
+        assert_eq!(general(&(int(15) * pow10r(-301))), "1.5E-300");
+        assert_eq!(general(&(int(1) / int(3))), "0.333333333333333");
+        assert_eq!(general(&(int(-2) / int(3))), "-0.666666666666667");
+    }
 
     #[test]
     fn literal_beyond_the_range_is_out_of_range() {
@@ -1531,6 +1756,72 @@ mod tests {
         assert_eq!(
             (r(125), r(135), r(126), r(124)),
             (12.into(), 14.into(), 13.into(), 12.into())
+        );
+    }
+
+    #[test]
+    fn a_short_discounted_sum_is_exact() {
+        let vals = [(q(110, 1), true), (q(121, 1), true)];
+        assert_eq!(discounted_sum(&vals, &q(11, 10)), Ok((q(200, 1), true)));
+        let vals = [
+            (q(-10000, 1), true),
+            (q(3000, 1), true),
+            (q(4200, 1), true),
+            (q(6800, 1), true),
+        ];
+        assert_eq!(
+            discounted_sum(&vals, &q(11, 10)),
+            Ok((q(17400000, 14641), true))
+        );
+    }
+
+    #[test]
+    fn a_short_discounted_sum_with_an_inexact_value_is_computed_exactly() {
+        // -1e60 and 1.21e60 cancel: the decimal path would drop the small
+        // value beside them and give 0.
+        // √2 to 34 digits.
+        let s = R::new(
+            "14142135623730950488016887242097"
+                .parse::<BigInt>()
+                .unwrap(),
+            BigInt::from(10).pow(31),
+        );
+        let big = R::from_integer(BigInt::from(10).pow(60));
+        let vals = [
+            (-big.clone(), true),
+            (s.clone(), false),
+            (&big * q(121, 100), true),
+        ];
+        assert_eq!(
+            discounted_sum(&vals, &q(11, 10)),
+            Ok((round_sig(&(s / q(121, 100)), SIG_DIGITS), false))
+        );
+    }
+
+    #[test]
+    fn a_long_discounted_sum_keeps_30_digits_of_its_largest_partial_sum() {
+        let ones = |n: usize| vec![(R::one(), true); n];
+        // 1.05^100000 is beyond 10^2000: the tail is far below the 34th digit.
+        assert_eq!(
+            discounted_sum(&ones(100_000), &q(21, 20)),
+            Ok((q(20, 1), false))
+        );
+        assert_eq!(
+            discounted_sum(&ones(100_000), &q(106, 100)),
+            Ok((round_sig(&q(50, 3), SIG_DIGITS), false))
+        );
+        // Past the 1,000-digit bound: at least 30 digits of the exact sum,
+        // (1 - 1.001^-5000) / 0.001.
+        let n = 5000;
+        let base = q(1001, 1000);
+        let exact = (R::one() - recip(&(num_traits::pow(base.clone(), n)))) / q(1, 1000);
+        let (v, is_exact) = discounted_sum(&ones(n), &base).unwrap();
+        assert!(!is_exact);
+        assert_eq!(round_sig(&v, 30), round_sig(&exact, 30));
+        // Growing values pass the range: an error, never a huge number.
+        assert_eq!(
+            discounted_sum(&ones(40_000), &q(1, 2)),
+            Err(NumError::OutOfRange { above: true })
         );
     }
 }

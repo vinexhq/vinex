@@ -78,7 +78,7 @@ Implemented from the spec:
 - error values with codes, locations and hints; cycle detection
 - CLI: `eval`, `get`, `set` (including table cells, `--rate`, `--write`),
   `check`, `calc`, `inputs`; Markdown files; `--json`; exit codes
-- about 75 built-in functions (logic, aggregates, maths, text, dates, `PMT`,
+- 73 built-in functions (logic, aggregates, maths, text, dates, `PMT`,
   `PV`, `FV`, `NPV`, `XLOOKUP`, `NUMBER`, `UNITOF`)
 - safety (milestone M1a): no crash or hang on any known input; numbers bounded
   to 10^±10000 and rounded to 34 digits past 1,000; dates 0001-01-01 to
@@ -109,6 +109,16 @@ Implemented from the spec:
   (`1.60694e60`, `2e-8 USD`); errors and blanks in built-in arguments,
   lookups and conditions follow one rule; `check --overrides`; `A:A` and
   `1:1` ranges; ISO 4217 currencies
+- built-in semantics (milestone M3b): every built-in has one written meaning
+  (SPEC §13) and is characterised against an independent reference in
+  `tests/builtins/*.vx`: Microsoft's documented results, a vinex rule citing
+  its spec section, or a closed form that `scripts/oracle.py` (Python,
+  standard library only) recomputes without vinex's code. Finance with units
+  and a payment period (`FV(6%/year, 10 years, -100 USD/month)` is
+  `15,816.95 USD`), text functions on raw values (`LEN(1234567)` is `7`),
+  `FLOOR` and `CEILING` (`s·⌊x/s⌋`, `s·⌈x/s⌉`: `FLOOR(-2.5, 2)` is `-4`), the
+  `DATE` year rule, text ordering, and Excel mode's coercions (`TRUE`/`FALSE`,
+  dates as serials on Excel's calendar, the reference rule)
 
 Not built yet:
 
@@ -128,4 +138,9 @@ Not built yet:
 
 ```console
 cargo test
+python3 -I scripts/oracle.py --check tests/builtins/
 ```
+
+The first runs every test, including the spec's examples and the built-ins'
+characterisation files; the second recomputes those files' closed-form
+references independently.

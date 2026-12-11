@@ -640,6 +640,19 @@ pub fn data_literal(s: &str, reg: &Registry) -> (Option<Value>, Option<(String, 
     }
 }
 
+/// [`data_literal`] of a cell, where in Excel mode `TRUE` and `FALSE`, in
+/// any case, are booleans (§9.3).
+fn excel_literal(
+    t: &str,
+    reg: &Registry,
+    excel: bool,
+) -> (Option<Value>, Option<(String, String)>) {
+    match crate::eval::excel_bool(t).filter(|_| excel) {
+        Some(b) => (Some(Value::Bool(b)), None),
+        None => data_literal(t, reg),
+    }
+}
+
 pub fn literal_value(e: &Expr) -> Value {
     literal_at(e, e.root())
 }
@@ -666,15 +679,15 @@ fn literal_at(e: &Expr, id: NodeId) -> Value {
 }
 
 /// A data cell that isn't a formula, as the file reader reads its trimmed
-/// text `t` in column `col` (§9.3).
-pub fn literal_cell(t: &str, col: &Column, reg: &Registry) -> CellContent {
+/// text `t` in column `col` (§9.3) of a table, `excel` or not.
+pub fn literal_cell(t: &str, col: &Column, reg: &Registry, excel: bool) -> CellContent {
     if t.is_empty() {
         return CellContent::Blank;
     }
     // A text column holds its cells as written; a quoted one as text is
     // quoted (§9.3).
     let text_col = matches!(&col.spec, Some(ColSpec::Type(k)) if k == "text");
-    let (literal, pair) = data_literal(t, reg);
+    let (literal, pair) = excel_literal(t, reg, excel);
     let v = match literal {
         Some(v) if !text_col || matches!(v, Value::Text(_)) => {
             // Its unit converts between calendar and fixed time: noted
@@ -2145,7 +2158,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 let at = LitAt::Cell(self.doc.tables.len(), table_rows.len(), k);
-                let content = self.data_cell(raw, col, l.no, s, at);
+                let content = self.data_cell(raw, col, l.no, s, at, excel);
                 row.push(Cell {
                     content,
                     line: l.no,
@@ -2279,6 +2292,7 @@ impl<'a> Builder<'a> {
         line: usize,
         start: usize,
         at: LitAt,
+        excel: bool,
     ) -> CellContent {
         let t = raw.trim();
         let lead = raw.len() - raw.trim_start().len();
@@ -2294,7 +2308,7 @@ impl<'a> Builder<'a> {
         if col.formula.is_some() {
             return CellContent::Output(t.to_string());
         }
-        let content = literal_cell(t, col, &self.doc.reg);
+        let content = literal_cell(t, col, &self.doc.reg, excel);
         if self.doc.reg.noted() {
             if let Some(pair) = self.doc.reg.take_notes().into_iter().next() {
                 self.lit_convention(at, pair, t, line, start + lead);
@@ -2507,7 +2521,7 @@ impl<'a> Builder<'a> {
             } else if value.is_empty() {
                 (CellContent::Blank, Some(annot_for(&l.text, l.no)))
             } else {
-                let (literal, pair) = data_literal(value, &self.doc.reg);
+                let (literal, pair) = excel_literal(value, &self.doc.reg, true);
                 if let Some(pair) = pair.filter(|_| literal.is_some()) {
                     let at = LitAt::GCell(self.doc.grids.len(), pos.1, pos.0);
                     self.lit_convention(at, pair, value, l.no, vstart);

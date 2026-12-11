@@ -27,6 +27,9 @@ Every feature gets a design doc at `plans/<feature>.md` before implementation:
 4. **Unknowns** — "none identified", or each unknown with how it gets resolved
    (discussion, or a POC).
 5. **POC results** — question, what was tried, what was learned (if a POC was needed).
+   A POC that measures a run in hours of machine time (a tool, a soak, a corpus run) puts
+   that cost to the human as an explicit decision before sign-off, not only in Unknowns;
+   such runs use bounded parallelism locally and never run alongside other builds.
 6. **E2E acceptance test** — a concrete input (file and/or command) with its exact expected
    output, written from the user's or agent's point of view, including at least one invalid
    input and the error it must produce.

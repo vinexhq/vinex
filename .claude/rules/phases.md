@@ -52,9 +52,18 @@ For each phase:
 
 1. **Implement** with strict TDD ([tdd.md](./tdd.md)).
 2. **Quality gates** — all must pass:
-   `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check`
+   `cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check`
    Every commit must be green on its own, not only the last one. Check a range with
    `git rebase --exec '<gates>' <base>` before handing the phase to review.
+   A gate script starts with `set -euo pipefail` and chains its steps with `&&`, never
+   `;`; its output goes to a log file, never through `tail` or `head` (without `pipefail` a
+   pipe reports the last command's status, so a failing test passes; with it, the cut
+   output still hides which test failed). Commit with `<gates> && git commit`.
+   The `&&` chain is the script's last command (anything after it joins the chain with
+   `&&`): `set -e` ignores a failure inside a chain that is followed by other commands.
+   Before relying on a new gate script, see it exit non-zero with a step made to fail.
+   Record the evidence in the phase file's **Handover** section: the commit range, the
+   per-commit gate result, the test count, and any perf or differential numbers.
 3. **Commit** the phase.
 4. **Adversarial review** — spawn a fresh reviewer agent (never review your own phase in the
    same context). Give it the diff (`git diff <first>^..<last>`), the phase file and the spec
@@ -69,10 +78,32 @@ For each phase:
       and look for regressions in the changed lines, and cap it at about 5 minutes. It
       repeats heavy checks (large-input timings, long fuzz runs) only when the fix is about
       them. The full review happens once per phase, on the whole phase diff.
+      The fix author re-runs the gate over the fix commits only (`git rebase --exec` from
+      the first fix), not over the whole phase again.
 6. Record the resolution in the review file, then **move to the next phase** — no pause.
    If the phase introduced **user-visible deviations** from the signed-off design, list them
    for the human in one short message at the end of the phase (don't wait for the PR); keep
    working while they decide.
+
+## One owner per check
+
+Each check runs once per change, by its owner; everyone else reads the recorded result.
+
+| Check | Owner | Others |
+|-------|-------|--------|
+| Full gate on every commit (`rebase --exec`), `calc --check SPEC.md`, oracle, Windows clippy | the author, recorded in the Handover | reviewers don't re-run it; CI re-checks the tip on every push |
+| `perf.py`, differentials, other long runs | the author, recorded in the Handover | a reviewer re-runs one only to test a specific suspicion, and says which |
+| Scenarios that try to break the change | the reviewer | the author doesn't pre-empt them |
+| Gate after rebasing on `main`, before push | whoever pushes | once |
+
+A reviewer builds once, then runs targeted things: its own scenarios, focused tests
+(`cargo nextest run <filter>`), a test made to fail by breaking the code. It reports a gap
+in the author's evidence (a missing or suspicious Handover entry) as a finding instead of
+filling it.
+
+A commit that touches only `reviews/`, `plans/`, `.claude/` or `CLAUDE.md` needs no gate: no
+test or build reads them.
+Anything else, including `SPEC.md`, `README.md` and `examples/` (checked by tests), does.
 
 ## Review files
 
@@ -94,7 +125,7 @@ reviews/<feature>/
 - src/foo.rs (modified)
 
 ## Gates
-- [x] test + clippy + fmt passed at <sha>
+- Author's Handover: <per-commit gate result, test count> (not re-run by the reviewer)
 
 ## Checklist
 - [ ] Delivers what the phase file asks for

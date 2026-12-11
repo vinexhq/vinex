@@ -1,0 +1,704 @@
+# vinex 0.1
+# Characterisation: maths, counts and units (SPEC §8.2, §8.3, §13.1, §13.4).
+# Each excel-doc value was checked against its page on 2026-12-10. A page that gives
+# its example as a range (MEDIAN, MIN, MAX, AVERAGE, PRODUCT) is written with its
+# cells' values as literals. FLOOR(-2.5, 2) and CEILING(2.5, -2) are not on their
+# pages: closed-form and vinex-rule only.
+# docs MOD https://support.microsoft.com/en-us/excel/functions/mod-function
+# docs FLOOR https://support.microsoft.com/en-us/excel/functions/floor-function
+# docs CEILING https://support.microsoft.com/en-us/excel/functions/ceiling-function
+# docs ROUND https://support.microsoft.com/en-us/excel/functions/round-function
+# docs ROUNDUP https://support.microsoft.com/en-us/excel/functions/roundup-function
+# docs ROUNDDOWN https://support.microsoft.com/en-us/excel/functions/rounddown-function
+# docs INT https://support.microsoft.com/en-us/excel/functions/int-function
+# docs ABS https://support.microsoft.com/en-us/excel/functions/abs-function
+# docs POWER https://support.microsoft.com/en-us/excel/functions/power-function
+# docs SQRT https://support.microsoft.com/en-us/excel/functions/sqrt-function
+# docs LOG https://support.microsoft.com/en-us/excel/functions/log-function
+# docs PRODUCT https://support.microsoft.com/en-us/excel/functions/product-function
+# docs MIN https://support.microsoft.com/en-us/excel/functions/min-function
+# docs MAX https://support.microsoft.com/en-us/excel/functions/max-function
+# docs AVERAGE https://support.microsoft.com/en-us/excel/functions/average-function
+# docs MEDIAN https://support.microsoft.com/en-us/excel/functions/median-function
+# docs COUNT https://support.microsoft.com/en-us/excel/functions/count-function
+# docs COUNTA https://support.microsoft.com/en-us/excel/functions/counta-function
+# docs COUNTBLANK https://support.microsoft.com/en-us/excel/functions/countblank-function
+# docs XOR https://support.microsoft.com/en-us/excel/functions/xor-function
+# docs SIGN https://support.microsoft.com/en-us/excel/functions/sign-function
+# docs EXP https://support.microsoft.com/en-us/excel/functions/exp-function
+# docs LN https://support.microsoft.com/en-us/excel/functions/ln-function
+# docs LOG10 https://support.microsoft.com/en-us/excel/functions/log10-function
+# docs PI https://support.microsoft.com/en-us/excel/functions/pi-function
+
+# Whole-number arguments (§13.4, decision D3).
+# vinex-rule §13.4: outside Excel mode a fractional length is `arg`
+left_fraction = LEFT("abc", 1.9)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional digit count is `arg`
+round_fraction = ROUND(1.5, 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional digit count is `arg`, negative too
+roundbank_fraction = ROUNDBANK(15, -0.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional start is `arg`
+mid_fraction = MID("abcdef", 1.5, 2)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional start is `arg`
+find_fraction = FIND("b", "abc", 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional instance is `arg`
+substitute_fraction = SUBSTITUTE("a-b-c", "-", "+", 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional month count is `arg`
+edate_fraction = EDATE(2026-01-31, 1.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional month count is `arg`
+eomonth_fraction = EOMONTH(2026-01-31, -0.5)  # => !arg
+
+# vinex-rule §13.4: outside Excel mode a fractional date part is `arg`
+date_fraction = DATE(2026, 1.5, 1)  # => !arg
+
+# vinex-rule §13.4: a fraction just below a whole number is `arg`, not rounded
+left_almost_whole = LEFT("abcdef", 1.9999999)  # => !arg
+
+# vinex-rule §13.4: a computed fraction is `arg`
+left_computed = LEFT("abcdef", 3 / 2)  # => !arg
+
+# vinex-rule §13.4: a whole number of any size is accepted
+left_huge = LEFT("abc", 1e30)  # => "abc"
+
+# vinex-rule §13.4: a whole number of any size is accepted
+round_huge = ROUND(1.25, 1e30)  # => 1.25
+
+# MOD (§13.4): a − b·FLOOR(a/b), the divisor's sign.
+# ref excel-doc MOD: 1
+# ref closed-form = 1
+mod_doc = MOD(3, 2)  # => 1
+
+# ref excel-doc MOD: 1
+# ref closed-form = 1
+mod_doc_negative = MOD(-3, 2)  # => 1
+
+# ref excel-doc MOD: -1
+# ref closed-form = -1
+mod_doc_divisor = MOD(3, -2)  # => -1
+
+# ref excel-doc MOD: -1
+# ref closed-form = -1
+mod_doc_both = MOD(-3, -2)  # => -1
+
+# ref closed-form = 1/3
+mod_fraction = MOD(7/3, 1)  # => 0.333333
+
+# ref excel-doc MOD: #DIV/0!
+# ref closed-form = !div-zero
+mod_zero = MOD(5, 0)  # => !div-zero
+
+# Units (§8.3 rule 5): the dividend's unit; a plain divisor is taken in it.
+# ref closed-form = 1 USD
+mod_money = MOD(10 USD, 3)  # => 1 USD
+
+# ref closed-form = 1/4 USD
+mod_money_cents = MOD(10 USD, 0.75 USD)  # => 0.25 USD
+
+# ref closed-form = 1/6 year
+mod_time = MOD(1 year, 5 months)  # => 0.166667 years
+
+# vinex-rule §13.4: an inexact value's remainder is its 34-digit value's
+mod_inexact = MOD(SQRT(2) * 1e20, 1)  # => 0
+
+# vinex-rule §8.3: a percent divisor isn't taken in the dividend's unit
+mod_rate_by_percent = MOD(4%/month, 1%)  # => !unit-mismatch
+
+# vinex-rule §8.3: a plain dividend with a divisor in a unit is a mismatch
+# ref closed-form = !unit-mismatch
+mod_plain_by_money = MOD(10, 3 USD)  # => !unit-mismatch
+
+# vinex-rule §8.3: two currencies never convert
+# ref closed-form = !unit-mismatch
+mod_currencies = MOD(10 USD, 3 EUR)  # => !unit-mismatch
+
+# vinex-rule §8.2: MOD keeps a percent when both arguments are percents
+# ref closed-form = 1/20
+mod_percent = MOD(25%, 10%)  # => 5%
+
+# vinex-rule §8.2: a plain divisor drops the percent
+# ref closed-form = 1/20
+mod_percent_plain = MOD(25%, 0.1)  # => 0.05
+
+# vinex-rule §13.4: a quotient above 10^10000 in size is `limit` (Excel fails from 2^27)
+mod_huge_quotient = MOD(1e9999, 1e-9999)  # => !limit
+
+# vinex-rule §13.4: a quotient below 10^-10000 is no error
+mod_tiny_quotient = MOD(1e-9999, 1e9999) == 1e-9999  # => true
+
+# vinex-rule §13.4: CEILING(1e-9999, 1e9999) is 1e9999, however small x/s
+ceiling_tiny_quotient = CEILING(1e-9999, 1e9999) == 1e9999  # => true
+
+# FLOOR and CEILING (§13.4): s·⌊x/s⌋ and s·⌈x/s⌉.
+# ref excel-doc FLOOR: 2
+# ref closed-form = 2
+floor_doc = FLOOR(3.7, 2)  # => 2
+
+# ref excel-doc FLOOR: -2
+# ref closed-form = -2
+floor_doc_negative = FLOOR(-2.5, -2)  # => -2
+
+# ref excel-doc FLOOR: #NUM!
+# ref closed-form = !domain
+floor_doc_signs = FLOOR(2.5, -2)  # => !domain
+
+# ref excel-doc FLOOR: 1.5
+# ref closed-form = 3/2
+floor_doc_tenth = FLOOR(1.58, 0.1)  # => 1.5
+
+# ref excel-doc FLOOR: 0.23
+# ref closed-form = 23/100
+floor_doc_hundredth = FLOOR(0.234, 0.01)  # => 0.23
+
+# vinex-rule §13.4: a negative number with a positive significance rounds away from zero
+# ref closed-form = -4
+floor_negative_by_positive = FLOOR(-2.5, 2)  # => -4
+
+# vinex-rule §13.4: FLOOR with a significance of 0 is `div-zero` (Excel's page doesn't say; §13.6 in phase 6)
+# ref closed-form = !div-zero
+floor_zero = FLOOR(5, 0)  # => !div-zero
+
+# ref closed-form = 0
+floor_zero_value = FLOOR(0, -2)  # => 0
+
+# ref excel-doc CEILING: 3
+# ref closed-form = 3
+ceiling_doc = CEILING(2.5, 1)  # => 3
+
+# ref excel-doc CEILING: -4
+# ref closed-form = -4
+ceiling_doc_negative = CEILING(-2.5, -2)  # => -4
+
+# ref excel-doc CEILING: -2
+# ref closed-form = -2
+ceiling_doc_toward_zero = CEILING(-2.5, 2)  # => -2
+
+# ref excel-doc CEILING: 1.5
+# ref closed-form = 3/2
+ceiling_doc_tenth = CEILING(1.5, 0.1)  # => 1.5
+
+# ref excel-doc CEILING: 0.24
+# ref closed-form = 6/25
+ceiling_doc_hundredth = CEILING(0.234, 0.01)  # => 0.24
+
+# vinex-rule §13.4: a positive number with a negative significance is `domain`
+# ref closed-form = !domain
+ceiling_signs = CEILING(2.5, -2)  # => !domain
+
+# vinex-rule §13.4: CEILING with a significance of 0 is 0 (Excel's page doesn't say; §13.6 in phase 6)
+# ref closed-form = 0
+ceiling_zero = CEILING(5, 0)  # => 0
+
+# ref closed-form = 123/10 USD
+floor_money = FLOOR(12.34 USD, 0.05)  # => 12.30 USD
+
+# ref closed-form = 247/20 USD
+ceiling_money = CEILING(12.34 USD, 0.05 USD)  # => 12.35 USD
+
+# vinex-rule §8.2: FLOOR keeps its value's percent
+# ref closed-form = 3/25
+floor_percent = FLOOR(12.5%, 1%)  # => 12%
+
+# vinex-rule §8.3: other dimensions are a mismatch
+floor_other_dimension = FLOOR(5 USD, 1 m)  # => !unit-mismatch
+
+# vinex-rule §13.4: both arguments are required
+floor_one_argument = FLOOR(5)  # => !arg
+
+# ROUND and its kin (Excel's documented examples).
+# ref excel-doc ROUND: 2.2
+# ref closed-form = 11/5
+round_doc = ROUND(2.15, 1)  # => 2.2
+
+# ref excel-doc ROUND: 2.1
+# ref closed-form = 21/10
+round_doc_down = ROUND(2.149, 1)  # => 2.1
+
+# ref excel-doc ROUND: -1.48
+# ref closed-form = -37/25
+round_doc_negative = ROUND(-1.475, 2)  # => -1.48
+
+# ref excel-doc ROUND: 20
+# ref closed-form = 20
+round_doc_tens = ROUND(21.5, -1)  # => 20
+
+# ref excel-doc ROUND: 1000
+# ref closed-form = 1000
+round_doc_thousands = ROUND(626.3, -3)  # => 1,000
+
+# ref excel-doc ROUND: 0
+# ref closed-form = 0
+round_doc_to_zero = ROUND(1.98, -1)  # => 0
+
+# ref excel-doc ROUND: -100
+# ref closed-form = -100
+round_doc_hundreds = ROUND(-50.55, -2)  # => -100
+
+# ref excel-doc ROUNDUP: 4
+# ref closed-form = 4
+roundup_doc = ROUNDUP(3.2, 0)  # => 4
+
+# ref excel-doc ROUNDUP: 77
+# ref closed-form = 77
+roundup_doc_whole = ROUNDUP(76.9, 0)  # => 77
+
+# ref excel-doc ROUNDUP: 3.142
+# ref closed-form = 1571/500
+roundup_doc_places = ROUNDUP(3.14159, 3)  # => 3.142
+
+# ref excel-doc ROUNDUP: -3.2
+# ref closed-form = -16/5
+roundup_doc_negative = ROUNDUP(-3.14159, 1)  # => -3.2
+
+# ref excel-doc ROUNDUP: 31500
+# ref closed-form = 31500
+roundup_doc_hundreds = ROUNDUP(31415.92654, -2)  # => 31,500
+
+# ref excel-doc ROUNDDOWN: 3
+# ref closed-form = 3
+rounddown_doc = ROUNDDOWN(3.2, 0)  # => 3
+
+# ref excel-doc ROUNDDOWN: 76
+# ref closed-form = 76
+rounddown_doc_whole = ROUNDDOWN(76.9, 0)  # => 76
+
+# ref excel-doc ROUNDDOWN: 3.141
+# ref closed-form = 3141/1000
+rounddown_doc_places = ROUNDDOWN(3.14159, 3)  # => 3.141
+
+# ref excel-doc ROUNDDOWN: -3.1
+# ref closed-form = -31/10
+rounddown_doc_negative = ROUNDDOWN(-3.14159, 1)  # => -3.1
+
+# ref excel-doc ROUNDDOWN: 31400
+# ref closed-form = 31400
+rounddown_doc_hundreds = ROUNDDOWN(31415.92654, -2)  # => 31,400
+
+# vinex-rule §8.1: ROUNDBANK rounds half to even
+# ref closed-form = 2
+roundbank_half = ROUNDBANK(2.5)  # => 2
+
+# vinex-rule §8.1: ROUNDBANK rounds half to even
+# ref closed-form = 1/25
+roundbank_places = ROUNDBANK(0.045, 2)  # => 0.04
+
+# ref closed-form = 5/2 USD
+round_money = ROUND(2.499 USD, 1)  # => 2.50 USD
+
+# vinex-rule §8.2: ROUND keeps its value's percent
+# ref closed-form = 1/5
+round_percent = ROUND(15%, 1)  # => 20%
+
+# ref excel-doc INT: 8
+# ref closed-form = 8
+int_doc = INT(8.9)  # => 8
+
+# ref excel-doc INT: -9
+# ref closed-form = -9
+int_doc_negative = INT(-8.9)  # => -9
+
+# vinex-rule §8.2: INT keeps its value's percent
+# ref closed-form = 0
+int_percent = INT(15.5%)  # => 0%
+
+# ref excel-doc ABS: 2
+# ref closed-form = 2
+abs_doc = ABS(-2)  # => 2
+
+# ref closed-form = 3 USD
+abs_money = ABS(-3 USD)  # => 3 USD
+
+# POWER, SQRT, LOG.
+# ref excel-doc POWER: 25
+# ref closed-form = 25
+power_doc = POWER(5, 2)  # => 25
+
+# ref excel-doc POWER: 2401077.222
+# ref closed-form ~1e-12 = 2401077.2220695758770
+power_doc_fraction = POWER(98.6, 3.2)  # => 2,401,077.2221
+
+# ref excel-doc POWER: 5.656854249
+# ref closed-form ~1e-12 = 5.6568542494924
+power_doc_root = POWER(4, 5/4)  # => 5.6569
+
+# vinex-rule §13.4: 0^0 is 1 outside Excel mode
+# ref closed-form = 1
+power_zero_zero = POWER(0, 0)  # => 1
+
+# vinex-rule §13.4: 0 to a negative power is `div-zero`
+# ref closed-form = !div-zero
+power_zero_negative = POWER(0, -1)  # => !div-zero
+
+# ref excel-doc SQRT: 4
+# ref closed-form = 4
+sqrt_doc = SQRT(16)  # => 4
+
+# ref excel-doc SQRT: #NUM!
+# ref closed-form = !domain
+sqrt_doc_negative = SQRT(-16)  # => !domain
+
+# vinex-rule §8.2: SQRT drops the percent
+# ref closed-form = 1/5
+sqrt_percent = SQRT(4%)  # => 0.2
+
+# ref excel-doc LOG: 1
+# ref closed-form = 1
+log_doc = LOG(10)  # => 1
+
+# ref excel-doc LOG: 3
+# ref closed-form = 3
+log_doc_base = LOG(8, 2)  # => 3
+
+# ref excel-doc LOG: 4.4543473
+# ref closed-form ~1e-12 = 4.4543473428883
+log_doc_e = LOG(86, 2.7182818)  # => 4.4543
+
+# Aggregates on numbers written directly.
+# ref excel-doc PRODUCT: 2250
+# ref closed-form = 2250
+product_doc = PRODUCT(5, 15, 30)  # => 2,250
+
+# ref excel-doc PRODUCT: 4500
+# ref closed-form = 4500
+product_doc_more = PRODUCT(5, 15, 30, 2)  # => 4,500
+
+# vinex-rule §8.2: PRODUCT drops the percent
+# ref closed-form = 1/50
+product_percent = PRODUCT(10%, 20%)  # => 0.02
+
+# ref excel-doc MIN: 2
+# ref closed-form = 2
+min_doc = MIN(10, 7, 9, 27, 2)  # => 2
+
+# ref excel-doc MIN: 0
+# ref closed-form = 0
+min_doc_zero = MIN(10, 7, 9, 27, 2, 0)  # => 0
+
+# ref excel-doc MAX: 27
+# ref closed-form = 27
+max_doc = MAX(10, 7, 9, 27, 2)  # => 27
+
+# ref excel-doc MAX: 30
+# ref closed-form = 30
+max_doc_more = MAX(10, 7, 9, 27, 2, 30)  # => 30
+
+# ref excel-doc AVERAGE: 11
+# ref closed-form = 11
+average_doc = AVERAGE(10, 7, 9, 27, 2)  # => 11
+
+# ref excel-doc AVERAGE: 10
+# ref closed-form = 10
+average_doc_more = AVERAGE(10, 7, 9, 27, 2, 5)  # => 10
+
+# vinex-rule §8.2: AVERAGE keeps a percent when every number is one
+# ref closed-form = 3/40
+average_percent = AVERAGE(5%, 10%)  # => 7.5%
+
+# ref excel-doc MEDIAN: 3
+# ref closed-form = 3
+median_doc = MEDIAN(1, 2, 3, 4, 5)  # => 3
+
+# ref excel-doc MEDIAN: 3.5
+# ref closed-form = 7/2
+median_doc_even = MEDIAN(1, 2, 3, 4, 5, 6)  # => 3.5
+
+# vinex-rule §8.2: MEDIAN keeps a percent only when every number is one
+# ref closed-form = 1/10
+median_mixed = MEDIAN(1, 5%, 10%)  # => 0.1
+
+# ref closed-form = 6 USD
+sum_money = SUM(1 USD, 2 USD, 3 USD)  # => 6 USD
+
+# Counts (§13.4). The pages' ranges are written as lists; a date cell is a date.
+# ref excel-doc COUNT: 3
+count_doc = COUNT([2008-12-08, 19, 22.24, true, 1/0])  # => 3
+
+# ref excel-doc COUNT: 4
+count_doc_more = COUNT([2008-12-08, 19, 22.24, true, 1/0], 2)  # => 4
+
+# vinex-rule §13.4: COUNT counts numbers in any unit and dates, not text or bools
+count_kinds = COUNT(["a", true, 1, 2 USD, 2026-01-01])  # => 3
+
+# ref excel-doc COUNTA: 5
+counta_doc = COUNTA([2008-12-08, 19, 22.24, true, 1/0])  # => 5
+
+# vinex-rule §13.4: COUNTA counts every value but blanks
+counta_blank = COUNTA([1, blank, ""])  # => 2
+
+# ref excel-doc COUNTBLANK: 2
+countblank_doc = COUNTBLANK([6, blank, blank, 27, 4, 34])  # => 2
+
+# vinex-rule §13.4: outside Excel mode "" is text, not blank (Excel counts it; §13.6 in phase 6)
+countblank_empty_text = COUNTBLANK(["", blank])  # => 1
+
+# Empty inputs (§13.4).
+# vinex-rule §13.4: the sum of no values is 0
+sum_empty = SUM([])  # => 0
+
+# vinex-rule §13.4: the product of no values is 1
+product_empty = PRODUCT([])  # => 1
+
+# ref excel-doc MIN: 0
+min_empty = MIN([])  # => 0
+
+# ref excel-doc MAX: 0
+max_empty = MAX([])  # => 0
+
+# vinex-rule §13.4: the average of no values is `div-zero`
+average_empty = AVERAGE([])  # => !div-zero
+
+# vinex-rule §13.4: the median of no values is `domain` (Excel #NUM!)
+median_empty = MEDIAN([])  # => !domain
+
+# vinex-rule §13.4: LOG to base 1 is `div-zero` (Excel #DIV/0!)
+# ref closed-form = !div-zero
+log_base_one = LOG(8, 1)  # => !div-zero
+
+# vinex-rule §13.4: outside Excel mode AND of no true/false value is true (Excel #VALUE!)
+and_empty = AND([])  # => true
+
+# vinex-rule §13.4: outside Excel mode OR of no true/false value is false (Excel #VALUE!)
+or_empty = OR([])  # => false
+
+# vinex-rule §13.4: outside Excel mode XOR of no true/false value is false (Excel #VALUE!)
+xor_empty = XOR([])  # => false
+
+# ref excel-doc XOR: false
+# ref closed-form = false
+xor_doc = XOR(3 > 0, 2 < 9)  # => false
+
+# ref excel-doc XOR: false
+# ref closed-form = false
+xor_doc_none = XOR(3 > 12, 4 > 6)  # => false
+
+# vinex-rule §13.1: XOR is true when an odd number of values are true
+xor_odd = XOR([true, true, true])  # => true
+
+# ref excel-doc ABS: 2
+abs_doc_positive = ABS(2)  # => 2
+
+# The percent hint, per function (§8.2). Kept: the value's own.
+# vinex-rule §8.2: ABS keeps its value's percent
+abs_percent = ABS(-5%)  # => 5%
+
+# vinex-rule §8.2: ROUNDUP keeps its value's percent
+roundup_percent = ROUNDUP(12.1%, 2)  # => 13%
+
+# vinex-rule §8.2: ROUNDDOWN keeps its value's percent
+rounddown_percent = ROUNDDOWN(12.9%, 2)  # => 12%
+
+# vinex-rule §8.2: ROUNDBANK keeps its value's percent
+roundbank_percent = ROUNDBANK(12.5%, 2)  # => 12%
+
+# vinex-rule §8.2: CEILING keeps its first argument's percent
+ceiling_percent = CEILING(12.5%, 1%)  # => 13%
+
+# vinex-rule §8.2: CEILING keeps its first argument's percent, not the significance's
+ceiling_plain_by_percent = CEILING(0.125, 1%)  # => 0.13
+
+# vinex-rule §8.2: FIRST keeps the value's percent
+first_percent = FIRST([5%, 1])  # => 5%
+
+# vinex-rule §8.2: LAST keeps the value's percent
+last_percent = LAST([1, 5%])  # => 5%
+
+# vinex-rule §8.2: IF keeps the value's percent
+if_percent = IF(true, 5%, 1)  # => 5%
+
+# vinex-rule §8.2: IFS keeps the value's percent
+ifs_percent = IFS(false, 1, true, 5%)  # => 5%
+
+# vinex-rule §8.2: SWITCH keeps the value's percent
+switch_percent = SWITCH(1, 1, 5%)  # => 5%
+
+# vinex-rule §8.2: IFERROR keeps the value's percent
+iferror_percent = IFERROR(1/0, 5%)  # => 5%
+
+# vinex-rule §8.2: IFNA keeps the value's percent
+ifna_percent = IFNA(5%, 1)  # => 5%
+
+# vinex-rule §8.2: VALUE keeps a percent
+value_percent = VALUE("5%")  # => 5%
+
+# vinex-rule §8.2: MIN keeps a percent when every number is one
+min_percent = MIN(5%, 2%)  # => 2%
+
+# vinex-rule §8.2: MAX drops the percent when a number isn't one
+max_mixed = MAX(5%, 0.01)  # => 0.05
+
+# vinex-rule §8.2: SUM keeps a percent when every number is one
+sum_percent = SUM(5%, 10%)  # => 15%
+
+# vinex-rule §8.2: SUM drops the percent when a number isn't one
+sum_mixed = SUM(5%, 1)  # => 1.05
+
+# Dropped by every other function.
+# vinex-rule §8.2: POWER drops the percent
+power_percent = POWER(50%, 2)  # => 0.25
+
+# vinex-rule §8.2: SIGN drops the percent
+sign_percent = SIGN(-5%)  # => -1
+
+# vinex-rule §8.2: LOG drops the percent
+log_percent = LOG(50%, 2)  # => -1
+
+# vinex-rule §8.2: NUMBER drops the percent
+number_percent = NUMBER(5%, "%")  # => 5
+
+# vinex-rule §8.2: COUNT drops the percent
+count_percent = COUNT(5%, 10%)  # => 2
+
+# A percent per time (§8.2).
+# vinex-rule §8.2: UNITOF writes a percent per time as written
+unitof_rate = UNITOF(6%/year)  # => "%/year"
+
+# vinex-rule §8.2: NUMBER reads UNITOF's text back
+number_unitof = NUMBER(6%/year, UNITOF(6%/year))  # => 6
+
+# vinex-rule §8.2: a percent per time plus a plain percent is a mismatch
+rate_plus_percent = 4%/month + 1%  # => !unit-mismatch
+
+# vinex-rule §8.2: a percent per time has no plain percent
+rate_to_percent = 6%/year to %  # => !unit-mismatch
+
+# SIGN, EXP, LN, LOG10, PI (§13.1). The irrational values are within 10^-12.
+# ref excel-doc SIGN: 1
+# ref closed-form = 1
+sign_doc = SIGN(10)  # => 1
+
+# ref excel-doc SIGN: 0
+# ref closed-form = 0
+sign_doc_zero = SIGN(4 - 4)  # => 0
+
+# ref excel-doc SIGN: -1
+# ref closed-form = -1
+sign_doc_negative = SIGN(-0.00001)  # => -1
+
+# vinex-rule §8.3: SIGN of a quantity is a plain number
+# ref closed-form = -1
+sign_money = SIGN(-5 USD)  # => -1
+
+# vinex-rule §12.1: SIGN takes a number, not text
+# ref closed-form = !type
+sign_text = SIGN("a")  # => !type
+
+# ref excel-doc EXP: 2.71828183
+# ref closed-form ~1e-12 = 2.718281828459
+exp_doc = EXP(1)  # => 2.7183
+
+# ref excel-doc EXP: 7.3890561
+# ref closed-form ~1e-12 = 7.389056098931
+exp_doc_two = EXP(2)  # => 7.3891
+
+# ref closed-form = 1
+exp_zero = EXP(0)  # => 1
+
+# vinex-rule §8.1: a result beyond 10^10000 is `limit`
+# ref closed-form = !limit
+exp_huge = EXP(100000)  # => !limit
+
+# vinex-rule §8.3: EXP takes a plain number
+# ref closed-form = !unit-mismatch
+exp_money = EXP(1 USD)  # => !unit-mismatch
+
+# ref excel-doc LN: 4.4543473
+# ref closed-form ~1e-12 = 4.454347296254
+ln_doc = LN(86)  # => 4.4543
+
+# ref excel-doc LN: 1
+# ref closed-form ~1e-12 = 0.999999989531
+ln_doc_e = LN(2.7182818)  # => 1
+
+# ref excel-doc LN: 3
+# ref closed-form ~1e-12 = 3
+ln_doc_exp = LN(EXP(3))  # => 3
+
+# vinex-rule §12.1: LN(0) is `domain`
+# ref closed-form = !domain
+ln_zero = LN(0)  # => !domain
+
+# ref closed-form = !domain
+ln_negative = LN(-1)  # => !domain
+
+# ref excel-doc LOG10: 1.9345
+# ref closed-form ~1e-12 = 1.934498451244
+log10_doc = LOG10(86)  # => 1.9345
+
+# ref excel-doc LOG10: 1
+# ref closed-form = 1
+log10_doc_ten = LOG10(10)  # => 1
+
+# ref excel-doc LOG10: 5
+# ref closed-form = 5
+log10_doc_big = LOG10(100000)  # => 5
+
+# vinex-rule §12.1: the logarithm of 0 is `domain`
+# ref closed-form = !domain
+log10_zero = LOG10(0)  # => !domain
+
+# ref excel-doc PI: 3.141592654
+# ref closed-form ~1e-12 = 3.141592653590
+pi_doc = PI()  # => 3.1416
+
+# vinex-rule §12.1: PI takes no argument
+pi_argument = PI(1)  # => !arg
+
+# Error cases (§5, §8.3, §12.1).
+# vinex-rule §12.1: SUM takes numbers, not text
+sum_text = SUM("a")  # => !type
+
+# vinex-rule §12.1: outside Excel mode text is never a number, numeric text included
+sum_numeric_text = SUM("5", 1)  # => !type
+
+# vinex-rule §8.3: SUM cannot add two dimensions
+sum_dimensions = SUM(1 USD, 1 kg)  # => !unit-mismatch
+
+# vinex-rule §12.1: PRODUCT takes numbers, not text
+product_text = PRODUCT("a")  # => !type
+
+# vinex-rule §8.3: MAX cannot compare two dimensions
+max_dimensions = MAX(1 USD, 1 kg)  # => !unit-mismatch
+
+# vinex-rule §12.1: outside Excel mode MIN takes no text, in a list either
+min_list_text = MIN([1, "x"])  # => !type
+
+# vinex-rule §12.1: ABS takes a number, not text
+abs_text = ABS("a")  # => !type
+
+# vinex-rule §13.4: ROUNDUP's digits are a whole number
+roundup_fraction = ROUNDUP(1.25, 0.5)  # => !arg
+
+# vinex-rule §13.4: ROUNDDOWN's digits are a whole number
+rounddown_fraction = ROUNDDOWN(1.25, 0.5)  # => !arg
+
+# vinex-rule §12.1: INT takes a number, not text
+int_text = INT("a")  # => !type
+
+# vinex-rule §12.2: COUNT returns an error argument
+count_error = COUNT(1/0)  # => !div-zero
+
+# vinex-rule §12.2: COUNTA returns an error argument
+counta_error = COUNTA(1/0)  # => !div-zero
+
+# vinex-rule §12.2: COUNTBLANK returns an error argument
+countblank_error = COUNTBLANK(1/0)  # => !div-zero
+
+# NUMBER and UNITOF (§8.3).
+# vinex-rule §8.3: NUMBER gives the plain number in a unit
+number_km = NUMBER(1500 m, "km")  # => 1.5
+
+# vinex-rule §8.3: NUMBER cannot convert between dimensions
+number_dimensions = NUMBER(5 USD, "kg")  # => !unit-mismatch
+
+# vinex-rule §13.1: UNITOF of a plain number is the empty text
+unitof_plain = UNITOF(5)  # => ""
+
+# vinex-rule §12.1: UNITOF takes a number
+unitof_text = UNITOF("a")  # => !type
+

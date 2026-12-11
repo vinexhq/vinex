@@ -1,0 +1,6 @@
+# Local quality gates run the suite with cargo-nextest: every test binary in
+# parallel, about 2.4x faster than `cargo test` on a 10-core laptop. Two cores
+# are left free: the acceptance tests run their cases on threads of their own,
+# and full parallelism made them contend (slower than -j -2).
+[profile.default]
+test-threads = -2

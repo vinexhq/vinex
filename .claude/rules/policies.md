@@ -37,6 +37,8 @@
   Any new code that walks a collection gets timed on the N × M shape: many readers of
   one large value (10,000 cells reading a 1,000,000-item list or a whole column), not
   only one large value read once. Per-item work counts towards `--max-steps`.
+  Phase files make it an acceptance criterion: each task whose code walks a collection
+  names its N × M shape and target time, and the implementer times it before review.
 
 ## Secrets
 

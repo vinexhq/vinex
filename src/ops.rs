@@ -2,7 +2,7 @@
 
 use crate::ast::BinOp;
 use crate::num::{self, int, R};
-use crate::units::{Registry, Unit};
+use crate::units::{Dims, Registry, Unit};
 use crate::value::{fmt_num, Hint, Num, Value};
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -15,7 +15,16 @@ pub fn describe_unit(n: &Num, reg: &Registry) -> String {
             "a plain number".into()
         }
     } else {
-        reg.display(&n.unit)
+        unit_text(n, reg)
+    }
+}
+
+/// `n`'s unit as it is written (§8.2): a percent per time is `%/month`, not
+/// `month^-1`.
+pub fn unit_text(n: &Num, reg: &Registry) -> String {
+    match reg.display_per(&n.unit) {
+        Some(per) if n.hint.is_some() => format!("{}{per}", n.hint.symbol()),
+        _ => reg.display(&n.unit),
     }
 }
 
@@ -36,20 +45,7 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
                 describe_unit(b, reg)
             )
         };
-        let ca = reg.currencies(&a.unit);
-        let cb = reg.currencies(&b.unit);
-        let hint = if !ca.is_empty() && !cb.is_empty() && ca != cb {
-            Some(format!(
-                "convert one side with `to {}`",
-                reg.display(&a.unit)
-            ))
-        } else {
-            None
-        };
-        return Err(match hint {
-            Some(h) => Value::err_hint("unit-mismatch", msg, h),
-            None => Value::err("unit-mismatch", msg),
-        });
+        return Err(mismatch(msg, a, b, reg));
     }
     let (bv, b_exact) = value_in(b, &a.unit, reg)?;
     let exact = a.exact && b_exact;
@@ -67,6 +63,38 @@ pub fn add(a: &Num, b: &Num, reg: &Registry, sub: bool) -> Result<Num, Value> {
         hint: a.hint.join(b.hint),
         exact,
     })
+}
+
+/// The `unit-mismatch` of `a` and `b` in `+`, `-` or a comparison: when
+/// they differ by a currency alone, the hint to convert to the left side's
+/// (§8.5).
+fn mismatch(msg: String, a: &Num, b: &Num, reg: &Registry) -> Value {
+    if currency_swap(reg, &b.unit, &a.unit).is_some() {
+        let hint = format!("convert one side with `to {}`", reg.display(&a.unit));
+        Value::err_hint("unit-mismatch", msg, hint)
+    } else {
+        Value::err("unit-mismatch", msg)
+    }
+}
+
+/// The currencies `(from, to)` when `unit` and `first` each have one, and
+/// `unit` with `from` written as `to` has `first`'s dimensions: they
+/// differ by a currency alone.
+pub fn currency_swap(reg: &Registry, unit: &Unit, first: &Unit) -> Option<(String, String)> {
+    let (fc, uc) = (reg.currencies(first), reg.currencies(unit));
+    let ([(to, _)], [(from, _)]) = (fc.as_slice(), uc.as_slice()) else {
+        return None;
+    };
+    if from == to {
+        return None;
+    }
+    let mut swapped = unit.clone();
+    for entry in swapped.0.iter_mut() {
+        if entry.0 == *from {
+            entry.0 = to.clone();
+        }
+    }
+    (reg.dims(&swapped) == reg.dims(first)).then(|| (from.clone(), to.clone()))
 }
 
 pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
@@ -90,6 +118,14 @@ pub fn mul(a: &Num, b: &Num, reg: &Registry, div: bool) -> Result<Num, Value> {
         hint: Hint::None,
         exact: exact && folded_exact,
     })
+}
+
+/// `a^b` in Excel mode, where `0^0` is `#NUM!` (§10.2).
+pub fn excel_pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
+    if a.v.is_zero() && b.v.is_zero() {
+        return Err(Value::err("domain", "0^0 is Excel's #NUM!"));
+    }
+    pow(a, b, reg)
 }
 
 pub fn pow(a: &Num, b: &Num, reg: &Registry) -> Result<Num, Value> {
@@ -249,10 +285,24 @@ pub fn convert(n: &Num, target: &Unit, hint: Hint, reg: &Registry) -> Result<Num
         } else {
             reg.display(target)
         };
-        return Err(Value::err(
-            "unit-mismatch",
-            format!("cannot convert {} to {what}", describe_unit(n, reg)),
-        ));
+        let msg = format!("cannot convert {} to {what}", describe_unit(n, reg));
+        // A rate per time has no plain percent: offer one per another period.
+        let per_time = reg.dims(&n.unit) == Dims::from([("time".to_string(), -1)]);
+        return Err(match &n.unit.0[..] {
+            [(per, -1)] if per_time && target.is_none() && hint.is_some() => {
+                let (other, rate) = if per == "month" {
+                    ("year", "yearly")
+                } else {
+                    ("month", "monthly")
+                };
+                Value::err_hint(
+                    "unit-mismatch",
+                    msg,
+                    format!("to a {rate} rate: `to {what}/{other}`"),
+                )
+            }
+            _ => Value::err("unit-mismatch", msg),
+        });
     }
     let (v, exact) = value_in(&src, target, reg)?;
     fit(Num {
@@ -283,13 +333,23 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
                 }
                 v
             }
+            (Some(Value::Date(d)), _) => serial(d),
             _ => Value::err(
                 "type",
-                format!("cannot use text {} as a number", crate::value::quote(s)),
+                format!(
+                    "cannot use text {} as a number",
+                    crate::value::quote_brief(s)
+                ),
             ),
         },
+        Value::Date(d) => serial(*d),
         other => other.clone(),
     }
+}
+
+/// Date `d`'s Excel serial (§10.2, [`crate::dates::excel_serial`]).
+pub fn serial(d: i64) -> Value {
+    Value::num(int(crate::dates::excel_serial(d)))
 }
 
 fn type_err(op: &str, a: &Value, b: &Value) -> Value {
@@ -321,7 +381,7 @@ fn date_shift(d: i64, n: &Num, reg: &Registry, excel: bool, sub: bool) -> Value 
         if reg.dims(&n.unit) != reg.dims(&Unit::single("day")) {
             return Value::err(
                 "unit-mismatch",
-                format!("cannot add {} to a date", reg.display(&n.unit)),
+                format!("cannot add {} to a date", unit_text(n, reg)),
             );
         }
         match value_in(n, &Unit::single("day"), reg) {
@@ -370,7 +430,20 @@ pub fn binary(op: BinOp, a: Value, b: Value, reg: &Registry, excel: bool) -> Val
                         excel_num(v, reg)
                     }
                 };
-                (fix(&a), fix(&b))
+                let (a, b) = (fix(&a), fix(&b));
+                // A date moved by a number stays a date, and two dates'
+                // difference is a number; otherwise a date is its serial.
+                let dated = matches!(
+                    (op, &a, &b),
+                    (BinOp::Add | BinOp::Sub, Value::Date(_), Value::Num(_))
+                        | (BinOp::Add, Value::Num(_), Value::Date(_))
+                        | (BinOp::Sub, Value::Date(_), Value::Date(_))
+                );
+                if dated {
+                    (a, b)
+                } else {
+                    (excel_num(&a, reg), excel_num(&b, reg))
+                }
             } else {
                 (a, b)
             };
@@ -388,6 +461,7 @@ pub fn binary(op: BinOp, a: Value, b: Value, reg: &Registry, excel: bool) -> Val
                 (BinOp::Add | BinOp::Sub, Value::Num(x), Value::Num(y)) => add(x, y, reg, sub),
                 (BinOp::Mul, Value::Num(x), Value::Num(y)) => mul(x, y, reg, false),
                 (BinOp::Div, Value::Num(x), Value::Num(y)) => mul(x, y, reg, true),
+                (BinOp::Pow, Value::Num(x), Value::Num(y)) if excel => excel_pow(x, y, reg),
                 (BinOp::Pow, Value::Num(x), Value::Num(y)) => pow(x, y, reg),
                 (BinOp::Add | BinOp::Sub, Value::Date(d), Value::Num(n)) => {
                     return date_shift(*d, n, reg, excel, sub)
@@ -447,6 +521,10 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
         (Value::Date(x), Value::Date(y)) => Ok(x == y),
         (Value::Num(_), Value::Num(_)) => Ok(compare(a, b, reg, excel)? == Ordering::Equal),
         (Value::Blank, Value::Blank) if excel => Ok(true),
+        // A date is its serial beside a number (§10.2).
+        (Value::Date(_), Value::Num(_)) | (Value::Num(_), Value::Date(_)) if excel => {
+            Ok(compare(a, b, reg, excel)? == Ordering::Equal)
+        }
         _ if excel => {
             if matches!(a, Value::Blank) || matches!(b, Value::Blank) {
                 let other = if matches!(a, Value::Blank) { b } else { a };
@@ -497,16 +575,16 @@ pub fn matches(key: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bo
 
 pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Ordering, Value> {
     match (a, b) {
+        // The same unit: no dimensions to check or conversion to make.
+        (Value::Num(x), Value::Num(y)) if x.unit == y.unit => Ok(x.v.cmp(&y.v)),
         (Value::Num(x), Value::Num(y)) => {
             if reg.dims(&x.unit) != reg.dims(&y.unit) {
-                return Err(Value::err(
-                    "unit-mismatch",
-                    format!(
-                        "cannot compare {} with {}",
-                        describe_unit(x, reg),
-                        describe_unit(y, reg)
-                    ),
-                ));
+                let msg = format!(
+                    "cannot compare {} with {}",
+                    describe_unit(x, reg),
+                    describe_unit(y, reg)
+                );
+                return Err(mismatch(msg, x, y, reg));
             }
             let (yv, _) = value_in(y, &x.unit, reg)?;
             Ok(x.v.cmp(&yv))
@@ -518,6 +596,15 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
         }),
         (Value::Date(x), Value::Date(y)) => Ok(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        // A blank is the other side's empty value: "", false or 0 (§10.2).
+        (Value::Blank, Value::Text(_)) if excel => {
+            compare(&Value::Text(String::new()), b, reg, excel)
+        }
+        (Value::Text(_), Value::Blank) if excel => {
+            compare(a, &Value::Text(String::new()), reg, excel)
+        }
+        (Value::Blank, Value::Bool(_)) if excel => compare(&Value::Bool(false), b, reg, excel),
+        (Value::Bool(_), Value::Blank) if excel => compare(a, &Value::Bool(false), reg, excel),
         _ if excel => {
             let rank = |v: &Value| match v {
                 Value::Num(_) | Value::Blank | Value::Date(_) => 0,
@@ -532,8 +619,6 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
             let nb = excel_num(b, reg);
             match (&na, &nb) {
                 (Value::Num(_), Value::Num(_)) => compare(&na, &nb, reg, excel),
-                (Value::Date(x), Value::Num(n)) => Ok(R::from_integer((*x).into()).cmp(&n.v)),
-                (Value::Num(n), Value::Date(y)) => Ok(n.v.cmp(&R::from_integer((*y).into()))),
                 _ => Ok(Ordering::Equal),
             }
         }
@@ -621,11 +706,7 @@ pub fn sort_keys(
 }
 
 pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
-    let v = if excel && !matches!(v, Value::Date(_)) {
-        excel_num(&v, reg)
-    } else {
-        v
-    };
+    let v = if excel { excel_num(&v, reg) } else { v };
     match v {
         Value::Num(n) => {
             let mut n = std::rc::Rc::unwrap_or_clone(n);
@@ -638,13 +719,20 @@ pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
     }
 }
 
-/// Truthiness for conditions: strict needs bool; Excel mode accepts numbers.
+/// Truthiness for conditions: strict needs bool; Excel mode accepts numbers,
+/// dates and the text `TRUE` or `FALSE` (§10.2).
 pub fn as_bool(v: &Value, excel: bool, what: &str) -> Result<bool, Value> {
     match v {
         Value::Bool(b) => Ok(*b),
         Value::Error(_) => Err(v.clone()),
         Value::Num(n) if excel => Ok(!n.v.is_zero()),
         Value::Blank if excel => Ok(false),
+        // Excel mode's conditions read the text TRUE or FALSE in any case,
+        // and a date as its serial (§10.2).
+        Value::Text(t) if excel && crate::eval::excel_bool(t).is_some() => {
+            Ok(crate::eval::excel_bool(t).expect("checked"))
+        }
+        Value::Date(d) if excel => Ok(*d != crate::dates::SERIAL_0),
         Value::Blank => Err(Value::err_hint(
             "blank",
             format!("{what} is blank"),
@@ -669,7 +757,7 @@ pub fn as_int(v: &Value, what: &str) -> Result<i64, Value> {
             .ok_or_else(|| Value::err("arg", format!("{what} must be a whole number"))),
         Value::Error(_) => Err(v.clone()),
         other => Err(Value::err(
-            "arg",
+            "type",
             format!("{what} must be a whole number, found {}", other.type_name()),
         )),
     }
@@ -705,7 +793,7 @@ mod tests {
     #[test]
     fn moving_a_date_out_of_range_is_a_domain_error() {
         let reg = Registry::new();
-        let d = crate::dates::date(2026, 1, 1).unwrap();
+        let d = crate::dates::days_from_civil(2026, 1, 1);
         for (n, sub) in [
             ("9223372036854775000", false),
             ("9223372036854775000", true),
@@ -897,7 +985,7 @@ mod tests {
     #[test]
     fn dates_move_by_any_fixed_length_time_that_is_whole_days() {
         let reg = Registry::new();
-        let d = crate::dates::date(2026, 1, 1).unwrap();
+        let d = crate::dates::days_from_civil(2026, 1, 1);
         let q = |n: &str, u: &str| Num::with_unit(num::parse_decimal(n).unwrap(), Unit::single(u));
         assert_eq!(
             date_shift(d, &q("24", "h"), &reg, false, false),
