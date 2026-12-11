@@ -1,0 +1,165 @@
+name: Release
+
+# Builds the release archives and installers with dist and installs them on
+# clean runners (plans/m4-installable-alpha.md §3.2). Written by hand: dist's
+# generated workflow is not used (design D2). No tag trigger: no workflow can
+# publish a release (D15).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Superseded PR runs are cancelled; every push to main gets a complete run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  DIST_VERSION: 0.34.0
+  # Workflow artifacts of pull-request runs keep 7 days; 0 is the repository's default.
+  RETENTION_DAYS: ${{ github.event_name == 'pull_request' && 7 || 0 }}
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-22.04
+            dist-asset: cargo-dist-x86_64-unknown-linux-musl.tar.xz
+    env:
+      TARGET: ${{ matrix.target }}
+      DIST_ASSET: ${{ matrix.dist-asset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain version is pinned in rust-toolchain.toml.
+      - name: Install the pinned toolchain
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add "$TARGET"
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: dist-${{ matrix.target }}
+      # dist's archive for this runner, checked against .github/dist-sha256.txt
+      # (digests verified with `gh attestation verify`) before it is extracted.
+      - name: Install dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/dist"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$DIST_ASSET" \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v$DIST_VERSION/$DIST_ASSET"
+          awk -v asset="$DIST_ASSET" '$2 == asset' "$GITHUB_WORKSPACE/.github/dist-sha256.txt" > expected.sha256
+          test "$(wc -l < expected.sha256)" -eq 1
+          sha256sum -c expected.sha256
+          tar -xJf "$DIST_ASSET" --strip-components=1
+          echo "$RUNNER_TEMP/dist" >> "$GITHUB_PATH"
+      # The manifest is dist's JSON output; the global build reads it from
+      # target/distrib/ (without it the installer embeds no checksums).
+      - name: Build the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist build --artifacts=local --target "$TARGET" --output-format=json > "$RUNNER_TEMP/manifest.json"
+          cp "$RUNNER_TEMP/manifest.json" "target/distrib/$TARGET-dist-manifest.json"
+          ls -l target/distrib
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-${{ matrix.target }}
+          path: |
+            target/distrib/vinex-${{ matrix.target }}.tar.gz
+            target/distrib/vinex-${{ matrix.target }}.tar.gz.sha256
+            target/distrib/${{ matrix.target }}-dist-manifest.json
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  global:
+    name: global
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DIST_ASSET: cargo-dist-x86_64-unknown-linux-musl.tar.xz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Install dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/dist"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$DIST_ASSET" \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v$DIST_VERSION/$DIST_ASSET"
+          awk -v asset="$DIST_ASSET" '$2 == asset' "$GITHUB_WORKSPACE/.github/dist-sha256.txt" > expected.sha256
+          test "$(wc -l < expected.sha256)" -eq 1
+          sha256sum -c expected.sha256
+          tar -xJf "$DIST_ASSET" --strip-components=1
+          echo "$RUNNER_TEMP/dist" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: local-*
+          path: target/distrib/
+          merge-multiple: true
+      # Installers with the archives' checksums embedded, sha256.sum, the
+      # source tarball and the merged manifest. The per-target manifests are
+      # not release assets.
+      - name: Build the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist build --artifacts=global --output-format=json > "$RUNNER_TEMP/dist-manifest.json"
+          mv "$RUNNER_TEMP/dist-manifest.json" target/distrib/dist-manifest.json
+          rm target/distrib/*-dist-manifest.json
+          ls -l target/distrib
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: target/distrib/
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  # Installs this run's artifacts on clean runners (§7). PENDING: the targets
+  # not built yet, where the installer must still refuse the platform.
+  install-check:
+    name: install-check (${{ matrix.runner }}, ${{ matrix.target }})
+    needs: global
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: true }
+          - { runner: macos-15, target: aarch64-apple-darwin, pending: true }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, pending: true }
+          - { runner: windows-2022, target: x86_64-pc-windows-msvc, pending: true }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, pending: true }
+    uses: ./.github/workflows/install-check.yml
+    with:
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
+      pending: ${{ matrix.pending }}
+      container: ""
