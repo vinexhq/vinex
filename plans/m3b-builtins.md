@@ -813,7 +813,7 @@ text and booleans (N × M, the reference rule skipping cells).
 
 Depends on: phases 1–6. Planned as the mutation-testing job; dropped on 2026-12-11. It
 delivered tests closing the gaps its runs found in `src/functions.rs`, three refactors
-that remove redundant code, the per-mutant timings (in the phase file), and the README.
+that remove redundant code, a rename, the per-mutant timings (in the phase file), and the README.
 Acceptance: `PENDING` empty, the E2E test passes in full.
 
 ## 9. Decisions for the human
@@ -971,6 +971,7 @@ Each phase file's notes record its deviations in full (`plans/m3b-builtins/`).
   gone. Kept: 22 tests (12 characterisation cases with their references, 10 unit tests)
   written to close the gaps phase 7's run of `src/functions.rs` found, and three
   refactors removing redundant code (XLOOKUP's early length check, AND/OR/XOR's date
-  arm, LOG10's own arm). Phases 4–6 never ran their per-phase step (deferred while the
+  arm, LOG10's own arm), plus the rename of the case-mapping bound to
+  `may_case_map_past_limit`. Phases 4–6 never ran their per-phase step (deferred while the
   human decided); "seen failing" for unchanged code fell back to breaking it by hand
   (`tdd.md`). No user-visible change.

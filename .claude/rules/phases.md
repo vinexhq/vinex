@@ -56,8 +56,9 @@ For each phase:
    Every commit must be green on its own, not only the last one. Check a range with
    `git rebase --exec '<gates>' <base>` before handing the phase to review.
    A gate script starts with `set -euo pipefail` and chains its steps with `&&`, never
-   `;`; its output goes to a log file, never through `tail` or `head` (a pipe reports the
-   last command's status, so a failing test passes). Commit with `<gates> && git commit`.
+   `;`; its output goes to a log file, never through `tail` or `head` (without `pipefail` a
+   pipe reports the last command's status, so a failing test passes; with it, the cut
+   output still hides which test failed). Commit with `<gates> && git commit`.
    The `&&` chain is the script's last command (anything after it joins the chain with
    `&&`): `set -e` ignores a failure inside a chain that is followed by other commands.
    Before relying on a new gate script, see it exit non-zero with a step made to fail.

@@ -53,7 +53,7 @@
   for 1,863 mutants, and 86 minutes for `src/functions.rs` alone at `-j 3`. Full local
   runs, alongside the phase's own builds, overloaded the laptop until it rebooted. It
   did find one real bug (`SUBSTITUTE` compared byte lengths against the character limit,
-  phase 3) and 43 untested paths in `src/functions.rs`, but the per-phase runs were
+  phase 3) and 43 survivors in `src/functions.rs`, 32 of them untested paths, but the per-phase runs were
   deferred for three phases waiting for a decision, and the human dropped it on
   2026-12-11. The tests it prompted stay; the tooling is gone.
 - **N × M shapes still reached review** despite the `policies.md` rule: `CONCAT` (phase
@@ -69,11 +69,13 @@
 | Phases checked with a broken gate | At the end of M3b every branch commit was re-checked with `git rebase --exec` and the corrected gate: 138 of 138 green, none rewritten |
 | `set -e` skipping a failed `&&` chain | Rule in `phases.md`: the `&&` chain is the script's last command (anything after it, such as a PASS line, joins the chain with `&&`) |
 | Tooling whose cost is hours of machine time | Rule added to `design-and-planning.md`: a POC that measures a run in hours puts that cost to the human as an explicit decision before sign-off, not only in Unknowns. Long local runs use bounded parallelism and run alone, never alongside the phase's builds |
-| N × M shapes found in review | Phase files list the many-readers shape for every built-in that walks a collection, with its target time, as an acceptance criterion the implementer times, not a note |
+| N × M shapes found in review | Rule added to `policies.md` (its N × M rule alone didn't stop these): each phase task whose code walks a collection names its many-readers shape and target time as an acceptance criterion, and the implementer times it before review |
 
 ## Process changes adopted
 
 - `phases.md`, `workflow.md`: gate scripts run with `set -euo pipefail`, steps chained
   with `&&`, output never piped; commits follow the gate with `&&`.
 - `design-and-planning.md`: hour-scale tooling costs are a decision for the human.
+- `policies.md`: a task's N × M shape and target time are acceptance criteria in the
+  phase file.
 - Mutation testing dropped from vinex (roadmap D12).

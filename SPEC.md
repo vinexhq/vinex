@@ -1600,7 +1600,7 @@ formulas give Excel's results:
   `YEAR`, `MONTH` and `DAY` of those serials give Excel's parts (`DAY(60)` is `29`;
   `YEAR(A9)`, `MONTH(A9)` and `DAY(A9)` of an empty cell are `1900`, `1` and `0`, so
   `DATE(YEAR(A9), MONTH(A9) + 1, 1)` is `1900-02-01`; a date, or its text, keeps its
-  own: `YEAR(1899-12-31)` is `1899`), and `WEEKDAY` before
+  own: `YEAR(1899-12-31)` is `1,899`), and `WEEKDAY` before
   1900-03-01 gives Excel's weekday, a day early. A plain number where a date
   is needed is the date of that serial, its fraction a time of the day
   (`YEAR(45000.5)` is `2,023`); a negative one is `domain` ("a date serial must be 0
@@ -1666,7 +1666,7 @@ their arguments themselves (above).
 |-----------------|-------|------|------|------|--------|
 | a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5, `"2026-01-01"` → 46023), else `type` | its serial | — |
 | text | `""` | `"TRUE"` / `"FALSE"` | — | its serial, General | General format |
-| a date | serial 0 (`1899-12-31`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | the date with that serial |
+| a date | serial 0 (`1899-12-31`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | a plain number: the date with that serial |
 | a condition | `false` | — | `"TRUE"`/`"FALSE"` in any case, else `type` | its serial: non-zero is `true` | non-zero is `true` |
 
 Numbers are the arguments of the maths and finance functions, `DATE`'s parts and the

@@ -36,10 +36,11 @@ with the mutation applied by hand:
 SPEC §10.2's wording was sharpened (no behaviour change) so the Excel-mode cases can cite
 it: a date and its text keep their own parts; only a plain number is a serial.
 
-**Refactors** (behaviour unchanged): XLOOKUP's redundant early length check removed
-(`Evaluator::xlookup` checks first); AND/OR/XOR's own date arm removed (`as_bool` reads a
-date as its serial in Excel mode); `LOG10` is `LOG` to base 10; the case-mapping bound of
-`UPPER`/`LOWER`/`PROPER` is named `may_case_map_past_limit`.
+**Three refactors and a rename** (behaviour unchanged): XLOOKUP's redundant early length
+check removed (`Evaluator::xlookup` checks first); AND/OR/XOR's own date arm removed
+(`as_bool` reads a date as its serial in Excel mode); `LOG10` is `LOG` to base 10. The
+rename: the case-mapping bound of `UPPER`/`LOWER`/`PROPER` is named
+`may_case_map_past_limit`.
 
 The other 11 survivors were 4 removed with the redundant code above and 7 equivalent.
 
@@ -60,4 +61,4 @@ The other 11 survivors were 4 removed with the redundant code above and 7 equiva
 ## Not done
 
 The workflow's first run, the full run over the four files, the recorded baseline of
-survivors in `src/ops.rs`, `src/units.rs` and `src/num.rs`, and this phase's review.
+survivors in `src/ops.rs`, `src/units.rs` and `src/num.rs`.

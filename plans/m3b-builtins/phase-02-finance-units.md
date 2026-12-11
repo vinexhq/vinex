@@ -289,7 +289,7 @@ each class and list it in Notes.
   `maths`, `text`, `dates`, `finance`, `lookups`); a group returns `None` for a name that
   isn't its own. Aggregates, counts, `NUMBER` and `UNITOF` are in `maths`; `ROW`, `ROWS`,
   `FIRST`, `LAST` in `lookups`.
-- The finance helpers are named for their group so `--re 'finance'` selects them:
+- The finance helpers are named for their group:
   `finance_rate`, `finance_periods`, `finance_payment`, `finance_annuity` (PMT, PV, FV),
   `finance_div_zero`.
 
