@@ -2711,6 +2711,41 @@ mod tests {
     }
 
     #[test]
+    fn a_not_whole_fraction_is_cut_only_beyond_1000_bytes() {
+        // 10 + 1/10^k shows as 10 to 34 digits, so it is written as a
+        // fraction: k = 498 takes 500 + 1 + 499 bytes.
+        let near_ten = |k: u32| {
+            let ten = num_bigint::BigInt::from(10);
+            super::R::new(ten.pow(k + 1) + 1, ten.pow(k))
+        };
+        let exact = super::not_whole(&near_ten(498));
+        assert!(exact.len() == 1000 && !exact.ends_with('…'), "{exact}");
+        let cut = super::not_whole(&near_ten(499));
+        assert!(
+            cut.ends_with('…') && cut.len() == 1000 + '…'.len_utf8(),
+            "{cut}"
+        );
+    }
+
+    #[test]
+    fn the_rounding_hint_repeats_an_argument_written_in_200_bytes_or_fewer() {
+        let at_most = "1".repeat(200);
+        assert!(super::round_hint(&at_most).contains(&format!("`ROUND({at_most})`")));
+        let longer = "1".repeat(201);
+        assert!(!super::round_hint(&longer).contains(&longer));
+    }
+
+    #[test]
+    fn a_clock_function_suggests_a_date_input_and_a_random_one_an_input() {
+        let date = "(hint: declare an input such as `as_of = 2026-12-07`)";
+        let input = "(hint: declare the value as an input)";
+        for (call, hint) in [("TODAY()", date), ("NOW()", date), ("RAND()", input)] {
+            let out = eval(call);
+            assert!(out.ends_with(hint), "{call}: {out}");
+        }
+    }
+
+    #[test]
     fn an_argument_of_the_wrong_kind_is_a_type_error() {
         for (call, msg) in [
             ("ABS(\"a\")", "the value must be a number, found text"),
