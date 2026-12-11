@@ -57,7 +57,8 @@ jobs:
           url="http://127.0.0.1:$port"
           "$py" -I -m http.server --bind 127.0.0.1 "$port" --directory "$native" >"$RUNNER_TEMP/server.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
+          # On failure, the server's log says whether it served at all.
+          trap 'status=$?; kill "$server" 2>/dev/null || true; if [ "$status" -ne 0 ]; then echo "--- server log:"; cat "$RUNNER_TEMP/server.log"; fi' EXIT
           for _ in $(seq 50); do
             if curl -fs -o /dev/null "$url/vinex-installer.sh"; then break; fi
             sleep 0.2
