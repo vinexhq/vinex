@@ -1127,7 +1127,15 @@ def days_between(args):
 
 
 def date_part(part):
-    return lambda args: Q(getattr(a_date(args[0]), part))
+    """YEAR, MONTH or DAY; in Excel mode a number is read on Excel's calendar."""
+    i = ("year", "month", "day").index(part)
+
+    def f(args):
+        if EXCEL is not None and isinstance(args[0], Q):
+            return Q(excel_parts(args[0])[i])
+        return Q(getattr(a_date(args[0]), part))
+
+    return f
 
 
 DATE_FUNCTIONS = {
@@ -1591,7 +1599,13 @@ BLANK = Blank()
 # Excel mode.
 EXCEL = None
 CELL = re.compile(r"[A-Z]{1,3}[0-9]+")
-SERIAL_0 = datetime.date(1899, 12, 30).toordinal()
+# Excel's 1900 date system, from Microsoft's pages, not from vinex: "January 1,
+# 1900 is serial number 1" (YEAR, MONTH, DAY) and Excel "incorrectly assumes
+# that the year 1900 is a leap year", so its 29 February 1900 is serial 60 and
+# from 1 March 1900 a serial counts one day more than the days since 1 January.
+# Serial 0, the day before serial 1, is "1900-01-00" (SPEC §10.2).
+JAN_1900 = datetime.date(1900, 1, 1).toordinal()
+MAR_1900 = datetime.date(1900, 3, 1).toordinal()
 NUMERIC = re.compile(r"-?[0-9]+(\.[0-9]+)?%?")
 
 
@@ -1612,7 +1626,10 @@ def data_cell(text):
 
 
 def serial(d):
-    return Q(d.toordinal() - SERIAL_0)
+    n = d.toordinal()
+    if n < JAN_1900:
+        raise Unsupported("a serial of a date before 1900")
+    return Q(n - JAN_1900 + 1 + (n >= MAR_1900))
 
 
 def serial_date(x):
@@ -1620,7 +1637,20 @@ def serial_date(x):
     n = math.floor(x.v)
     if n < 0:
         raise VxError("domain", "a negative date serial")
-    return from_ordinal(SERIAL_0 + n)
+    if n <= 60:
+        raise Unsupported("a serial before 1900-03-01 as a date")
+    return from_ordinal(MAR_1900 + n - 61)
+
+
+def excel_parts(x):
+    """(year, month, day) of serial `x` on Excel's calendar."""
+    n = math.floor(x.v)
+    if n < 0:
+        raise VxError("domain", "a negative date serial")
+    if n > 60:
+        d = serial_date(x)
+        return d.year, d.month, d.day
+    return (1900, 1, n) if n <= 31 else (1900, 2, n - 31)
 
 
 def excel_number(x):
@@ -1733,6 +1763,10 @@ def excel_arg(name, i, x):
     """Argument `i` of `name` as Excel mode converts it (SPEC §10.2)."""
     if isinstance(x, list):
         return x
+    if name in ("YEAR", "MONTH", "DAY"):
+        # A date, or a date's text, is that date; anything else its serial.
+        v = data_cell(x) if isinstance(x, str) else x
+        return v if isinstance(v, datetime.date) else excel_number(x)
     if EXCEL_WHOLES.get(name) == "*" or i in EXCEL_WHOLES.get(name, ()):
         x = excel_number(x)
         return Q(math.trunc(x.v), x.unit) if x.plain() else x

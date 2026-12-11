@@ -2581,10 +2581,13 @@ fn the_oracle_computes_excel_mode_serials() {
         "# vinex 0.1\ngrid g\n  A3: TRUE\n  A4: \"5\"\n  A5: 2026-01-01\n\
          \x20 # ref closed-form = 46023\n  B1: = A5 * 1\n\
          \x20 # ref closed-form = 2023\n  B2: = YEAR(45000)\n\
-         \x20 # ref closed-form = 1899\n  B3: = YEAR(A9)\n\
+         \x20 # ref closed-form = 1900\n  B3: = YEAR(A9)\n\
          \x20 # ref closed-form = true\n  B4: = A5 > 40000\n\
          \x20 # ref closed-form = 2026-01-06\n  B5: = A5 + A4\n\
-         \x20 # ref closed-form = 7\n  B6: = A3 + A4\n",
+         \x20 # ref closed-form = 7\n  B6: = A3 + A4\n\
+         \x20 # ref closed-form = 0\n  B7: = DAY(A9)\n\
+         \x20 # ref closed-form = 29\n  B8: = DAY(60)\n\
+         \x20 # ref closed-form = 3\n  B9: = MONTH(61)\n",
     );
     let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
     assert_eq!(out.code, Some(1), "{}", out.describe());

@@ -51,9 +51,9 @@ grid c
   B7: = ABS(A5)  # => 46,023
   # ref closed-form = !type
   B8: = ABS("x")  # => !type
-  # ref closed-form = 1899
+  # vinex-rule §13.6: serial 0 is 1899-12-30 (Excel: 1900)
   B9: = YEAR(A9)  # => 1,899
-  # ref closed-form = 1899
+  # vinex-rule §13.6: serial 1 is 1899-12-31 (Excel: 1900)
   B10: = YEAR(TRUE)  # => 1,899
   # ref closed-form = 2023
   B11: = YEAR(45000)  # => 2,023
