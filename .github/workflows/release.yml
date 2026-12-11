@@ -34,10 +34,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # dist runs from its static musl build on the Linux runners.
         include:
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-22.04
             dist-asset: cargo-dist-x86_64-unknown-linux-musl.tar.xz
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-22.04-arm
+            dist-asset: cargo-dist-aarch64-unknown-linux-musl.tar.xz
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            dist-asset: cargo-dist-aarch64-apple-darwin.tar.xz
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            dist-asset: cargo-dist-x86_64-apple-darwin.tar.xz
     env:
       TARGET: ${{ matrix.target }}
       DIST_ASSET: ${{ matrix.dist-asset }}
@@ -69,7 +79,12 @@ jobs:
             "https://github.com/axodotdev/cargo-dist/releases/download/v$DIST_VERSION/$DIST_ASSET"
           awk -v asset="$DIST_ASSET" '$2 == asset' "$GITHUB_WORKSPACE/.github/dist-sha256.txt" > expected.sha256
           test "$(wc -l < expected.sha256)" -eq 1
-          sha256sum -c expected.sha256
+          # macOS may lack sha256sum on PATH; shasum is there.
+          if command -v sha256sum >/dev/null; then
+            sha256sum -c expected.sha256
+          else
+            shasum -a 256 -c expected.sha256
+          fi
           tar -xJf "$DIST_ASSET" --strip-components=1
           echo "$RUNNER_TEMP/dist" >> "$GITHUB_PATH"
       # The manifest is dist's JSON output; the global build reads it from
@@ -154,9 +169,9 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false }
-          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: true }
-          - { runner: macos-15, target: aarch64-apple-darwin, pending: true }
-          - { runner: macos-15-intel, target: x86_64-apple-darwin, pending: true }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false }
+          - { runner: macos-15, target: aarch64-apple-darwin, pending: false }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, pending: false }
           - { runner: windows-2022, target: x86_64-pc-windows-msvc, pending: true }
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, pending: true }
     uses: ./.github/workflows/install-check.yml

@@ -45,6 +45,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The installer checks the archive's checksum only if sha256sum is
+          # on PATH; macOS keeps it in /sbin.
+          case ":$PATH:" in *:/sbin:*) ;; *) PATH="$PATH:/sbin" ;; esac
+          echo "sha256sum: $(command -v sha256sum || echo none)"
           if command -v python3 >/dev/null 2>&1 && python3 -c '' >/dev/null 2>&1; then
             py=python3
           else
