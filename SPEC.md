@@ -2496,7 +2496,10 @@ with any other file argument, or none, is a usage error). A wrong command line
 command's usage lines, or a JSON report with that one error when `--json` is
 anywhere on the command line (its message names what is wrong, its hint gives
 the tip and usage line); `--help` and `--version` print text and exit 0, and
-`vinex` alone prints the help and exits 2. `--json` and the limits may come
+`vinex` alone prints the help and exits 2. `vinex --version` (or `-V`), given
+before any command, prints `vinex <version>` and a newline, where `<version>`
+is the release's SemVer version (`vinex 0.1.0-alpha.1`); `--json` doesn't
+change it. After a command it is a usage error. `--json` and the limits may come
 before or after the command (`vinex --json check model.vx`).
 Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 
