@@ -614,6 +614,78 @@ impl Money<'_> {
     }
 }
 
+/// What a parameter of a built-in takes, for Excel mode's argument
+/// coercion (§10.2).
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    Number,
+    Date,
+    /// Anything: the built-in reads its argument itself.
+    Any,
+}
+
+/// What parameter `i` of built-in `name` takes (§10.2).
+fn takes(name: &str, i: usize) -> Takes {
+    match (name, i) {
+        (
+            "ABS" | "SIGN" | "INT" | "SQRT" | "EXP" | "LN" | "LOG10" | "LOG" | "ROUND" | "ROUNDUP"
+            | "ROUNDDOWN" | "ROUNDBANK" | "MOD" | "FLOOR" | "CEILING" | "POWER" | "PMT" | "PV"
+            | "FV" | "NPV" | "DATE" | "UNITOF",
+            _,
+        )
+        | ("NUMBER", 0)
+        | ("LEFT" | "RIGHT" | "WEEKDAY" | "EDATE" | "EOMONTH", 1)
+        | ("MID", 1 | 2)
+        | ("FIND", 2)
+        | ("SUBSTITUTE", 3) => Takes::Number,
+        ("YEAR" | "MONTH" | "DAY" | "DAYS", _) | ("WEEKDAY" | "EDATE" | "EOMONTH", 0) => {
+            Takes::Date
+        }
+        _ => Takes::Any,
+    }
+}
+
+/// Argument `v` as Excel takes it where a parameter takes `kind` (§10.2):
+/// a list, row, table or error is left to the built-in.
+fn excel_arg(v: &Value, kind: Takes, reg: &Registry) -> Value {
+    match (kind, v) {
+        (Takes::Number, Value::Blank | Value::Bool(_) | Value::Text(_) | Value::Date(_)) => {
+            ops::excel_num(v, reg)
+        }
+        (Takes::Date, Value::Blank) => Value::Date(dates::SERIAL_0),
+        (Takes::Date, Value::Num(n)) if n.unit.is_none() => serial_date(&n.v),
+        (Takes::Date, Value::Bool(b)) => serial_date(&int(i64::from(*b))),
+        // Text reads as a data cell: a date, or a number's serial.
+        (Takes::Date, Value::Text(t)) => match crate::doc::data_literal(t, reg).0 {
+            Some(d @ (Value::Date(_) | Value::Error(_))) => d,
+            Some(Value::Num(n)) if n.unit.is_none() => serial_date(&n.v),
+            _ => Value::err(
+                "type",
+                format!("cannot use text {} as a date", crate::value::quote_brief(t)),
+            ),
+        },
+        _ => v.clone(),
+    }
+}
+
+/// The date of Excel serial `n` (§10.2); a fraction is a time of that day.
+fn serial_date(n: &R) -> Value {
+    if n.is_negative() {
+        return Value::err(
+            "domain",
+            format!(
+                "a date serial must be 0 or more, found {}",
+                num::to_decimal_string(n)
+            ),
+        );
+    }
+    let days = n.floor().to_integer() + BigInt::from(dates::SERIAL_0);
+    match days.to_i128().and_then(dates::in_range) {
+        Some(d) => Value::Date(d),
+        None => date_range_error(),
+    }
+}
+
 /// A group of built-ins: the value of `name` when it is one of the group's.
 type Group<'d> = fn(&Evaluator<'d>, &str, &[Value], Ctx) -> Result<Option<Value>, Value>;
 
@@ -629,8 +701,9 @@ impl<'d> Evaluator<'d> {
     }
 
     /// Each number of `args`, lists and tables flattened, read in place
-    /// (nothing copied): blanks skipped, and in Excel mode text and bools
-    /// in a collection skipped and given ones read as numbers.
+    /// (nothing copied): blanks skipped, and in Excel mode dates read as
+    /// serials, text and bools in a collection skipped and given ones read
+    /// as numbers.
     fn each_number(
         &self,
         args: &[Value],
@@ -643,6 +716,11 @@ impl<'d> Evaluator<'d> {
             Value::Blank => Ok(()),
             Value::Num(n) => f(n),
             Value::Text(_) | Value::Bool(_) if ctx.excel && coll => Ok(()),
+            // Dates are serials, in a range too (§10.2).
+            Value::Date(d) if ctx.excel => match ops::serial(*d) {
+                Value::Num(n) => f(&n),
+                e => Err(e),
+            },
             Value::Text(_) | Value::Bool(_) if ctx.excel => match ops::excel_num(v, &self.reg) {
                 Value::Num(n) => f(&n),
                 e => Err(e),
@@ -704,6 +782,16 @@ impl<'d> Evaluator<'d> {
         if let Some(e) = arity_of(name).and_then(|(lo, hi)| self.arity(name, args.len(), lo, hi)) {
             return Err(e);
         }
+        // Excel mode converts each argument by what its parameter takes.
+        let converted: Vec<Value>;
+        let args = if ctx.excel {
+            converted = (args.iter().enumerate())
+                .map(|(i, v)| excel_arg(v, takes(name, i), &self.reg))
+                .collect();
+            &converted[..]
+        } else {
+            args
+        };
         // One method per group of built-ins (§13.1); each returns `None`
         // for a name that isn't one of its own.
         let groups: [Group<'d>; 6] = [
@@ -4138,5 +4226,113 @@ mod tests {
         ] {
             assert_eq!(eval_in(decls, cell), shown, "{cell}");
         }
+    }
+
+    #[test]
+    fn excel_mode_reads_a_blank_as_0_where_a_number_is_needed() {
+        assert_eq!(excel("ABS(A9)"), "0");
+        assert_eq!(excel("ROUND(A9, 0)"), "0");
+        assert_eq!(excel("MOD(A9, 2)"), "0");
+    }
+
+    #[test]
+    fn excel_mode_reads_a_blank_as_empty_text_where_text_is_needed() {
+        assert_eq!(excel("LEN(A9)"), "0");
+        assert_eq!(excel("UPPER(A9)"), "\"\"");
+        assert_eq!(excel("SUBSTITUTE(\"abc\", \"b\", A9)"), "\"ac\"");
+        assert_eq!(excel("CONCAT(\"a\", A9)"), "\"a\"");
+    }
+
+    #[test]
+    fn excel_mode_reads_a_blank_as_serial_0_where_a_date_is_needed() {
+        assert_eq!(excel("YEAR(A9)"), "1,899");
+        assert_eq!(excel("DAY(A9)"), "30");
+        assert_eq!(excel("EDATE(A9, 0)"), "1899-12-30");
+    }
+
+    #[test]
+    fn excel_mode_reads_a_number_as_the_date_of_that_serial() {
+        assert_eq!(excel("YEAR(45000)"), "2,023");
+        assert_eq!(excel("EDATE(46023, 0)"), "2026-01-01");
+        // A fraction is a time of that day.
+        assert_eq!(excel("DAY(46023.75)"), "1");
+        assert_eq!(
+            excel("YEAR(-1)"),
+            "!domain: a date serial must be 0 or more, found -1"
+        );
+        assert_eq!(
+            excel("YEAR(2958466)"),
+            "!domain: date is out of range (0001-01-01 to 9999-12-31)"
+        );
+    }
+
+    #[test]
+    fn excel_mode_reads_a_date_as_its_serial_in_arithmetic() {
+        assert_eq!(excel("A5 * 1"), "46,023");
+        assert_eq!(excel("46100 - A5"), "77");
+        assert_eq!(excel("A5 / 2"), "23,011.5");
+        assert_eq!(excel("-A5"), "-46,023");
+        // A date moved by a number is a date; two dates' difference a number.
+        assert_eq!(excel("A5 + 31"), "2026-02-01");
+        assert_eq!(excel("1 + A5"), "2026-01-02");
+        assert_eq!(excel("A5 - A5"), "0");
+    }
+
+    #[test]
+    fn excel_mode_compares_a_date_with_a_number_by_its_serial() {
+        assert_eq!(excel("A5 > 40000"), "true");
+        assert_eq!(excel("A5 < 46024"), "true");
+        assert_eq!(excel("A5 == 46023"), "true");
+        assert_eq!(excel("46023 != A5"), "false");
+    }
+
+    #[test]
+    fn excel_mode_converts_bools_numeric_text_and_dates_where_a_number_is_needed() {
+        assert_eq!(excel("ABS(A3)"), "1");
+        assert_eq!(excel("ABS(A4)"), "5");
+        assert_eq!(excel("ABS(A5)"), "46,023");
+        assert_eq!(excel("POWER(\"2\", FALSE)"), "1");
+        assert_eq!(
+            excel("ABS(\"x\")"),
+            "!type: cannot use text \"x\" as a number"
+        );
+    }
+
+    #[test]
+    fn excel_mode_converts_bools_and_text_where_a_date_is_needed() {
+        assert_eq!(excel("YEAR(TRUE)"), "1,899");
+        assert_eq!(excel("DAY(A3)"), "31");
+        assert_eq!(excel("YEAR(\"2026-01-01\")"), "2,026");
+        assert_eq!(excel("YEAR(\"46023\")"), "2,026");
+        assert_eq!(excel("ABS(\"2026-01-01\")"), "46,023");
+        assert_eq!(
+            excel("YEAR(\"x\")"),
+            "!type: cannot use text \"x\" as a date"
+        );
+    }
+
+    #[test]
+    fn excel_mode_aggregates_read_a_date_as_its_serial() {
+        assert_eq!(excel("SUM(A1:A5)"), "46,028");
+        assert_eq!(excel("SUM(A5, 1)"), "46,024");
+        assert_eq!(excel("AVERAGE(A5, 46025)"), "46,024");
+        // Outside Excel mode a date is no number to add.
+        assert_eq!(
+            eval("SUM(2026-01-01, 1)"),
+            "!type: SUM needs numbers, found date"
+        );
+    }
+
+    #[test]
+    fn excel_mode_converts_counts_and_positions_as_numbers() {
+        assert_eq!(excel("EDATE(A5, A9)"), "2026-01-01");
+        assert_eq!(excel("LEFT(\"abc\", TRUE)"), "\"a\"");
+        assert_eq!(excel("MID(\"abc\", \"2\", A3)"), "\"b\"");
+        assert_eq!(excel("WEEKDAY(A5, \"2\")"), "4");
+        assert_eq!(excel("FIND(\"c\", \"abc\", A3)"), "3");
+        assert_eq!(
+            excel("SUBSTITUTE(\"a-b-c\", \"-\", \"+\", \"2\")"),
+            "\"a-b+c\""
+        );
     }
 }

@@ -2571,6 +2571,33 @@ fn the_oracle_checks_a_reference_in_a_grid() {
     );
 }
 
+/// In a grid the oracle reads its literal cells, and dates as serials
+/// (SPEC §10.2).
+#[test]
+fn the_oracle_computes_excel_mode_serials() {
+    let f = fixture(
+        "oracle-serials",
+        "g.vx",
+        "# vinex 0.1\ngrid g\n  A3: TRUE\n  A4: \"5\"\n  A5: 2026-01-01\n\
+         \x20 # ref closed-form = 46023\n  B1: = A5 * 1\n\
+         \x20 # ref closed-form = 2023\n  B2: = YEAR(45000)\n\
+         \x20 # ref closed-form = 1899\n  B3: = YEAR(A9)\n\
+         \x20 # ref closed-form = true\n  B4: = A5 > 40000\n\
+         \x20 # ref closed-form = 2026-01-06\n  B5: = A5 + A4\n\
+         \x20 # ref closed-form = 7\n  B6: = A3 + A4\n",
+    );
+    let out = oracle(&["--check", f.to_str().unwrap()]).unwrap();
+    assert_eq!(out.code, Some(1), "{}", out.describe());
+    assert!(
+        out.stdout
+            .trim_end()
+            .ends_with("g.vx:16: g.B6: stated 7, oracle 6")
+            && out.stdout.lines().count() == 1,
+        "{}",
+        out.describe()
+    );
+}
+
 /// `eval_is` means no warning either (review F8).
 #[test]
 fn eval_is_fails_on_a_warning() {

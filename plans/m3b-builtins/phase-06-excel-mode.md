@@ -277,9 +277,9 @@ rule, serials, General format, the year rule, truncation, `0^0`, `type` non-zero
 - `tests/builtins/excel.vx` (modified)
 
 **Acceptance criteria:**
-- [ ] grid `= ABS(A9)` → `0`, `= ROUND(A9, 0)` → `0`, `= LEN(A9)` → `0`, `= UPPER(A9)` →
+- [x] grid `= ABS(A9)` → `0`, `= ROUND(A9, 0)` → `0`, `= LEN(A9)` → `0`, `= UPPER(A9)` →
       `""`, `= A5 * 1` → `46,023`, `= YEAR(45000)` → `2,023`, `= YEAR(A9)` → `1,899`
-- [ ] grid `= A5 > 40000` → `true`
+- [x] grid `= A5 > 40000` → `true`
 
 ### Task 3: The reference rule; `AND`/`OR`/`XOR`; `COUNTBLANK`
 **Files:**
@@ -379,4 +379,30 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
   (`the_oracle_checks_a_reference_in_a_grid`), both red first.
 - SPEC: §4.3 (after the reserved words), §9.3, §10.2's `TRUE` bullet and a first
   isolated grid example.
+
+### Task 2
+
+- One conversion step before any Excel-mode built-in runs (`builtin_inner`): each
+  argument converts by what its parameter takes (`takes(name, i)`: a number, a date,
+  or anything, which the built-in reads itself). The aggregates, counts and
+  `AND`/`OR`/`XOR` read their own arguments (task 3); text parameters already read a
+  blank as `""` (task 4 adds the General format).
+- Serials: `dates::SERIAL_0` (1899-12-30 in days since 1970) and `ops::serial`.
+  `ops::excel_num` reads a date, and text that reads as a date, as its serial; in
+  arithmetic a date stays a date only when moved by a number (or in `date − date`,
+  a number), anywhere else it is its serial (`A5 * 1`, `-A5`, `46100 - A5`).
+  `==` and `<` compare a date with a number by its serial. The aggregates read dates
+  as serials in Excel mode (outside it `SUM` of a date stays `type`).
+- A number where a date is needed is the date of that serial, its fraction a time of
+  the day (floored); a negative one is `domain` ("a date serial must be 0 or more,
+  found -1", Excel's `#NUM!`), one past 9999-12-31 the range `domain`. Text reads as a
+  data cell (a date, or a number's serial), else `type` "cannot use text "x" as a
+  date".
+- The coercion table lists "—" for the cells task 4 and 5 fill (bools, dates and
+  numbers as text; text and dates as conditions).
+- **Oracle:** Excel mode for a grid's closed-form references: its literal cells,
+  `TRUE`/`FALSE`, serials in operators and comparisons, numbers where a date is needed
+  and the reverse (`the_oracle_computes_excel_mode_serials`, seen failing with the
+  grid's cells switched off). `excel.vx` gains grids `c` (coercion, 15 cases) and `s`
+  (serials, 6).
 

@@ -8,6 +8,10 @@ use num_traits::ToPrimitive;
 pub const MIN_DAYS: i64 = -719_162;
 pub const MAX_DAYS: i64 = 2_932_896;
 
+/// 1899-12-30, Excel's serial 0, in days since 1970-01-01: Excel mode's
+/// serial of a date is its days since then (§10.2).
+pub const SERIAL_0: i64 = -25_569;
+
 /// The `domain` message for a computed date outside the range.
 pub const RANGE_ERROR: &str = "date is out of range (0001-01-01 to 9999-12-31)";
 

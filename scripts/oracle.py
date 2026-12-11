@@ -250,6 +250,10 @@ class Parser:
             return ("list", items)
         if t[0] == "id" and t[1] in ("true", "false"):
             return ("lit", self.take()[1] == "true")
+        if EXCEL is not None and t[0] == "id" and t[1].lower() in ("true", "false"):
+            return ("lit", self.take()[1].lower() == "true")
+        if EXCEL is not None and t[0] == "id" and CELL.fullmatch(t[1]):
+            return ("cell", self.take()[1])
         raise Unsupported(f"unexpected `{t[1]}`")
 
     def quantity(self, v):
@@ -302,6 +306,10 @@ def evaluate(e):
     kind = e[0]
     if kind == "lit":
         return e[1]
+    if kind == "cell":
+        return EXCEL.get(e[1], BLANK)
+    if EXCEL is not None and kind in ("bin", "neg", "cmp"):
+        return excel_operator(e)
     if kind == "list":
         # §12.2: an error inside a list is a value there, each function's to
         # handle; the list itself is not an error.
@@ -312,19 +320,7 @@ def evaluate(e):
         x = number(evaluate(e[1]))
         return Q(-x.v, x.unit)
     if kind == "bin":
-        a, b = number(evaluate(e[2])), number(evaluate(e[3]))
-        if not (a.plain() and b.plain()):
-            raise Unsupported("arithmetic on quantities")
-        op = e[1]
-        if op == "+":
-            return Q(a.v + b.v)
-        if op == "-":
-            return Q(a.v - b.v)
-        if op == "*":
-            return Q(a.v * b.v)
-        if b.v == 0:
-            raise VxError("div-zero", "division by zero")
-        return Q(a.v / b.v)
+        return arithmetic(e[1], number(evaluate(e[2])), number(evaluate(e[3])))
     if kind == "to_rate":
         x = number(evaluate(e[1]))
         t = x.time()
@@ -342,10 +338,26 @@ def evaluate(e):
         if name in LAZY_FUNCTIONS:
             return LAZY_FUNCTIONS[name](e[2])
         args = [evaluate(a) for a in e[2]]
+        if EXCEL is not None:
+            args = [excel_arg(name, i, a) for i, a in enumerate(args)]
         if name not in TEXT_FUNCTIONS and name not in RAW_FUNCTIONS:
             args = [number(a) for a in args]
         return FUNCTIONS[name](args)
     raise Unsupported(kind)
+
+
+def arithmetic(op, a, b):
+    if not (a.plain() and b.plain()):
+        raise Unsupported("arithmetic on quantities")
+    if op == "+":
+        return Q(a.v + b.v)
+    if op == "-":
+        return Q(a.v - b.v)
+    if op == "*":
+        return Q(a.v * b.v)
+    if b.v == 0:
+        raise VxError("div-zero", "division by zero")
+    return Q(a.v / b.v)
 
 
 def number(x):
@@ -1544,6 +1556,126 @@ def compute(text, declared=()):
 
 
 # ---------------------------------------------------------------------------
+# Excel mode (SPEC §10.2): a grid's literal cells, dates as serial numbers from
+# 1899-12-30, and each argument converted by what its parameter takes.
+
+
+class Blank:
+    """An empty cell."""
+
+
+BLANK = Blank()
+# The literal cells of the grid being checked ({"A1": value}); None outside
+# Excel mode.
+EXCEL = None
+CELL = re.compile(r"[A-Z]{1,3}[0-9]+")
+SERIAL_0 = datetime.date(1899, 12, 30).toordinal()
+NUMERIC = re.compile(r"-?[0-9]+(\.[0-9]+)?%?")
+
+
+def data_cell(text):
+    """A grid cell's text as Excel mode reads it (SPEC §9.3)."""
+    t = text.strip()
+    if t == "":
+        return BLANK
+    if t.lower() in ("true", "false"):
+        return t.lower() == "true"
+    if DATE.fullmatch(t):
+        return datetime.date(*(int(g) for g in DATE.fullmatch(t).groups()))
+    if NUMERIC.fullmatch(t):
+        return Q(Fraction(t[:-1]) / 100) if t.endswith("%") else Q(Fraction(t))
+    if len(t) >= 2 and t[0] == t[-1] == '"':
+        return string_token(t, 0)[0]
+    return t
+
+
+def serial(d):
+    return Q(d.toordinal() - SERIAL_0)
+
+
+def serial_date(x):
+    """The date of serial `x`; its fraction is a time of the day."""
+    n = math.floor(x.v)
+    if n < 0:
+        raise VxError("domain", "a negative date serial")
+    return from_ordinal(SERIAL_0 + n)
+
+
+def excel_number(x):
+    """`x` where a number is needed."""
+    if isinstance(x, Blank):
+        return Q(0)
+    if isinstance(x, bool):
+        return Q(int(x))
+    if isinstance(x, datetime.date):
+        return serial(x)
+    if isinstance(x, str):
+        v = data_cell(x)
+        if isinstance(v, datetime.date):
+            return serial(v)
+        if not isinstance(v, Q):
+            raise VxError("type", "text that is no number")
+        return v
+    return x
+
+
+def excel_date(x):
+    """`x` where a date is needed."""
+    if isinstance(x, datetime.date):
+        return x
+    if isinstance(x, str):
+        v = data_cell(x)
+        if isinstance(v, datetime.date):
+            return v
+        if not isinstance(v, Q):
+            raise VxError("type", "text that is no date")
+        return serial_date(v)
+    return serial_date(excel_number(x))
+
+
+EXCEL_DATES = {"YEAR": "*", "MONTH": "*", "DAY": "*", "DAYS": "*", "WEEKDAY": 0, "EDATE": 0, "EOMONTH": 0}
+
+
+def excel_arg(name, i, x):
+    """Argument `i` of `name` as Excel mode converts it (SPEC §10.2)."""
+    if isinstance(x, list):
+        return x
+    if EXCEL_DATES.get(name) in ("*", i):
+        return excel_date(x)
+    if name in MATHS_FUNCTIONS or name in ("DATE", "WEEKDAY", "EDATE", "EOMONTH"):
+        return excel_number(x)
+    return x
+
+
+def excel_operator(e):
+    """An operator in Excel mode: a date moved by a number stays a date, two
+    dates' difference is a number, a date anywhere else is its serial."""
+    if e[0] == "neg":
+        x = excel_number(evaluate(e[1]))
+        return Q(-x.v, x.unit)
+    op, a, b = e[1], evaluate(e[2]), evaluate(e[3])
+    if e[0] == "cmp":
+        if isinstance(a, datetime.date) != isinstance(b, datetime.date):
+            a, b = excel_number(a), excel_number(b)
+        return compare_values(op, a, b)
+    a = a if isinstance(a, datetime.date) else excel_number(a)
+    b = b if isinstance(b, datetime.date) else excel_number(b)
+    da, db = isinstance(a, datetime.date), isinstance(b, datetime.date)
+    moved = None
+    if op in "+-" and da and not db:
+        moved = (a, b.v if op == "+" else -b.v)
+    elif op == "+" and db and not da:
+        moved = (b, a.v)
+    elif op == "-" and da and db:
+        return Q(a.toordinal() - b.toordinal())
+    if moved:
+        if moved[1].denominator != 1:
+            raise VxError("type", "dates move by whole days")
+        return from_ordinal(moved[0].toordinal() + int(moved[1]))
+    return arithmetic(op, excel_number(a), excel_number(b))
+
+
+# ---------------------------------------------------------------------------
 # --check: the `# ref closed-form` references of characterisation files.
 
 
@@ -1630,15 +1762,20 @@ def check_file(path):
 
 def check_lines(path, lines, declared):
     """The failures of the file `path`, read as `lines`."""
+    global EXCEL
     failures = []
     waiting = []  # (line, stated text, tolerance) of closed-form references
     in_block = False
     grid = None  # the grid whose indented lines these are
+    cells = {}  # its literal cells so far
     for n, line in enumerate(lines, start=1):
         if line.startswith("grid "):
-            grid = line[len("grid ") :].strip()
+            grid, cells = line[len("grid ") :].strip(), {}
         elif line.strip() and not line[0].isspace():
             grid = None
+        literal = grid_cell(grid, line) if grid and not line.lstrip().startswith("#") else None
+        if literal and not literal[1].startswith("="):
+            cells[literal[0].split(".")[1]] = data_cell(literal[1].split(" #")[0])
         # A grid's references are indented with its cells.
         if grid and line.lstrip().startswith("#"):
             line = line.lstrip()
@@ -1678,11 +1815,14 @@ def check_lines(path, lines, declared):
             except (ValueError, ZeroDivisionError, Unsupported):
                 failures.append(f"{where}: unreadable stated value `{stated}`")
                 continue
+            EXCEL = cells if cell else None
             try:
                 got = compare(parsed, tolerance, expr, declared)
             except Unsupported as e:
                 failures.append(f"{where}: unsupported expression `{expr}`: {e}")
                 continue
+            finally:
+                EXCEL = None
             if got is not None:
                 failures.append(f"{where}: stated {stated}, oracle {got}")
         waiting = []

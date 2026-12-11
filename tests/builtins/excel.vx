@@ -18,3 +18,56 @@ grid g
   B2: = fAlSe  # => false
   # vinex-rule §9.3: an Excel-mode cell `TRUE` or `FALSE`, in any case, is a boolean
   B3: = A6 + A7  # => 1
+
+# Coercion (§10.2): each argument converts by what its parameter takes.
+grid c
+  A1: 5
+  A3: true
+  A4: "5"
+  A5: 2026-01-01
+  # ref closed-form = 0
+  B1: = ABS(A9)  # => 0
+  # ref closed-form = 0
+  B2: = ROUND(A9, 0)  # => 0
+  # vinex-rule §10.2: a blank where text is needed is ""
+  B3: = LEN(A9)  # => 0
+  # vinex-rule §10.2: a blank where text is needed is ""
+  B4: = UPPER(A9)  # => ""
+  # ref closed-form = 1
+  B5: = ABS(A3)  # => 1
+  # ref closed-form = 5
+  B6: = ABS(A4)  # => 5
+  # ref closed-form = 46023
+  B7: = ABS(A5)  # => 46,023
+  # ref closed-form = !type
+  B8: = ABS("x")  # => !type
+  # ref closed-form = 1899
+  B9: = YEAR(A9)  # => 1,899
+  # ref closed-form = 1899
+  B10: = YEAR(TRUE)  # => 1,899
+  # ref closed-form = 2023
+  B11: = YEAR(45000)  # => 2,023
+  # ref closed-form = 2026
+  B12: = YEAR("2026-01-01")  # => 2,026
+  # ref closed-form = !domain
+  B13: = YEAR(-1)  # => !domain
+  # ref closed-form = !type
+  B14: = YEAR("x")  # => !type
+  # ref closed-form = 2026-01-01
+  B15: = EDATE(A5, A9)  # => 2026-01-01
+
+# Dates are serial numbers (§10.2): from 1899-12-30.
+grid s
+  A5: 2026-01-01
+  # ref closed-form = 46023
+  B1: = A5 * 1  # => 46,023
+  # ref closed-form = 77
+  B2: = 46100 - A5  # => 77
+  # ref closed-form = 2026-02-01
+  B3: = A5 + 31  # => 2026-02-01
+  # ref closed-form = 0
+  B4: = A5 - A5  # => 0
+  # ref closed-form = true
+  B5: = A5 > 40000  # => true
+  # ref closed-form = true
+  B6: = A5 == 46023  # => true

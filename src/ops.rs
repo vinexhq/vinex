@@ -325,6 +325,7 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
                 }
                 v
             }
+            (Some(Value::Date(d)), _) => serial(d),
             _ => Value::err(
                 "type",
                 format!(
@@ -333,8 +334,14 @@ pub fn excel_num(v: &Value, reg: &Registry) -> Value {
                 ),
             ),
         },
+        Value::Date(d) => serial(*d),
         other => other.clone(),
     }
+}
+
+/// Date `d`'s Excel serial: its days since 1899-12-30 (§10.2).
+pub fn serial(d: i64) -> Value {
+    Value::num(int(d - crate::dates::SERIAL_0))
 }
 
 fn type_err(op: &str, a: &Value, b: &Value) -> Value {
@@ -415,7 +422,20 @@ pub fn binary(op: BinOp, a: Value, b: Value, reg: &Registry, excel: bool) -> Val
                         excel_num(v, reg)
                     }
                 };
-                (fix(&a), fix(&b))
+                let (a, b) = (fix(&a), fix(&b));
+                // A date moved by a number stays a date, and two dates'
+                // difference is a number; otherwise a date is its serial.
+                let dated = matches!(
+                    (op, &a, &b),
+                    (BinOp::Add | BinOp::Sub, Value::Date(_), Value::Num(_))
+                        | (BinOp::Add, Value::Num(_), Value::Date(_))
+                        | (BinOp::Sub, Value::Date(_), Value::Date(_))
+                );
+                if dated {
+                    (a, b)
+                } else {
+                    (excel_num(&a, reg), excel_num(&b, reg))
+                }
             } else {
                 (a, b)
             };
@@ -492,6 +512,10 @@ pub fn equal(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bool, 
         (Value::Date(x), Value::Date(y)) => Ok(x == y),
         (Value::Num(_), Value::Num(_)) => Ok(compare(a, b, reg, excel)? == Ordering::Equal),
         (Value::Blank, Value::Blank) if excel => Ok(true),
+        // A date is its serial beside a number (§10.2).
+        (Value::Date(_), Value::Num(_)) | (Value::Num(_), Value::Date(_)) if excel => {
+            Ok(compare(a, b, reg, excel)? == Ordering::Equal)
+        }
         _ if excel => {
             if matches!(a, Value::Blank) || matches!(b, Value::Blank) {
                 let other = if matches!(a, Value::Blank) { b } else { a };
@@ -575,8 +599,6 @@ pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Orde
             let nb = excel_num(b, reg);
             match (&na, &nb) {
                 (Value::Num(_), Value::Num(_)) => compare(&na, &nb, reg, excel),
-                (Value::Date(x), Value::Num(n)) => Ok(R::from_integer((*x).into()).cmp(&n.v)),
-                (Value::Num(n), Value::Date(y)) => Ok(n.v.cmp(&R::from_integer((*y).into()))),
                 _ => Ok(Ordering::Equal),
             }
         }
@@ -664,11 +686,7 @@ pub fn sort_keys(
 }
 
 pub fn neg(v: Value, reg: &Registry, excel: bool) -> Value {
-    let v = if excel && !matches!(v, Value::Date(_)) {
-        excel_num(&v, reg)
-    } else {
-        v
-    };
+    let v = if excel { excel_num(&v, reg) } else { v };
     match v {
         Value::Num(n) => {
             let mut n = std::rc::Rc::unwrap_or_clone(n);

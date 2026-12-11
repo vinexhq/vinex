@@ -1580,13 +1580,20 @@ column_a = SUM(g.A:A)   # => 3
 Inside grids and `excel` tables, values follow Excel's rules so imported
 formulas give Excel's results:
 
-- blanks are `0` in arithmetic and `""` in text
+- blanks are `0` in arithmetic and `""` in text, in operators and in every built-in
+  argument (`ABS(A9)` of an empty cell is `0`)
 - `TRUE` and `FALSE` (any case) are booleans ([§4.3](#43-identifiers-and-keywords)),
   `1`/`0` in arithmetic; numbers are true when non-zero in conditions
 - text that reads as a number is converted in arithmetic (`"5" + 1 = 6`)
-- dates are serial numbers in arithmetic (date ± number → date,
-  date − date → plain number) and display as dates; `DATE`'s year must be 0 to
-  9999 ([§8.4](#84-dates))
+- **dates are serial numbers**, counted in days from 1899-12-30 (`2026-01-01` is
+  46023): in arithmetic (date ± number → date, date − date → plain number, a date
+  anywhere else is its serial: `A5 * 1` is `46,023`), in comparisons with numbers
+  (`A5 > 40000`), and as function arguments; they display as dates. Excel counts a
+  29 February 1900 that never existed, so its serials 1–60 are one more than vinex's
+  and its serial 0 is "1900-01-00". A number where a date is needed is the date of
+  that serial, its fraction a time of the day (`YEAR(45000.5)` is `2,023`); a negative
+  one is `domain` ("a date serial must be 0 or more, found -1"), as Excel's `#NUM!`.
+  `DATE`'s year must be 0 to 9999 ([§8.4](#84-dates))
 - text comparison is case-insensitive
 - `SUM`, `AVERAGE` and the like skip text and booleans inside ranges but
   convert direct arguments, as Excel does
@@ -1597,8 +1604,27 @@ formulas give Excel's results:
   `XLOOKUP(0, A3:A4, A1:A2, "none")` with `A3:A4` empty is `"none"` (a blank
   key or `SWITCH` subject is `0` or `""`, as in arithmetic and text)
 - `&` formats numbers with Excel's General format
+- **argument coercion**: each built-in argument converts by what the parameter takes
+  (table below)
 - `INDEX`, `MATCH`, `OFFSET`, `INDIRECT` and positional `VLOOKUP`/`HLOOKUP`
   are available
+
+**Argument coercion in Excel mode.** A list, a row, a table or an error is left to
+the built-in; the aggregates, the counts and `AND`, `OR`, `XOR` read their arguments
+themselves (above).
+
+| Parameter takes | blank | bool | text | date | number |
+|-----------------|-------|------|------|------|--------|
+| a number | `0` | `1` / `0` | read as a data cell (`"5"` → 5, `"2026-01-01"` → 46023), else `type` | its serial | — |
+| text | `""` | — | — | — | — |
+| a date | serial 0 (`1899-12-30`) | serial 1 / 0 | read as a data cell (`"2026-01-01"`, `"46023"`), else `type` | — | the date with that serial |
+| a condition | `false` | — | — | — | non-zero is `true` |
+
+Numbers are the arguments of the maths and finance functions, `DATE`'s parts and the
+counts and positions of `LEFT`, `RIGHT`, `MID`, `FIND`, `SUBSTITUTE`, `WEEKDAY`,
+`EDATE` and `EOMONTH`; dates the first argument of `YEAR`, `MONTH`, `DAY`, `WEEKDAY`,
+`EDATE`, `EOMONTH` and both of `DAYS`; text the character functions' text, and
+`CONCAT`'s and `TEXTJOIN`'s parts.
 
 What stays vinex: exact arithmetic, operator precedence (the importer adds
 parentheses where Excel differs) and the no-implicit-currency rule. A grid
@@ -1608,7 +1634,13 @@ produced by the faithful import pass has no units.
 # vinex 0.1
 grid g
   A1: TRUE
+  A2: 2026-01-01
   B1: = A1 + true + False   # => 2
+  B2: = A2 * 1              # => 46,023
+  B3: = A2 > 40000          # => true
+  B4: = ABS(A9) + LEN(A9)   # => 0
+  B5: = YEAR(45000)         # => 2,023
+  B6: = YEAR(A9)            # => 1,899
 ```
 
 ### 10.3 Evaluation
