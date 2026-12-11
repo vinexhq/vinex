@@ -353,10 +353,11 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
 `ISNUMBER(date)`, `IF("TRUE")`. Nothing outside grids and `excel` tables changes.
 
 ## Phase acceptance
-- [ ] cases 41–45 delivered
-- [ ] full gate green on every commit (`git rebase --exec`)
-- [ ] SPEC §4.3, §9.3, §10.2, §13.6 updated; `calc --check SPEC.md` passes
-- [ ] mutants on the phase diff run; survivors listed in the review
+- [x] cases 41–45 delivered
+- [x] full gate green on every commit (`git rebase --exec`, from 2b77418 to the perf commit)
+- [x] SPEC §4.3, §9.3, §10.2, §13.6 updated; `calc --check SPEC.md` passes
+- [ ] mutants on the phase diff run; survivors listed in the review — **deferred**:
+      mutation testing (cargo-mutants) is on hold until the human decides; not run
 - [ ] review in `reviews/m3b-builtins/phase-06-excel-mode.md`, blockers and should-fix
       resolved; timings, differential and deviations reported
 
@@ -481,3 +482,49 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
   `"ß" < "t"`, each `false`, citing `vinex-rule §13.6` as unverified against Excel's
   collation); `dates.vx` cites §13.6 on `date_early`, `date_year_past` and
   `date_year_negative`. `PENDING` is now `["46"]` (phase 7).
+
+## Timings and differential (results)
+
+- `scripts/perf.py target/release/vinex --enforce aarch64-apple-darwin` (laptop,
+  2026-12-10): every case within its limit. New cases: `exceltext.vx` 0.19 s (100,000-cell
+  `& ""` chain), `excelserials.vx` 1.47 s (`SUM` over 1,000,000 date cells),
+  `excelmax.vx` 12.37 s (10,000 cells each `MAX(A1:A100000, -k)` over text and booleans,
+  1e9 items within the default step budget), `exceland.vx` 0.02 s (10,000 `excel`-table
+  rows each `AND(a)`). Each `MAX` reader has its own `-k`: with identical formulas the
+  evaluator shares one result and the case took 0.13 s, measuring nothing. `MAX` over
+  a numeric column of the same shape takes 29.6 s before this phase and 30.8 s after
+  (its `flatten` copies and compares each item): not a regression, but `MAX`/`MIN`
+  reading in place, as `SUM` and `COUNT` do since phase 4, is a follow-up.
+- Differential, pre-phase (7e6e9b6) vs phase release builds, `calc` on a copy of each
+  of 66,376 files (SPEC.md, README.md, `examples/`, `tests/builtins/`, every fuzz
+  corpus; exit code, stdout, stderr and the file written): 2 differ, SPEC.md and
+  `tests/builtins/excel.vx`, only in grid cells (§10.2's example and §13.6's grid; its
+  top-level `DATE(26, 1, 1)` and `0^0` are unchanged). Nothing outside grids and
+  `excel` tables changed.
+
+## Deviations (user-visible, for the human)
+
+Choices the phase text left open or that depart from it, each picked as the most
+consistent with SPEC and Microsoft's documentation:
+
+1. In Excel mode `TRUE`/`FALSE` (any case) win over a top-level value of that name, which
+   a formula reaches as `$TRUE`.
+2. A date used as a condition (`IF(A5, …)`) is true when its serial is non-zero; the
+   coercion table had `true` for every date.
+3. A negative number where a date is needed is `domain` ("a date serial must be 0 or
+   more, found -1", Excel's `#NUM!`).
+4. Truncation toward zero applies only to built-in arguments; `prev`'s lag, a list index
+   and `limit` keep `arg` for a fraction.
+5. `TEXT` of a boolean stays `type` (§13.3, "in every mode") and `VALUE` of an empty
+   cell is `type`; both are listed under §13.6's undocumented differences.
+6. A quantity with a unit is written as displayed by `&`, `CONCAT` and `TEXTJOIN` (and
+   stays `type` in a character function); Excel has no units.
+7. `AVERAGE` converts a given boolean or numeric text, as `SUM`, `MAX` and `COUNT` do,
+   although Microsoft's `AVERAGE` page says they are not counted (its page contradicts
+   itself; §13.6 lists it as unverified).
+8. A fraction of a day added to a date is `type` (dates have no time of day, §13.6).
+9. A blank compared with text or a boolean is `""` or `FALSE` (`A9 >= ""` is `true`).
+10. `COUNT(TRUE, "5")` is 2: given booleans and numeric text are counted (`COUNT`'s
+    remarks), not its `=COUNT(A5:A6)` example's 1.
+11. In `tests/builtins/excel.vx` a grid's reference comments are indented with its cells
+    (a line at column 0 ends the grid), and the harness and oracle read them so.

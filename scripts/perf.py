@@ -96,6 +96,17 @@ CEILINGS = {
     # as above.
     "datecols.vx": 10.0,
     "sorttext.vx": 10.0,
+    # M3b phase 6: Excel mode. A 100,000-cell text chain in General format
+    # (0.2 s on a laptop), SUM over 1,000,000 date cells as serials (1.5 s,
+    # mostly reading the file) and 10,000 rows of an excel table each
+    # AND(a). And N x M: 10,000 cells each MAX over a 100,000-cell column of
+    # text and booleans, skipped one by one (12.3 s on a laptop, 1e9 items;
+    # MAX over numbers takes 30 s, before this phase as after). CI
+    # baselines pending, as above.
+    "exceltext.vx": 3.0,
+    "excelserials.vx": 6.0,
+    "excelmax.vx": 40.0,
+    "exceland.vx": 2.0,
 }
 
 # Recorded baselines, in seconds, by target and case file, from a run of
@@ -386,6 +397,56 @@ def text_sort(rows):
     return "\n".join(out) + "\n"
 
 
+def excel_text_chain(cells):
+    """An Excel-mode text chain: A1 = 1/3, A{n} = A{n-1} & "" (each step
+    writes its number, then its text, in General format)."""
+    out = ["# vinex 0.1", "grid g", "  A1: = 1/3"]
+    out += [f'  A{n}: = A{n - 1} & ""' for n in range(2, cells + 1)]
+    out.append(f"last = g.A{cells}")
+    return "\n".join(out) + "\n"
+
+
+def excel_serial(days):
+    """The Excel serial of 2000-01-01 plus `days` (2000-01-01 is 36526)."""
+    return 36526 + days
+
+
+def excel_date_cells(cells):
+    """`cells` date cells in a grid summed as serials with `SUM(A1:A…)`."""
+    import datetime
+
+    first = datetime.date(2000, 1, 1)
+    out = ["# vinex 0.1", "grid g"]
+    out += [f"  A{i}: {(first + datetime.timedelta(days=i % 3000)).isoformat()}"
+            for i in range(1, cells + 1)]
+    out += [f"  B1: = SUM(A1:A{cells})", "total = g.B1"]
+    return "\n".join(out) + "\n"
+
+
+def excel_date_total(cells):
+    return sum(excel_serial(i % 3000) for i in range(1, cells + 1))
+
+
+def excel_max_readers(rows, readers):
+    """`readers` cells each `MAX(A1:A{rows}, -k)` (`k` its row, so no two
+    formulas are the same and none is shared) over a column of text and
+    booleans that the reference rule skips, with one number at its end."""
+    out = ["# vinex 0.1", "grid g"]
+    out += [f"  A{i}: {('x', 'TRUE', 'FALSE')[i % 3]}" for i in range(1, rows)]
+    out.append(f"  A{rows}: 5")
+    out += [f"  B{i}: = MAX(A1:A{rows}, -{i})" for i in range(1, readers + 1)]
+    out += [f"  C1: = SUM(B1:B{readers})", "total = g.C1"]
+    return "\n".join(out) + "\n"
+
+
+def excel_and_rows(rows):
+    """An `excel` table of `rows` rows each `AND(a)` of its own cell."""
+    out = ["# vinex 0.1", "table t excel", "| a | b = IF(AND(a), 1, 0) |", "| - | - |"]
+    out += [f"| {('TRUE', 'FALSE')[i % 2]} | |" for i in range(rows)]
+    out.append("n = SUM(t.b)")
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -492,6 +553,18 @@ CASES = [
     ("1,000,000 texts sorted by code point, both ways", "sorttext.vx",
      lambda: text_sort(1_000_000), ["get", "{file}", "first", "last"],
      f'first = "{SORT_LEAST}"\nlast = "{SORT_GREATEST}"', TIMEOUT_S),
+    # M3b phase 6: Excel mode (grids and `excel` tables).
+    ("100,000-cell Excel-mode text chain, `= A{n-1} & \"\"`", "exceltext.vx",
+     lambda: excel_text_chain(100_000), ["get", "{file}", "last"],
+     '"0.333333333333333"', TIMEOUT_S),
+    ("SUM over 1,000,000 date cells (serials)", "excelserials.vx",
+     lambda: excel_date_cells(1_000_000), ["get", "{file}", "total"],
+     f"{excel_date_total(1_000_000):,}", TIMEOUT_S),
+    ("10,000 cells each MAX a 100,000-cell column of text and booleans",
+     "excelmax.vx", lambda: excel_max_readers(100_000, 10_000),
+     ["get", "{file}", "total"], "50,000", TIMEOUT_S),
+    ("10,000 rows of an excel table each AND(a)", "exceland.vx",
+     lambda: excel_and_rows(10_000), ["get", "{file}", "n"], "5,000", TIMEOUT_S),
 ]
 
 
