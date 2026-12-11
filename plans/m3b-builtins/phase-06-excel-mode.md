@@ -495,6 +495,14 @@ numeric text, dates), the reference rule, serial comparisons, General format, `T
   a numeric column of the same shape takes 29.6 s before this phase and 30.8 s after
   (its `flatten` copies and compares each item): not a regression, but `MAX`/`MIN`
   reading in place, as `SUM` and `COUNT` do since phase 4, is a follow-up.
+- Review F5 (laptop, release, 1e9 items unless said): `MIN`/`MAX` and `AND`/`OR`/`XOR`
+  read in place (`each_item`), `ops::compare` compares two numbers of one unit
+  directly, and `MEDIAN` selects its middle in place from its one list of numbers.
+  10,000 × `MAX` over 100,000 numbers 25.7 → 11.6 s; over text and booleans 12.4 →
+  2.7 s; 10,000 × `OR` over 100,000 booleans 46.6 → 4.5 s; 1,000 × `MEDIAN` over
+  100,000 distinct numbers 35.0 → 3.0 s (1e8). Each still stops with `resource` at
+  `--max-steps 100000000`. perf.py cases `excelmaxnum.vx`, `excelor.vx`,
+  `excelmedian.vx`.
 - Differential, pre-phase (7e6e9b6) vs phase release builds, `calc` on a copy of each
   of 66,376 files (SPEC.md, README.md, `examples/`, `tests/builtins/`, every fuzz
   corpus; exit code, stdout, stderr and the file written): 2 differ, SPEC.md and

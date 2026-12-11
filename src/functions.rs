@@ -332,22 +332,25 @@ fn date_arg(v: &Value, what: &str) -> Result<i64, Value> {
     }
 }
 
-/// Flattens lists and tables; the flag marks values that came from a
-/// collection (Excel skips text and booleans inside ranges).
-fn flatten(vals: Vec<Value>) -> Vec<(Value, bool)> {
-    let mut out = Vec::new();
+/// Calls `f` on each item of `vals`, lists and tables flattened and read in
+/// place (nothing copied); the flag marks items that came from a collection
+/// (Excel skips text and booleans inside ranges).
+fn each_item(
+    vals: &[Value],
+    mut f: impl FnMut(&Value, bool) -> Result<(), Value>,
+) -> Result<(), Value> {
     for v in vals {
         match v {
-            Value::List(items) => out.extend(items.iter().cloned().map(|x| (x, true))),
+            Value::List(items) => items.iter().try_for_each(|x| f(x, true))?,
             Value::Table(t) => {
                 for r in t.loaded() {
-                    out.extend(r.iter().cloned().map(|x| (x, true)));
+                    r.iter().try_for_each(|x| f(x, true))?;
                 }
             }
-            other => out.push((other, false)),
+            other => f(other, false)?,
         }
     }
-    out
+    Ok(())
 }
 
 /// A running sum (`+`, §8.3): whole numbers in the unit of the sum so far,
@@ -776,7 +779,7 @@ impl<'d> Evaluator<'d> {
         fname: &str,
         mut f: impl FnMut(&Rc<Num>) -> Result<(), Value>,
     ) -> Result<(), Value> {
-        let mut one = |v: &Value, coll: bool| match v {
+        let one = |v: &Value, coll: bool| match v {
             Value::Error(_) => Err(v.clone()),
             Value::Blank => Ok(()),
             Value::Num(n) => f(n),
@@ -795,18 +798,7 @@ impl<'d> Evaluator<'d> {
                 format!("{fname} needs numbers, found {}", other.type_name()),
             )),
         };
-        for v in args {
-            match v {
-                Value::List(items) => items.iter().try_for_each(|x| one(x, true))?,
-                Value::Table(t) => {
-                    for r in t.loaded() {
-                        r.iter().try_for_each(|x| one(x, true))?;
-                    }
-                }
-                other => one(other, false)?,
-            }
-        }
-        Ok(())
+        each_item(args, one)
     }
 
     fn sum<N: std::borrow::Borrow<Num>>(&self, nums: &[N]) -> Result<Num, Value> {
@@ -955,26 +947,34 @@ impl<'d> Evaluator<'d> {
             }
             "NOT" => Value::Bool(!as_bool(&ev(0), ctx.excel, "the NOT argument")?),
             "AND" | "OR" | "XOR" => {
-                let mut bools = Vec::new();
-                for (v, coll) in flatten(args.to_vec()) {
+                let what = format!("an {name} argument");
+                // Logical values read, and how many were true.
+                let (mut seen, mut trues) = (0usize, 0usize);
+                each_item(args, |v, coll| {
                     // Excel reads bools and numbers from a range, a date
                     // as its serial, and skips text and blanks there.
+                    let serial;
                     let v = match v {
-                        Value::Text(_) | Value::Blank if ctx.excel && coll => continue,
-                        Value::Date(d) if ctx.excel => ops::serial(d),
+                        Value::Text(_) | Value::Blank if ctx.excel && coll => return Ok(()),
+                        Value::Date(d) if ctx.excel => {
+                            serial = ops::serial(*d);
+                            &serial
+                        }
                         v => v,
                     };
-                    bools.push(as_bool(&v, ctx.excel, &format!("an {name} argument"))?);
-                }
-                if ctx.excel && bools.is_empty() {
+                    seen += 1;
+                    trues += usize::from(as_bool(v, ctx.excel, &what)?);
+                    Ok(())
+                })?;
+                if ctx.excel && seen == 0 {
                     return Err(arg_err(format!(
                         "{name} was given no logical value (Excel's #VALUE!)"
                     )));
                 }
                 Value::Bool(match name {
-                    "AND" => bools.iter().all(|b| *b),
-                    "OR" => bools.iter().any(|b| *b),
-                    _ => bools.iter().filter(|b| **b).count() % 2 == 1,
+                    "AND" => trues == seen,
+                    "OR" => trues > 0,
+                    _ => trues % 2 == 1,
                 })
             }
             _ => return Ok(None),
@@ -1012,25 +1012,38 @@ impl<'d> Evaluator<'d> {
                 Value::from(mean)
             }
             "MEDIAN" => {
-                let nums = self.numbers(args, ctx, name)?;
+                let mut nums = self.numbers(args, ctx, name)?;
                 if nums.is_empty() {
                     return Err(Value::err("domain", "MEDIAN of no values"));
                 }
-                // Keys are checked up front: mixed units are an error, never
-                // an inconsistent sort.
-                let values: Vec<Value> = nums.iter().cloned().map(Value::Num).collect();
-                let keys = ops::sort_keys(&values.iter().collect::<Vec<_>>(), reg, false)?;
-                let mut order: Vec<usize> = (0..nums.len()).collect();
-                order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
-                let nums: Vec<Rc<Num>> = order.into_iter().map(|i| nums[i].clone()).collect();
                 // A percent only when every value is one (§8.2).
                 let hint = nums.iter().map(|n| n.hint).reduce(Hint::join);
                 let m = nums.len() / 2;
-                let mut mid = if nums.len() % 2 == 1 {
-                    (*nums[m]).clone()
+                // The middle value, and the one below it for an even count.
+                let (below, middle) = if nums.iter().all(|n| n.unit == nums[0].unit) {
+                    // One unit: selected in place, in linear time, with no
+                    // copy but the list of numbers.
+                    nums.select_nth_unstable_by(m, |a, b| a.v.cmp(&b.v));
+                    let below = (nums.len() % 2 == 0)
+                        .then(|| nums[..m].iter().max_by(|a, b| a.v.cmp(&b.v)).cloned())
+                        .flatten();
+                    (below, nums[m].clone())
                 } else {
-                    let s = ops::add(&nums[m - 1], &nums[m], reg, false)?;
-                    ops::mul(&s, &Num::plain(int(2)), reg, true)?
+                    // Keys are checked up front: mixed units are an error,
+                    // never an inconsistent sort.
+                    let values: Vec<Value> = nums.iter().cloned().map(Value::Num).collect();
+                    let keys = ops::sort_keys(&values.iter().collect::<Vec<_>>(), reg, false)?;
+                    let mut order: Vec<usize> = (0..nums.len()).collect();
+                    order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+                    let below = (nums.len() % 2 == 0).then(|| nums[order[m - 1]].clone());
+                    (below, nums[order[m]].clone())
+                };
+                let mut mid = match below {
+                    None => (*middle).clone(),
+                    Some(below) => {
+                        let s = ops::add(&below, &middle, reg, false)?;
+                        ops::mul(&s, &Num::plain(int(2)), reg, true)?
+                    }
                 };
                 mid.hint = hint.unwrap_or(Hint::None);
                 Value::from(mid)
@@ -1039,18 +1052,20 @@ impl<'d> Evaluator<'d> {
                 let mut best: Option<Value> = None;
                 // A percent only when every number is one (§8.2).
                 let mut hint: Option<Hint> = None;
-                for (v, coll) in flatten(args.to_vec()) {
+                each_item(args, |v, coll| {
                     // Given text and booleans are numbers in Excel mode.
+                    let converted;
                     let v = match v {
                         Value::Text(_) | Value::Bool(_) if ctx.excel && !coll => {
-                            ops::excel_num(&v, reg)
+                            converted = ops::excel_num(v, reg);
+                            &converted
                         }
                         v => v,
                     };
-                    match &v {
-                        Value::Error(_) => return Err(v),
-                        Value::Blank => continue,
-                        Value::Text(_) | Value::Bool(_) if ctx.excel && coll => continue,
+                    match v {
+                        Value::Error(_) => return Err(v.clone()),
+                        Value::Blank => return Ok(()),
+                        Value::Text(_) | Value::Bool(_) if ctx.excel && coll => return Ok(()),
                         Value::Num(n) => hint = Some(hint.map_or(n.hint, |h| h.join(n.hint))),
                         Value::Date(_) => {}
                         other => {
@@ -1063,19 +1078,19 @@ impl<'d> Evaluator<'d> {
                             ))
                         }
                     }
-                    best = Some(match best {
-                        None => v,
+                    let better = match &best {
+                        None => true,
                         Some(b) => {
                             // In the order written: the first one is the left side.
-                            let o = ops::compare(&b, &v, reg, ctx.excel)?;
-                            if (name == "MIN") == (o == Ordering::Greater) && o != Ordering::Equal {
-                                v
-                            } else {
-                                b
-                            }
+                            let o = ops::compare(b, v, reg, ctx.excel)?;
+                            (name == "MIN") == (o == Ordering::Greater) && o != Ordering::Equal
                         }
-                    });
-                }
+                    };
+                    if better {
+                        best = Some(v.clone());
+                    }
+                    Ok(())
+                })?;
                 match best {
                     Some(Value::Num(n)) if hint.is_some_and(|h| h != n.hint) => {
                         let mut n = (*n).clone();
@@ -4142,6 +4157,21 @@ mod tests {
             "!arg: XLOOKUP's lookup list has 1 item and its return list 2"
         );
         assert_eq!(eval("XLOOKUP(2, [1, 2], [3, 4])"), "4");
+    }
+
+    #[test]
+    fn the_median_is_the_middle_of_values_in_any_order() {
+        for (formula, want) in [
+            ("MEDIAN(3, 1, 2)", "2"),
+            ("MEDIAN(6, 1, 5, 2, 4, 3)", "3.5"),
+            ("MEDIAN(4, 4, 1, 9)", "4"),
+            ("MEDIAN(-1, 7, 0.5, -3)", "-0.25"),
+            ("MEDIAN(40 EUR, 10 EUR, 30 EUR, 20 EUR)", "25 EUR"),
+            ("MEDIAN(2 km, 500 m, 1 km)", "1 km"),
+            ("MEDIAN(2 km, 500 m, 1 km, 3000 m)", "1.5 km"),
+        ] {
+            assert_eq!(eval(formula), want, "{formula}");
+        }
     }
 
     #[test]

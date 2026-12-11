@@ -575,6 +575,8 @@ pub fn matches(key: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<bo
 
 pub fn compare(a: &Value, b: &Value, reg: &Registry, excel: bool) -> Result<Ordering, Value> {
     match (a, b) {
+        // The same unit: no dimensions to check or conversion to make.
+        (Value::Num(x), Value::Num(y)) if x.unit == y.unit => Ok(x.v.cmp(&y.v)),
         (Value::Num(x), Value::Num(y)) => {
             if reg.dims(&x.unit) != reg.dims(&y.unit) {
                 let msg = format!(

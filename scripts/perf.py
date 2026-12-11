@@ -100,12 +100,22 @@ CEILINGS = {
     # (0.2 s on a laptop), SUM over 1,000,000 date cells as serials (1.5 s,
     # mostly reading the file) and 10,000 rows of an excel table each
     # AND(a). And N x M: 10,000 cells each MAX over a 100,000-cell column of
-    # text and booleans, skipped one by one (12.3 s on a laptop, 1e9 items;
-    # MAX over numbers takes 30 s, before this phase as after). CI
-    # baselines pending, as above.
+    # text and booleans, skipped one by one in place (2.7 s on a laptop, 1e9
+    # items; 12.3 s copying them, before review F5). CI baselines pending,
+    # as above.
     "exceltext.vx": 3.0,
     "excelserials.vx": 6.0,
-    "excelmax.vx": 40.0,
+    "excelmax.vx": 7.0,
+    # M3b phase 6 review F5: MIN/MAX and AND/OR/XOR walk a range in place,
+    # and MEDIAN selects its middle in place from one list of the numbers
+    # (no sort): 10,000 cells each MAX over 100,000 numbers 11.6 s on a
+    # laptop (25.7 s before; 1e9 items), 10,000 each OR over 100,000
+    # booleans 4.5 s (46.6 s before), 1,000 each MEDIAN over 100,000
+    # distinct numbers 3.0 s (35.0 s sorting them before). Ceilings about
+    # 2.5 times the laptop, the Windows runner's factor.
+    "excelmaxnum.vx": 30.0,
+    "excelor.vx": 12.0,
+    "excelmedian.vx": 8.0,
     "exceland.vx": 2.0,
 }
 
@@ -427,16 +437,20 @@ def excel_date_total(cells):
     return sum(excel_serial(i % 3000) for i in range(1, cells + 1))
 
 
-def excel_max_readers(rows, readers):
-    """`readers` cells each `MAX(A1:A{rows}, -k)` (`k` its row, so no two
-    formulas are the same and none is shared) over a column of text and
-    booleans that the reference rule skips, with one number at its end."""
+def excel_readers(rows, readers, cell, formula, total):
+    """A grid column A of `rows` cells (`cell(i)` for row i) and `readers`
+    cells each computing `formula` with its own row `k`, so no two formulas
+    are the same and none is shared; `total` reads every reader."""
     out = ["# vinex 0.1", "grid g"]
-    out += [f"  A{i}: {('x', 'TRUE', 'FALSE')[i % 3]}" for i in range(1, rows)]
-    out.append(f"  A{rows}: 5")
-    out += [f"  B{i}: = MAX(A1:A{rows}, -{i})" for i in range(1, readers + 1)]
-    out += [f"  C1: = SUM(B1:B{readers})", "total = g.C1"]
+    out += [f"  A{i}: {cell(i)}" for i in range(1, rows + 1)]
+    out += [f"  B{k}: = {formula.format(k=k, rows=rows)}" for k in range(1, readers + 1)]
+    out += [f"  C1: = {total.format(readers=readers)}", "total = g.C1"]
     return "\n".join(out) + "\n"
+
+
+def text_and_bools(rows):
+    """Text and booleans the reference rule skips, with one number, 5, last."""
+    return lambda i: 5 if i == rows else ("x", "TRUE", "FALSE")[i % 3]
 
 
 def excel_and_rows(rows):
@@ -561,8 +575,23 @@ CASES = [
      lambda: excel_date_cells(1_000_000), ["get", "{file}", "total"],
      f"{excel_date_total(1_000_000):,}", TIMEOUT_S),
     ("10,000 cells each MAX a 100,000-cell column of text and booleans",
-     "excelmax.vx", lambda: excel_max_readers(100_000, 10_000),
+     "excelmax.vx",
+     lambda: excel_readers(100_000, 10_000, text_and_bools(100_000),
+                           "MAX(A1:A{rows}, -{k})", "SUM(B1:B{readers})"),
      ["get", "{file}", "total"], "50,000", TIMEOUT_S),
+    # M3b phase 6 review F5: MIN/MAX, MEDIAN and AND/OR/XOR read in place.
+    ("10,000 cells each MAX a 100,000-cell column of numbers", "excelmaxnum.vx",
+     lambda: excel_readers(100_000, 10_000, lambda i: 5 if i == 100_000 else i % 3,
+                           "MAX(A1:A{rows}, -{k})", "SUM(B1:B{readers})"),
+     ["get", "{file}", "total"], "50,000", TIMEOUT_S),
+    ("10,000 cells each OR a 100,000-cell column of booleans", "excelor.vx",
+     lambda: excel_readers(100_000, 10_000, lambda i: "TRUE" if i % 7 else "FALSE",
+                           "OR(A1:A{rows}, -{k})", "AND(B1:B{readers})"),
+     ["get", "{file}", "total"], "true", TIMEOUT_S),
+    ("1,000 cells each MEDIAN a 100,000-cell column of numbers", "excelmedian.vx",
+     lambda: excel_readers(100_000, 1_000, lambda i: (i * 7919) % 100_003,
+                           "MEDIAN(A1:A{rows}, -{k})", "COUNT(B1:B{readers})"),
+     ["get", "{file}", "total"], "1,000", TIMEOUT_S),
     ("10,000 rows of an excel table each AND(a)", "exceland.vx",
      lambda: excel_and_rows(10_000), ["get", "{file}", "n"], "5,000", TIMEOUT_S),
 ]
