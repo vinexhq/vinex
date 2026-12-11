@@ -426,13 +426,18 @@ fn cases() -> Vec<Case> {
                 // A column holding its own table: no cell reads itself, so no
                 // cycle; one that counts its table's cells does (phase 3
                 // review B1: reading cells walked nested tables `rows^256`).
+                // Walking them again would hang here, and each command's
+                // NO_HANG limit catches that; how much a read walks is
+                // counted, not timed, by `src/eval.rs`'s unit tests
+                // (`showing_each_cell_of_a_table_holding_itself_reads_it_once`).
+                // No total time: it measured the other cases running
+                // alongside (0.1 s of work took 10.4 s and 13.3 s on Windows CI).
                 let t = table("| a | c = t |", ["| 1 | |", "| 2 | |"].map(String::from));
                 let u = table("| a | d = COUNT(u) |", ["| 1 | |"].map(String::from));
                 cx.write(
                     "self.vx",
                     &format!("{PRAGMA}table t\n{t}\ntable u\n{u}\nx = ROWS(t)\ny = SUM(t.a)\n"),
                 );
-                let start = Instant::now();
                 cx.displays(
                     "self.vx",
                     &[
@@ -456,9 +461,6 @@ fn cases() -> Vec<Case> {
                     .exit(0)?
                     .all_has("|   1 | table (2 rows) |")?;
                 cx.vinex(&["check", "self.vx"]).exit(1)?;
-                check(start.elapsed() < Duration::from_secs(10), || {
-                    format!("took {:?}", start.elapsed())
-                })?;
                 Ok(Done::Passed)
             },
         },
@@ -467,12 +469,14 @@ fn cases() -> Vec<Case> {
             unsafe_while_pending: false,
             run: |cx| {
                 // Lists sharing their items: each is walked once (review B1).
+                // Walked once per path, they would take 2^40 walks and hang
+                // (NO_HANG); the walks are counted by `src/eval.rs`'s
+                // `showing_values_that_hold_each_other_walks_each_list_once`.
                 let mut s = format!("{PRAGMA}v0 = 1\n");
                 for i in 1..=40 {
                     s.push_str(&format!("v{i} = [v{}, v{}]\n", i - 1, i - 1));
                 }
                 cx.write("dag.vx", &s);
-                let start = Instant::now();
                 for (expr, shown) in [
                     ("COUNT(v40)", "0"),
                     ("ROWS(v40)", "2"),
@@ -483,9 +487,6 @@ fn cases() -> Vec<Case> {
                         .exit(0)?
                         .all_has(shown)?;
                 }
-                check(start.elapsed() < Duration::from_secs(10), || {
-                    format!("took {:?}", start.elapsed())
-                })?;
                 Ok(Done::Passed)
             },
         },
