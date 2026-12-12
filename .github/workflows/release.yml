@@ -34,23 +34,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # dist runs from its static musl build on the Linux runners.
+        # dist runs from its static musl build on the Linux runners. It
+        # publishes no arm64 Windows build: windows-11-arm runs the x64 one
+        # under emulation, and builds vinex natively.
         include:
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-22.04
             dist-asset: cargo-dist-x86_64-unknown-linux-musl.tar.xz
+            archive: tar.gz
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-22.04-arm
             dist-asset: cargo-dist-aarch64-unknown-linux-musl.tar.xz
+            archive: tar.gz
           - target: aarch64-apple-darwin
             runner: macos-15
             dist-asset: cargo-dist-aarch64-apple-darwin.tar.xz
+            archive: tar.gz
           - target: x86_64-apple-darwin
             runner: macos-15-intel
             dist-asset: cargo-dist-x86_64-apple-darwin.tar.xz
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+            dist-asset: cargo-dist-x86_64-pc-windows-msvc.zip
+            archive: zip
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            dist-asset: cargo-dist-x86_64-pc-windows-msvc.zip
+            archive: zip
     env:
       TARGET: ${{ matrix.target }}
       DIST_ASSET: ${{ matrix.dist-asset }}
+      ARCHIVE: vinex-${{ matrix.target }}.${{ matrix.archive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +85,7 @@ jobs:
       # dist's archive for this runner, checked against .github/dist-sha256.txt
       # (digests verified with `gh attestation verify`) before it is extracted.
       - name: Install dist
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -87,6 +103,26 @@ jobs:
           fi
           tar -xJf "$DIST_ASSET" --strip-components=1
           echo "$RUNNER_TEMP/dist" >> "$GITHUB_PATH"
+      - name: Install dist (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'dist'
+          $null = New-Item -ItemType Directory -Force -Path $dir
+          $zip = Join-Path $dir $env:DIST_ASSET
+          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+            -Uri "https://github.com/axodotdev/cargo-dist/releases/download/v$env:DIST_VERSION/$env:DIST_ASSET"
+          $lines = @(Get-Content (Join-Path $env:GITHUB_WORKSPACE '.github\dist-sha256.txt') |
+            Where-Object { ($_ -split '\s+')[1] -ceq $env:DIST_ASSET })
+          if ($lines.Count -ne 1) { throw "$($lines.Count) lines for $env:DIST_ASSET in .github/dist-sha256.txt" }
+          $want = ($lines[0] -split '\s+')[0]
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          Write-Output "${env:DIST_ASSET}: want $want, got $got"
+          if ($got -cne $want) { throw "checksum mismatch: $env:DIST_ASSET" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       # The manifest is dist's JSON output; the global build reads it from
       # target/distrib/ (without it the installer embeds no checksums).
       - name: Build the archive
@@ -96,12 +132,28 @@ jobs:
           dist build --artifacts=local --target "$TARGET" --output-format=json > "$RUNNER_TEMP/manifest.json"
           cp "$RUNNER_TEMP/manifest.json" "target/distrib/$TARGET-dist-manifest.json"
           ls -l target/distrib
+      # The machine type in vinex.exe's PE header, read from the archive.
+      - name: Check the machine type (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'pe-check'
+          Expand-Archive -LiteralPath "target\distrib\$env:ARCHIVE" -DestinationPath $dir
+          $bytes = [IO.File]::ReadAllBytes((Join-Path $dir 'vinex.exe'))
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ([Text.Encoding]::ASCII.GetString($bytes, $pe, 4) -cne "PE`0`0") { throw 'vinex.exe: no PE signature' }
+          $machine = [int][BitConverter]::ToUInt16($bytes, $pe + 4)
+          $name = @{ 0x8664 = 'AMD64'; 0xAA64 = 'ARM64'; 0x14C = 'I386' }[$machine]
+          Write-Output ('vinex.exe in {0}: Machine: {1} (0x{2:X4})' -f $env:ARCHIVE, $name, $machine)
+          $want = @{ 'x86_64-pc-windows-msvc' = 'AMD64'; 'aarch64-pc-windows-msvc' = 'ARM64' }[$env:TARGET]
+          if ($name -cne $want) { throw "expected Machine: $want" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: local-${{ matrix.target }}
           path: |
-            target/distrib/vinex-${{ matrix.target }}.tar.gz
-            target/distrib/vinex-${{ matrix.target }}.tar.gz.sha256
+            target/distrib/${{ env.ARCHIVE }}
+            target/distrib/${{ env.ARCHIVE }}.sha256
             target/distrib/${{ matrix.target }}-dist-manifest.json
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
