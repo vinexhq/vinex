@@ -27,6 +27,12 @@ normalise() {
     printf '%s <%s\n' "$name" "$email"
 }
 
+# One field of a commit, with an explicit format and no signature check:
+# `log.showSignature` would add the verification text to the output.
+field() {
+    git -c log.showSignature=false log -1 --no-show-signature --format="$1" "$2"
+}
+
 if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
     echo "usage: dco-check.sh <base> <head>" >&2
     exit 2
@@ -39,12 +45,12 @@ n=0
 failed=0
 for sha in $commits; do
     n=$((n + 1))
-    short=$(git log -1 --format=%h "$sha")
-    signoffs=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")
-    author=$(git log -1 --format='%an <%ae>' "$sha")
+    short=$(field %h "$sha")
+    signoffs=$(field '%(trailers:key=Signed-off-by,valueonly)' "$sha")
+    author=$(field '%an <%ae>' "$sha")
     want=$(normalise "$author")
     # A sign-off names a reachable identity; `<>` names no one.
-    if [ -z "$(git log -1 --format=%ae "$sha")" ]; then
+    if [ -z "$(field %ae "$sha")" ]; then
         echo "$short author has no email"
         failed=1
         continue

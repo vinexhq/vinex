@@ -526,6 +526,45 @@ fn dco_check_rejects_an_author_without_an_email() {
     );
 }
 
+/// M4 phase 5 review N3: the user's log configuration doesn't leak into
+/// what the check reads. With `log.showSignature`, `git log` would print a
+/// signed commit's verification text into the author and the trailers.
+#[test]
+fn dco_check_ignores_log_show_signature() {
+    let repo = Repo::new("show-signature");
+    let key = repo.dir.join("signing-key");
+    let keygen = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", ""])
+        .arg("-f")
+        .arg(&key)
+        .status()
+        .expect("ssh-keygen runs");
+    assert!(keygen.success());
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let key = key.to_str().unwrap();
+    repo.git(&[
+        "-c",
+        "user.name=Alice Example",
+        "-c",
+        "user.email=alice@example.com",
+        "-c",
+        "gpg.format=ssh",
+        "-c",
+        &format!("user.signingkey={key}"),
+        "commit",
+        "-q",
+        "-S",
+        "--allow-empty",
+        "-m",
+        "feat: signed\n\nSigned-off-by: Alice Example <alice@example.com>",
+    ]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["config", "log.showSignature", "true"]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+}
+
 /// In a linked worktree, `git rebase --exec` (the per-commit gate) exports
 /// `GIT_DIR`. The DCO fixtures must ignore it: otherwise their `git init`
 /// re-initialises the repository it names, setting `core.bare` in its shared
