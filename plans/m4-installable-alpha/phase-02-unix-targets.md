@@ -196,13 +196,13 @@ The evidence is the musl perf run.
   times. Thin LTO and the dist profile change them.
 
 **Acceptance criteria:**
-- [ ] `ci.yml` has no `perf` job. `release.yml`'s `perf` jobs read the binary from the
+- [x] `ci.yml` has no `perf` job. `release.yml`'s `perf` jobs read the binary from the
       archive: the step log shows the extracted path.
-- [ ] Both perf jobs green with `--enforce`, after the baselines are re-recorded. The old
+- [x] Both perf jobs green with `--enforce`, after the baselines are re-recorded. The old
       and new baselines are in the Handover.
-- [ ] One deliberately red run: a temporary commit lowers one ceiling below the measured
+- [x] One deliberately red run: a temporary commit lowers one ceiling below the measured
       time, and the job fails. It is reverted in the next commit.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 4: Minimal containers (cases 12–14)
 
@@ -236,34 +236,47 @@ The evidence is the musl perf run.
 ## Phase acceptance
 
 - [x] Cases 11–14 pass in CI; `PENDING` holds only the Windows targets.
-- [ ] Perf ceilings hold on the archived binaries for musl x86_64 and aarch64 macOS.
-- [ ] Gate green on every commit; every commit signed off.
+- [x] Perf ceilings hold on the archived binaries for musl x86_64 and aarch64 macOS.
+- [x] Gate green on every commit; every commit signed off.
 - [ ] Adversarial review in `reviews/m4-installable-alpha/phase-02-unix-targets.md`, all
       blockers and should-fix items resolved.
 
 ## Handover
 
-**Status: tasks 1, 2 and 4 done; task 3 (perf on the shipped archives) not started.** The
-ordering constraint: task 3 builds on `fix/ci-timing-flakes` (PR #9, per-target observed
-limits and runner-speed scaling in `scripts/perf.py`). On 2026-12-11, after task 4,
-`gh pr list --head fix/ci-timing-flakes --state all` still showed PR #9 `OPEN`, so the
-work stopped before task 3. When it merges: `git rebase --signoff origin/main`, the gate
-over the non-docs commits, `git push --force-with-lease`, then task 3.
+**Status: tasks 1–4 done; the adversarial review is next.** Task 3 waited for
+`fix/ci-timing-flakes` (PR #9: per-target observed limits, macOS scaled by a Python
+benchmark, `SCALED_CEILINGS`), which merged into `main` as `a6812dc` on 2026-12-12. The
+branch was then rebased with `git rebase --signoff origin/main` (35 commits, no conflict;
+each still has exactly one `Signed-off-by`), the gate re-run over its 18 non-docs commits
+with `git rebase --exec` (18 × `PASS`: 718 tests on the two commits before case 25, 719 on
+the rest; the docs-only commits skipped; HEAD unchanged), and force-pushed with
+`--force-with-lease`. Task 3 was built on top.
 
-**Commits** (base `bafb13c`, the phase 1 close; each signed off once, as
-`git log --format='%(trailers:key=Signed-off-by)' bafb13c..HEAD` shows):
+**Commits** (base `829ee38`, the phase 1 close after the rebase; each signed off once, as
+`git log --format='%(trailers:key=Signed-off-by)' 829ee38..HEAD` shows). Tasks 1, 2 and 4
+were first committed as `b94dac4`, `de23553` and `2a658cf` on the old base; the CI runs
+of tasks 1, 2 and 4 below name those.
 
 | Commit | What | Gate |
 |--------|------|------|
-| `b94dac4` | task 1: `mimalloc` by `target_env = "musl"`, feature removed, `ci.yml` perf matrix | PASS, 719 tests |
-| `de23553` | task 2: the three Unix targets in `dist-workspace.toml` and `release.yml` | PASS, 719 tests |
-| `2a658cf` | task 4: `--cases`, `--shell`, cases 13 and 14, container rows | PASS, 719 tests |
+| `6a3dacf` | task 1: `mimalloc` by `target_env = "musl"`, feature removed, `ci.yml` perf matrix | PASS, 719 tests |
+| `babe91a` | task 2: the three Unix targets in `dist-workspace.toml` and `release.yml` | PASS, 719 tests |
+| `b58183d` | task 4: `--cases`, `--shell`, cases 13 and 14, container rows | PASS, 719 tests |
+| `efe78dd` | docs: the handover of tasks 1, 2 and 4 | (docs only) |
+| `a40e0ca` | task 3: `perf` job in `release.yml` on the archives; `ci.yml`'s `perf` job deleted | PASS, 719 tests |
+| `fae44f9` | task 3: balance.vx's ceiling lowered to 1 s (temporary, deliberately red) | PASS, 719 tests |
+| `e687e82` | task 3: reverts it | PASS, 719 tests |
+| `98b83ee` | task 3: `OBSERVED` and `BENCH_REF` re-recorded from the archives | PASS, 719 tests |
 
 Gate: `/private/tmp/m4-gate.sh` (phase 1's, seen failing then): `set -euo pipefail`, steps
 chained with `&&`, ending in `&& echo PASS`, output to a log file: `cargo nextest run`,
 clippy, fmt, `calc --check SPEC.md`, `python3 -I scripts/oracle.py --check
-tests/builtins/`, Windows clippy. `git rebase --exec '<gate>' bafb13c` ran it on the
-three commits: 3 × `PASS`, 719 tests each, HEAD unchanged. Test count at the tip:
+tests/builtins/`, Windows clippy. Before the rebase, `git rebase --exec '<gate>' bafb13c` ran
+it on tasks 1, 2 and 4: 3 × `PASS`, 719 tests each; after it, over the branch's non-docs
+commits as above; and `git rebase --exec '<gate>' efe78dd` over task 3's four commits:
+4 × `PASS`, 719 tests each, HEAD unchanged. `e687e82` was committed before its gate run
+(the gate passed on that exact tree, identical to `a40e0ca`'s), not with
+`<gate> && git commit`. Test count at the tip:
 **719** (no Rust test added: the allocator has no observable behaviour, and the new
 cases are script cases run by CI; case 25's self-test still passes). `shellcheck -s sh`
 and `actionlint` are clean.
@@ -336,6 +349,84 @@ musl's own allocator took 164.6–249.3 s over the same runs and broke three cei
 
 </details>
 
+**Task 3 (perf on the shipped archives).** Locally first: the step's commands, run by
+hand with `RUNNER_TEMP` a scratch directory, extracted CI's
+`vinex-aarch64-apple-darwin.tar.gz` and ran `perf.py --enforce aarch64-apple-darwin` on
+the binary inside: "every case within its limit". In CI, `release.yml`'s new `perf` job
+(`needs: build`, `contents: read`, ubuntu-latest for x86_64-unknown-linux-musl, macos-15
+for aarch64-apple-darwin) downloads `local-<target>`, extracts the archive and prints the
+path it times: `binary: /home/runner/work/_temp/extracted/vinex-x86_64-unknown-linux-musl/vinex`
+and `binary: /Users/runner/work/_temp/extracted/vinex-aarch64-apple-darwin/vinex`. `ci.yml`
+has no `perf` job: its jobs are gates ×3 and fuzz.
+
+| Run | Commit | perf (x86_64-unknown-linux-musl) | perf (aarch64-apple-darwin) |
+|-----|--------|-----------------------------------|-----------------------------|
+| [48923614809](https://github.com/vinexhq/vinex/actions/runs/48923614809) | `a40e0ca` (old limits) | green; benchmark 0.367 s, cases at 0.65× the old medians | green; benchmark 0.507 s, 0.82× |
+| [48924275738](https://github.com/vinexhq/vinex/actions/runs/48924275738) | `fae44f9` (red) | **failed, as intended**: `1,000,000-row prev() running balance … 3.81 s (best of 3) \| 1.00 s \| FAIL`; 0.452 s, 1.00× | **failed, as intended**: 5.94 s (best of 3) against 1.00 s; 0.611 s, 1.17× |
+| [48924921023](https://github.com/vinexhq/vinex/actions/runs/48924921023) | `e687e82` (revert) | green; 0.513 s, 0.84× | green; 0.652 s, 1.09× |
+| [48925715444](https://github.com/vinexhq/vinex/actions/runs/48925715444) | `98b83ee` (re-recorded) | **green**, no retry; 0.521 s, cases at 1.03× the new medians | **green**, no retry; 0.472 s, 0.90× |
+
+In the red run only the two perf jobs failed; every other job was green. Each perf job
+takes 2–3 minutes.
+
+How the baselines were re-recorded (`98b83ee`), in perf.py's own terms (per-target
+`OBSERVED` (median, worst), `BENCH_REF`, `SCALED_CEILINGS` unchanged):
+- The **median** is that of the three jobs above on `a40e0ca`, `fae44f9` and `e687e82`
+  (the red run's times are valid: only balance.vx's limit changed, and its time is the
+  best of three).
+- Three jobs show too little of the runners' noise (the musl cases ran at 0.65×, 1.00×
+  and 0.84× the old medians on the same code). So the **worst** is the larger of the
+  three jobs' worst and the new median × the case's worst / median over the 24 earlier
+  `ci.yml` runs: the binary sets the level, the runner the spread. On macOS the samples'
+  worst is of time / the speed applied, which was 1.00 in all three.
+- **`BENCH_REF[aarch64-apple-darwin]`**: 0.71 → **0.63**, the median of benchmark /
+  cases' speed (against the new medians) over the three macos-15 jobs (0.631, 0.585,
+  0.652). The old value came from one macos-latest job, now a `macos-26-arm64` image; the
+  release job runs on `macos-15-arm64`, and the benchmark times its Python too.
+- Windows keeps its `ci.yml` entry until phase 3 moves it to the archive.
+- The dist binaries are faster on Linux (new medians at 0.84× the old, the median over
+  cases ≥ 0.5 s); on macOS (macos-15 against macos-latest) they are level (0.99×), with
+  some cases slower (sorttext.vx 7.47 → 9.41 s, summany.vx 6.85 → 9.15 s) and some faster
+  (excelmedian.vx 5.93 → 4.86 s). macOS balance.vx's samples were 6.76, 5.94 and 8.96 s
+  against its 10 s roadmap ceiling (scaled by the runner's speed, the only scaled one).
+
+<details><summary>Old and new (median, worst) → limit, seconds, by case</summary>
+
+| Case file | musl old (median, worst) → limit | musl new → limit | macOS old → limit | macOS new → limit |
+|---|---|---|---|---|
+| `balance.vx` | (3.97, 4.85) → 7.27 | (3.39, 4.14) → 6.21 | (6.04, 7.62) → 10.00 | (6.76, 8.96) → 10.00 |
+| `concatmany.vx` | (1.57, 2.16) → 3.24 | (1.47, 2.02) → 3.03 | (2.79, 2.98) → 4.47 | (2.85, 3.33) → 5.00 |
+| `convention.vx` | (0.69, 0.84) → 1.26 | (0.58, 0.71) → 1.06 | (0.82, 1.11) → 1.67 | (0.71, 1.53) → 2.13 |
+| `countmany.vx` | (3.9, 5.44) → 8.16 | (3.28, 4.58) → 6.87 | (5.38, 7.1) → 10.65 | (6.08, 8.02) → 12.03 |
+| `datecols.vx` | (4.75, 5.17) → 7.75 | (4.06, 4.42) → 6.63 | (6.97, 8.97) → 13.46 | (8.35, 10.75) → 16.12 |
+| `decls.vx` | (1.44, 1.81) → 2.71 | (1.16, 1.46) → 2.19 | (1.51, 2.28) → 3.00 | (1.64, 2.48) → 3.00 |
+| `exceland.vx` | (0.03, 0.04) → 1.00 | (0.02, 0.03) → 1.00 | (0.04, 0.05) → 1.00 | (0.03, 0.04) → 1.00 |
+| `excelmax.vx` | (3.79, 5.44) → 8.16 | (3.01, 4.32) → 6.48 | (3.97, 4.35) → 6.52 | (4.69, 5.14) → 7.71 |
+| `excelmaxnum.vx` | (19.44, 25.23) → 37.84 | (17.15, 22.26) → 33.39 | (20.14, 20.6) → 30.90 | (18.94, 23.9) → 35.85 |
+| `excelmedian.vx` | (4.73, 5.96) → 8.94 | (4.03, 5.08) → 7.62 | (5.93, 6.9) → 10.35 | (4.86, 5.65) → 8.48 |
+| `excelor.vx` | (3.75, 5.43) → 8.14 | (3.86, 5.59) → 8.38 | (4.11, 8.08) → 12.12 | (3.97, 7.8) → 11.70 |
+| `excelserials.vx` | (1.69, 2.16) → 3.24 | (1.48, 1.89) → 2.83 | (3.04, 3.56) → 5.34 | (3.72, 4.36) → 6.54 |
+| `exceltext.vx` | (0.25, 0.31) → 1.00 | (0.22, 0.27) → 1.00 | (0.41, 0.45) → 1.00 | (0.32, 0.35) → 1.00 |
+| `findmany.vx` | (5.72, 7.75) → 11.62 | (4.84, 6.56) → 9.84 | (8.02, 8.95) → 13.42 | (9.09, 10.14) → 15.21 |
+| `findneedle.vx` | (0.97, 2.53) → 2.91 | (0.86, 2.24) → 2.58 | (1.35, 1.64) → 2.46 | (2.01, 2.44) → 3.66 |
+| `grid.vx` | (0.46, 0.59) → 1.00 | (0.38, 0.49) → 1.00 | (0.53, 0.73) → 1.09 | (0.7, 0.96) → 1.44 |
+| `gridshare.vx` | (0.85, 1.07) → 1.60 | (0.71, 0.89) → 1.33 | (1.13, 1.52) → 2.28 | (0.99, 1.33) → 2.00 |
+| `gridsparse.vx` | (0.04, 0.05) → 1.00 | (0.03, 0.04) → 1.00 | (0.05, 0.09) → 1.00 | (0.07, 0.13) → 1.00 |
+| `holders.vx` | (1.22, 2.33) → 3.50 | (1.02, 1.95) → 2.92 | (1.31, 1.73) → 2.59 | (1.19, 1.57) → 2.35 |
+| `magnitudes.vx` | (1.15, 1.36) → 2.04 | (0.93, 1.1) → 1.65 | (2.01, 2.5) → 3.75 | (1.9, 2.36) → 3.54 |
+| `magnitudes_json.vx` | (2.07, 2.45) → 3.68 | (1.66, 1.96) → 2.94 | (3.46, 4.06) → 6.09 | (3.19, 3.74) → 5.61 |
+| `names.vx` | (0.45, 0.61) → 1.00 | (0.37, 0.5) → 1.00 | (0.55, 0.88) → 1.32 | (0.61, 0.98) → 1.47 |
+| `rates.vx` | (0.08, 0.11) → 1.00 | (0.06, 0.09) → 1.00 | (0.1, 0.18) → 1.00 | (0.07, 0.17) → 1.00 |
+| `share.vx` | (0.7, 0.9) → 1.35 | (0.57, 0.73) → 1.09 | (0.92, 1.09) → 1.64 | (0.87, 1.03) → 1.54 |
+| `sorttext.vx` | (3.16, 3.96) → 5.94 | (2.84, 3.56) → 5.34 | (7.47, 9.34) → 14.01 | (9.41, 11.77) → 17.66 |
+| `summany.vx` | (3.46, 5.17) → 7.75 | (2.96, 4.42) → 6.63 | (6.85, 9.25) → 13.88 | (9.15, 12.36) → 18.54 |
+| `textlist.vx` | (0.79, 1.22) → 1.83 | (0.58, 0.98) → 1.47 | (0.92, 1.13) → 1.69 | (0.78, 0.96) → 1.44 |
+| `xlookupearly.vx` | (3.25, 4.94) → 7.41 | (2.57, 3.91) → 5.87 | (4.28, 6.44) → 9.66 | (4.07, 6.12) → 9.18 |
+| `xlookuplengths.vx` | (1.94, 2.44) → 3.66 | (1.64, 2.06) → 3.09 | (3.1, 4.7) → 7.05 | (2.87, 4.35) → 6.52 |
+| `xlookupmany.vx` | (2.48, 5.8) → 7.44 | (1.89, 4.42) → 5.67 | (4.27, 5.36) → 8.04 | (3.67, 5.11) → 7.67 |
+
+</details>
+
 **Task 2 (the three Unix targets).** Locally first, in a scratch clone
 `/private/tmp/m4p2-scratch` with the real four-target config and dist 0.34.0 from the
 checked download: `dist plan` lists the four archives, the installer, `sha256.sum` and
@@ -403,7 +494,8 @@ control: tar xf ctl.tar.xz in a fresh alpine:3: exit 0
 D5's premise holds: `debian:bookworm-slim` has no `xz`, so a `.tar.xz` archive would not
 extract there; busybox `tar` in Alpine handles it.
 
-**`ci.yml` runs.** 48898081936 (`2a658cf`): **success**, every job (gates ×3, fuzz, perf
+**`ci.yml` runs.** [48925715363](https://github.com/vinexhq/vinex/actions/runs/48925715363)
+(`98b83ee`, the code tip): **success**, gates ×3 and fuzz. Before task 3: 48898081936 (`2a658cf`): **success**, every job (gates ×3, fuzz, perf
 ×3). 48897002518 (`de23553`): gates on Linux and macOS, musl and macOS perf green;
 `gates (windows-latest)` failed on `m1b_acceptance` ("case 9b fails: took 10.42s") and
 `perf (x86_64-pc-windows-msvc)` on two ceilings (FIND needle 10.69 s / 10, MAX numbers
@@ -411,14 +503,20 @@ extract there; busybox `tar` in Alpine handles it.
 fixes; the Windows build is untouched by this phase (`target_env = "msvc"` keeps the system
 allocator), and both passed on `2a658cf`.
 
-**Wall-clock CI time** (U12): `release.yml` 5 min 1 s on `de23553`, 7 min 34 s on
+**Wall-clock CI time** (U12): with the perf jobs, `release.yml` took 5 min 20 s
+(`a40e0ca`), 6 min 22 s (`e687e82`) and 4 min 41 s (`98b83ee`); perf runs alongside the
+install checks, and macOS perf (2.5–3 min after `build`) is its long pole. `ci.yml` without
+perf took 13 min 51 s on `98b83ee` (fuzz). Before task 3: `release.yml` 5 min 1 s on
+`de23553`, 7 min 34 s on
 `2a658cf` (of which about 5 min waiting for a `macos-15` runner: that install row started
 at 23:35:36, the others at 23:30:34); `ci.yml` 7 min 56 s (cancelled at the push) and
 14 min 8 s (fuzz, 13 min 47 s, is the long pole). Both workflows run in parallel, so a
 pull request's CI takes about 14 minutes, under U12's 15.
 
 **Deviations from this plan** (all internal; none is user-visible):
-1. Task 3 is not done yet (the ordering constraint above).
+1. Task 3's baselines come from three jobs, not the ~20 perf.py's docstring asks for, with
+   the worst widened by the earlier runs' spread (above). Both `OBSERVED` entries and
+   `BENCH_REF` should be refreshed from more release runs as they accumulate.
 2. The arm64 Linux `build` runs dist's `aarch64-unknown-linux-musl` build, not the
    `-gnu` one the table names: as phase 1's deviation 9, dist runs from its static musl
    build on both Linux runners.
@@ -435,3 +533,8 @@ pull request's CI takes about 14 minutes, under U12's 15.
    enforced.
 7. Cases 2 and 14 check the `HOME` of the last install (case 1 or 13), not of the case
    before them. `--cases` rejects an empty list and unknown numbers (exit 2).
+8. Task 3 also re-recorded `BENCH_REF` (the release perf job runs on macos-15, not
+   macos-latest), and the deliberately red run came before the re-record, so that its
+   times are a third sample.
+9. Until phase 3, no job times Windows: `ci.yml`'s perf job, Windows included, is
+   deleted as the task says, and `release.yml`'s Windows perf entry arrives with phase 3.
