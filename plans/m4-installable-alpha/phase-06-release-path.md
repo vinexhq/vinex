@@ -324,7 +324,28 @@ verbatim, including the recovery.
 - [ ] The gate passes (the README is read by tests in `tests/contract.rs` and
       `tests/text.rs`).
 
-### Task 7: Finish the feature; hand over to the human
+### Task 7: Refresh the musl and macOS perf limits from the release runs
+
+**Files:**
+- `scripts/perf.py` (modified)
+
+**What to implement:** phase 2 recorded `OBSERVED["x86_64-unknown-linux-musl"]`,
+`OBSERVED["aarch64-apple-darwin"]` and `BENCH_REF["aarch64-apple-darwin"]` from only
+three `release.yml` perf jobs (runs 48923614809, 48924275738, 48924921023), widening
+each worst by the spread of the earlier `ci.yml` runs (phase 2 Handover, review N5).
+Before H5, re-record them as `perf.py`'s docstring says, from the `release.yml` perf jobs
+accumulated on this branch since then (up to the last ~20): for each case the median and the worst (on macOS the worst of time / the speed applied, at
+least 1), and `BENCH_REF` as the median of benchmark / the cases' speed. Replace the
+comment above `OBSERVED` with the runs used. Leave the Windows entries to phase 3's
+record, unless they also come from `release.yml` by then.
+
+**Acceptance criteria:**
+- [ ] The comment above `OBSERVED` names the runs used, at least 10 per target.
+- [ ] The PR run after the commit: both `perf` jobs green with `--enforce`; the old and new
+      values in the Handover.
+- [ ] The gate passes.
+
+### Task 8: Finish the feature; hand over to the human
 
 **Files:**
 - `plans/retrospectives/m4-installable-alpha.md` (new)
@@ -353,7 +374,7 @@ verbatim, including the recovery.
 - [ ] `reviews/m4-installable-alpha/` is absent at the PR head (design D13: absent from
       `main` at every release).
 
-### Task 8 — HUMAN GATE H5: required checks and merge (agents stop)
+### Task 9 — HUMAN GATE H5: required checks and merge (agents stop)
 
 **Files:** none (agent).
 
@@ -366,7 +387,7 @@ verbatim, including the recovery.
 
 The agent does nothing until asked.
 
-### Task 9 — HUMAN GATE H6: the first crates.io version, by hand (agents stop)
+### Task 10 — HUMAN GATE H6: the first crates.io version, by hand (agents stop)
 
 **Files:** none (agent).
 
@@ -379,7 +400,7 @@ The agent does nothing until asked.
 
 The agent never sees the token.
 
-### Task 10 — HUMAN GATE H7: the release (agents stop)
+### Task 11 — HUMAN GATE H7: the release (agents stop)
 
 **Files:** none (agent).
 
