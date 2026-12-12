@@ -275,8 +275,9 @@ jobs:
           - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false, cases: "1,2,3,4,5,6,7,8,9,14" }
           - { runner: macos-15, target: aarch64-apple-darwin, pending: false }
           - { runner: macos-15-intel, target: x86_64-apple-darwin, pending: false }
-          - { runner: windows-2022, target: x86_64-pc-windows-msvc, pending: true }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, pending: true }
+          # The PowerShell installer's cases, under Windows PowerShell 5.1.
+          - { runner: windows-2022, target: x86_64-pc-windows-msvc, pending: false, cases: "15" }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, pending: false, cases: "15" }
           # Minimal containers (cases 12 and 13): Debian slim with only curl
           # added; Alpine with busybox only, the installer fetched by wget.
           # Case 7: the image's own sha256sum refuses a tampered archive.

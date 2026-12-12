@@ -1,8 +1,10 @@
 name: install-check
 
 # Installs the calling run's `dist` artifact on a clean runner, served from
-# 127.0.0.1, and runs scripts/install-check.sh (plans/m4-installable-alpha.md
-# §7). This runner never builds vinex. A pending target must be refused.
+# 127.0.0.1, and runs scripts/install-check.sh, or on Windows
+# scripts/install-check.ps1 under Windows PowerShell 5.1
+# (plans/m4-installable-alpha.md §7). This runner never builds vinex. A
+# pending target must be refused (Unix only: no Windows target is pending).
 # With `container`, the script runs inside a fresh container of that image
 # (host network, so it reaches the server); the image gets only the setup
 # below.
@@ -55,6 +57,7 @@ jobs:
           path: ${{ runner.temp }}/served
       # The server and the script share a step: nothing outlives it.
       - name: Install from a local server
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -127,3 +130,49 @@ jobs:
           else
             sh scripts/install-check.sh pending --dir "$served" --url "$url" --target "$TARGET"
           fi
+      - name: Install from a local server (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:MODE -ne 'run' -or $env:CONTAINER) {
+            Write-Output "::error::a Windows row can't be pending or use a container"
+            exit 1
+          }
+          Write-Output "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
+          $served = Join-Path $env:RUNNER_TEMP 'served'
+          $listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $url = "http://127.0.0.1:$port"
+          $log = Join-Path $env:RUNNER_TEMP 'server'
+          $server = Start-Process -FilePath python -PassThru -NoNewWindow `
+            -ArgumentList '-I', '-m', 'http.server', '--bind', '127.0.0.1', "$port", '--directory', "`"$served`"" `
+            -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+          $status = 1
+          try {
+            for ($i = 0; $i -lt 50; $i++) {
+              try {
+                $null = Invoke-WebRequest -UseBasicParsing -Uri "$url/vinex-installer.ps1"
+                break
+              } catch {
+                Start-Sleep -Milliseconds 200
+              }
+            }
+            $null = Invoke-WebRequest -UseBasicParsing -Uri "$url/vinex-installer.ps1"
+            $manifest = Get-Content -Raw -LiteralPath (Join-Path $served 'dist-manifest.json') | ConvertFrom-Json
+            $version = $manifest.releases[0].app_version
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\install-check.ps1 `
+              run -Dir $served -Url $url -Target $env:TARGET -Version $version -Cases $env:CASES
+            $status = $LASTEXITCODE
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            # On failure, the server's log says whether it served at all.
+            if ($status -ne 0) {
+              Write-Output '--- server log:'
+              Get-Content -LiteralPath "$log.out", "$log.err" -ErrorAction SilentlyContinue
+            }
+          }
+          exit $status
