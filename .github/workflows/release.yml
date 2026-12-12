@@ -142,6 +142,27 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then binary=vinex.exe; fi
           sh scripts/archive-check.sh "target/distrib/$ARCHIVE" "$TARGET" \
             LICENSE-APACHE LICENSE-MIT README.md THIRD-PARTY-NOTICES.txt "$binary"
+      # The notices name every crate whose source paths are in the binary,
+      # the standard library's own crates included (the archive holds these
+      # bytes).
+      - name: Check the notices name the binary's crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="target/$TARGET/dist/vinex"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          sh scripts/notices-check.sh "$binary" THIRD-PARTY-NOTICES.txt
+      # The musl the toolchain links (its self-contained libc.a holds the
+      # version string) is the one the notices name.
+      - name: Check the musl version in the notices
+        if: contains(matrix.target, 'musl')
+        run: |
+          set -euo pipefail
+          libc="$(rustc --print sysroot)/lib/rustlib/$TARGET/lib/self-contained/libc.a"
+          version=$(strings -a "$libc" | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -u)
+          echo "musl in $libc: $version"
+          test "$(printf '%s\n' "$version" | wc -l)" -eq 1
+          grep -Fqx "musl libc $version (MIT)" THIRD-PARTY-NOTICES.txt
       # The machine type in vinex.exe's PE header, read from the archive.
       - name: Check the machine type (Windows)
         if: runner.os == 'Windows'

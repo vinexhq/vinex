@@ -82,3 +82,51 @@ fn archive_check_reports_missing_and_unexpected_files() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// M4 review S1: `notices-check.sh` names each crate whose source path is in
+/// a binary and that THIRD-PARTY-NOTICES.txt doesn't list.
+#[test]
+fn notices_check_reports_crates_the_notices_omit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("vinex-notices-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Source paths as panic locations leave them: Unix and Windows separators.
+    let binary = dir.join("vinex");
+    std::fs::write(
+        &binary,
+        b"\x7fELF\0\0/cargo/registry/25cd/hashbrown-0.17.1/src/raw.rs\0capacity\
+          \0C:\\r\\index\\serde_json-1.0.157\\src\\de.rs\0\xff\0",
+    )
+    .unwrap();
+    let check = |notices: &str| {
+        let path = dir.join("THIRD-PARTY-NOTICES.txt");
+        std::fs::write(&path, notices).unwrap();
+        let out = Command::new("sh")
+            .arg("scripts/notices-check.sh")
+            .arg(&binary)
+            .arg(&path)
+            .current_dir(root)
+            .output()
+            .expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    // `hashbrown 0.17.10` is not `hashbrown 0.17.1`.
+    let (code, out, err) = check("Used by:\n  - hashbrown 0.17.10\n  - serde_json 1.0.157\n");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out, "not in the notices: hashbrown 0.17.1\n",
+        "stderr:\n{err}"
+    );
+
+    let (code, out, err) =
+        check("  - hashbrown 0.17.1 (Linux, macOS)\nUsed by:\n  - serde_json 1.0.157\n");
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

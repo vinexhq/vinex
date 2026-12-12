@@ -6,7 +6,10 @@
   LICENSE-APACHE), and so is a section left empty without it. The last two
   sections are software no crate declares, and follow the pinned toolchain
   (rust-toolchain.toml): on a toolchain bump, update the standard library's
-  crates and the musl version.
+  crates and the musl version, and musl's COPYRIGHT from that version's tag.
+  release.yml's `build` checks both: every crate whose paths are in the
+  binary is listed here (scripts/notices-check.sh), and the musl version is
+  the one in the toolchain's self-contained libc.a.
   The MSVC runtime, statically linked into the Windows binaries, needs no
   notice (design U11, resolved in
   plans/m4-installable-alpha/phase-04-licences-notices.md).
@@ -57,10 +60,10 @@ https://github.com/rust-lang/rust/blob/1.100.1/COPYRIGHT
 and in the COPYRIGHT-library.html of each Rust release.
 
 ----------------------------------------------------------------------------
-musl libc (MIT)
+musl libc 1.2.5 (MIT)
 https://musl.libc.org
-Statically linked into the Linux binaries (the *-unknown-linux-musl targets).
-Its COPYRIGHT file:
+Statically linked into the Linux binaries (the *-unknown-linux-musl targets),
+as the Rust toolchain bundles it. Its COPYRIGHT file:
 
 musl as a whole is licensed under the following standard MIT license:
 

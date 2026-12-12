@@ -533,10 +533,10 @@ https://github.com/rust-lang/rust/blob/1.100.1/COPYRIGHT
 and in the COPYRIGHT-library.html of each Rust release.
 
 ----------------------------------------------------------------------------
-musl libc (MIT)
+musl libc 1.2.5 (MIT)
 https://musl.libc.org
-Statically linked into the Linux binaries (the *-unknown-linux-musl targets).
-Its COPYRIGHT file:
+Statically linked into the Linux binaries (the *-unknown-linux-musl targets),
+as the Rust toolchain bundles it. Its COPYRIGHT file:
 
 musl as a whole is licensed under the following standard MIT license:
 
