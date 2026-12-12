@@ -82,8 +82,11 @@ first alpha, "Changed" and "Fixed" compare with the prototype first merged to `m
 
 - vinex reads and writes only `.vx`, `.md` and `.markdown` files and stdin; any other
   path is `error[path]` and nothing from it is printed.
-- Writes are atomic, never follow a symlink or touch a read-only file, and keep
-  permissions, ACLs and extended attributes.
+- Writes never follow a symlink or touch a read-only file. A write normally replaces
+  the file atomically, keeping its permissions, group, ACL and extended attributes. It
+  writes in place instead, which is not atomic, only in the cases SPEC §14.6 lists: a
+  file with several hard links or another owner, a group, ACL or extended attributes
+  the new file can't be given exactly, or a directory where no new file can be created.
 - Evaluation never reaches the network.
 - Bidi, line-structure and tag characters are errors anywhere in a file, invisible
   characters are errors in code, and all output escapes them. UTF-16, UTF-32, NUL bytes
