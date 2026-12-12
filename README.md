@@ -144,3 +144,14 @@ python3 -I scripts/oracle.py --check tests/builtins/
 The first runs every test, including the spec's examples and the built-ins'
 characterisation files; the second recomputes those files' closed-form
 references independently.
+
+## Licence
+
+Copyright © 2026 The vinex contributors.
+
+The code is licensed under either the [MIT licence](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. The specification,
+[SPEC.md](SPEC.md), is licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The third-party
+software in the release binaries, with its licences, is listed in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
