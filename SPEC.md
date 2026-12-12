@@ -3,6 +3,8 @@
 > A plain-text, reactive calculation format that LLMs and humans can both read,
 > write, diff and trust. Spreadsheets, the way Markdown does documents.
 
+This specification is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 Status: **draft**. Everything here may change before 1.0. Open questions are
 collected in [§17](#17-open-questions).
 
