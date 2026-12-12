@@ -365,7 +365,8 @@ record, unless they also come from `release.yml` by then.
    - each phase's review findings and resolutions;
    - the E2E status (cases 1–25 green in CI; 26–29 run at H7);
    - the new tools (dist, cargo-about, cargo-deny), with the reason for each;
-   - the **exact names of every required check** to add in H5;
+   - the **exact names of every required check** to add in H5 (task 9's list, plus this
+     phase's new jobs), and the web-commit sign-off setting of task 9, step 2;
    - the attribution line.
 4. `gh pr ready`, then `gh pr checks <n> --watch` until green.
 5. Stop and tell the human the pull request is ready.
@@ -383,9 +384,36 @@ record, unless they also come from `release.yml` by then.
 **The human:**
 1. adds the remaining required checks listed in the PR description to the `main`
    ruleset (Settings → Rules → Rulesets → the `main` ruleset → "Require status checks
-   to pass");
-2. reviews the pull request;
-3. squash-merges it.
+   to pass"). The ruleset requires `gates (ubuntu-latest)`, `gates (macos-latest)`,
+   `gates (windows-latest)` and `fuzz` today; the checks to add, by their exact names
+   on the pull request (phase 5 review N4; this phase's own jobs, such as a packaging dry
+   run, are added to the list by task 8):
+   - `dco` (`ci.yml`; D9 is not enforced until it is required);
+   - `deny` and `notices` (`deny.yml`; not `advisories`, which a new advisory would turn
+     red on unrelated pull requests);
+   - `build (aarch64-apple-darwin)`, `build (aarch64-pc-windows-msvc)`,
+     `build (aarch64-unknown-linux-musl)`, `build (x86_64-apple-darwin)`,
+     `build (x86_64-pc-windows-msvc)`, `build (x86_64-unknown-linux-musl)`, `global`;
+   - `perf (aarch64-apple-darwin)`, `perf (x86_64-pc-windows-msvc)`,
+     `perf (x86_64-unknown-linux-musl)`;
+   - the nine `install-check (…) / run` checks:
+     `install-check (macos-15, aarch64-apple-darwin) / run`,
+     `install-check (macos-15-intel, x86_64-apple-darwin) / run`,
+     `install-check (ubuntu-22.04, x86_64-unknown-linux-musl) / run`,
+     `install-check (ubuntu-22.04, x86_64-unknown-linux-musl, alpine:3) / run`,
+     `install-check (ubuntu-22.04, x86_64-unknown-linux-musl, debian:bookworm-slim) / run`,
+     `install-check (ubuntu-22.04-arm, aarch64-unknown-linux-musl) / run`,
+     `install-check (ubuntu-22.04-arm, aarch64-unknown-linux-musl, alpine:3) / run`,
+     `install-check (windows-11-arm, aarch64-pc-windows-msvc) / run`,
+     `install-check (windows-2022, x86_64-pc-windows-msvc) / run`;
+2. turns on **"Require contributors to sign off on web-based commits"** (Settings →
+   General), so a commit made in GitHub's web UI (an edit, "Commit suggestion") carries
+   the `Signed-off-by` the `dco` check asks for (phase 5 review N5). The API equivalent:
+   `gh api -X PATCH repos/vinexhq/vinex -F web_commit_signoff_required=true`
+   (`gh api repos/vinexhq/vinex --jq .web_commit_signoff_required` → `true`). A repository
+   setting: agents never change it;
+3. reviews the pull request;
+4. squash-merges it.
 
 The agent does nothing until asked.
 

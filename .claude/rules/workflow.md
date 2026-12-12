@@ -52,7 +52,8 @@ When assigned a feature with an approved design and phase plans:
 - Format: `<type>(<scope>): <description>` — e.g. `feat(cli): add vinex explain`,
   `fix(eval): evaluate computed columns top to bottom`.
 - Commit as the repository's configured git identity (Vinicius Dacal). Never a bot identity.
-- End the body with the `Co-Authored-By:` line for the model doing the work.
+- End the body with the `Co-Authored-By:` line for the model doing the work; `git
+  commit -s` then adds the `Signed-off-by:` line after it, as the last line.
 - **Sign every commit off: `git commit -s`** (the Developer Certificate of Origin; the
   human's standing instruction, M4 design D9). The `Signed-off-by` is the configured
   identity's, matching the commit's author; the `dco` CI job fails a pull request with
