@@ -1,8 +1,10 @@
 # M5 — Agents (MCP)
 
-- **Status:** draft 3, after the adversarial design review and its re-review
-  (`reviews/m5-agents-mcp/design.md`: B1–B2, S1–S17, N1–N22, then R1–R9; how each was
-  handled is in its Resolution). For the human's sign-off.
+- **Status:** **signed off 2026-12-12** (draft 3, `fa2b2e3`), all recommendations: D1–D15
+  all (a), D14 yes, the Settled list as written (see "Sign-off" below). Reviewed
+  adversarially twice (`reviews/m5-agents-mcp/design.md`: B1–B2, S1–S17, N1–N22, then
+  R1–R9; how each was handled is in its Resolution sections). Phase plans:
+  `plans/m5-agents-mcp/phase-01-…` to `phase-06-…`.
 - **Date:** 2026-12-12
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M5. Contract item 4 (§2: MCP tool names,
   input schemas and result shapes); the §6 row for SPEC §15; the threat model of §7 for MCP;
@@ -19,6 +21,34 @@
   anything not confirmed there is an unknown (§14.2).
 - **Decision numbering:** `D1`–`D15` are this design's (§15). The roadmap's are written
   "roadmap D3"; M4's "M4 D6".
+
+## Sign-off
+
+Signed off by the human on **2026-12-12**: every recommendation of §15 (D1–D15 all (a),
+D14 yes) and the Settled list as written.
+
+| # | Decision taken |
+|---|----------------|
+| D1 | (a) dual-era: `2026-07-28` per request, plus `initialize` at `2025-11-25`/`2025-06-18` |
+| D2 | (a) hand-written JSON-RPC on `serde_json`, std threads; no new crate |
+| D3 | (a) `content` is one text item holding the same JSON as `structuredContent` |
+| D4 | (a) every tool's `outputSchema` is the small open envelope of §3.2 |
+| D5 | (a) limits are server flags only, applied per call |
+| D6 | (a) the refused set of §4.1: no-parent roots; by identity, home, its ancestors, its file system's mount point and that mount point's ancestors; under WSL the Windows drives, their ancestors, `Users` and every profile |
+| D7 | (a) a write is refused when the file changed since vinex read it, for the CLI and MCP |
+| D8 | (a) npm: `vinex` plus six `@vinexhq/vinex-<os>-<cpu>` optional dependencies, launcher, no scripts |
+| D9 | (a) after phase 2 the human publishes alpha.1's seven packages by hand from CI's `npm-v0.1.0-alpha.1` artifact (`--expect`), then configures trusted publishing; `publish.yml` from alpha.2 |
+| D10 | (a) npm tarballs and `vinex.rb` built in the release run, attested release assets, published byte for byte |
+| D11 | (a) our formula generator from `sha256.sum`, with a `test do` block |
+| D12 | (a) the tap's own `update.yml`, dispatched by the human, fetches, verifies and tests the attested `vinex.rb` before committing it |
+| D13 | (a) GUI configs give the vinex binary by absolute path; npx with `env.PATH` as the alternative |
+| D14 | **yes**: `0.1.0-alpha.2`, bumped in phase 5 |
+| D15 | (a) by-product report lists capped at 1,000 with `<list>_omitted` (only when above 0); what a call asks for never cut |
+
+Human gates done:
+- **H1** (2026-12-12): this sign-off.
+
+Roadmap amendments of §17 applied to `plans/roadmap-0.1.md` on 2026-12-12.
 
 ## Goal
 
@@ -1708,14 +1738,14 @@ repositories or tokens, dispatch workflows or approve environments.
 
 | # | When | Step |
 |---|---|---|
-| H1 | now | Sign off this design (D1–D15). |
+| H1 | ~~now~~ **done 2026-12-12** | Sign off this design (D1–D15). |
 | H2 | after phase 2, under D9 (a) | Prerequisites: 2FA on for the npm account, npm ≥ 11.15.0, no granular token with bypass-2FA. On your machine, from a checkout of the branch: `gh run download <phase 2's run> -n npm-v0.1.0-alpha.1 -D out/` (the tarballs CI built and checked; nothing is rebuilt), `npm login`, read `out/integrities.txt` and check it equals the Handover's copy, `scripts/npm-publish.sh --expect out/integrities.txt out/ 0.1.0-alpha.1 alpha` (refuses any tarball other than those `npm-check-alpha1` ran; 2FA prompts). Then for each of the seven packages `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish` (or its web page). Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass, deployment refs `main` and tags `v*`, no secrets. Record U4. |
 | H3 | after phase 5 | Client checks with a binary built from the branch (`cargo build --release`, absolute path): **Claude Desktop launched from the Dock** (roadmap): the six tools listed, `vinex_eval` of `29 USD + 7%` shows the error and hint, a `vinex_get` outside the root refused. Optionally Cursor and VS Code with §1.3's configs (U3). Report what you saw. |
 | H4 | before phase 6 ends | Create the public repository `vinexhq/homebrew-tap` and push `packaging/homebrew-tap/`'s files to it yourself (agents never push to a repository's default branch); Actions permissions: `contents: write` for its workflows. |
 | H5 | after phase 6 | Add `npm-check` and `brew-check` to `main`'s required checks; review and merge the PR. |
 | H6 | after H5 | Release `0.1.0-alpha.2` as M4's H7 (dispatch `release.yml`, publish the draft, approve `crates-io`); approve **`npm`** (with D9 (b): publish by hand instead, then H2's trust steps); dispatch the tap's `update.yml` with `0.1.0-alpha.2`. |
 
-## 17. Roadmap amendments (applied after sign-off)
+## 17. Roadmap amendments (applied 2026-12-12)
 
 - **§7, Project root, MCP:** "the resolved root is a filesystem or drive root, or the
   user's home directory" gains "or a directory holding it, the mount point of the file
