@@ -428,6 +428,9 @@ pub struct Mcp {
     stderr: Vec<String>,
     /// The revision `initialize` negotiated, if any.
     pub revision: Option<String>,
+    /// Each request sent, by its id's JSON text: its method, the revision
+    /// that serves it and the tool it calls, for checking its response.
+    sent: std::collections::HashMap<String, Sent>,
     start: Instant,
 }
 
@@ -508,6 +511,7 @@ impl Mcp {
             unclaimed: Default::default(),
             stderr: Vec::new(),
             revision: None,
+            sent: Default::default(),
             start: Instant::now(),
         }
     }
@@ -534,6 +538,11 @@ impl Mcp {
     /// Writes exactly these bytes to the server's stdin (a server that has
     /// exited is not an error here).
     pub fn send_raw(&mut self, bytes: &[u8]) {
+        for line in bytes.split(|&b| b == b'\n') {
+            if let Ok(j) = serde_json::from_slice::<serde_json::Value>(line) {
+                self.record(&j);
+            }
+        }
         if let Some(w) = self.stdin.as_mut() {
             let _ = w.write_all(bytes).and_then(|_| w.flush());
         }
@@ -647,6 +656,27 @@ impl Mcp {
         }
     }
 
+    /// Notes a request being sent: which revision serves it (§15.2).
+    fn record(&mut self, j: &serde_json::Value) {
+        let (Some(id), Some(method)) = (j.get("id"), j["method"].as_str()) else {
+            return;
+        };
+        let modern = j["params"]["_meta"]
+            .get("io.modelcontextprotocol/protocolVersion")
+            .is_some();
+        let revision = if modern {
+            "2026-07-28".to_string()
+        } else {
+            self.revision.clone().unwrap_or_else(|| "2025-11-25".into())
+        };
+        let sent = Sent {
+            method: method.to_string(),
+            revision,
+            tool: j["params"]["name"].as_str().map(str::to_string),
+        };
+        self.sent.insert(id.to_string(), sent);
+    }
+
     /// A stdout line received within `wait`, checked.
     fn receive(&mut self, wait: Duration) -> Option<(serde_json::Value, String)> {
         let raw = self.lines.as_ref()?.recv_timeout(wait).ok()?;
@@ -668,6 +698,29 @@ impl Mcp {
             j.get("id") != Some(&serde_json::Value::Null),
             "`\"id\": null` in {line}"
         );
+        let sent = j.get("id").and_then(|id| self.sent.get(&id.to_string()));
+        let method = sent.map(|s| s.method.as_str());
+        let revision = match sent {
+            // `initialize` is answered in the revision it negotiates.
+            Some(_) if method == Some("initialize") => j["result"]["protocolVersion"]
+                .as_str()
+                .filter(|v| ["2025-06-18", "2025-11-25"].contains(v))
+                .unwrap_or("2025-11-25"),
+            Some(s) => s.revision.as_str(),
+            None => self.revision.as_deref().unwrap_or("2025-11-25"),
+        };
+        if let Err(e) = mcp_schema::check_response(revision, method, &j) {
+            panic!("a line that isn't a valid {revision} response: {e}\n{line}");
+        }
+        if let Some(content) = j["result"].get("structuredContent") {
+            let cmd = sent
+                .and_then(|s| s.tool.as_deref())
+                .and_then(|t| t.strip_prefix("vinex_"))
+                .unwrap_or("request-error");
+            if let Err(e) = schema::check_output(cmd, &content.to_string()) {
+                panic!("structuredContent violates schema/v1.json ({cmd}): {e}\n{line}");
+            }
+        }
         j
     }
 
@@ -714,5 +767,91 @@ impl Drop for Mcp {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A request an `Mcp` sent.
+struct Sent {
+    method: String,
+    revision: String,
+    tool: Option<String>,
+}
+
+/// MCP's published JSON schemas, vendored in `tests/mcp/` (test data from
+/// `modelcontextprotocol/modelcontextprotocol`, `schema/<rev>/schema.json`).
+pub mod mcp_schema {
+    use serde_json::Value as Json;
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::{Mutex, OnceLock};
+
+    type Compiled = (boon::Schemas, boon::SchemaIndex);
+
+    /// Validates `value` against the definition `def` of `revision`'s
+    /// schema.
+    pub fn validate(revision: &str, def: &str, value: &Json) -> Result<(), String> {
+        static CACHE: OnceLock<Mutex<HashMap<(String, String), Compiled>>> = OnceLock::new();
+        let mut cache = CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let key = (revision.to_string(), def.to_string());
+        if !cache.contains_key(&key) {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/mcp")
+                .join(format!("schema-{revision}.json"));
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let schema: Json = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            // 2025-06-18's schema is draft-07 (`definitions`); the later
+            // ones are 2020-12 (`$defs`).
+            let defs = if schema.get("$defs").is_some() {
+                "$defs"
+            } else {
+                "definitions"
+            };
+            let url = format!("mem:///schema-{revision}.json");
+            let mut schemas = boon::Schemas::new();
+            let mut compiler = boon::Compiler::new();
+            compiler
+                .add_resource(&url, schema)
+                .map_err(|e| format!("{e:#}"))?;
+            let id = compiler
+                .compile(&format!("{url}#/{defs}/{def}"), &mut schemas)
+                .map_err(|e| format!("{e:#}"))?;
+            cache.insert(key.clone(), (schemas, id));
+        }
+        let (schemas, id) = &cache[&key];
+        schemas.validate(value, *id).map_err(|e| format!("{e:#}"))
+    }
+
+    /// Validates a response line of `revision` to a request of `method`
+    /// (`None`: its request isn't known, as for an error without `id`):
+    /// the envelope, and a result against the method's result definition.
+    pub fn check_response(revision: &str, method: Option<&str>, j: &Json) -> Result<(), String> {
+        let old = revision == "2025-06-18";
+        if j.get("error").is_some() {
+            let def = if old {
+                "JSONRPCError"
+            } else {
+                "JSONRPCErrorResponse"
+            };
+            return validate(revision, def, j);
+        }
+        let def = if old {
+            "JSONRPCResponse"
+        } else {
+            "JSONRPCResultResponse"
+        };
+        validate(revision, def, j)?;
+        let result = match method {
+            Some("initialize") => "InitializeResult",
+            Some("tools/list") => "ListToolsResult",
+            Some("tools/call") => "CallToolResult",
+            Some("server/discover") => "DiscoverResult",
+            Some("ping") => "EmptyResult",
+            other => return Err(format!("a result to an unknown request ({other:?})")),
+        };
+        validate(revision, result, &j["result"])
     }
 }

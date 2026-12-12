@@ -1797,6 +1797,30 @@ fn m5_acceptance() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
 }
 
+/// The validator `Mcp` checks every line with: MCP's own schemas.
+#[test]
+fn mcp_validator_rejects_a_null_id() {
+    use common::mcp_schema::check_response;
+    let null_id = json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "x"}});
+    let no_id = json!({"jsonrpc": "2.0", "error": {"code": -32600, "message": "x"}});
+    for revision in ["2025-11-25", MODERN] {
+        assert!(
+            check_response(revision, None, &null_id).is_err(),
+            "{revision}"
+        );
+        check_response(revision, None, &no_id).unwrap();
+    }
+    assert!(check_response("2025-06-18", None, &no_id).is_err());
+    let mut discover = json!({"jsonrpc": "2.0", "id": 1, "result": {
+        "resultType": "complete", "supportedVersions": [MODERN],
+        "capabilities": {"tools": {}}, "instructions": "x",
+        "ttlMs": 3600000, "cacheScope": "public",
+        "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "vinex", "version": VERSION}}}});
+    check_response(MODERN, Some("server/discover"), &discover).unwrap();
+    discover["result"].as_object_mut().unwrap().remove("ttlMs");
+    assert!(check_response(MODERN, Some("server/discover"), &discover).is_err());
+}
+
 #[test]
 fn a_crash_fails_the_test_even_in_a_pending_case() {
     let crash = || Run::Crashed("vinex [\"mcp\"] crashed".into());
