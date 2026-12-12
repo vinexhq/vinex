@@ -169,4 +169,47 @@
 and S2 (the Git Bash path, a user-visible deviation for the human). Four nits.
 
 ## Resolution
-(to be filled in by the author)
+
+Fix commits `70bff70..93ac209` (base `8739e80`), each made with `<gate> && git commit -s`;
+`git rebase --exec '<gate>' 8739e80` over the six: 6 × `PASS`, 719 tests each, HEAD
+unchanged.
+
+- **S1: fixed** (`70bff70`, `cccd589`). Seen failing first: `70bff70` makes case 17
+  require the installer's line `failed to download <base>/empty/vinex-<target>.zip to
+  <case>\tmp\…: The remote server returned an error: (404) …`; its run
+  [48937590166](https://github.com/vinexhq/vinex/actions/runs/48937590166) printed `ok 15`,
+  `ok 16`, then `FAIL 17: expected the line 'failed to download
+  http://127.0.0.1:58853/empty/vinex-x86_64-pc-windows-msvc.zip to
+  C:\Users\runneradmin\AppData\Local\Temp\4a887852-…\b169957f\tmp\...` on windows-2022 (the
+  download still went to the real `%TEMP%`). `cccd589` gives every installer run `TEMP`
+  and `TMP` at `<case>\tmp`, inside the scratch directory removed at the end. Case 17's
+  "no `vinex.exe`" search covers the whole case directory, that temporary directory
+  included. In [48938167502](https://github.com/vinexhq/vinex/actions/runs/48938167502):
+  `… vinex-x86_64-pc-windows-msvc.zip to C:\Users\runneradmin\AppData\Local\Temp\bcdba6b5-…\db508256\tmp\94ce9273-…\vinex.zip …`, `ok 17`.
+- **S2: pending the human's decision** (the sh installer now installs on Git Bash/MSYS2;
+  user-visible, raised with the human by the coordinator). Nothing changed yet.
+- **N1: fixed** (`c291561`; the 404 part in `70bff70`). The installer starts from a
+  cleared environment holding only `$inherited` (the variables Windows and
+  `powershell.exe` need, with `HOMEDRIVE`, `HOMEPATH` and `USERPROFILE` for `$HOME`),
+  then `VINEX_DOWNLOAD_URL`, `TEMP`, `TMP` and the case's own: no `VINEX_*`,
+  `INSTALLER_*`, `CARGO_*`, `HTTPS_PROXY`, `ALL_PROXY`, `GITHUB_PATH` or `XDG_*` of the
+  caller's reaches it. Case 17 passes only on the server's `(404)` for its URL. Cases 15
+  and 16 still pass on both runners in that environment (48938167502), so nothing it
+  needs was dropped. Not seen failing in CI (no caller variable is set there).
+- **N2: fixed** (`1396381`). After a case, the saved `Path` is written back only if the
+  current one is the saved one with a single entry added in front (the installer's edit),
+  then `WM_SETTINGCHANGE` is broadcast with the installer's dummy user variable. Any other
+  `Path` is left as it is and the case fails. The remaining window between the check and
+  the write is documented in the function's comment. Exercised on every case in
+  48938167502 (no `FAIL` from the restore); the "changed by another program" branch was
+  not provoked in CI.
+- **N3: fixed** (`2ba5850`). Case 15 requires both `vinex.exe` calls to exit 0
+  (`… exit 0 twice` / `… exit <a> then <b>`). Not seen failing: the binary exits 0.
+- **N4: fixed** (`93ac209`). Case 16 notes which of `~\.local\bin` and `~\.local` don't
+  exist before it, and removes each one it created if it is empty, innermost first, after
+  removing its `vinex.exe`. On the runners both are created by the case and removed.
+
+CI on `93ac209`: `release.yml` [48938167502](https://github.com/vinexhq/vinex/actions/runs/48938167502)
+**success**, every job (19), `ok 15`, `ok 16`, `ok 17` on windows-2022 and `ok 15`,
+`ok 16` on windows-11-arm; `ci.yml` [48938167564](https://github.com/vinexhq/vinex/actions/runs/48938167564)
+**success** (gates on ubuntu, windows and macos, fuzz).
