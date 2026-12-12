@@ -150,9 +150,9 @@ environment `crates-io`.
   `--remote https://github.com/vinexhq/vinex.git`.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run release_check` passes: four tests, each seen failing first.
-- [ ] The PR run lists `release-check` and `draft-release` as **skipped**.
-- [ ] The gate passes.
+- [x] `cargo nextest run release_check` passes: four tests, each seen failing first.
+- [x] The PR run lists `release-check` and `draft-release` as **skipped**.
+- [x] The gate passes.
 
 ### Task 2: `draft-release`
 
@@ -198,9 +198,9 @@ files, then the script with `GH_TOKEN: ${{ github.token }}` and
 `--summary "$GITHUB_STEP_SUMMARY"`.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run draft_release` passes: seven tests, each seen failing first.
-- [ ] The PR run still lists `draft-release` as skipped.
-- [ ] The gate passes.
+- [x] `cargo nextest run draft_release` passes: seven tests, each seen failing first.
+- [x] The PR run still lists `draft-release` as skipped.
+- [x] The gate passes.
 
 ### Task 3: `crate-published` (case 23)
 
@@ -220,10 +220,10 @@ HTTP 404 for the crate file, which means "no such crate": exit 1). The offline t
 `release-scripts` runs the two real crates.io cases.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run crate_published` passes; each test seen failing first.
-- [ ] The PR run's `release-scripts` prints exit 0 for `serde 1.0.0` and exit 1 for
+- [x] `cargo nextest run crate_published` passes; each test seen failing first.
+- [x] The PR run's `release-scripts` prints exit 0 for `serde 1.0.0` and exit 1 for
       `serde 999.0.0`.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 4: `publish.yml` and the release mode of the install checks
 
@@ -242,14 +242,16 @@ HTTP 404 for the crate file, which means "no such crate": exit 1). The offline t
 - `publish.yml` as in the table above.
 
 **Acceptance criteria:**
-- [ ] Locally, with the host target's local build, serve the tree
+- [x] Locally, with the host target's local build, serve the tree
       `<root>/vinexhq/vinex/releases/download/v<version>/` with `python3 -I -m
       http.server` and run `install-check.sh release --github-base http://127.0.0.1:<port>`.
       It prints `ok 26`; a wrong `--version` prints `FAIL 26`. Record both.
 - [ ] After push, `gh workflow view publish.yml` shows the workflow parsed. It has no run
       until H7.
-- [ ] `grep -n 'secrets' .github/workflows/publish.yml` matches nothing.
-- [ ] The gate passes.
+      _Not possible before merge (HTTP 404: GitHub lists a workflow from the default
+      branch); checked with `actionlint`, moved to H5 step 4. Handover, deviation 2._
+- [x] `grep -n 'secrets' .github/workflows/publish.yml` matches nothing.
+- [x] The gate passes.
 
 ### Task 5: The crate package (design D6, case 24)
 
@@ -266,11 +268,11 @@ HTTP 404 for the crate file, which means "no such crate": exit 1). The offline t
 - A `package` job in `ci.yml` runs case 24.
 
 **Acceptance criteria:**
-- [ ] `cargo package --list --locked` locally prints only the included paths (list in the
+- [x] `cargo package --list --locked` locally prints only the included paths (list in the
       Handover).
-- [ ] `cargo publish --dry-run --locked` exits 0 locally and in the PR's `package` job.
-- [ ] `dist plan` still lists vinex.
-- [ ] The gate passes.
+- [x] `cargo publish --dry-run --locked` exits 0 locally and in the PR's `package` job.
+- [x] `dist plan` still lists vinex.
+- [x] The gate passes.
 
 ### Task 6: `0.1.0-alpha.1`, the README's Install section, CONTRIBUTING's "Releasing"
 
@@ -317,13 +319,13 @@ CONTRIBUTING's "Releasing" is the human's procedure, the H6 and H7 steps below
 verbatim, including the recovery.
 
 **Acceptance criteria:**
-- [ ] `cargo run -q -- --version` prints `vinex 0.1.0-alpha.1`.
-- [ ] In a scratch clone, `dist plan --tag v0.1.0-alpha.1` exits 0, with the title
+- [x] `cargo run -q -- --version` prints `vinex 0.1.0-alpha.1`.
+- [x] In a scratch clone, `dist plan --tag v0.1.0-alpha.1` exits 0, with the title
       `0.1.0-alpha.1 - <today>`.
-- [ ] `sh scripts/release-check.sh --ref refs/heads/main --version 0.1.0-alpha.1
+- [x] `sh scripts/release-check.sh --ref refs/heads/main --version 0.1.0-alpha.1
       --changelog CHANGELOG.md --remote https://github.com/vinexhq/vinex.git` prints
       `release-check: ok v0.1.0-alpha.1`.
-- [ ] The gate passes (the README is read by tests in `tests/contract.rs` and
+- [x] The gate passes (the README is read by tests in `tests/contract.rs` and
       `tests/text.rs`).
 
 ### Task 7: Refresh the musl and macOS perf limits from the release runs
@@ -342,10 +344,10 @@ comment above `OBSERVED` with the runs used. Leave the Windows entries to phase 
 record, unless they also come from `release.yml` by then.
 
 **Acceptance criteria:**
-- [ ] The comment above `OBSERVED` names the runs used, at least 10 per target.
-- [ ] The PR run after the commit: both `perf` jobs green with `--enforce`; the old and new
+- [x] The comment above `OBSERVED` names the runs used, at least 10 per target.
+- [x] The PR run after the commit: both `perf` jobs green with `--enforce`; the old and new
       values in the Handover.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 8: Finish the feature; hand over to the human
 
@@ -462,11 +464,11 @@ pull request.
 
 ## Phase acceptance
 
-- [ ] Cases 22–24 pass in CI; `release-check` and `draft-release` are present and
+- [x] Cases 22–24 pass in CI; `release-check` and `draft-release` are present and
       skipped on pull requests and `main`.
-- [ ] `draft-release`'s logic and the release mode of the install checks are tested
+- [x] `draft-release`'s logic and the release mode of the install checks are tested
       offline (tasks 2 and 4).
-- [ ] Gate green on every commit; every commit signed off.
+- [x] Gate green on every commit; every commit signed off.
 - [ ] Adversarial review in `reviews/m4-installable-alpha/phase-06-release-path.md`, all
       blockers and should-fix items resolved, before task 7 deletes the directory.
       Its summary goes into the PR description.
@@ -474,7 +476,346 @@ pull request.
 
 ## Handover
 
-_Filled in by the author: the commit range, the gate result per commit, the test count,
-the run URLs and per-job results, the package file list, `dist plan`'s output for the
-tag, the local `ok 26` / `FAIL 26` runs, and deviations. After H7, if asked: the
-`publish.yml` run URL with cases 26–29._
+**Status: tasks 1–7 done, gated and green in CI; awaiting the phase's adversarial review.
+Task 8 (retrospective, rebase on `main`, PR description, `gh pr ready`, deleting
+`reviews/`) waits for that review: the review file must exist before task 8 deletes the
+directory, and the PR description summarises it. Tasks 9–11 are the human's (below).**
+
+**Commits** (base `43e4c3a`, the phase 5 close; each made with `<gate> && git commit -s`,
+co-authored):
+
+| Commit | What | Gate |
+|--------|------|------|
+| `83ca3f9` | task 1: `scripts/release-check.sh`, five tests; `workflow_dispatch` and `release-check` in `release.yml` | PASS, 741 tests |
+| `98dd904` | task 2: `scripts/draft-release.sh`, ten tests against a stub `gh`; `draft-release` | PASS, 751 tests |
+| `b39f251` | task 3: `scripts/crate-published.sh`, four tests against a local index; `release-scripts` | PASS, 755 tests |
+| `0adc923` | task 4: `publish.yml`; `install-check.sh release` / `unknown-version`, `install-check.ps1 release`; four tests; cases 26 and 28 in `install-check.yml` | PASS, 759 tests |
+| `8593fce` | task 5: `Cargo.toml` `include`, `publish = false` and `[package.metadata.dist]` removed; `package` in `ci.yml` | PASS, 759 tests |
+| `f7f9c59` | task 6: `0.1.0-alpha.1`, `CHANGELOG.md`, README Install, CONTRIBUTING Releasing; one test | PASS, 760 tests |
+| `d3cf1b8` | task 7: `perf.py` `OBSERVED` and `BENCH_REF` re-recorded | PASS, 760 tests |
+
+Gate: `/private/tmp/m4p6/gate.sh`, `set -euo pipefail`, one `&&` chain ending in `&& echo
+PASS`, output to a log: `cargo nextest run`, clippy, fmt, `calc --check SPEC.md`,
+`python3 -I scripts/oracle.py --check tests/builtins/`, Windows clippy. Seen failing
+first (exit 1, no `PASS`, with a stub `cargo` whose `fmt` fails). Each commit was made
+with `<gate> && git commit -s`; then the whole range re-run with `git rebase 43e4c3a --exec '<gate>'` (log per commit under `/private/tmp/m4p6/rebase/`): exit 0, `PASS` on all seven, test counts as in the table, commit SHAs unchanged. Test count at the tip: **760** (736 at
+`43e4c3a`; 24 added). `actionlint` is clean on the four workflows; `shellcheck` on the
+three new scripts and `install-check.sh`.
+
+**Task 1.** Tests (`cargo nextest run release_check`, 5): ok; no section (an
+`[Unreleased]` section, `[0.1.0-alpha.10]` and a mention in passing don't count); the tag
+on a fixture bare remote; `refs/heads/feature`, `refs/heads/main-2` and a tag ref; and an
+unreadable remote → exit 2, never "no tag" (an addition). The first four failed against
+the missing or partial script; the fifth was written after its code and seen failing with
+that branch broken. Fixtures run git through `isolated()` (no inherited `GIT_*`). Against
+the real remote with the alpha: `release-check: ok v0.1.0-alpha.1`.
+
+**Task 2.** Tests (`cargo nextest run draft_release`, 10): the seven of the phase file,
+plus an error from `gh release view` other than `release not found` → exit 2 before any
+create (the real `gh` 2.76.0 prints `release not found`, exit 1, for a missing release:
+checked read-only on `v999.0.0`); an asset in the draft that the run didn't make →
+`unexpected asset`; a manifest tag that isn't `v<app_version>` in the release tag form
+(`--clobber`, `v0.1.0-alpha.2` for `0.1.0-alpha.1`, a space, no `v`) → refused before any
+`gh` call. Tests 6 and 7 passed at once and were seen failing with `--prerelease` always
+passed and `--draft` removed. Run by hand on the real `dist` artifact of run 48983280057
+with the stub: exit 0, the 18 digests in the summary. dist infers the tag
+`v0.1.0-alpha.1` and the title `0.1.0-alpha.1 - 2026-12-12` from `Cargo.toml` and the
+changelog without `--tag` (checked with `dist plan` with and without it), so `build` and
+`global` are unchanged.
+Actions pinned (latest release tags): `actions/attest-build-provenance` v4.2.2
+`4d101475d8b20a2381f78447822ac1eab6504dd8`, `rust-lang/crates-io-auth-action` v1.0.6
+`3268eb413133e2960fa4ae0e963ca76380c54cd9`, `actions/download-artifact` v8.0.2
+`9000827ccba6bdab643e8b6fd33ac0654aef8333` (the pin already in use). All three tags are
+commits, not annotated tags.
+
+**Task 3.** Tests (`cargo nextest run crate_published`, 4): unreachable index → 2
+(`curl: (7)`); a fixture index served by `python3 -I -m http.server` → 0 for `serde
+1.0.0`, 1 for `999.0.0`, `1.0`, `1.0.0-rc` and a crate it lacks (404); the path rule for
+`a`, `ab`, `abc`, `abcd`, `vinex`, `ViNeX`; a redirect (HTTP 301) → 2 (seen failing with
+any status read as "not published"). Against crates.io locally: `serde 1.0.0` 0,
+`serde 999.0.0` 1, `vinex 0.1.0-alpha.1` 1, a missing crate 1.
+
+**Task 4.** Tests (4): `release` → `ok 26` against a stub installer served as release
+`v1.2.3`, which also shows the installer got `VINEX_INSTALLER_GITHUB_BASE_URL`; a wrong
+`--version` → `FAIL 26: expected vinex 1.2.4 2, exit 0 / got vinex 1.2.3 2, exit 0`;
+`unknown-version` → `ok 28`; a tag that exists → `FAIL 28` (seen failing with the check
+disabled). Local acceptance, the host's real build (`dist build` in a scratch clone at
+`0.1.0-alpha.1`, aarch64-apple-darwin), served as
+`<root>/vinexhq/vinex/releases/download/v0.1.0-alpha.1/`:
+- `install-check.sh release --tag v0.1.0-alpha.1 --version 0.1.0-alpha.1 --github-base
+  http://127.0.0.1:60034` → `downloading vinex 0.1.0-alpha.1 aarch64-apple-darwin`,
+  `ok 26`, exit 0;
+- `--version 0.1.0-alpha.2` → `FAIL 26: expected vinex 0.1.0-alpha.2 2, exit 0 / got vinex
+  0.1.0-alpha.1 2, exit 0`, exit 1;
+- `unknown-version --tag v0.1.0-alpha.99` → sh exit 0, pipefail exit 22, both with
+  `curl: (22) The requested URL returned error: 404`, `ok 28`.
+On every pull request, `install-check.yml` now runs case 26 (sh on the four Unix hosts,
+PowerShell on both Windows runners) and case 28 (Unix hosts) against the run's own
+artifacts laid out under `<url>/gh` as GitHub's release downloads: run 48986445084 printed
+`ok 26` on all six and `ok 28` on all four.
+`grep -n 'secrets' .github/workflows/publish.yml` matches nothing.
+`gh workflow view publish.yml` → `HTTP 404: workflow publish.yml not found on the default
+branch`: GitHub registers a workflow from the default branch, or from a branch once one
+of its events fires there, and neither `release` nor `workflow_dispatch` fires from a pull
+request. Checked with `actionlint` instead; the human sees it listed after H5 (deviation 2).
+
+**Task 5.** `cargo package --list --locked` (32 entries): `.cargo_vcs_info.json`,
+`CHANGELOG.md`, `Cargo.lock`, `Cargo.toml`, `Cargo.toml.orig`, `LICENSE-APACHE`,
+`LICENSE-MIT`, `README.md`, `THIRD-PARTY-NOTICES.txt` and 23 files under `src/`. Nothing
+under `tests/`, `plans/`, `reviews/`, `fuzz/`, `scripts/`, `examples/`, `schema/`,
+`.github/`, `.claude/`, and no `SPEC.md`. `cargo publish --dry-run --locked` exits 0
+locally (`Packaged 32 files, 1.2MiB (315.1KiB compressed)`, `Verifying`, `aborting upload
+due to dry run`; one warning per integration test left out) and in the PR's `package`
+job (job 150674548026). `dist plan` still lists vinex (`announcing v0.1.0-alpha.1`,
+`vinex 0.1.0-alpha.1`, the 18 files).
+
+**Task 6.** `cargo run -q -- --version` → `vinex 0.1.0-alpha.1`. In a scratch clone at
+`f7f9c59`, `dist plan --tag v0.1.0-alpha.1` exits 0: tag `v0.1.0-alpha.1`, title
+`0.1.0-alpha.1 - 2026-12-12`, prerelease `true`. `sh scripts/release-check.sh --ref
+refs/heads/main --version 0.1.0-alpha.1 --changelog CHANGELOG.md --remote
+https://github.com/vinexhq/vinex.git` → `release-check: ok v0.1.0-alpha.1`. A new test,
+`the_readme_installs_the_crates_version`, red first, pins the README's download-then-run,
+pipe, PowerShell and `cargo install` lines to `CARGO_PKG_VERSION`. Checked by running
+them: an unmanaged install creates its directory and writes nothing to `GITHUB_PATH` (the
+README says so). GitHub's immutable releases page: a published immutable release can be
+deleted, its tag then deleted, but "you cannot reuse the same tag name"; title and notes
+stay editable, assets can't change (written into CONTRIBUTING's recovery).
+
+**Task 7.** The last 20 `release.yml` perf jobs per target on this branch (17 on
+Windows, all it had), leaving out the deliberately red runs 48924275738 and 48934115975
+(balance.vx's time there is a best of three). Runs: musl 48931852677 to 48986445084;
+macOS the same without 48985949175 (cancelled) and with 48931144845; Windows
+48933367257 to 48986445084. `BENCH_REF` 0.63 → 0.6 (benchmarks 0.467 to 0.841 s). The
+PR run after the commit, 48987568837: the three `perf` jobs green with `--enforce`
+(`cases at 0.99` musl, `0.96` macOS, `1.02` Windows; macOS `limits scaled by 1.00`).
+Old → new (median, worst) and limit:
+
+`x86_64-unknown-linux-musl`, seconds:
+
+| Case | Old (median, worst) | Old limit | New (median, worst) | New limit |
+|------|------|------|------|------|
+| `balance.vx` | (3.39, 4.14) | 6.21 | (3.58, 4.48) | 6.72 |
+| `concatmany.vx` | (1.47, 2.02) | 3.03 | (1.47, 1.95) | 2.92 |
+| `convention.vx` | (0.58, 0.71) | 1.06 | (0.61, 0.77) | 1.16 |
+| `countmany.vx` | (3.28, 4.58) | 6.87 | (4.27, 5.22) | 7.83 |
+| `datecols.vx` | (4.06, 4.42) | 6.63 | (3.96, 4.93) | 7.39 |
+| `decls.vx` | (1.16, 1.46) | 2.19 | (1.33, 1.7) | 2.55 |
+| `exceland.vx` | (0.02, 0.03) | 1.00 | (0.02, 0.03) | 1.00 |
+| `excelmax.vx` | (3.01, 4.32) | 6.48 | (3.0, 4.52) | 6.78 |
+| `excelmaxnum.vx` | (17.15, 22.26) | 33.39 | (15.27, 22.71) | 34.06 |
+| `excelmedian.vx` | (4.03, 5.08) | 7.62 | (4.35, 5.14) | 7.71 |
+| `excelor.vx` | (3.86, 5.59) | 8.38 | (3.78, 5.77) | 8.65 |
+| `excelserials.vx` | (1.48, 1.89) | 2.83 | (1.73, 2.02) | 3.03 |
+| `exceltext.vx` | (0.22, 0.27) | 1.00 | (0.23, 0.29) | 1.00 |
+| `findmany.vx` | (4.84, 6.56) | 9.84 | (5.65, 6.88) | 10.32 |
+| `findneedle.vx` | (0.86, 2.24) | 2.58 | (1.69, 2.38) | 3.57 |
+| `grid.vx` | (0.38, 0.49) | 1.00 | (0.43, 0.55) | 1.00 |
+| `gridshare.vx` | (0.71, 0.89) | 1.33 | (0.8, 1.0) | 1.50 |
+| `gridsparse.vx` | (0.03, 0.04) | 1.00 | (0.03, 0.04) | 1.00 |
+| `holders.vx` | (1.02, 1.95) | 2.92 | (1.31, 2.03) | 3.04 |
+| `magnitudes.vx` | (0.93, 1.1) | 1.65 | (1.03, 1.27) | 1.91 |
+| `magnitudes_json.vx` | (1.66, 1.96) | 2.94 | (1.85, 2.24) | 3.36 |
+| `names.vx` | (0.37, 0.5) | 1.00 | (0.42, 0.56) | 1.00 |
+| `rates.vx` | (0.06, 0.09) | 1.00 | (0.08, 0.11) | 1.00 |
+| `share.vx` | (0.57, 0.73) | 1.09 | (0.61, 0.79) | 1.19 |
+| `sorttext.vx` | (2.84, 3.56) | 5.34 | (3.2, 3.75) | 5.62 |
+| `summany.vx` | (2.96, 4.42) | 6.63 | (3.79, 5.07) | 7.61 |
+| `textlist.vx` | (0.58, 0.98) | 1.47 | (0.79, 1.16) | 1.74 |
+| `xlookupearly.vx` | (2.57, 3.91) | 5.87 | (2.67, 3.4) | 5.10 |
+| `xlookuplengths.vx` | (1.64, 2.06) | 3.09 | (1.8, 2.26) | 3.39 |
+| `xlookupmany.vx` | (1.89, 4.42) | 5.67 | (1.69, 2.39) | 3.58 |
+
+`aarch64-apple-darwin`, seconds:
+
+| Case | Old (median, worst) | Old limit | New (median, worst) | New limit |
+|------|------|------|------|------|
+| `balance.vx` | (6.76, 8.96) | 10.00 | (7.71, 9.01) | 10.00 |
+| `concatmany.vx` | (2.85, 3.33) | 5.00 | (2.4, 2.91) | 4.37 |
+| `convention.vx` | (0.71, 1.53) | 2.13 | (0.7, 1.28) | 1.92 |
+| `countmany.vx` | (6.08, 8.02) | 12.03 | (5.13, 7.22) | 10.83 |
+| `datecols.vx` | (8.35, 10.75) | 16.12 | (7.05, 10.21) | 15.32 |
+| `decls.vx` | (1.64, 2.48) | 3.00 | (1.65, 2.1) | 3.00 |
+| `exceland.vx` | (0.03, 0.04) | 1.00 | (0.03, 0.07) | 1.00 |
+| `excelmax.vx` | (4.69, 5.14) | 7.71 | (3.56, 4.95) | 7.43 |
+| `excelmaxnum.vx` | (18.94, 23.9) | 35.85 | (17.52, 21.58) | 32.37 |
+| `excelmedian.vx` | (4.86, 5.65) | 8.48 | (4.96, 6.24) | 9.36 |
+| `excelor.vx` | (3.97, 7.8) | 11.70 | (3.79, 4.36) | 6.54 |
+| `excelserials.vx` | (3.72, 4.36) | 6.54 | (2.25, 3.17) | 4.75 |
+| `exceltext.vx` | (0.32, 0.35) | 1.00 | (0.29, 0.38) | 1.00 |
+| `findmany.vx` | (9.09, 10.14) | 15.21 | (8.47, 10.27) | 15.40 |
+| `findneedle.vx` | (2.01, 2.44) | 3.66 | (1.82, 2.25) | 3.38 |
+| `grid.vx` | (0.7, 0.96) | 1.44 | (0.54, 0.73) | 1.09 |
+| `gridshare.vx` | (0.99, 1.33) | 2.00 | (1.1, 1.8) | 2.70 |
+| `gridsparse.vx` | (0.07, 0.13) | 1.00 | (0.05, 0.08) | 1.00 |
+| `holders.vx` | (1.19, 1.57) | 2.35 | (1.13, 1.48) | 2.22 |
+| `magnitudes.vx` | (1.9, 2.36) | 3.54 | (1.96, 2.72) | 4.08 |
+| `magnitudes_json.vx` | (3.19, 3.74) | 5.61 | (3.46, 5.17) | 7.75 |
+| `names.vx` | (0.61, 0.98) | 1.47 | (0.55, 0.78) | 1.17 |
+| `rates.vx` | (0.07, 0.17) | 1.00 | (0.08, 0.15) | 1.00 |
+| `share.vx` | (0.87, 1.03) | 1.54 | (0.86, 1.44) | 2.00 |
+| `sorttext.vx` | (9.41, 11.77) | 17.66 | (6.83, 8.9) | 13.35 |
+| `summany.vx` | (9.15, 12.36) | 18.54 | (6.7, 8.68) | 13.02 |
+| `textlist.vx` | (0.78, 0.96) | 1.44 | (0.79, 1.12) | 1.68 |
+| `xlookupearly.vx` | (4.07, 6.12) | 9.18 | (4.12, 6.48) | 9.72 |
+| `xlookuplengths.vx` | (2.87, 4.35) | 6.52 | (2.85, 5.2) | 7.80 |
+| `xlookupmany.vx` | (3.67, 5.11) | 7.67 | (3.55, 4.76) | 7.14 |
+
+`x86_64-pc-windows-msvc`, seconds:
+
+| Case | Old (median, worst) | Old limit | New (median, worst) | New limit |
+|------|------|------|------|------|
+| `balance.vx` | (6.74, 8.34) | 10.00 | (6.66, 7.42) | 10.00 |
+| `concatmany.vx` | (2.98, 3.19) | 4.79 | (2.98, 3.16) | 4.74 |
+| `convention.vx` | (1.02, 1.1) | 1.65 | (1.0, 1.08) | 1.62 |
+| `countmany.vx` | (6.08, 7.26) | 10.89 | (5.8, 7.67) | 11.50 |
+| `datecols.vx` | (7.17, 7.91) | 11.87 | (6.97, 7.73) | 11.60 |
+| `decls.vx` | (2.23, 2.47) | 3.00 | (2.23, 2.69) | 3.00 |
+| `exceland.vx` | (0.03, 0.05) | 1.00 | (0.03, 0.05) | 1.00 |
+| `excelmax.vx` | (5.58, 6.53) | 9.79 | (4.84, 5.66) | 8.49 |
+| `excelmaxnum.vx` | (25.45, 44.46) | 66.69 | (23.23, 33.62) | 50.43 |
+| `excelmedian.vx` | (4.76, 6.62) | 9.93 | (4.67, 6.12) | 9.18 |
+| `excelor.vx` | (5.23, 7.48) | 11.22 | (4.73, 5.75) | 8.62 |
+| `excelserials.vx` | (2.59, 2.79) | 4.19 | (2.59, 3.09) | 4.63 |
+| `exceltext.vx` | (0.44, 0.49) | 1.00 | (0.44, 0.55) | 1.00 |
+| `findmany.vx` | (12.52, 18.14) | 27.21 | (12.31, 17.11) | 25.66 |
+| `findneedle.vx` | (6.27, 10.93) | 16.39 | (6.2, 10.22) | 15.33 |
+| `grid.vx` | (0.75, 0.91) | 1.36 | (0.75, 0.91) | 1.36 |
+| `gridshare.vx` | (1.33, 1.44) | 2.16 | (1.31, 1.36) | 2.04 |
+| `gridsparse.vx` | (0.06, 0.08) | 1.00 | (0.05, 0.06) | 1.00 |
+| `holders.vx` | (1.41, 1.51) | 2.27 | (1.41, 1.55) | 2.33 |
+| `magnitudes.vx` | (1.66, 1.8) | 2.70 | (1.64, 1.81) | 2.71 |
+| `magnitudes_json.vx` | (2.88, 3.14) | 4.71 | (2.84, 3.08) | 4.62 |
+| `names.vx` | (0.73, 0.94) | 1.41 | (0.73, 0.83) | 1.24 |
+| `rates.vx` | (0.11, 0.12) | 1.00 | (0.11, 0.12) | 1.00 |
+| `share.vx` | (1.09, 1.17) | 1.75 | (1.05, 1.27) | 1.91 |
+| `sorttext.vx` | (6.55, 7.29) | 10.94 | (6.45, 7.16) | 10.74 |
+| `summany.vx` | (8.19, 9.32) | 13.98 | (7.89, 8.66) | 12.99 |
+| `textlist.vx` | (1.11, 1.17) | 1.75 | (1.11, 1.28) | 1.92 |
+| `xlookupearly.vx` | (5.01, 6.85) | 10.27 | (5.0, 5.45) | 8.18 |
+| `xlookuplengths.vx` | (3.59, 4.27) | 6.40 | (3.59, 4.03) | 6.04 |
+| `xlookupmany.vx` | (3.7, 13.51) | 11.10 | (3.39, 7.31) | 10.17 |
+
+**CI on `d3cf1b8`** (all green):
+- CI <https://github.com/vinexhq/vinex/actions/runs/48987568946>: `gates` ×3, `fuzz`,
+  `dco`, `package`.
+- Release <https://github.com/vinexhq/vinex/actions/runs/48987568837>: `build` ×6,
+  `global`, `perf` ×3, `install-check` ×9, `release-scripts` success; `release-check` and
+  `draft-release` **skipped**.
+- Dependencies <https://github.com/vinexhq/vinex/actions/runs/48987568812>: `deny`,
+  `notices`, `advisories`.
+- `release-scripts` (run 48986445084): `crate-published.sh serde 1.0.0: exit 0 (expected
+  0)`, `crate-published.sh serde 999.0.0: exit 1 (expected 1)`.
+
+**Red, once each** (temporary commit `10be092`, dropped next; not in the branch):
+Each new check was seen red in CI, failing for its own reason, then the commit was dropped
+(`git reset --hard d3cf1b8`, force-pushed with a lease). Both temporary commits change
+only workflow lines and `Cargo.toml`'s `include`, were never gated, and are not in the
+branch.
+- `10be092`, CI <https://github.com/vinexhq/vinex/actions/runs/48989166283>, Release
+  <https://github.com/vinexhq/vinex/actions/runs/48989166299>:
+  - `release-scripts` (expects exit 0 for `serde 999.0.0`): `crate-published.sh serde
+    999.0.0: exit 1 (expected 0)`, job failure.
+  - `package` (`include` gains `tests/cli.rs`): the list ends in `tests/cli.rs`, the grep
+    prints the match, then `the package holds the paths above`; job failure. `gates` ×3 and `dco` stay green (`fuzz` was cancelled by the next push).
+  - `install-check`, case 26 with `--version "$version-wrong"`: `FAIL 26: expected vinex
+    0.1.0-alpha.1-wrong 2, exit 0 / got vinex 0.1.0-alpha.1 2, exit 0` on the four Unix
+    hosts. On both Windows runners: `FAIL 26: expected vinex 0.1.0-alpha.1-wrong, 2, exit 0
+    twice / got vinex 0.1.0-alpha.1, 2, exit 0 then 0`. The three container rows stay
+    green: they run neither case. `build`, `global` and `perf` stay green.
+  - Case 28 didn't run there: case 26 ended the step first.
+- `c27b7a1`, case 28 alone, given the existing tag `v$version`: Release
+  <https://github.com/vinexhq/vinex/actions/runs/48989943882>: on the four Unix hosts
+  `ok 26`, then `FAIL 28: expected exit 0 (sh) and 22 (pipefail), curl's 404, nothing
+  installed / got  sh: no curl 404 on stderr; sh: installed .config … .local/bin/vinex …;
+  pipefail: exit 0, not 22; …`. Job failure. The Windows and container rows (no case 28),
+  `release-scripts` and the whole CI run
+  (<https://github.com/vinexhq/vinex/actions/runs/48989943853>) stay green.
+
+**Deviations** (none user-visible):
+1. `publish.yml` has a `tag` job that checks the tag against the release tag form and
+   gives the others the tag and the version; the phase's jobs `need` it (internal).
+2. `gh workflow view publish.yml` can't show the workflow before it is on `main`
+   (task 4); checked with `actionlint`, and added to H5's steps.
+3. Cases 26 (both installers) and 28 also run on every pull request, in
+   `install-check.yml`, against the run's artifacts served locally as a release (an
+   addition; task 4 touched five files). The design's case 28 row says "runs only
+   here, not on every pull request, N5"; N5's reason was that it "depends on the
+   network" (GitHub). The pull-request runs never reach GitHub: they use the local
+   server, so they add no network dependency. `verify-unknown-version` still runs case
+   28 against GitHub at H7. For the reviewer to judge.
+4. Stricter scripts than the phase file asks: `release-check.sh` exits 2 on an unreadable
+   remote; `draft-release.sh` exits 2 when `gh` can't say whether the release exists,
+   refuses an unexpected asset in the draft, and checks the manifest's tag; and
+   `crate-published.sh` exits 2 on any HTTP status but 200 and 404. Each has its test.
+5. Task 6 touched six files (`tests/release_files.rs`: the README test).
+6. `verify-crate` reads the toolchain from the tag's `rust-toolchain.toml` (1.100.1 today)
+   instead of naming 1.100.1.
+7. Task 7 also re-recorded Windows (as instructed). On macOS, each job's speed for the
+   worst is recomputed from its benchmark and the new `BENCH_REF`, not the "limits scaled
+   by" it printed under the old one (0.63): one basis for all 20 jobs.
+8. `release-check` and the `release.yml` jobs install `cargo-deny` without a cache (a
+   release run restores nothing a pull request could have written).
+
+### Human steps (tasks 9–11), ready to hand over
+
+**H5 — required checks and merge.** After task 8 marks the pull request ready and it is
+green:
+1. Settings → Rules → Rulesets → the `main` ruleset → "Require status checks to pass":
+   it requires `gates (ubuntu-latest)`, `gates (macos-latest)`, `gates (windows-latest)`
+   and `fuzz` today. Add, by these exact names:
+   - `dco`, `package` (`ci.yml`);
+   - `deny`, `notices` (`deny.yml`; not `advisories`);
+   - `build (aarch64-apple-darwin)`, `build (aarch64-pc-windows-msvc)`,
+     `build (aarch64-unknown-linux-musl)`, `build (x86_64-apple-darwin)`,
+     `build (x86_64-pc-windows-msvc)`, `build (x86_64-unknown-linux-musl)`, `global`;
+   - `perf (aarch64-apple-darwin)`, `perf (x86_64-pc-windows-msvc)`,
+     `perf (x86_64-unknown-linux-musl)`;
+   - `release-scripts`;
+   - `install-check (macos-15, aarch64-apple-darwin) / run`,
+     `install-check (macos-15-intel, x86_64-apple-darwin) / run`,
+     `install-check (ubuntu-22.04, x86_64-unknown-linux-musl) / run`,
+     `install-check (ubuntu-22.04, x86_64-unknown-linux-musl, alpine:3) / run`,
+     `install-check (ubuntu-22.04, x86_64-unknown-linux-musl, debian:bookworm-slim) / run`,
+     `install-check (ubuntu-22.04-arm, aarch64-unknown-linux-musl) / run`,
+     `install-check (ubuntu-22.04-arm, aarch64-unknown-linux-musl, alpine:3) / run`,
+     `install-check (windows-11-arm, aarch64-pc-windows-msvc) / run`,
+     `install-check (windows-2022, x86_64-pc-windows-msvc) / run`.
+   Not `release-check` or `draft-release`: they run only on a release dispatch.
+2. Settings → General → turn on **"Require contributors to sign off on web-based
+   commits"** (or `gh api -X PATCH repos/vinexhq/vinex -F web_commit_signoff_required=true`;
+   `gh api repos/vinexhq/vinex --jq .web_commit_signoff_required` → `true`).
+3. Review the pull request.
+4. Squash-merge it. Then `gh workflow view publish.yml` lists the workflow (it can't
+   before; deviation 2).
+
+**H6 — the first crates.io version, by hand** (after H5, before H7), on your machine:
+1. Sign in to crates.io and create an API token (scope `publish-new`).
+2. `git checkout <merge commit> && cargo publish --locked`.
+3. On crates.io: vinex → Settings → Trusted Publishing → add GitHub: owner `vinexhq`,
+   repository `vinex`, workflow `publish.yml`, environment `crates-io`.
+4. Delete the token.
+
+**H7 — the release** (after H5 and H6):
+1. Actions → `release.yml` → **Run workflow** on `main` (or
+   `gh workflow run release.yml --ref main`).
+2. When the run is green, open the draft **linked in the run summary**, check its 18
+   assets against the summary's digests, and click **Publish release** (as a
+   prerelease).
+3. Watch `publish.yml`: `verify-release`, `verify-attestations` and
+   `verify-unknown-version` (cases 26–28).
+4. If they are green, approve `crates-io`. alpha.1 is skipped as already published (H6).
+5. Watch `verify-crate` (case 29).
+
+Recovery:
+- A red release run, or a draft not published, leaves nothing public: delete the draft.
+- A red `verify-release`: the release is public, and the run published no crate.
+  - Delete the release, or mark it broken in its notes (title and notes stay editable;
+    after deleting the release its tag can be deleted, but the tag name can never be
+    used again).
+  - **For alpha.1, also `cargo yank --version 0.1.0-alpha.1 vinex`**, since H6
+    published it.
+  - Fix, then release the next alpha. Version numbers are never reused.
+- A red `verify-crate`: `cargo yank` that version, and release the next alpha.
+- `publish.yml` can be dispatched with a tag to re-run the checks.
+
+The same steps are CONTRIBUTING.md's "Releasing".
