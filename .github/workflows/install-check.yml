@@ -58,10 +58,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The installer checks the archive's checksum only if sha256sum is
-          # on PATH; macOS keeps it in /sbin.
-          case ":$PATH:" in *:/sbin:*) ;; *) PATH="$PATH:/sbin" ;; esac
-          echo "sha256sum: $(command -v sha256sum || echo none)"
+          if [ -n "$CONTAINER" ]; then
+            if [ "$MODE" != run ]; then
+              echo "::error::a container row can't be pending ($CONTAINER)"
+              exit 1
+            fi
+            # Each image, pinned by the digest of its multi-platform index,
+            # and the setup it gets. To refresh a pin:
+            # `docker buildx imagetools inspect <image>`, its "Digest:" line.
+            case "$CONTAINER" in
+            debian:bookworm-slim)
+              image=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+              setup='apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null'
+              ;;
+            alpine:3)
+              image=alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+              setup=:
+              ;;
+            *)
+              echo "::error::no pinned image for $CONTAINER"
+              exit 1
+              ;;
+            esac
+          else
+            # The installer checks the archive's checksum only if sha256sum
+            # is on PATH; macOS keeps it in /sbin.
+            case ":$PATH:" in *:/sbin:*) ;; *) PATH="$PATH:/sbin" ;; esac
+            echo "sha256sum: $(command -v sha256sum || echo none)"
+          fi
           if command -v python3 >/dev/null 2>&1 && python3 -c '' >/dev/null 2>&1; then
             py=python3
           else
@@ -85,25 +109,19 @@ jobs:
             version=$("$py" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["releases"][0]["app_version"])' "$native/dist-manifest.json")
           fi
           if [ -n "$CONTAINER" ]; then
-            test "$MODE" = run
-            case "$CONTAINER" in
-            debian:*) setup='apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null' ;;
-            alpine:*) setup=: ;;
-            *) echo "no setup for $CONTAINER"; exit 1 ;;
-            esac
-            docker pull -q "$CONTAINER"
+            docker pull -q "$image"
             # Design D5's premise: can a fresh container of this image
             # extract a .tar.xz? Recorded, not enforced.
             ctl=$(mktemp -d)
             echo control >"$ctl/file.txt"
             tar -cJf "$ctl/ctl.tar.xz" -C "$ctl" file.txt
             ctl_status=0
-            docker run --rm -v "$ctl:/c:ro" -w /tmp "$CONTAINER" tar xf /c/ctl.tar.xz >"$ctl/out" 2>&1 || ctl_status=$?
+            docker run --rm -v "$ctl:/c:ro" -w /tmp "$image" tar xf /c/ctl.tar.xz >"$ctl/out" 2>&1 || ctl_status=$?
             echo "control: tar xf ctl.tar.xz in a fresh $CONTAINER: exit $ctl_status"
             sed 's/^/    control| /' "$ctl/out"
             docker run --rm --network host -v "$GITHUB_WORKSPACE:/w:ro" -v "$native:/s" \
               -e URL="$url" -e TARGET -e VERSION="$version" -e CASES -e LOGIN_SHELL \
-              "$CONTAINER" sh -c "$setup"' && sh /w/scripts/install-check.sh run --dir /s --url "$URL" --target "$TARGET" --version "$VERSION" --cases "$CASES" --shell "$LOGIN_SHELL"'
+              "$image" sh -c "$setup"' && echo "sha256sum in the container: $(command -v sha256sum || echo none)" && sh /w/scripts/install-check.sh run --dir /s --url "$URL" --target "$TARGET" --version "$VERSION" --cases "$CASES" --shell "$LOGIN_SHELL"'
           elif [ "$MODE" = run ]; then
             sh scripts/install-check.sh run --dir "$served" --url "$url" --target "$TARGET" --version "$version" --cases "$CASES" --shell "$LOGIN_SHELL"
           else
