@@ -162,11 +162,11 @@ files come through `include` in `dist-workspace.toml`.
 **What to implement:** as in the reference material.
 
 **Acceptance criteria:**
-- [ ] `cargo metadata --format-version 1 --no-deps | python3 -I -c 'import json,sys;
+- [x] `cargo metadata --format-version 1 --no-deps | python3 -I -c 'import json,sys;
       p=json.load(sys.stdin)["packages"][0]; print(p["license"], p["rust_version"])'`
       prints `MIT OR Apache-2.0 1.100`.
-- [ ] `LICENSE-APACHE`'s SHA-256 equals the second source's.
-- [ ] `cargo run -q -- calc --check SPEC.md` passes; the gate passes.
+- [x] `LICENSE-APACHE`'s SHA-256 equals the second source's.
+- [x] `cargo run -q -- calc --check SPEC.md` passes; the gate passes.
 
 ### Task 2: `cargo deny` and the yanked serde
 
@@ -188,12 +188,12 @@ files come through `include` in `dist-workspace.toml`.
     phase 6's `release-check` blocks a release on it.
 
 **Acceptance criteria:**
-- [ ] Locally: `cargo deny --locked check` prints `advisories ok, bans ok, licenses ok,
+- [x] Locally: `cargo deny --locked check` prints `advisories ok, bans ok, licenses ok,
       sources ok`.
-- [ ] Case 19's failing scratch run is recorded.
-- [ ] The PR run: `deny` green; `advisories` ran, because this pull request changes
+- [x] Case 19's failing scratch run is recorded.
+- [x] The PR run: `deny` green; `advisories` ran, because this pull request changes
       `Cargo.lock`.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 3: Third-party notices, checked in and bundled
 
@@ -211,12 +211,12 @@ files come through `include` in `dist-workspace.toml`.
   MSVC-runtime section to `about.hbs`. Quote the clause in the Handover either way.
 
 **Acceptance criteria:**
-- [ ] `cargo about generate --frozen about.hbs` reproduces the file byte for byte, also
+- [x] `cargo about generate --frozen about.hbs` reproduces the file byte for byte, also
       with `--offline`.
-- [ ] The file names no `vinex` crate section, and has the Rust standard library and
+- [x] The file names no `vinex` crate section, and has the Rust standard library and
       musl sections.
-- [ ] Case 20's failing scratch run is recorded; the PR's `notices` job is green.
-- [ ] The gate passes.
+- [x] Case 20's failing scratch run is recorded; the PR's `notices` job is green.
+- [x] The gate passes.
 
 ### Task 4: Archive contents (case 18, first part)
 
@@ -235,20 +235,175 @@ files come through `include` in `dist-workspace.toml`.
 - Each `build` job runs the script on its archive with the phase-4 list.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run archive_check` passes, and was seen failing.
-- [ ] The PR run's six `build` jobs show the check passing.
-- [ ] The gate passes.
+- [x] `cargo nextest run archive_check` passes, and was seen failing.
+- [x] The PR run's six `build` jobs show the check passing.
+- [x] The gate passes.
 
 ## Phase acceptance
 
-- [ ] Cases 18 (licences and notices), 19 and 20 pass; `cargo deny --locked check` is
+- [x] Cases 18 (licences and notices), 19 and 20 pass; `cargo deny --locked check` is
       clean.
-- [ ] Gate green on every commit; every commit signed off.
+- [x] Gate green on every commit; every commit signed off.
 - [ ] Adversarial review in `reviews/m4-installable-alpha/phase-04-licences-notices.md`,
       all blockers and should-fix items resolved.
 
 ## Handover
 
-_Filled in by the author: the commit range, the gate result per commit, the test count,
-the run URLs and per-job results, the `LICENSE-APACHE` digests, the U11 clause and the
-decision taken on it, the deliberately failing case 19 and 20 runs, and deviations._
+**Status: implemented, CI green; awaiting the adversarial review.**
+
+**Commits** (base `55df132`, the phase 3 close; each signed off once and co-authored):
+
+| Commit | What | Gate |
+|--------|------|------|
+| `c2d3b87` | task 1: `LICENSE-MIT`, `LICENSE-APACHE`, `license` and `rust-version` in `Cargo.toml`, the SPEC licence line | PASS, 719 tests |
+| `fbacd44` | task 2: `deny.toml`, `cargo update -p serde` (1.0.229 → 1.0.230, with `serde_core` and `serde_derive`), `deny.yml` (`deny`, `advisories`) | PASS, 719 tests |
+| `f19a098` | task 3: `about.toml`, `about.hbs`, `THIRD-PARTY-NOTICES.txt`, `include`, the `notices` job, `.gitattributes` | PASS, 719 tests |
+| `b628ffb` | task 4: `scripts/archive-check.sh`, its test, the `build` step | PASS, 720 tests |
+| `f1ec43e` | task 4: zips listed with bsdtar where `unzip` is missing (Windows runners); no pipe can hide a failing step | PASS, 720 tests |
+
+Gate: `/private/tmp/p4/gate.sh`, `set -euo pipefail`, one `&&` chain ending in `&& echo
+PASS`, output to a log: `cargo nextest run`, clippy, fmt, `calc --check SPEC.md`,
+`python3 -I scripts/oracle.py --check tests/builtins/`, Windows clippy. Seen failing first
+(a copy with `false` in the chain: exit 1, no `PASS`). Each commit was made with
+`<gate> && git commit`. `git rebase --exec /private/tmp/p4/gate-exec.sh 55df132` then ran
+it on all five: 5 × `PASS`, HEAD unchanged. Test count at the tip: **720** (one added,
+`archive_check_reports_missing_and_unexpected_files`). `actionlint` is clean on
+`deny.yml` and `release.yml`. The first gate run of task 1 failed once in
+`calc_keeps_acls_and_extended_attributes` (`ls -le` printed the ACL's UUID instead of
+`user:nobody` while two `cargo install`s loaded the machine); it passed alone and in every
+later run. Unrelated to this phase.
+
+**Tools:** `cargo install cargo-about --version 0.9.3 --locked --features cli` and
+`cargo install cargo-deny --version 0.22.3 --locked`, locally and in CI (cached with
+`actions/cache`, keyed on the version, the OS and `rust-toolchain.toml`; installed with
+`--root ~/.cargo-tools/<tool>`, so a cached copy makes `cargo install` a no-op:
+`Ignored package cargo-deny v0.22.3 is already installed`).
+
+**Task 1.** `cargo metadata … ` prints `MIT OR Apache-2.0 1.100`. `LICENSE-APACHE` is
+`https://www.apache.org/licenses/LICENSE-2.0.txt`, saved in an empty
+`/private/tmp/apache-dl`: SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`;
+the second source, `~/.cargo/registry/src/index.crates.io-…/encoding_rs-0.8.35/LICENSE-APACHE`,
+has the same digest (so do `zeroize-1.8.1`, `utf8_iter-1.1.0` and 12 others), and so does
+the committed blob (`git show HEAD:LICENSE-APACHE`). `repository` was already set.
+
+**Task 2.** Before the update, `cargo deny --locked check advisories` exited 1:
+`error[yanked]: detected yanked crate (try cargo update -p serde)`, the same for
+`serde_core`, `advisories FAILED`. After: `cargo deny --locked check` prints
+`advisories ok, bans ok, licenses ok, sources ok` (no warnings).
+
+Case 19, scratch clone `/private/tmp/p4/scratch19` at `fbacd44`: `bans ok, licenses ok,
+sources ok` (exit 0); then a path crate `gpl-fixture` (`license = "GPL-3.0-only"`) as a
+dependency (`{ path = "gpl-fixture", version = "0.1.0" }`; without `version` bans fails
+too, on a wildcard): exit 4,
+
+```text
+error[rejected]: failed to satisfy license requirements
+  ┌─ /private/tmp/p4/scratch19/gpl-fixture/Cargo.toml:5:12
+5 │ license = "GPL-3.0-only"
+  │            rejected: license is not explicitly allowed
+  ├ GPL-3.0-only - GNU General Public License v3.0 only:
+  ├ gpl-fixture v0.1.0
+    └── vinex v0.1.0
+bans ok, licenses FAILED, sources ok
+```
+
+`advisories` decides in a step (`Does this run check advisories?`): any event but
+`pull_request` checks; a pull request checks when `git diff --name-only
+$BASE_SHA...HEAD` lists `Cargo.toml` or `Cargo.lock` (captured first, then `grep`: no
+`grep -q` on a pipe under `pipefail`). Tried locally against `55df132` (checks) and
+against HEAD (skips).
+
+**Task 3. U11: no MSVC-runtime section.** Visual Studio 2022's licence terms (Enterprise
+and Professional `.docx`, linked from
+`https://visualstudio.microsoft.com/license-terms/vs2022-ga-proenterprise/`; Community's
+reads the same, without the indemnity), section 5:
+
+> DISTRIBUTABLE CODE. … Distributable List. You may copy and distribute the object code
+> form of code listed on the Distributable List located at
+> https://aka.ms/vs/17/redistribution. … Distribution Requirements. For any
+> Distributable Code you distribute, you must: add significant primary functionality to
+> it in your applications; require distributors and external end users to agree to
+> terms that protect the Distributable Code at least as much as this agreement; and
+> indemnify, defend, and hold harmless Microsoft from any claims, including attorneys’
+> fees, related to the distribution or use of your applications, except to the extent
+> that any claim is based solely on the Distributable Code. Distribution Restrictions.
+> You may not: distribute components or runtimes that are marked “Preview”,
+> “Pre-release”, or “Beta”; use Microsoft’s trademarks in your applications’ names or in
+> a way that suggests your applications come from or are endorsed by Microsoft; or
+> modify or distribute the source code of any Distributable Code so that any part of it
+> becomes subject to an Excluded License. …
+
+No clause requires a notice or attribution, so the template has no MSVC section. For the
+human (not a notice question, not decided here): the Distributable List
+(`learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution`) names the CRT
+merge modules and `VC\redist`, not the static libraries (`libcmt.lib`, `libucrt.lib`)
+that `msvc-crt-static` links; and the "agree to terms that protect the Distributable
+Code" requirement is one every MSVC-built open-source binary lives with. Neither changes
+what the notices say.
+
+The notices: 738 lines, SHA-256 `877de5d0…c792`; 16 crate licence sections (40 crate
+lines; proc-macro crates included, as in the POC), then the Rust standard library and
+musl libc. No `vinex` crate section (`grep -n vinex` finds only the header and the
+standard library's "Linked into every vinex binary"). `cargo about generate --frozen`,
+`--offline` and `--locked` all reproduce the file byte for byte. What the template and
+config add beyond the phase file:
+- **Triple braces** for every value: double braces HTML-escape (`&quot;Software&quot;`).
+- **The Rust standard library**: copyright "The Rust Project Developers", used under MIT,
+  the MIT text, and a pointer to `share/doc/rust/COPYRIGHT-library.html` in every
+  toolchain for the notices of its own files and crates (that file is ~10,000 lines and
+  covers every target).
+- **musl**: its `COPYRIGHT` file verbatim, from
+  `git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5` (SHA-256 `f9bc4423…55af`).
+- **`windows-sys` and `windows-link` clarifications** in `about.toml`: their licence files
+  are indented, the scan missed them, and the notices carried the SPDX template
+  (`Copyright (c) <year> <copyright holders>`) instead of "Copyright (c) Microsoft
+  Corporation." The clarification pins the files' SHA-256; with a wrong checksum
+  cargo-about only warns (exit 0) and falls back, so the `notices` job also fails on any
+  `WARN` or `ERROR` from cargo-about, and on an untracked notices file.
+- **`.gitattributes`: `THIRD-PARTY-NOTICES.txt -text`.** `unicode-script`'s licence has
+  CRLF line endings; with the repository's `eol=lf` the checked-in file would differ from
+  every rendering. Now the index holds the bytes cargo-about writes. Task 3 touched six
+  files for it (rule 1's limit is five).
+
+Case 20, scratch clone `/private/tmp/p4/scratch20` at `f19a098`: the case-20 command
+exits 0; then `either = "=1.15.0"` added (`cargo update -w`), the file left: exit 1, the
+diff of `THIRD-PARTY-NOTICES.txt` adding `MIT License (MIT) / Used by: / - either 1.15.0`.
+
+**Task 4.** The test failed first for the right reason (exit 127: no script), then
+passed. dist's zips have no `vinex-<target>/` directory (`README.md` and `vinex.exe` at
+the root, as phase 3's PE check and `perf` already assumed); the script expects
+`vinex-<target>/` in a `.tar.gz` only. Git Bash on the Windows runners has no `unzip`
+(run 48972004836: `unzip: command not found`, exit 2), so `f1ec43e` falls back to
+`bsdtar`, then Windows' `System32\tar.exe` (found through `cygpath -u "$SYSTEMROOT"`);
+tried locally with a `PATH` holding only `bsdtar` and the coreutils. A missing `grep` or
+`comm` now exits non-zero (it read as a matching archive through `|| true` and pipes).
+
+**CI runs** (PR #8; the red commits were pushed on top of the phase, watched, then
+removed by force-pushing the branch back; they are not in its history):
+
+| Run | Commit | Result |
+|-----|--------|--------|
+| [48972004840](https://github.com/vinexhq/vinex/actions/runs/48972004840) (Dependencies) | `af8fbda` (red: `gpl-fixture` dependency, `include` dropped) | `deny` **failed, as intended**: `error[rejected]` on `gpl-fixture/Cargo.toml:5:12`, `GPL-3.0-only`, `bans ok, licenses FAILED, sources ok`; `advisories` ran (Cargo.lock changed), green; `notices` failed on cargo-about's own licence check (`[ERROR] encountered 1 errors resolving licenses`) |
+| [48972004836](https://github.com/vinexhq/vinex/actions/runs/48972004836) (Release) | `af8fbda` (red) | four Unix `build`s **failed, as intended**: `missing vinex-<target>/THIRD-PARTY-NOTICES.txt`; both Windows `build`s failed on `unzip: command not found` (fixed in `f1ec43e`) |
+| [48972395587](https://github.com/vinexhq/vinex/actions/runs/48972395587) (Dependencies) | `797f759` (red, on `f1ec43e`: `either` added with the notices stale, `include` dropped) | `notices` **failed, as intended**: the diff adds `- either 1.15.0`, `::error file=THIRD-PARTY-NOTICES.txt::THIRD-PARTY-NOTICES.txt is stale: run 'cargo about generate --frozen about.hbs -o THIRD-PARTY-NOTICES.txt' (cargo-about 0.9.3) and commit it`; `deny` and `advisories` green |
+| [48972395613](https://github.com/vinexhq/vinex/actions/runs/48972395613) (Release) | `797f759` (red) | all six `build`s **failed, as intended**: `missing vinex-<target>/THIRD-PARTY-NOTICES.txt` on the four Unix runners, `missing THIRD-PARTY-NOTICES.txt` on both Windows runners |
+| [48972734778](https://github.com/vinexhq/vinex/actions/runs/48972734778) (Dependencies) | `f1ec43e` (tip) | **success**: `deny` (`bans ok, licenses ok, sources ok`), `advisories` (`this pull request changes Cargo.toml or Cargo.lock: checking advisories`, green), `notices` |
+| [48972734785](https://github.com/vinexhq/vinex/actions/runs/48972734785) (Release) | `f1ec43e` (tip) | **success**, every job (19): each `build` prints `archive-check: target/distrib/vinex-<target>.<ext> holds the 5 expected files`; `global`, three `perf`, nine `install-check` rows |
+| [48972734703](https://github.com/vinexhq/vinex/actions/runs/48972734703) (CI) | `f1ec43e` (tip) | **success**: gates on ubuntu, macos and windows, fuzz |
+
+From the tip's artifacts: `THIRD-PARTY-NOTICES.txt`, `LICENSE-MIT` and `LICENSE-APACHE`
+in `vinex-x86_64-unknown-linux-musl.tar.gz` and `vinex-x86_64-pc-windows-msvc.zip` have
+the same SHA-256 as the repository's (`877de5d0…`, `7fb62b08…`, `cfc7749b…`).
+
+**Deviations** (none changes the CLI, the language or an exit code):
+- *User-visible*, in every archive: `THIRD-PARTY-NOTICES.txt`'s wording (header "The
+  vinex binaries include the following third-party software…", the standard library
+  section pointing to `COPYRIGHT-library.html`, musl's whole `COPYRIGHT`, no MSVC
+  section), and its CRLF lines in `unicode-script`'s licence. The archives' file lists
+  are as planned; a zip's files sit at its root, not in `vinex-<target>/` as design §1.3
+  says (dist's layout since phase 3, now written down here).
+- *Internal*: `.gitattributes` changed (task 3 has six files); the `about.toml`
+  clarifications; the `notices` job also fails on cargo-about warnings and on an
+  untracked file; `archive-check.sh` lists zips with bsdtar where `unzip` is missing (the
+  phase file said `unzip` was in Git Bash); the red runs were force-pushed away rather
+  than reverted in history.
