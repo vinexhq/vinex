@@ -227,9 +227,10 @@ jobs:
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, pending: true }
           # Minimal containers (cases 12 and 13): Debian slim with only curl
           # added; Alpine with busybox only, the installer fetched by wget.
-          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "debian:bookworm-slim", cases: "1,2" }
-          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2", shell: sh }
-          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2", shell: sh }
+          # Case 7: the image's own sha256sum refuses a tampered archive.
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "debian:bookworm-slim", cases: "1,2,7" }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2,7", shell: sh }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2,7", shell: sh }
     uses: ./.github/workflows/install-check.yml
     with:
       runner: ${{ matrix.runner }}

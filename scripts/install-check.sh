@@ -94,6 +94,12 @@ has() {
     grep -F -x -q -e "$2" "$1"
 }
 
+# The installer printed that it didn't check the archive's checksum (it
+# checks only with a sha256sum on PATH): a corrupted archive would install.
+skipped_checksum() {
+    grep -q 'skipping .*checksum verification' "$out" "$err"
+}
+
 # The output of a case, indented, for the log.
 show() {
     sed "s/^/    $1| /" "$2"
@@ -116,6 +122,8 @@ case_1() {
     show stderr "$err"
     if [ "$code" -ne 0 ]; then
         fail 1 "exit 0" "exit $code: $(cat "$err")"
+    elif skipped_checksum; then
+        fail 1 "the archive's checksum checked" "$(grep -h 'skipping' "$out" "$err")"
     elif ! has "$out" "installing to $home/.local/bin"; then
         fail 1 "stdout line 'installing to $home/.local/bin'" "$(cat "$out")"
     elif ! has "$out" "everything's installed!"; then
@@ -309,6 +317,8 @@ case_13() {
     line="downloading vinex $version $target-static"
     if [ "$code" -ne 0 ]; then
         fail 13 "exit 0" "exit $code: $(cat "$err")"
+    elif skipped_checksum; then
+        fail 13 "the archive's checksum checked" "$(grep -h 'skipping' "$out" "$err")"
     elif ! has "$err" "$line"; then
         fail 13 "stderr line '$line'" "$(cat "$err")"
     elif [ ! -x "$home/.local/bin/vinex" ]; then
