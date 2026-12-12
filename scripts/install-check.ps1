@@ -173,10 +173,42 @@ function Case-15 {
     }
 }
 
+# No XDG_* set: the installer goes to PowerShell's own $HOME joined with
+# .local\bin (design U7), as powershell.exe resolves $HOME on this runner.
+# The binary it writes there is removed after the case.
+function Case-16 {
+    $s = Fresh
+    $appdata = Join-Path $s 'appdata'
+    $shellHome = (& $powershell -NoProfile -Command '$HOME' | Out-String).Trim()
+    $want = Join-Path $shellHome '.local\bin'
+    $exe = Join-Path $want 'vinex.exe'
+    if (Test-Path -LiteralPath $exe) {
+        Fail 16 "no $exe before the install (remove it to run case 16)" 'it exists'
+        return
+    }
+    try {
+        $r = Install @{ LOCALAPPDATA = $appdata }
+        Show 16 $r
+        $to = Installed-To $r
+        Say "    powershell.exe's `$HOME: $shellHome"
+        if ($r.Code -ne 0) {
+            Fail 16 'exit 0' "exit $($r.Code): $($r.Err)"
+        } elseif ($null -eq $to -or -not (Same-Dir $to $want)) {
+            Fail 16 "stdout line 'installing to $want'" $r.Out
+        } elseif (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            Fail 16 $exe 'no such file'
+        } else {
+            Ok 16
+        }
+    } finally {
+        Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($Mode -ne 'run' -or -not $Dir -or -not $Url -or -not $Target -or -not $Version) { Usage }
 $list = @($Cases -split ',')
 foreach ($n in $list) {
-    if ($n -notin @('15')) { Usage }
+    if ($n -notin @('15', '16')) { Usage }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $Dir 'vinex-installer.ps1') -PathType Leaf)) {
     [Console]::Error.WriteLine("no vinex-installer.ps1 in $Dir")
@@ -188,6 +220,7 @@ try {
     foreach ($n in $list) {
         switch ($n) {
             '15' { Run-Case 15 { Case-15 } }
+            '16' { Run-Case 16 { Case-16 } }
         }
     }
 } finally {
