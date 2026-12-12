@@ -10,16 +10,52 @@ must exit 0.
 
 Report-only by default: always exits 0. With `--enforce TARGET` (a target
 triple, e.g. aarch64-apple-darwin), exits 1 unless every case exits 0
-with the output expected and every case with a ceiling takes at most its
-limit: the roadmap §3 ceiling, and 3x the baseline recorded below for
-TARGET when there is one. It then prints the times measured, to record as
-TARGET's baselines from a CI run. Standard library only.
+with the output expected and every timed case takes at most its limit on
+TARGET. Standard library only.
+
+Limits come from what TARGET's CI runner was seen to take, not from a
+laptop: shared GitHub runners vary from job to job.
+
+- OBSERVED[TARGET][case] is (median, worst): the times this script printed
+  for the case on TARGET's CI perf job, over the runs named above OBSERVED.
+- A timed case's limit is the least of 3x its median (roadmap §3: at most
+  3x its recorded baseline), 1.5x its worst (headroom over the noise seen)
+  and, for a ROADMAP case, its roadmap §3 ceiling; never under MIN_LIMIT_S,
+  below which a time is mostly starting the process.
+- A case not in OBSERVED[TARGET] (a new case, or a new target) is held to
+  its provisional ceiling in CEILINGS until its times are recorded.
+
+Noise:
+- Every case runs once. Then each timed case over its limit runs up to
+  RETRIES more times, keeping its fastest time. The retries come after all
+  the other cases, minutes later: a slow spell on a shared runner lasts
+  minutes (retried at once, 10,000 MAX over 100,000 numbers stayed at
+  42.3 s on Windows, 3.7x its fastest time there). A real slowdown is
+  slow every time.
+- On a NORMALISED target (macOS), the whole job runs faster or slower
+  from one runner to the next (its cases' median of time / median ran
+  from 0.6 to 1.6 on the macOS jobs seen; at most 1.35 on Linux and 1.15
+  on Windows). There the runner's speed is measured without vinex, so
+  that a slower vinex can't raise its own limits: a fixed Python
+  workload (`bench`), timed before and after the cases, the faster of the
+  two over BENCH_REF[TARGET]. Its limits are multiplied by that speed,
+  kept between 1 and SPEED_CAP. The roadmap §3 ceilings hold as they
+  are, except those in SCALED_CEILINGS[TARGET]: only balance.vx's 10 s on
+  aarch64-apple-darwin, checked against the time divided by the speed
+  (human decision on PR #9). Until BENCH_REF has TARGET, the speed is 1.
+
+To update OBSERVED, collect the "times measured" and "speed" lines of
+each enforcing perf job over the last ~20 CI runs; for each case take the
+median and the worst, on macOS the worst of time / the speed applied (at
+least 1). To update BENCH_REF, take the median over those jobs of the
+benchmark's seconds / the cases' speed (the "speed" line has both).
 """
 
 import itertools
 import os
 import random
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -27,7 +63,9 @@ import time
 
 TIMEOUT_S = 120
 
-# Roadmap §3 ceilings, in seconds, by case file.
+# Provisional ceilings, in seconds, by case file: the limit on a target
+# whose times for the case aren't in OBSERVED yet. The ROADMAP cases'
+# ceilings are roadmap §3's, and cap their limit on every target.
 CEILINGS = {
     "share.vx": 2.0,
     "balance.vx": 10.0,
@@ -55,45 +93,41 @@ CEILINGS = {
     # M3b phase 3: each FIND reads its text once, from its start (N x M:
     # 10,000 cells over one 1,000,000-character text; 5.2 s on a laptop,
     # about 12 s expected on the Windows runner, 2.3x slower). Quadratic,
-    # it would take hours. CI baselines pending: record them from the
-    # next perf job.
+    # it would take hours.
     "findmany.vx": 30.0,
     # M3b phase 3 review F1: CONCAT counts each part's characters once
     # (48 s before, quadratic past 10 MB; 1.7 s on a laptop, about 4 s
-    # expected on Windows). CI baselines pending, as above.
+    # expected on Windows).
     "concatmany.vx": 10.0,
     # M3b phase 3 fix re-review R1: a needle longer than the text is not
     # found before a searcher is built over it (6.9 s for 1,000 rows
-    # before, so about 70 s for these 10,000; 0.9 s after). CI baselines
-    # pending, as above.
+    # before, so about 70 s for these 10,000; 0.9 s after).
     "findneedle.vx": 10.0,
     # M3b phase 4: XLOOKUP's lists of different lengths fail before an item
     # is read (10,000 cells over a 1,000,000-row table: 2.3 s on a laptop,
     # mostly reading the file; reading the lists, it would run out of
     # steps). And a lookup near the end of a column costs a step per item
-    # (1,000 cells over 100,000 rows). CI baselines pending, as above.
+    # (1,000 cells over 100,000 rows).
     "xlookuplengths.vx": 15.0,
     "xlookupmany.vx": 15.0,
     # M3b phase 4 review F2: XLOOKUP counts the keys it compares, so 10,000
     # early matches in a 1,000,000-row column fit the step budget (it was
     # `resource` after 7.3 s, counting both lists per call; 3.6 s after on
-    # a laptop). CI baselines pending, as above.
+    # a laptop).
     "xlookupearly.vx": 15.0,
     # M3b phase 4 review F3: COUNT counts a column in place, without
     # copying it, so 1,000 cells each counting a 1,000,000-row column with
-    # their own `k` take 3.3 s on a laptop (24.5 s before). CI baselines
-    # pending, as above.
+    # their own `k` take 3.3 s on a laptop (24.5 s before).
     "countmany.vx": 10.0,
     # M3b phase 4 review F6: SUM reads in place and adds whole numbers of
     # one unit as machine integers, about 39 ns an item (221 ns before,
     # 2.5 times the ~90 ns a step the budget assumes): 100 cells each
     # summing a 1,000,000-row column with their own `k`, 5.6 s on a laptop
-    # (24.0 s before). CI baselines pending, as above.
+    # (24.0 s before).
     "summany.vx": 15.0,
     # M3b phase 5: WEEKDAY, EDATE and EOMONTH columns over 1,000,000 dates
     # (4.0 s on a laptop, half of it reading the file), and sorting
-    # 1,000,000 texts by code point, twice (3.9 s). CI baselines pending,
-    # as above.
+    # 1,000,000 texts by code point, twice (3.9 s).
     "datecols.vx": 10.0,
     "sorttext.vx": 10.0,
     # M3b phase 6: Excel mode. A 100,000-cell text chain in General format
@@ -101,8 +135,7 @@ CEILINGS = {
     # mostly reading the file) and 10,000 rows of an excel table each
     # AND(a). And N x M: 10,000 cells each MAX over a 100,000-cell column of
     # text and booleans, skipped one by one in place (2.7 s on a laptop, 1e9
-    # items; 12.3 s copying them, before review F5). CI baselines pending,
-    # as above.
+    # items; 12.3 s copying them, before review F5).
     "exceltext.vx": 3.0,
     "excelserials.vx": 6.0,
     "excelmax.vx": 7.0,
@@ -119,28 +152,91 @@ CEILINGS = {
     "exceland.vx": 2.0,
 }
 
-# Recorded baselines, in seconds, by target and case file, from a run of
-# this script on the CI runner of that target (the perf job prints them as
-# "baselines measured"). A case may take at most 3x its baseline (and
-# never more than its ceiling). Recorded from CI run 48299787561 (commit
-# 23cdfb0, 2026-12-09). The musl entry is the mimalloc build, the one that
-# is enforced; musl with its own allocator is report-only. A laptop's
-# times are not used: CI runners differ from it by 1.3-2x.
-BASELINES = {
+# The cases whose CEILINGS entry is roadmap §3's ceiling.
+ROADMAP = {"share.vx", "balance.vx", "grid.vx", "decls.vx"}
+# The roadmap ceilings scaled by the runner's speed, by target: only the
+# 1,000,000-row balance on macOS, which exceeded 10 s on slow runners
+# alone (11.5 s to 13.3 s with the other cases at 1.2x to 1.6x their
+# median). Every other roadmap ceiling, on every target, isn't scaled.
+SCALED_CEILINGS = {"aarch64-apple-darwin": {"balance.vx"}}
+
+# (median, worst) seconds by target and case file, from the CI perf jobs
+# of runs 48576973567 (2026-12-10, M3a merged) to 48888565626 (2026-12-11):
+# 24 runs on Linux and Windows, 18 on macOS (the others were cancelled
+# before their macOS job finished). On macOS the worst is of time / the
+# job's speed, at least 1; those jobs had no benchmark, so their speed is
+# their cases' median of time / median (the code didn't change in ways
+# that moved it). The musl entry is the mimalloc build, the one that is
+# enforced; musl with its own allocator is report-only.
+#
+# Noisy on Windows: 10,000 MAX over 100,000 numbers (11.3 s to 42.3 s on
+# the same code: its limit there guards against hangs and blow-ups only;
+# copying the range, its 2.2x regression, is caught on Linux and macOS,
+# where its worst is 1.3x and 1.0x its median), a 1,000,000-character
+# needle (3.8 s to 10.3 s) and XLOOKUP near the end of 100,000 rows (1.5 s
+# to 15.0 s once; held to 3x its median, which a retry is expected to
+# meet).
+OBSERVED = {
     "x86_64-unknown-linux-musl": {
-        "share.vx": 0.57, "balance.vx": 2.74, "grid.vx": 0.38, "decls.vx": 1.18,
-        "names.vx": 0.31,
-    },
-    "x86_64-pc-windows-msvc": {
-        "share.vx": 1.08, "balance.vx": 5.88, "grid.vx": 0.73, "decls.vx": 2.05,
-        "names.vx": 0.67,
+        "balance.vx": (3.97, 4.85), "concatmany.vx": (1.57, 2.16),
+        "convention.vx": (0.69, 0.84), "countmany.vx": (3.9, 5.44),
+        "datecols.vx": (4.75, 5.17), "decls.vx": (1.44, 1.81), "exceland.vx": (0.03, 0.04),
+        "excelmax.vx": (3.79, 5.44), "excelmaxnum.vx": (19.44, 25.23),
+        "excelmedian.vx": (4.73, 5.96), "excelor.vx": (3.75, 5.43),
+        "excelserials.vx": (1.69, 2.16), "exceltext.vx": (0.25, 0.31),
+        "findmany.vx": (5.72, 7.75), "findneedle.vx": (0.97, 2.53), "grid.vx": (0.46, 0.59),
+        "gridshare.vx": (0.85, 1.07), "gridsparse.vx": (0.04, 0.05),
+        "holders.vx": (1.22, 2.33), "magnitudes.vx": (1.15, 1.36),
+        "magnitudes_json.vx": (2.07, 2.45), "names.vx": (0.45, 0.61),
+        "rates.vx": (0.08, 0.11), "share.vx": (0.7, 0.9), "sorttext.vx": (3.16, 3.96),
+        "summany.vx": (3.46, 5.17), "textlist.vx": (0.79, 1.22),
+        "xlookupearly.vx": (3.25, 4.94), "xlookuplengths.vx": (1.94, 2.44),
+        "xlookupmany.vx": (2.48, 5.8),
     },
     "aarch64-apple-darwin": {
-        "share.vx": 0.45, "balance.vx": 2.52, "grid.vx": 0.26, "decls.vx": 0.81,
-        "names.vx": 0.32,
+        "balance.vx": (6.04, 7.62), "concatmany.vx": (2.79, 2.98),
+        "convention.vx": (0.82, 1.11), "countmany.vx": (5.38, 7.1),
+        "datecols.vx": (6.97, 8.97), "decls.vx": (1.51, 2.28), "exceland.vx": (0.04, 0.05),
+        "excelmax.vx": (3.97, 4.35), "excelmaxnum.vx": (20.14, 20.6),
+        "excelmedian.vx": (5.93, 6.9), "excelor.vx": (4.11, 8.08),
+        "excelserials.vx": (3.04, 3.56), "exceltext.vx": (0.41, 0.45),
+        "findmany.vx": (8.02, 8.95), "findneedle.vx": (1.35, 1.64), "grid.vx": (0.53, 0.73),
+        "gridshare.vx": (1.13, 1.52), "gridsparse.vx": (0.05, 0.09),
+        "holders.vx": (1.31, 1.73), "magnitudes.vx": (2.01, 2.5),
+        "magnitudes_json.vx": (3.46, 4.06), "names.vx": (0.55, 0.88),
+        "rates.vx": (0.1, 0.18), "share.vx": (0.92, 1.09), "sorttext.vx": (7.47, 9.34),
+        "summany.vx": (6.85, 9.25), "textlist.vx": (0.92, 1.13),
+        "xlookupearly.vx": (4.28, 6.44), "xlookuplengths.vx": (3.1, 4.7),
+        "xlookupmany.vx": (4.27, 5.36),
+    },
+    "x86_64-pc-windows-msvc": {
+        "balance.vx": (6.78, 8.39), "concatmany.vx": (3.05, 3.27),
+        "convention.vx": (1.08, 1.17), "countmany.vx": (5.86, 7.0),
+        "datecols.vx": (7.22, 7.97), "decls.vx": (2.31, 2.56), "exceland.vx": (0.05, 0.05),
+        "excelmax.vx": (4.8, 5.62), "excelmaxnum.vx": (24.22, 42.31),
+        "excelmedian.vx": (4.76, 6.62), "excelor.vx": (5.67, 8.11),
+        "excelserials.vx": (2.81, 3.03), "exceltext.vx": (0.45, 0.5),
+        "findmany.vx": (11.28, 16.34), "findneedle.vx": (5.88, 10.25),
+        "grid.vx": (0.78, 0.95), "gridshare.vx": (1.39, 1.5), "gridsparse.vx": (0.06, 0.08),
+        "holders.vx": (1.55, 1.66), "magnitudes.vx": (1.73, 1.88),
+        "magnitudes_json.vx": (2.96, 3.23), "names.vx": (0.78, 1.0),
+        "rates.vx": (0.11, 0.12), "share.vx": (1.16, 1.25), "sorttext.vx": (6.75, 7.51),
+        "summany.vx": (8.25, 9.39), "textlist.vx": (1.19, 1.25),
+        "xlookupearly.vx": (5.2, 7.11), "xlookuplengths.vx": (3.76, 4.47),
+        "xlookupmany.vx": (4.1, 14.97),
     },
 }
 BASELINE_FACTOR = 3
+HEADROOM = 1.5
+MIN_LIMIT_S = 1.0
+# Targets whose limits are scaled by the runner's speed (see the docstring).
+NORMALISED = {"aarch64-apple-darwin"}
+# Seconds `bench` takes on a runner of TARGET's usual speed. Provisional,
+# from one job (run 48895035960: 0.770 s, its cases at 1.08 times their
+# medians); refresh it from more jobs as the docstring says.
+BENCH_REF = {"aarch64-apple-darwin": 0.71}
+SPEED_MIN_S = 0.5
+SPEED_CAP = 1.5
 # Runs more of a case over its limit, when enforcing (see `main`).
 RETRIES = 2
 
@@ -623,6 +719,62 @@ def run_case(vinex, path, command, expected, timeout, exit_code=0):
     return elapsed, ""
 
 
+def limit_of(target, filename, speed=1.0):
+    """The case's limit in seconds on `target` for a runner of `speed`, or
+    None if the case isn't timed (see the docstring). A roadmap §3
+    ceiling is scaled only if SCALED_CEILINGS[target] has the case."""
+    observed = OBSERVED.get(target, {}).get(filename) if target else None
+    scaled = filename not in ROADMAP or filename in SCALED_CEILINGS.get(target, ())
+    if observed is None:
+        limit = CEILINGS.get(filename)
+        return limit * (speed if scaled else 1.0) if limit is not None else None
+    median, worst = observed
+    limit = max(min(BASELINE_FACTOR * median, HEADROOM * worst), MIN_LIMIT_S) * speed
+    if filename in ROADMAP:
+        limit = min(limit, CEILINGS[filename] * (speed if scaled else 1.0))
+    return limit
+
+
+def bench():
+    """Seconds a fixed Python workload takes here, the best of three: a
+    measure of the runner's speed that doesn't run vinex (sorting,
+    hashing, integer arithmetic and text, on a few MB)."""
+    best = None
+    for _ in range(3):
+        start = time.monotonic()
+        rng = random.Random(11)
+        xs = [rng.random() for _ in range(1_000_000)]
+        xs.sort()
+        squares = {i: i * i for i in range(1_000_000)}
+        total = sum(squares[i] % 7 for i in range(0, 1_000_000, 3))
+        text = ",".join(str(x) for x in xs[::3])
+        total += len(text.split(","))
+        elapsed = time.monotonic() - start
+        best = elapsed if best is None else min(best, elapsed)
+    return best
+
+
+def cases_speed(target, seconds):
+    """The median of time / observed median over the cases of `seconds`
+    (file -> seconds or None) observed to take at least SPEED_MIN_S on
+    `target`, or None: reported, to keep BENCH_REF and OBSERVED current."""
+    observed = OBSERVED.get(target, {})
+    ratios = [
+        s / observed[f][0]
+        for f, s in seconds.items()
+        if s is not None and f in observed and observed[f][0] >= SPEED_MIN_S
+    ]
+    return statistics.median(ratios) if len(ratios) >= 5 else None
+
+
+def runner_speed(target, bench_s):
+    """The speed applied to `target`'s limits, from the benchmark's
+    seconds: 1 unless the target is NORMALISED and has a BENCH_REF."""
+    if target not in NORMALISED or target not in BENCH_REF:
+        return 1.0
+    return min(SPEED_CAP, max(1.0, bench_s / BENCH_REF[target]))
+
+
 def main():
     args = sys.argv[1:]
     target = None
@@ -637,47 +789,59 @@ def main():
         print(__doc__.strip())
         return 0 if target is None else 2
     vinex = os.path.abspath(args[0])
-    baselines = BASELINES.get(target, {}) if target else {}
-    rows = []
-    failed = []
-    measured = {}
     with tempfile.TemporaryDirectory(prefix="vinex-perf-") as tmp:
-        for name, filename, generate, command, expected, timeout, *exit_code in CASES:
+
+        def run(case):
+            """(file size, seconds or None, note) of one run of `case`."""
+            _, filename, generate, command, expected, timeout, *exit_code = case
             path = os.path.join(tmp, filename)
-            limits = [CEILINGS[filename]] if filename in CEILINGS else []
-            if filename in baselines:
-                limits.append(BASELINE_FACTOR * baselines[filename])
-            limit = min(limits) if limits else None
             try:
                 with open(path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(generate())
                 size = f"{os.path.getsize(path) / 1_000_000:.1f} MB"
                 seconds, note = run_case(vinex, path, command, expected, timeout, *exit_code)
-                # Shared CI runners have noisy moments (a 4.5x outlier on
-                # macOS): a case over its limit runs twice more and keeps
-                # its fastest time. A real slowdown is slow every time.
-                for _ in range(RETRIES if target else 0):
-                    if seconds is None or limit is None or seconds <= limit:
-                        break
-                    again, why = run_case(vinex, path, command, expected, timeout, *exit_code)
-                    if again is None:  # a run that fails fails the case
-                        seconds, note = None, why
-                        break
-                    seconds = min(seconds, again)
-                if seconds is not None and (filename in CEILINGS or filename in baselines):
-                    measured[filename] = round(seconds, 2)
             except Exception as e:  # reported, and a failure when enforcing
                 size, seconds, note = "-", None, f"error ({e})"
-            if seconds is None:
-                result, ok = note, False
-            else:
-                result, ok = f"{seconds:.2f} s{note}", limit is None or seconds <= limit
-            if not ok:
-                failed.append(name)
-            shown_limit = f"{limit:.2f} s" if limit is not None else "-"
-            rows.append((name, size, result, shown_limit, "ok" if ok else "FAIL"))
-            if os.path.exists(path):
-                os.remove(path)  # keep at most one large file on disk
+            finally:
+                if os.path.exists(path):
+                    os.remove(path)  # keep at most one large file on disk
+            return size, seconds, note
+
+        bench_s = bench() if target else None
+        # [case, file size, seconds or None, note, runs]
+        results = [[case, *run(case), 1] for case in CASES]
+        speed_seen, speed = None, 1.0
+        if target:
+            bench_s = min(bench_s, bench())
+            speed_seen = cases_speed(target, {r[0][1]: r[2] for r in results})
+            speed = runner_speed(target, bench_s)
+        limits = {r[0][1]: limit_of(target, r[0][1], speed) for r in results}
+        # Retried after every case has run once (see the docstring).
+        for r in results if target else []:
+            limit = limits[r[0][1]]
+            while r[4] <= RETRIES and r[2] is not None and limit is not None and r[2] > limit:
+                _, again, why = run(r[0])
+                r[4] += 1
+                if again is None:  # a run that fails fails the case
+                    r[2], r[3] = None, why
+                    break
+                r[2] = min(r[2], again)
+    rows = []
+    failed = []
+    measured = {}
+    for (name, filename, *_), size, seconds, note, runs in results:
+        limit = limits[filename]
+        if seconds is None:
+            result, ok = note, False
+        else:
+            best = f" (best of {runs})" if runs > 1 else ""
+            result, ok = f"{seconds:.2f} s{note}{best}", limit is None or seconds <= limit
+            if limit is not None:
+                measured[filename] = round(seconds, 2)
+        if not ok:
+            failed.append(name)
+        shown_limit = f"{limit:.2f} s" if limit is not None else "-"
+        rows.append((name, size, result, shown_limit, "ok" if ok else "FAIL"))
     print("| Case | File size | Time | Limit | |")
     print("|------|-----------|------|-------|-|")
     for row in rows:
@@ -685,7 +849,12 @@ def main():
     if target is None:
         return 0
     print()
-    print(f"baselines measured ({target}): {measured!r}")
+    seen = f"{speed_seen:.2f}" if speed_seen is not None else "-"
+    print(
+        f"speed ({target}): benchmark {bench_s:.3f} s; cases at {seen} times "
+        f"their observed medians; limits scaled by {speed:.2f}"
+    )
+    print(f"times measured ({target}): {measured!r}")
     if failed:
         print(f"perf ({target}): over the limit or not finished: {', '.join(failed)}")
         return 1
