@@ -276,6 +276,10 @@ HTTP 404 for the crate file, which means "no such crate": exit 1). The offline t
 
 ### Task 6: `0.1.0-alpha.1`, the README's Install section, CONTRIBUTING's "Releasing"
 
+_Implemented in six files, one over rule 1's limit: `tests/release_files.rs` gained the
+test that pins the README's install lines to `Cargo.toml`'s version (review N9). Not a
+type change; recorded as a deviation (Handover, 5)._
+
 **Files:**
 - `Cargo.toml` (modified: `version = "0.1.0-alpha.1"`)
 - `Cargo.lock` (modified)
@@ -437,26 +441,43 @@ The agent never sees the token.
 **Files:** none (agent).
 
 **The human:**
-1. Actions → `release.yml` → **Run workflow** on `main` (or
+1. For a version already on crates.io (alpha.1, published at H6): check that `main` is
+   still the commit it was packaged from. These print the same commit:
+   `sh scripts/crate-commit.sh vinex 0.1.0-alpha.1` and
+   `git ls-remote https://github.com/vinexhq/vinex.git refs/heads/main`. If `main` has
+   moved on, don't release it as alpha.1: prepare the next alpha. (`release-check`
+   refuses it too; review S2.)
+2. Actions → `release.yml` → **Run workflow** on `main` (or
    `gh workflow run release.yml --ref main`).
-2. When the run is green, opens the draft **linked in the run summary**, checks its 18
-   assets against the summary's digests, and clicks **Publish release** (as a
+3. When the run is green, open the draft **linked in the run summary**, check its 18
+   assets against the summary's digests, and click **Publish release** (as a
    prerelease).
-3. Watches `publish.yml`: `verify-release`, `verify-attestations` and
+4. Watch `publish.yml`: `verify-release`, `verify-attestations` and
    `verify-unknown-version` (cases 26–28).
-4. If they are green, approves `crates-io`. alpha.1 is skipped as already published (H6).
-5. Watches `verify-crate` (case 29).
+5. If they are green, approve `crates-io`. alpha.1 is skipped as already published (H6).
+6. Watch `verify-crate` (case 29: installs, reports the version, and crates.io's package
+   is the tag's commit).
 
 **Recovery:**
 - A red release run, or a draft not published, leaves nothing public: delete the draft.
-- A red `verify-release`: the release is public, and the run published no crate.
-  - Delete the release, or mark it broken in its notes if GitHub keeps an immutable
-    release's tag.
+- A red check in `publish.yml` (`verify-release`, `verify-attestations`,
+  `verify-unknown-version`, `verify-crate`) blocks the crates.io publish. Read its log
+  first: it says whether the release is wrong or the check is (review S3).
+- **The release is wrong** (a `vinex` that reports another version or doesn't run, an
+  asset that fails its checksum or attestation, the manifest's version, a crate from
+  another commit):
+  - Delete the release, or mark it broken in its notes (title and notes stay editable;
+    after deleting the release its tag can be deleted, but the tag name can never be
+    used again).
   - **For alpha.1, also `cargo yank --version 0.1.0-alpha.1 vinex`**, since H6
-    published it.
+    published it; after a red `verify-crate`, `cargo yank` that version.
   - Fix, then release the next alpha. Version numbers are never reused.
-- A red `verify-crate`: `cargo yank` that version, and release the next alpha.
-- `publish.yml` can be dispatched with a tag to re-run the checks.
+- **The check is wrong** (a runner or network failure; a bug in a job running for the
+  first time; a red `verify-unknown-version` always, since it checks a tag that doesn't
+  exist): keep the release and yank nothing. **Re-run failed jobs**, or fix the bug on
+  `main` through a pull request and dispatch `publish.yml` with the tag (Actions →
+  `publish.yml` → Run workflow, tag `v<version>`). `crates-io` needs approval again; a
+  version already published is skipped.
 
 **After H7** (only if the human asks): an agent reads the `publish.yml` run
 (`gh run view`), and records cases 26–29 in the retrospective through a follow-up docs
@@ -476,10 +497,10 @@ pull request.
 
 ## Handover
 
-**Status: tasks 1–7 done, gated and green in CI; awaiting the phase's adversarial review.
-Task 8 (retrospective, rebase on `main`, PR description, `gh pr ready`, deleting
-`reviews/`) waits for that review: the review file must exist before task 8 deletes the
-directory, and the PR description summarises it. Tasks 9–11 are the human's (below).**
+**Status: tasks 1–7 done, reviewed, and the review's should-fix items and nits fixed
+(`reviews/m4-installable-alpha/phase-06-release-path.md`, "Resolution"; below, "Review
+fixes"). Task 8 (retrospective, rebase on `main`, PR description, `gh pr ready`,
+deleting `reviews/`) is next. Tasks 9–11 are the human's (below).**
 
 **Commits** (base `43e4c3a`, the phase 5 close; each made with `<gate> && git commit -s`,
 co-authored):
@@ -756,6 +777,71 @@ branch.
 8. `release-check` and the `release.yml` jobs install `cargo-deny` without a cache (a
    release run restores nothing a pull request could have written).
 
+### Review fixes
+
+The review (no blockers; S1–S3 should-fix, N1–N9 nits) was fixed without a re-review
+(no blockers), in two commits on `b7d495e`, each made with `<gate> && git commit -s`,
+then re-run with `git rebase b7d495e --exec '<gate>'` (fix commits only; the docs commit
+skipped), after the quoting below was folded into the first:
+
+| Commit | What | Gate |
+|--------|------|------|
+| `bd40aa3` | S1, S2, N1, N2, N3, N7, N8: `scripts/verify-assets.sh` (new; publish.yml's `verify-attestations`), `scripts/crate-commit.sh` (new), `--source-digest` in `draft-release.sh`, `release-check`'s crates.io commit check, `verify-crate`'s commit check, `publish-crates`' version check, dispatch concurrency; seven tests | PASS, 767 tests |
+| `5491c00` | S2, S3, N4, N6: CONTRIBUTING's check of `main` before a release and its two kinds of recovery; the README's `shasum` line | PASS, 767 tests |
+
+Test count: **767** (760 + 7: `verify_assets` ×5, `crate_commit` ×2), each seen red
+first: the passing path against a missing script; a swapped archive and a swapped
+`.sha256` before their checks existed; the attestation and version failures by
+removing each `status=1` in turn; the missing or unexpected asset before that check;
+`crate_commit` against a missing script, then a traceback where the message belongs.
+The fixture's checksums were then made byte-for-byte dist 0.34's (each file ends in an
+empty line), which turned the passing path red on the one-line check (fixed: one
+non-empty line). One gate run on `bd40aa3`'s tree failed once on
+`calc_keeps_acls_and_extended_attributes` (`ls -le` printed nobody's UUID instead of
+`user:nobody` under load; passed alone three times and in the next full run): a host
+flake in a test this work doesn't touch.
+
+By hand:
+- `verify-assets.sh` on the real `dist` artifact of run 48983280057 with a `gh` that
+  passes: exit 0, with `sha256sum` and, `PATH` without it, with macOS's `shasum`. The
+  same with the x64 Windows zip copied over the arm64 one (review S1's scenario):
+  `checksum failed vinex-aarch64-pc-windows-msvc.zip` (from `sha256.sum` and from its
+  `.sha256`), exit 1.
+- `crate-commit.sh serde 1.0.219` → `49d098debdf8b5c38bfb6868f455c6ce542c422c` (exit
+  0); `crate-commit.sh vinex 0.1.0-alpha.1` → `HTTP 404`, exit 2 (not yet published).
+- `shasum -a 256 -c vinex-aarch64-apple-darwin.tar.gz.sha256` on that artifact: `OK`,
+  exit 0 (the README's macOS line).
+- `actionlint` and `shellcheck scripts/*.sh` clean; `grep -n secrets publish.yml`
+  matches nothing.
+
+Not run: publish.yml's new steps (`git fetch` of the tag, the version check before
+`cargo publish`, `verify-crate`'s comparison) and `release-check`'s crates.io commit
+check run only on a release or a dispatch; their scripts are tested above.
+
+CI, the new check seen red once: the fix commits with a temporary commit on top
+(`952e1d8` on the fix commits as first made, `SERDE_COMMIT` all zeros; dropped, never in
+the branch).
+- Release <https://github.com/vinexhq/vinex/actions/runs/48995027192>: `release-scripts`
+  `crate-commit.sh serde 1.0.219: 49d098debdf8b5c38bfb6868f455c6ce542c422c (expected
+  0)`, job failure. (YAML read the forty zeros as the number 0; the real value, a
+  hex string, is now quoted too.) Every other job green: `build` ×6, `global`, `perf`
+  ×3, `install-check` ×9; `release-check` and `draft-release` skipped.
+- CI <https://github.com/vinexhq/vinex/actions/runs/48995027146> and Dependencies
+  <https://github.com/vinexhq/vinex/actions/runs/48995027142>: all green.
+The head's run, after the drop: in the reply that hands this over.
+
+Decisions on the "your call" nits:
+- **N2** (two dispatches, two drafts): fixed cheaply, one concurrency group for
+  dispatches.
+- **N5** (README advertises alpha.1 before H7): kept. The window is the human's H5 → H6
+  → H7, consecutive steps; H5 step 4 now says to go straight on, and task 8's PR
+  description will say so. A README that says "being released" would need a second pull request after
+  H7 to undo it.
+- **N8** (`release-scripts` reaches crates.io): kept on the network, because only
+  crates.io itself shows that the index paths and the package layout are still what
+  the scripts read (the offline tests use fixtures the tests wrote). Taken off H5's
+  required checks instead, so an outage can't block merging; the job's comment says so.
+
 ### Human steps (tasks 9–11), ready to hand over
 
 **H5 — required checks and merge.** After task 8 marks the pull request ready and it is
@@ -770,7 +856,6 @@ green:
      `build (x86_64-pc-windows-msvc)`, `build (x86_64-unknown-linux-musl)`, `global`;
    - `perf (aarch64-apple-darwin)`, `perf (x86_64-pc-windows-msvc)`,
      `perf (x86_64-unknown-linux-musl)`;
-   - `release-scripts`;
    - `install-check (macos-15, aarch64-apple-darwin) / run`,
      `install-check (macos-15-intel, x86_64-apple-darwin) / run`,
      `install-check (ubuntu-22.04, x86_64-unknown-linux-musl) / run`,
@@ -780,13 +865,16 @@ green:
      `install-check (ubuntu-22.04-arm, aarch64-unknown-linux-musl, alpine:3) / run`,
      `install-check (windows-11-arm, aarch64-pc-windows-msvc) / run`,
      `install-check (windows-2022, x86_64-pc-windows-msvc) / run`.
-   Not `release-check` or `draft-release`: they run only on a release dispatch.
+   Not `release-check` or `draft-release`: they run only on a release dispatch. Not
+   `release-scripts` either: it reads crates.io itself, and an outage of crates.io
+   mustn't block merging (its logic is tested offline by `gates`; review N8).
 2. Settings → General → turn on **"Require contributors to sign off on web-based
    commits"** (or `gh api -X PATCH repos/vinexhq/vinex -F web_commit_signoff_required=true`;
    `gh api repos/vinexhq/vinex --jq .web_commit_signoff_required` → `true`).
 3. Review the pull request.
 4. Squash-merge it. Then `gh workflow view publish.yml` lists the workflow (it can't
-   before; deviation 2).
+   before; deviation 2). Go on to H6 and H7 straight after: until H7 publishes the
+   release, the README on `main` installs a release that doesn't exist yet (review N5).
 
 **H6 — the first crates.io version, by hand** (after H5, before H7), on your machine:
 1. Sign in to crates.io and create an API token (scope `publish-new`).
@@ -796,26 +884,42 @@ green:
 4. Delete the token.
 
 **H7 — the release** (after H5 and H6):
-1. Actions → `release.yml` → **Run workflow** on `main` (or
+1. For a version already on crates.io (alpha.1, published at H6): check that `main` is
+   still the commit it was packaged from. These print the same commit:
+   `sh scripts/crate-commit.sh vinex 0.1.0-alpha.1` and
+   `git ls-remote https://github.com/vinexhq/vinex.git refs/heads/main`. If `main` has
+   moved on, don't release it as alpha.1: prepare the next alpha. (`release-check`
+   refuses it too; review S2.)
+2. Actions → `release.yml` → **Run workflow** on `main` (or
    `gh workflow run release.yml --ref main`).
-2. When the run is green, open the draft **linked in the run summary**, check its 18
+3. When the run is green, open the draft **linked in the run summary**, check its 18
    assets against the summary's digests, and click **Publish release** (as a
    prerelease).
-3. Watch `publish.yml`: `verify-release`, `verify-attestations` and
+4. Watch `publish.yml`: `verify-release`, `verify-attestations` and
    `verify-unknown-version` (cases 26–28).
-4. If they are green, approve `crates-io`. alpha.1 is skipped as already published (H6).
-5. Watch `verify-crate` (case 29).
+5. If they are green, approve `crates-io`. alpha.1 is skipped as already published (H6).
+6. Watch `verify-crate` (case 29: installs, reports the version, and crates.io's package
+   is the tag's commit).
 
 Recovery:
 - A red release run, or a draft not published, leaves nothing public: delete the draft.
-- A red `verify-release`: the release is public, and the run published no crate.
+- A red check in `publish.yml` (`verify-release`, `verify-attestations`,
+  `verify-unknown-version`, `verify-crate`) blocks the crates.io publish. Read its log
+  first: it says whether the release is wrong or the check is (review S3).
+- **The release is wrong** (a `vinex` that reports another version or doesn't run, an
+  asset that fails its checksum or attestation, the manifest's version, a crate from
+  another commit):
   - Delete the release, or mark it broken in its notes (title and notes stay editable;
     after deleting the release its tag can be deleted, but the tag name can never be
     used again).
   - **For alpha.1, also `cargo yank --version 0.1.0-alpha.1 vinex`**, since H6
-    published it.
+    published it; after a red `verify-crate`, `cargo yank` that version.
   - Fix, then release the next alpha. Version numbers are never reused.
-- A red `verify-crate`: `cargo yank` that version, and release the next alpha.
-- `publish.yml` can be dispatched with a tag to re-run the checks.
+- **The check is wrong** (a runner or network failure; a bug in a job running for the
+  first time; a red `verify-unknown-version` always, since it checks a tag that doesn't
+  exist): keep the release and yank nothing. **Re-run failed jobs**, or fix the bug on
+  `main` through a pull request and dispatch `publish.yml` with the tag (Actions →
+  `publish.yml` → Run workflow, tag `v<version>`). `crates-io` needs approval again; a
+  version already published is skipped.
 
 The same steps are CONTRIBUTING.md's "Releasing".

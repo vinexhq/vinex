@@ -575,9 +575,14 @@ Accepted risks, recorded:
     draft whose URL the release run printed;
   - make attestations, but from a branch: they fail `--source-ref refs/heads/main`;
   - **replace an asset of the real draft** between `draft-release` and the human's
-    publish (minutes). This isn't prevented. It is detected after publishing by
-    `verify-release`: a binary from elsewhere fails `vinex --version` = `<version>` or the
-    attestation check (case 27). Recovery is §10's.
+    publish (minutes). This isn't prevented. It is detected after publishing, before
+    crates.io: a binary from elsewhere fails `vinex --version` = `<version>` (case 26)
+    or the attestation check (case 27). An attestation binds an asset to neither a
+    name nor, alone, a commit, so case 27 also checks the archives against `sha256.sum`
+    and their `.sha256` files (an attested archive under another one's name fails), and
+    verifies each attestation with `--source-digest <tag commit>` (another build of the
+    same version fails) (`scripts/verify-assets.sh`, phase 6 review S1). Recovery is
+    §10's.
 - **The human's credentials.** Agents act with the human's GitHub identity, which is
   Repository admin and so bypasses the tag ruleset. With it, an agent could push a `v*`
   tag, publish a draft, dispatch a release or approve `crates-io` (admin bypass is off on
@@ -859,7 +864,7 @@ environment, push a tag, publish a release or hold a publishing credential.
 | H4 | optional, recommended, before phase 1 | Give agents a fine-grained token for `vinexhq/vinex` with **Contents**, **Pull requests** and **Workflows** write (Workflows is required to push `.github/workflows/`), Metadata read, and **no** Actions, Deployments, Environments or Administration permission. It can push branches and open pull requests; it can't dispatch workflows or approve deployments. It still acts as you, an admin, so it could push a tag or publish a draft (§5.3); only `workflow.md` forbids that. The ruleset (D15), not H4, is what stops workflows from publishing |
 | H5 | after phase 6 | Add the remaining required checks (H3 (4)); review and merge (squash) the M4 pull request |
 | H6 | after H5, before H7 (D6) | crates.io: sign in, create a token on your machine only, `cargo publish --locked` from a checkout of the merge commit, register trusted publishing for `vinexhq/vinex`, workflow `publish.yml`, environment `crates-io`, then delete the token |
-| H7 | after H5 (and H6) | **Release:** Actions → `release.yml` → Run workflow on `main` (or `gh workflow run release.yml --ref main`). When it is green, open the draft **linked in the run summary**, check its 18 assets against the summary's digests, and **Publish release** (as a prerelease). `publish.yml` then runs `verify-release` (cases 26–28); if green, approve `crates-io` (alpha.1 is skipped as already published) and watch `verify-crate` (case 29). **Recovery:** a red run or a draft you don't publish leaves nothing public (delete the draft). A red `verify-release` means the release is public and no crate was published by the run: delete the release, or mark it broken in its notes if GitHub keeps the immutable release's tag. **For alpha.1, also `cargo yank --version 0.1.0-alpha.1 vinex`**, since H6 published it. Then fix and release the next alpha; a version number is never reused. A red `verify-crate` means `cargo yank` that version and release the next alpha. `publish.yml` can be dispatched with a tag to re-run the checks |
+| H7 | after H5 (and H6) | **Release:** Actions → `release.yml` → Run workflow on `main` (or `gh workflow run release.yml --ref main`). When it is green, open the draft **linked in the run summary**, check its 18 assets against the summary's digests, and **Publish release** (as a prerelease). `publish.yml` then runs `verify-release` (cases 26–28); if green, approve `crates-io` (alpha.1 is skipped as already published) and watch `verify-crate` (case 29). **Recovery:** a red run or a draft you don't publish leaves nothing public (delete the draft). A red `verify-release` means the release is public and no crate was published by the run: delete the release, or mark it broken in its notes if GitHub keeps the immutable release's tag. **For alpha.1, also `cargo yank --version 0.1.0-alpha.1 vinex`**, since H6 published it. Then fix and release the next alpha; a version number is never reused. A red `verify-crate` means `cargo yank` that version and release the next alpha. `publish.yml` can be dispatched with a tag to re-run the checks. (Phase 6 review: before dispatching a version already on crates.io, check that `main` is still the commit it was packaged from (S2); the recovery above is for a wrong release, while a wrong check (runner, network, a bug in a job's first run; a red `verify-unknown-version` always) is re-run, or fixed on `main` and `publish.yml` dispatched with the tag, keeping the release and yanking nothing (S3). CONTRIBUTING.md, "Releasing", has the steps.) |
 | H8 | now, for D7 | Start Apple Developer Program enrolment (paid, yearly). Its certificate and notarisation key later go into an environment's secrets, never repository secrets |
 
 M4 adds no secret. With D6 (a), H6, H3 (5) and `publish.yml`'s crate jobs disappear.
