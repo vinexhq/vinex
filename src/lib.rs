@@ -13,6 +13,7 @@ pub mod lexer;
 pub mod limits;
 pub mod lookalike;
 pub mod markdown;
+pub mod mcp;
 pub mod num;
 pub mod ops;
 pub mod parser;

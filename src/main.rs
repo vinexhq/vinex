@@ -38,7 +38,8 @@ struct Cli {
     /// Most memory in use, e.g. 512M or 4G [default: 2G]
     #[arg(long, global = true, value_name = "SIZE", value_parser = vinex::limits::parse_size)]
     max_memory: Option<usize>,
-    /// Most time for the whole command, e.g. 30s or 500ms [default: none]
+    /// Most time for the whole command, e.g. 30s or 500ms [default: none; for each
+    /// call of `vinex mcp`: 30s]
     #[arg(long, global = true, value_name = "DURATION", value_parser = vinex::limits::parse_duration)]
     timeout: Option<std::time::Duration>,
     /// Print one JSON report on stdout (SPEC §14.3)
@@ -97,7 +98,33 @@ enum Cmd {
     },
     /// List inputs with their values and descriptions
     Inputs { file: PathBuf },
+    /// Serve the commands as MCP tools on stdio
+    Mcp {
+        /// The directory whose files the tools may read and write
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+    },
 }
+
+/// The options before the subcommand that take a value (`--max-steps 1`).
+const GLOBAL_VALUES: &[&str] = &["--max-steps", "--max-memory", "--timeout"];
+
+/// The subcommand of a command line: its first argument that isn't an
+/// option or the value of a global option.
+fn subcommand(args: &[std::ffi::OsString]) -> Option<&str> {
+    let mut args = args.iter().skip(1).filter_map(|a| a.to_str());
+    while let Some(a) = args.next() {
+        if GLOBAL_VALUES.contains(&a) {
+            args.next();
+        } else if !a.starts_with('-') {
+            return Some(a);
+        }
+    }
+    None
+}
+
+/// `vinex mcp` waits this long for each call by default.
+const MCP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Exit codes (§14.4). Precedence: 2, then 1, then 3.
 fn combine(a: u8, b: u8) -> u8 {
@@ -137,15 +164,30 @@ fn main() -> ExitCode {
 
 fn run() -> u8 {
     // A usage error is JSON whenever `--json` is on the command line, even
-    // where clap can't read it.
+    // where clap can't read it; except for `vinex mcp`, whose stdout is the
+    // protocol: its refusals are always text on stderr (§15.1).
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let json = args.iter().skip(1).any(|a| a == "--json");
+    let mcp = subcommand(&args) == Some("mcp");
+    let json = !mcp && args.iter().skip(1).any(|a| a == "--json");
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(e) => return clap_error(&e, json),
     };
+    if let Cmd::Mcp { root } = &cli.cmd {
+        if cli.markdown {
+            let msg = "--markdown applies to stdin (`-`) only; vinex mcp reads no file from stdin";
+            return commands::usage_error(&mut Output::cli(), msg, None, false);
+        }
+        let limits = Limits {
+            steps: cli.max_steps.unwrap_or(vinex::limits::DEFAULT_STEPS),
+            memory: cli.max_memory.unwrap_or(vinex::limits::DEFAULT_MEMORY),
+            timeout: Some(cli.timeout.unwrap_or(MCP_TIMEOUT)),
+        };
+        return cmd_mcp(root.as_deref(), limits);
+    }
     if cli.markdown {
         let paths: Vec<&PathBuf> = match &cli.cmd {
+            Cmd::Mcp { .. } => Vec::new(),
             Cmd::Eval { file, .. } => file.iter().collect(),
             Cmd::Get { file, .. } | Cmd::Set { file, .. } | Cmd::Inputs { file, .. } => {
                 vec![file]
@@ -188,6 +230,7 @@ fn run() -> u8 {
         Cmd::Check { files, overrides } => cmd_check(&files, json, None, overrides),
         Cmd::Calc { files, check } => cmd_check(&files, json, Some(check), false),
         Cmd::Inputs { file } => cmd_inputs(&file, json),
+        Cmd::Mcp { .. } => 2,
     };
     code
 }
@@ -235,6 +278,36 @@ fn clap_error(e: &clap::Error, json: bool) -> u8 {
         .collect();
     let hint = (!hint.is_empty()).then(|| hint.join("; "));
     commands::usage_error(&mut Output::cli(), &msg, hint.as_deref(), true)
+}
+
+/// `vinex mcp --root <dir>`: refuses a root SPEC §15.1 refuses (text on
+/// stderr, exit 2), else serves stdin and stdout until stdin closes.
+fn cmd_mcp(root: Option<&Path>, limits: Limits) -> u8 {
+    let root = match vinex::root::open_root(root) {
+        Ok(r) => r,
+        Err(r) => {
+            let mut text = format!("error[{}]: {}\n", r.code, esc(&r.message));
+            if let Some(h) = &r.hint {
+                text.push_str(&format!("  hint: {}\n", esc(h)));
+            }
+            eprint!("{text}");
+            return 2;
+        }
+    };
+    eprintln!(
+        "vinex mcp: serving {} (vinex {})",
+        esc(&root.display()),
+        env!("CARGO_PKG_VERSION")
+    );
+    for note in root.notes() {
+        eprintln!("{}", esc(note));
+    }
+    let config = vinex::mcp::Config {
+        root,
+        limits,
+        max_output: usize::MAX,
+    };
+    vinex::mcp::serve_stdio(vinex::mcp::Server::new(config))
 }
 
 fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {

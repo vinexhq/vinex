@@ -276,6 +276,11 @@ pub fn subcommand(args: &[OsString]) -> Option<&str> {
 /// is empty, when it applies: a finished run (no crash, no timeout) of a
 /// converted command, other than `--help` and `--version`.
 pub fn validate(args: &[OsString], out: &Out) -> Result<(), String> {
+    // `vinex mcp`'s stdout is the protocol (checked by `Mcp`), and its
+    // refusals are text whatever `--json` says.
+    if subcommand(args) == Some("mcp") {
+        return Ok(());
+    }
     let has = |f: &str| args.iter().any(|a| a == f);
     if !has("--json") || has("--help") || has("-h") || has("--version") || has("-V") {
         return Ok(());
@@ -403,5 +408,311 @@ pub mod schema {
             .expect("start the validator")
             .join()
             .unwrap_or_else(|_| Err("the validator panicked".into()))
+    }
+}
+
+/// A `vinex mcp` server being talked to over its stdio: one reader thread
+/// per output stream feeding a channel. Every stdout line is checked as it
+/// is claimed: one `\n`-terminated line of JSON, no raw control character,
+/// never `"id": null`.
+pub struct Mcp {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    /// stdout, when it isn't read (`start_unread`).
+    stdout: Option<std::process::ChildStdout>,
+    lines: Option<std::sync::mpsc::Receiver<String>>,
+    errs: std::sync::mpsc::Receiver<String>,
+    /// stdout lines received but not yet claimed.
+    unclaimed: std::collections::VecDeque<(serde_json::Value, String)>,
+    /// Every stderr line seen.
+    stderr: Vec<String>,
+    /// The revision `initialize` negotiated, if any.
+    pub revision: Option<String>,
+    start: Instant,
+}
+
+thread_local! {
+    /// Whether a wait of an `Mcp` on this thread ran out of time (a case
+    /// runs on a thread of its own).
+    static MCP_TIMED_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether an `Mcp` wait on this thread timed out since the last call.
+pub fn mcp_timed_out() -> bool {
+    MCP_TIMED_OUT.with(|t| t.replace(false))
+}
+
+/// How long `Mcp::call` waits for a response.
+pub const MCP_WAIT: Duration = Duration::from_secs(10);
+
+impl Mcp {
+    /// Spawns `vinex mcp <args>` in `dir` with piped stdin, stdout and
+    /// stderr, `HOME` and `USERPROFILE` set to `<dir>/home/alice` (created)
+    /// unless `env` sets them.
+    pub fn start(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Mcp {
+        Mcp::spawn(dir, args, env, true)
+    }
+
+    /// The same, but stdout is not read; [`Mcp::close_stdout`] drops it.
+    pub fn start_unread(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Mcp {
+        Mcp::spawn(dir, args, env, false)
+    }
+
+    fn spawn(dir: &Path, args: &[&str], env: &[(&str, &OsStr)], read: bool) -> Mcp {
+        let home = dir.join("home").join("alice");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut cmd = Command::new(binary());
+        cmd.arg("mcp")
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("spawn vinex mcp");
+        let lines_of = |r: Box<dyn Read + Send>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut r = std::io::BufReader::new(r);
+                loop {
+                    let mut buf = Vec::new();
+                    match std::io::BufRead::read_until(&mut r, b'\n', &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if tx.send(String::from_utf8_lossy(&buf).into_owned()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            rx
+        };
+        let stdout = child.stdout.take().unwrap();
+        let (stdout, lines) = if read {
+            (None, Some(lines_of(Box::new(stdout))))
+        } else {
+            (Some(stdout), None)
+        };
+        let errs = lines_of(Box::new(child.stderr.take().unwrap()));
+        Mcp {
+            stdin: child.stdin.take(),
+            child,
+            stdout,
+            lines,
+            errs,
+            unclaimed: Default::default(),
+            stderr: Vec::new(),
+            revision: None,
+            start: Instant::now(),
+        }
+    }
+
+    /// Whether the server exits within `wait` (stdin left open).
+    pub fn exited_within(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Closes the read end of the server's stdout (`start_unread` only).
+    pub fn close_stdout(&mut self) {
+        self.stdout = None;
+    }
+
+    /// Writes exactly these bytes to the server's stdin (a server that has
+    /// exited is not an error here).
+    pub fn send_raw(&mut self, bytes: &[u8]) {
+        if let Some(w) = self.stdin.as_mut() {
+            let _ = w.write_all(bytes).and_then(|_| w.flush());
+        }
+    }
+
+    /// Sends a notification (no response is waited for).
+    pub fn notify(&mut self, message: serde_json::Value) {
+        self.send_raw(format!("{message}\n").as_bytes());
+    }
+
+    /// Sends `request` and waits up to [`MCP_WAIT`] for the response with
+    /// its `id`.
+    pub fn call(&mut self, request: serde_json::Value) -> serde_json::Value {
+        self.call_within(request, MCP_WAIT)
+    }
+
+    pub fn call_within(&mut self, request: serde_json::Value, wait: Duration) -> serde_json::Value {
+        self.call_raw_within(request, wait).0
+    }
+
+    /// [`Mcp::call`], with the response's line as received.
+    pub fn call_raw(&mut self, request: serde_json::Value) -> (serde_json::Value, String) {
+        self.call_raw_within(request, MCP_WAIT)
+    }
+
+    pub fn call_raw_within(
+        &mut self,
+        request: serde_json::Value,
+        wait: Duration,
+    ) -> (serde_json::Value, String) {
+        let id = request.get("id").cloned().expect("a request has an id");
+        self.notify(request.clone());
+        let deadline = Instant::now() + wait;
+        let found = loop {
+            if let Some(k) = self
+                .unclaimed
+                .iter()
+                .position(|(j, _)| j.get("id") == Some(&id))
+            {
+                break self.unclaimed.remove(k).unwrap();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.receive(left) {
+                Some(line) => self.unclaimed.push_back(line),
+                None => {
+                    MCP_TIMED_OUT.with(|t| t.set(true));
+                    panic!(
+                        "no response with id {id} within {wait:?} to {request}\nstderr: {:?}",
+                        self.stderr_lines()
+                    );
+                }
+            }
+        };
+        if request["method"] == "initialize" {
+            if let Some(v) = found.0["result"]["protocolVersion"].as_str() {
+                self.revision = Some(v.to_string());
+            }
+        }
+        found
+    }
+
+    /// The next stdout line, waiting up to `wait`: one received earlier and
+    /// not claimed, else a new one.
+    pub fn next_line(&mut self, wait: Duration) -> Option<serde_json::Value> {
+        if let Some((j, _)) = self.unclaimed.pop_front() {
+            return Some(j);
+        }
+        let line = self.receive(wait);
+        if line.is_none() {
+            MCP_TIMED_OUT.with(|t| t.set(true));
+        }
+        line.map(|(j, _)| j)
+    }
+
+    /// Asserts that no stdout line arrives within `ms` milliseconds.
+    pub fn silent_for(&mut self, ms: u64) {
+        assert!(
+            self.unclaimed.is_empty(),
+            "unclaimed lines: {:?}",
+            self.unclaimed
+        );
+        if let Some((_, raw)) = self.receive(Duration::from_millis(ms)) {
+            panic!("expected no response, got {raw}");
+        }
+    }
+
+    /// Every stderr line so far (without line breaks).
+    pub fn stderr_lines(&mut self) -> Vec<String> {
+        while let Ok(l) = self.errs.try_recv() {
+            self.stderr
+                .push(l.trim_end_matches(['\r', '\n']).to_string());
+        }
+        self.stderr.clone()
+    }
+
+    /// Waits up to `wait` for a stderr line holding `needle`.
+    pub fn wait_stderr(&mut self, needle: &str, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            if self.stderr_lines().iter().any(|l| l.contains(needle)) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.errs.recv_timeout(left.min(Duration::from_millis(50))) {
+                Ok(l) => self
+                    .stderr
+                    .push(l.trim_end_matches(['\r', '\n']).to_string()),
+                Err(_) if left.is_zero() => return false,
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// A stdout line received within `wait`, checked.
+    fn receive(&mut self, wait: Duration) -> Option<(serde_json::Value, String)> {
+        let raw = self.lines.as_ref()?.recv_timeout(wait).ok()?;
+        Some((self.check_line(&raw), raw))
+    }
+
+    /// One line the server wrote, as MCP stdio and SPEC §15.2 require.
+    fn check_line(&self, raw: &str) -> serde_json::Value {
+        let line = raw
+            .strip_suffix('\n')
+            .unwrap_or_else(|| panic!("a line without its line break: {raw:?}"));
+        if let Some(c) = line.chars().find(|c| c.is_control()) {
+            panic!("a raw control character {c:?} in {line:?}");
+        }
+        let j: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("a line that isn't JSON ({e}): {line}"));
+        assert!(j.is_object(), "a line that isn't an object: {line}");
+        assert!(
+            j.get("id") != Some(&serde_json::Value::Null),
+            "`\"id\": null` in {line}"
+        );
+        j
+    }
+
+    /// Closes stdin and waits up to 5 s for the exit; stdout holds the
+    /// lines not claimed, stderr every line.
+    pub fn close(mut self) -> Out {
+        self.stdin = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut timed_out = false;
+        let status = loop {
+            if let Some(s) = self.child.try_wait().expect("wait for vinex mcp") {
+                break Some(s);
+            }
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                timed_out = true;
+                MCP_TIMED_OUT.with(|t| t.set(true));
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut stdout: String = self.unclaimed.drain(..).map(|(_, raw)| raw).collect();
+        if let Some(rx) = self.lines.take() {
+            for raw in rx.iter() {
+                self.check_line(&raw);
+                stdout.push_str(&raw);
+            }
+        }
+        let stderr: String = self.errs.iter().collect();
+        let earlier: String = self.stderr.iter().map(|l| format!("{l}\n")).collect();
+        Out {
+            code: status.and_then(|s| s.code()),
+            stdout,
+            stderr: earlier + &stderr,
+            timed_out,
+            elapsed: self.start.elapsed(),
+            peak_mb: None,
+        }
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

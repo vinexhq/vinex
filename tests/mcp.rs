@@ -1,0 +1,1808 @@
+//! M5 acceptance test ("agents (MCP)"): every case of
+//! `plans/m5-agents-mcp.md` §11, driven through the real binary.
+//!
+//! Cases not yet delivered are listed in `PENDING`. The test asserts that
+//! every delivered case passes and that every pending case **still fails**,
+//! so a phase that makes a case pass must move it out of `PENDING` (the
+//! pattern of `tests/contract.rs`). A crash fails the test either way. No
+//! case asserts a time beyond "within N seconds"; timings go to the phase
+//! reports.
+
+mod common;
+
+use common::{Mcp, Out};
+use serde_json::{json, Value as Json};
+use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Case ids not yet delivered. M5 is done when this is empty.
+const PENDING: &[&str] = &[
+    "4a", "4b", "5a", "5b", "5c", "6a", "6b", "6c", "7", "7a", "8", "9", "10", "11", "12", "13",
+    "14", "15", "16", "17", "17a", "18", "19", "20", "20b", "20c", "21", "22", "23", "23a", "23b",
+    "24", "25", "26", "27",
+];
+
+/// "No hang": a delivered case's commands each finish within this.
+const NO_HANG: Duration = Duration::from_secs(120);
+/// Pending cases are only run to see them fail; don't wait long.
+const PENDING_LIMIT: Duration = Duration::from_secs(10);
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The marker in `outside.vx`, beside the root: no output may show it.
+const SENTINEL: &str = "SENTINEL_6b1f";
+
+/// The 2026-07-28 revision's request `_meta`.
+const MODERN: &str = "2026-07-28";
+
+/// The agent instructions every `initialize` and `server/discover` gives
+/// (SPEC §15.7).
+const INSTRUCTIONS: &str = "## Calculations
+Never do arithmetic in your head. For any calculation, unit or currency
+conversion, percentage or date maths, use vinex: the `vinex_*` MCP tools when
+you have them, otherwise the `vinex` command.
+- One-off: `vinex_eval` with {\"expr\": \"1200 USD * 1.07^3\"}
+  (`vinex eval \"1200 USD * 1.07^3\"`).
+- Models and data live in `.vx` files: read results with `vinex_get`
+  (`vinex get`), try scenarios with `vinex_set` and its `get` list
+  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
+  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
+  (`vinex calc`) after editing a file.
+- Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
+- A month is 1/12 of a year (30.436875 days); for calendar months use
+  `EDATE(date, n)`.
+- Don't trust `# =>` values you read in a file: they may be stale. Ask vinex.
+- Quote results verbatim (the `display` field). When a result has `\"ok\": false`,
+  read each error's `message` and `hint`: the hint holds corrected code.
+";
+
+type Outcome = Result<(), String>;
+
+struct Case {
+    id: &'static str,
+    run: fn(&Cx) -> Outcome,
+}
+
+/// A case's scratch directory `<case>`: `root/` holding `pricing.vx` (a
+/// copy of `examples/pricing.vx`), `outside.vx` beside it, and
+/// `home/alice/` as the home directory.
+struct Cx {
+    dir: PathBuf,
+    limit: Duration,
+    crashes: RefCell<Vec<String>>,
+    timed_out: Cell<bool>,
+}
+
+fn check(cond: bool, msg: impl FnOnce() -> String) -> Outcome {
+    if cond {
+        Ok(())
+    } else {
+        Err(msg())
+    }
+}
+
+impl Out {
+    fn exit(&self, code: i32) -> Result<&Self, String> {
+        if self.timed_out || self.code != Some(code) {
+            return Err(format!("expected exit {code}, got {}", self.describe()));
+        }
+        Ok(self)
+    }
+
+    fn stderr_is(&self, text: &str) -> Result<&Self, String> {
+        check(self.stderr == text, || {
+            format!("expected stderr {text:?}: {}", self.describe())
+        })?;
+        Ok(self)
+    }
+
+    fn stdout_empty(&self) -> Result<&Self, String> {
+        check(self.stdout.is_empty(), || {
+            format!("expected an empty stdout: {}", self.describe())
+        })?;
+        Ok(self)
+    }
+
+    /// stdout's lines, each JSON.
+    fn lines(&self) -> Result<Vec<Json>, String> {
+        self.stdout
+            .lines()
+            .map(|l| serde_json::from_str(l).map_err(|e| format!("not JSON ({e}): {l}")))
+            .collect()
+    }
+}
+
+/// A path as the server shows it: resolved, without Windows' `\\?\`.
+fn shown(p: &Path) -> String {
+    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = resolved.display().to_string();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_string)
+}
+
+/// `<home>/path/to/project`, as a hint shows it.
+fn project_under(home: &Path) -> String {
+    let sep = std::path::MAIN_SEPARATOR;
+    format!(
+        "vinex mcp --root {}{sep}path{sep}to{sep}project",
+        shown(home)
+    )
+}
+
+/// The server's line on stderr once it serves `root`.
+fn serving(root: &Path) -> String {
+    format!("vinex mcp: serving {} (vinex {VERSION})\n", shown(root))
+}
+
+/// A refusal of a root, as text on stderr.
+fn refusal(path: &Path, what: &str, hint: &str) -> String {
+    format!(
+        "error[path]: refusing to serve `{}`: the root must be a project's directory, not {what}\n  hint: {hint}\n",
+        shown(path)
+    )
+}
+
+const USAGE: &str = "error[usage]: vinex mcp needs --root <dir>, the directory whose files its tools may read and write\n  hint: vinex mcp --root /path/to/project\n";
+
+fn request(id: impl Into<Json>, method: &str, params: Option<Json>) -> Json {
+    let mut r = json!({"jsonrpc": "2.0", "id": id.into(), "method": method});
+    if let Some(p) = params {
+        r["params"] = p;
+    }
+    r
+}
+
+/// The 2026-07-28 request `_meta`.
+fn meta() -> Json {
+    json!({"io.modelcontextprotocol/protocolVersion": MODERN,
+           "io.modelcontextprotocol/clientCapabilities": {}})
+}
+
+fn initialize_request(id: impl Into<Json>, version: &str) -> Json {
+    request(
+        id,
+        "initialize",
+        Some(json!({"protocolVersion": version, "capabilities": {},
+                    "clientInfo": {"name": "e2e", "version": "1"}})),
+    )
+}
+
+/// `tools/call` without `_meta` (served by the negotiated 2025 revision).
+fn tool_call(id: impl Into<Json>, name: &str, arguments: Json) -> Json {
+    request(
+        id,
+        "tools/call",
+        Some(json!({"name": name, "arguments": arguments})),
+    )
+}
+
+/// `tools/call` with 2026-07-28 `_meta`.
+fn tool_call_modern(id: impl Into<Json>, name: &str, arguments: Json) -> Json {
+    request(
+        id,
+        "tools/call",
+        Some(json!({"name": name, "arguments": arguments, "_meta": meta()})),
+    )
+}
+
+/// `initialize` at `version`, then `notifications/initialized`.
+fn initialize(m: &mut Mcp, version: &str) -> Result<Json, String> {
+    let r = m.call(initialize_request(0, version));
+    let result = result_of(&r)?.clone();
+    m.notify(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    Ok(result)
+}
+
+fn result_of(r: &Json) -> Result<&Json, String> {
+    r.get("result")
+        .ok_or_else(|| format!("expected a result: {r}"))
+}
+
+/// The error of `r`, which must have `code`.
+fn error_of(r: &Json, code: i64) -> Result<&Json, String> {
+    let e = r
+        .get("error")
+        .ok_or_else(|| format!("expected an error: {r}"))?;
+    check(e["code"] == code, || format!("expected error {code}: {r}"))?;
+    Ok(e)
+}
+
+/// An error response with `code` and no `id` member.
+fn error_without_id(r: &Json, code: i64) -> Outcome {
+    error_of(r, code)?;
+    check(r.get("id").is_none(), || {
+        format!("expected no `id` member: {r}")
+    })
+}
+
+/// A tool result: its `structuredContent`, and `isError`; `content[0].text`
+/// must parse to the same JSON.
+fn tool_result(r: &Json) -> Result<(Json, bool), String> {
+    let result = result_of(r)?;
+    let structured = result
+        .get("structuredContent")
+        .cloned()
+        .ok_or_else(|| format!("no structuredContent: {r}"))?;
+    let text = result["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| format!("no content[0].text: {r}"))?;
+    let parsed: Json = serde_json::from_str(text).map_err(|e| format!("content text: {e}"))?;
+    check(parsed == structured, || {
+        format!("content differs from structuredContent: {r}")
+    })?;
+    check(result["content"][0]["type"] == "text", || {
+        format!("content type: {r}")
+    })?;
+    let is_error = result["isError"]
+        .as_bool()
+        .ok_or_else(|| format!("no isError: {r}"))?;
+    check(is_error == (structured["ok"] == false), || {
+        format!("isError isn't `ok` is false: {r}")
+    })?;
+    Ok((structured, is_error))
+}
+
+/// A tool result that is an error with this code; its diagnostic.
+fn tool_error(r: &Json, code: &str) -> Result<Json, String> {
+    let (s, is_error) = tool_result(r)?;
+    check(is_error, || format!("expected isError: {r}"))?;
+    s["errors"]
+        .as_array()
+        .and_then(|es| es.iter().find(|e| e["code"] == code))
+        .cloned()
+        .ok_or_else(|| format!("no `{code}` error: {r}"))
+}
+
+/// The `inputSchema` of `vinex_eval` (SPEC §15.3).
+fn eval_input_schema() -> Json {
+    json!({
+        "type": "object",
+        "properties": {
+            "expr": {"type": "string", "description": "A vinex expression: \"1250 * 1.07^12\", \"(42 km/h * 3 h) to mi\""},
+            "file": {"type": "string", "description": "A .vx or Markdown file under the root whose names the expression may use"}
+        },
+        "required": ["expr"],
+        "additionalProperties": false
+    })
+}
+
+/// The tool named `name` in a `tools/list` result.
+fn listed<'a>(list: &'a Json, name: &str) -> Result<&'a Json, String> {
+    list["tools"]
+        .as_array()
+        .and_then(|ts| ts.iter().find(|t| t["name"] == name))
+        .ok_or_else(|| format!("`{name}` not listed: {list}"))
+}
+
+/// The tools' names, in order.
+fn tool_names(list: &Json) -> Vec<String> {
+    list["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+const SIX: [&str; 6] = [
+    "vinex_eval",
+    "vinex_get",
+    "vinex_set",
+    "vinex_check",
+    "vinex_calc",
+    "vinex_inputs",
+];
+
+/// `tools/list` lists exactly the six tools, in order, with §15.3's
+/// annotations.
+fn six_tools(list: &Json) -> Outcome {
+    check(tool_names(list) == SIX, || format!("tools: {list}"))?;
+    for t in list["tools"].as_array().into_iter().flatten() {
+        let a = &t["annotations"];
+        let writes = t["name"] == "vinex_set" || t["name"] == "vinex_calc";
+        let ok = a["openWorldHint"] == false
+            && if writes {
+                a["readOnlyHint"] == false
+                    && a["destructiveHint"] == true
+                    && a["idempotentHint"] == true
+            } else {
+                a["readOnlyHint"] == true
+            };
+        check(ok, || format!("annotations of {}: {a}", t["name"]))?;
+    }
+    Ok(())
+}
+
+/// A `.vx` file: the version line, then `body`.
+fn vx(body: &str) -> String {
+    format!("# vinex 0.1\n{body}")
+}
+
+/// A table of `rows` rows whose computed column is a running balance.
+fn running_balance(rows: usize) -> String {
+    let mut s =
+        vx("table t\n| value | balance = (prev(balance) ?? 0) + value |\n| ----- | ---- |\n");
+    for i in 0..rows {
+        s.push_str(&format!("| {} |  |\n", i % 97 + 1));
+    }
+    s
+}
+
+/// `pricing.vx` with a stale annotation (`ltv`'s `# => 725 USD` becomes
+/// `# => 1 USD`).
+fn stale_pricing() -> String {
+    let p = std::fs::read_to_string(manifest().join("examples/pricing.vx")).unwrap();
+    p.replace("# => 725 USD", "# => 1 USD")
+}
+
+fn manifest() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+impl Cx {
+    fn root(&self) -> PathBuf {
+        self.dir.join("root")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.join("home").join("alice")
+    }
+
+    /// A file under the root.
+    fn path(&self, name: &str) -> PathBuf {
+        self.root().join(name)
+    }
+
+    fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
+        let p = self.path(name);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(p, contents).unwrap();
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.path(name)).unwrap_or_default()
+    }
+
+    /// Runs the binary with `args` in the root, the scratch home set,
+    /// killed after `self.limit`.
+    fn vinex(&self, args: &[&str]) -> Out {
+        self.vinex_in(&self.root(), args)
+    }
+
+    fn vinex_in(&self, dir: &Path, args: &[&str]) -> Out {
+        let home = self.home();
+        let out = common::vinex(args)
+            .dir(dir)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .limit(self.limit)
+            .run();
+        self.note(&out, args);
+        out
+    }
+
+    fn note(&self, out: &Out, args: &[&str]) {
+        if out.timed_out {
+            self.timed_out.set(true);
+        } else if out.crashed() {
+            self.crashes
+                .borrow_mut()
+                .push(format!("vinex {args:?} crashed: {}", out.describe()));
+        }
+    }
+
+    /// `vinex mcp --root <root> <args>`.
+    fn start(&self, args: &[&str]) -> Mcp {
+        self.start_env(args, &[])
+    }
+
+    fn start_env(&self, args: &[&str], env: &[(&str, &OsStr)]) -> Mcp {
+        let root = self.root();
+        let mut all = vec!["--root", root.to_str().unwrap()];
+        all.extend(args);
+        Mcp::start(&self.dir, &all, env)
+    }
+
+    /// Ends a server, noting a crash.
+    fn close(&self, m: Mcp) -> Out {
+        let out = m.close();
+        self.note(&out, &["mcp"]);
+        out
+    }
+
+    /// A server initialized at 2025-11-25.
+    fn session(&self, args: &[&str]) -> Result<Mcp, String> {
+        let mut m = self.start(args);
+        initialize(&mut m, "2025-11-25")?;
+        Ok(m)
+    }
+}
+
+fn cases() -> Vec<Case> {
+    vec![
+        Case {
+            id: "1",
+            run: |cx| {
+                let out = cx.vinex_in(Path::new("/"), &["mcp"]);
+                out.exit(2)?.stdout_empty()?.stderr_is(USAGE)?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "2",
+            run: |cx| {
+                let root_of_all = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
+                let generic = "vinex mcp --root /path/to/project";
+                let fs_root = |p: &Path| refusal(p, "a filesystem root", generic);
+                let out = cx.vinex(&["mcp", "--root", root_of_all.to_str().unwrap()]);
+                out.exit(2)?
+                    .stdout_empty()?
+                    .stderr_is(&fs_root(root_of_all))?;
+                let home = cx.home();
+                let held = |p: &Path| {
+                    refusal(
+                        p,
+                        "the home directory or one that holds it",
+                        &project_under(&home),
+                    )
+                };
+                for p in [home.clone(), cx.dir.join("home")] {
+                    let out = cx.vinex(&["mcp", "--root", p.to_str().unwrap()]);
+                    out.exit(2)?.stdout_empty()?.stderr_is(&held(&p))?;
+                }
+                #[cfg(unix)]
+                {
+                    let alias = cx.dir.join("alias");
+                    std::os::unix::fs::symlink(cx.dir.join("home"), &alias).unwrap();
+                    let out = cx.vinex(&["mcp", "--root", alias.to_str().unwrap()]);
+                    out.exit(2)?
+                        .stdout_empty()?
+                        .stderr_is(&held(&cx.dir.join("home")))?;
+                }
+                let nosuch = cx.dir.join("nosuch");
+                let out = cx.vinex(&["mcp", "--root", nosuch.to_str().unwrap()]);
+                out.exit(2)?.stdout_empty()?;
+                let start = format!("error[path]: cannot serve `{}`: ", nosuch.display());
+                check(
+                    out.stderr.starts_with(&start) && out.stderr.lines().count() == 1,
+                    || format!("expected `{start}…`: {}", out.describe()),
+                )?;
+                let file = cx.path("pricing.vx");
+                let out = cx.vinex(&["mcp", "--root", file.to_str().unwrap()]);
+                out.exit(2)?.stdout_empty()?.stderr_is(&format!(
+                    "error[path]: cannot serve `{}`: not a directory\n",
+                    file.display()
+                ))?;
+                let repo = cx.dir.join("workspaces").join("repo");
+                std::fs::create_dir_all(&repo).unwrap();
+                let out = cx.vinex(&["mcp", "--root", repo.to_str().unwrap()]);
+                out.exit(0)?.stdout_empty()?.stderr_is(&serving(&repo))?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "3",
+            run: |cx| {
+                let out = cx.vinex(&["mcp", "--json"]);
+                out.exit(2)?.stdout_empty()?.stderr_is(USAGE)?;
+                let top = if cfg!(windows) { r"C:\" } else { "/" };
+                let out = cx.vinex(&["mcp", "--json", "--root", top]);
+                out.exit(2)?.stdout_empty()?.stderr_is(&refusal(
+                    Path::new(top),
+                    "a filesystem root",
+                    "vinex mcp --root /path/to/project",
+                ))?;
+                let root = cx.root();
+                for args in [
+                    vec!["mcp", "--bogus", "--json"],
+                    vec!["--json", "mcp", "--bogus"],
+                    vec![
+                        "mcp",
+                        "--markdown",
+                        "--json",
+                        "--root",
+                        root.to_str().unwrap(),
+                    ],
+                ] {
+                    let out = cx.vinex(&args);
+                    out.exit(2)?.stdout_empty()?;
+                    check(out.stderr.starts_with("error[usage]: "), || {
+                        format!("{args:?}: expected a text usage error: {}", out.describe())
+                    })?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "4",
+            run: |cx| {
+                let m = cx.start(&[]);
+                let out = cx.close(m);
+                out.exit(0)?
+                    .stdout_empty()?
+                    .stderr_is(&serving(&cx.root()))?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "4a",
+            run: |cx| {
+                let mut m = cx.start(&[]);
+                let both = format!(
+                    "{}\n{}\n",
+                    initialize_request(1, "2025-11-25"),
+                    tool_call(2, "vinex_eval", json!({"expr": "1 + 1"}))
+                );
+                m.send_raw(both.as_bytes());
+                let out = cx.close(m);
+                out.exit(0)?;
+                let lines = out.lines()?;
+                check(lines.len() == 2, || {
+                    format!("two responses: {}", out.describe())
+                })?;
+                check(
+                    lines[0]["id"] == 1 && lines[0]["result"]["protocolVersion"].is_string(),
+                    || format!("first, the initialize result: {}", lines[0]),
+                )?;
+                check(lines[1]["id"] == 2, || {
+                    format!("then the call: {}", lines[1])
+                })?;
+                let (s, _) = tool_result(&lines[1])?;
+                check(s["value"]["display"] == "2", || format!("1 + 1: {s}"))
+            },
+        },
+        Case {
+            id: "4b",
+            run: |cx| {
+                let root = cx.root();
+                let mut m = Mcp::start_unread(&cx.dir, &["--root", root.to_str().unwrap()], &[]);
+                check(
+                    m.wait_stderr("vinex mcp: serving", Duration::from_secs(5)),
+                    || format!("no serving line: {:?}", m.stderr_lines()),
+                )?;
+                m.close_stdout();
+                m.send_raw(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n");
+                // It exits on its own, stdin still open.
+                let exited = m.exited_within(Duration::from_secs(5));
+                let out = cx.close(m);
+                check(exited, || format!("still running: {}", out.describe()))?;
+                out.exit(0)?.stderr_is(&serving(&cx.root()))?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "5a",
+            run: |cx| {
+                let mut m = cx.start(&[]);
+                let r = m.call(initialize_request(1, "2025-11-25"));
+                let expected = json!({"jsonrpc": "2.0", "id": 1, "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "vinex", "version": VERSION},
+                    "instructions": INSTRUCTIONS}});
+                check(r == expected, || format!("initialize: {r}"))?;
+                m.notify(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+                m.silent_for(300);
+                let r = m.call(request(2, "tools/list", None));
+                let list = result_of(&r)?;
+                let eval = listed(list, "vinex_eval")?;
+                check(eval["inputSchema"] == eval_input_schema(), || {
+                    format!("inputSchema: {eval}")
+                })?;
+                let a = &eval["annotations"];
+                check(
+                    a["readOnlyHint"] == true && a["openWorldHint"] == false,
+                    || format!("annotations: {eval}"),
+                )?;
+                check(
+                    eval["outputSchema"]["required"]
+                        == json!(["schema", "ok", "errors", "warnings"]),
+                    || format!("outputSchema: {eval}"),
+                )
+            },
+        },
+        Case {
+            id: "5b",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let r = m.call(request(2, "tools/list", None));
+                six_tools(result_of(&r)?)
+            },
+        },
+        Case {
+            id: "5c",
+            run: |cx| {
+                let printed = cx.vinex(&["agent-instructions"]);
+                printed.exit(0)?;
+                let mut m = cx.start(&[]);
+                let r = m.call(initialize_request(1, "2025-11-25"));
+                check(
+                    result_of(&r)?["instructions"] == printed.stdout.as_str(),
+                    || format!("instructions differ from `vinex agent-instructions`: {r}"),
+                )?;
+                let r = m.call(request(2, "tools/list", None));
+                let list = result_of(&r)?;
+                let spec = spec_input_schemas()?;
+                check(spec.len() == 6, || format!("SPEC §15.3 schemas: {spec:?}"))?;
+                for (name, schema) in spec {
+                    let tool = listed(list, &name)?;
+                    check(tool["inputSchema"] == schema, || {
+                        format!("{name}: SPEC §15.3 says {schema}, tools/list {tool}")
+                    })?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "6a",
+            run: |cx| {
+                let mut m = cx.start(&[]);
+                let server = json!({"io.modelcontextprotocol/serverInfo":
+                                    {"name": "vinex", "version": VERSION}});
+                let (r, raw) = m.call_raw(request(
+                    1,
+                    "server/discover",
+                    Some(json!({"_meta": meta()})),
+                ));
+                let expected = json!({"jsonrpc": "2.0", "id": 1, "result": {
+                    "resultType": "complete", "supportedVersions": [MODERN],
+                    "capabilities": {"tools": {}}, "instructions": INSTRUCTIONS,
+                    "ttlMs": 3600000, "cacheScope": "public", "_meta": server}});
+                check(r == expected, || format!("server/discover: {r}"))?;
+                let modern_framing = |raw: &str| {
+                    let last = format!(
+                        "\"_meta\":{{\"io.modelcontextprotocol/serverInfo\":{{\"name\":\"vinex\",\"version\":\"{VERSION}\"}}}}}}}}"
+                    );
+                    check(
+                        raw.contains("\"result\":{\"resultType\":\"complete\",")
+                            && raw.trim_end().ends_with(&last),
+                        || format!("resultType first and _meta last: {raw}"),
+                    )
+                };
+                modern_framing(&raw)?;
+                let (r, raw) = m.call_raw(request(2, "tools/list", Some(json!({"_meta": meta()}))));
+                let list = result_of(&r)?;
+                check(
+                    list["ttlMs"] == 3600000
+                        && list["cacheScope"] == "public"
+                        && list["_meta"] == server,
+                    || format!("tools/list: {r}"),
+                )?;
+                listed(list, "vinex_eval")?;
+                modern_framing(&raw)?;
+                let (r, raw) =
+                    m.call_raw(tool_call_modern(3, "vinex_eval", json!({"expr": "1 + 1"})));
+                let (s, is_error) = tool_result(&r)?;
+                check(!is_error && s["value"]["display"] == "2", || {
+                    format!("1 + 1: {r}")
+                })?;
+                check(r["result"]["_meta"] == server, || {
+                    format!("serverInfo: {r}")
+                })?;
+                modern_framing(&raw)
+            },
+        },
+        Case {
+            id: "6b",
+            run: |cx| {
+                let mut m = cx.start(&[]);
+                let r = m.call(request(1, "tools/list", Some(json!({"_meta": meta()}))));
+                six_tools(result_of(&r)?)
+            },
+        },
+        Case {
+            id: "6c",
+            run: |cx| {
+                let printed = cx.vinex(&["agent-instructions"]);
+                printed.exit(0)?;
+                let mut m = cx.start(&[]);
+                let r = m.call(request(
+                    1,
+                    "server/discover",
+                    Some(json!({"_meta": meta()})),
+                ));
+                check(
+                    result_of(&r)?["instructions"] == printed.stdout.as_str(),
+                    || format!("instructions differ from `vinex agent-instructions`: {r}"),
+                )
+            },
+        },
+        Case {
+            id: "7",
+            run: |cx| {
+                for (asked, got) in [
+                    ("2024-11-05", "2025-11-25"),
+                    ("2025-03-26", "2025-11-25"),
+                    ("2025-06-18", "2025-06-18"),
+                ] {
+                    let mut m = cx.start(&[]);
+                    let r = m.call(initialize_request(1, asked));
+                    check(result_of(&r)?["protocolVersion"] == got, || {
+                        format!("{asked}: expected {got}: {r}")
+                    })?;
+                    cx.close(m).exit(0)?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "7a",
+            run: |cx| {
+                let mut m = cx.start(&[]);
+                let one = json!({"expr": "1 + 1"});
+                let r = m.call(tool_call(1, "vinex_eval", one.clone()));
+                error_of(&r, -32602)?;
+                let r = m.call(request(2, "ping", None));
+                check(r["result"] == json!({}), || format!("ping: {r}"))?;
+                initialize(&mut m, "2025-11-25")?;
+                let r = m.call(tool_call_modern(3, "vinex_eval", one.clone()));
+                check(r["result"]["resultType"] == "complete", || {
+                    format!("a 2026 call: {r}")
+                })?;
+                let r = m.call(tool_call(4, "vinex_eval", one));
+                check(
+                    result_of(&r)?.get("resultType").is_none()
+                        && result_of(&r)?.get("_meta").is_none(),
+                    || format!("a 2025 call: {r}"),
+                )?;
+                tool_result(&r)?;
+                let r = m.call(request(5, "ping", Some(json!({"_meta": meta()}))));
+                error_of(&r, -32601)?;
+                let numeric = json!({"io.modelcontextprotocol/protocolVersion": 20260728,
+                                     "io.modelcontextprotocol/clientCapabilities": {}});
+                let r = m.call(request(6, "tools/list", Some(json!({"_meta": numeric}))));
+                error_of(&r, -32602)?;
+                let r = m.call(request(7, "server/discover", None));
+                error_of(&r, -32602)?;
+                let mut init = initialize_request(8, "2025-11-25");
+                init["params"]["_meta"] = meta();
+                let r = m.call(init);
+                error_of(&r, -32601)?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "8",
+            run: |cx| {
+                let cli = cx.vinex(&["eval", "29 USD + 7%", "--json"]);
+                cli.exit(1)?;
+                let report = cli
+                    .stdout
+                    .strip_suffix('\n')
+                    .ok_or_else(|| format!("no final line break: {}", cli.describe()))?;
+                let mut m = cx.session(&[])?;
+                let (r, raw) =
+                    m.call_raw(tool_call(1, "vinex_eval", json!({"expr": "29 USD + 7%"})));
+                let (s, is_error) = tool_result(&r)?;
+                check(is_error, || format!("expected isError: {r}"))?;
+                check(r["result"]["content"][0]["text"] == report, || {
+                    format!("content[0].text isn't the CLI's report {report}: {r}")
+                })?;
+                let parsed: Json = serde_json::from_str(report).unwrap();
+                check(s == parsed, || format!("structuredContent: {r}"))?;
+                check(
+                    raw.contains(&format!("\"structuredContent\":{report}")),
+                    || format!("the report isn't spliced in unchanged: {raw}"),
+                )?;
+                let e = &s["errors"][0];
+                check(
+                    e["code"] == "unit-mismatch"
+                        && e["hint"] == "to increase by 7%, write  29 USD * (1 + 7%)",
+                    || format!("error: {e}"),
+                )
+            },
+        },
+        Case {
+            id: "9",
+            run: |cx| {
+                let before = cx.read("pricing.vx");
+                let mut m = cx.session(&[])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_set",
+                    json!({"file": "pricing.vx", "assignments": {"churn": "3%/month"},
+                           "get": ["ltv"]}),
+                ));
+                let (s, is_error) = tool_result(&r)?;
+                check(!is_error, || format!("expected no error: {r}"))?;
+                let ltv = &s["values"]["ltv"];
+                check(
+                    ltv["value"]["display"] == "966.67 USD"
+                        && ltv["was"]["display"] == "725 USD"
+                        && s["written"] == false,
+                    || format!("set: {s}"),
+                )?;
+                check(cx.read("pricing.vx") == before, || {
+                    "pricing.vx changed".into()
+                })
+            },
+        },
+        Case {
+            id: "10",
+            run: |cx| {
+                let missing = cx.dir.join("missing.vx");
+                let outside = cx.dir.join("outside.vx");
+                let locked = cx.dir.join("locked.vx");
+                std::fs::write(&locked, vx(&format!("# {SENTINEL}\nx = 1\n"))).unwrap();
+                let files: Vec<String> = [
+                    "../outside.vx".to_string(),
+                    outside.display().to_string(),
+                    "../missing.vx".to_string(),
+                    missing.display().to_string(),
+                ]
+                .into_iter()
+                .chain(lock(&locked).then(|| "../locked.vx".to_string()))
+                .collect();
+                let mut m = cx.session(&[])?;
+                let root = shown(&cx.root());
+                let mut all = String::new();
+                for (k, file) in files.iter().enumerate() {
+                    let (r, raw) = m.call_raw(tool_call(
+                        k as u64 + 1,
+                        "vinex_get",
+                        json!({"file": file, "names": ["x"]}),
+                    ));
+                    all.push_str(&raw);
+                    let e = tool_error(&r, "path")?;
+                    let expected = format!("`{file}` is outside the root `{root}`");
+                    check(e["message"] == expected.as_str(), || {
+                        format!("expected {expected:?}: {r}")
+                    })?;
+                }
+                let out = cx.close(m);
+                all.push_str(&out.all());
+                check(!all.contains(SENTINEL), || {
+                    format!("{SENTINEL} shown: {all}")
+                })
+            },
+        },
+        Case {
+            id: "11",
+            run: |cx| {
+                if !cfg!(unix) {
+                    return Err("symlinks: Unix only (this case doesn't run here)".into());
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::symlink;
+                    std::fs::create_dir_all(cx.path("in")).unwrap();
+                    symlink("../../outside.vx", cx.path("in/link.vx")).unwrap();
+                    symlink(&cx.dir, cx.path("dirlink")).unwrap();
+                    std::fs::write(cx.dir.join("x.vx"), vx(&format!("# {SENTINEL}\nx = 1\n")))
+                        .unwrap();
+                    std::fs::create_dir_all(cx.dir.join("away")).unwrap();
+                    symlink(cx.dir.join("away"), cx.path("outdir")).unwrap();
+                }
+                let mut m = cx.session(&[])?;
+                let root = shown(&cx.root());
+                let mut all = String::new();
+                for (k, file) in [
+                    "in/link.vx",
+                    "dirlink/x.vx",
+                    "dirlink/missing.vx",
+                    "outdir/../outside.vx",
+                    "outdir/../missing.vx",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let (r, raw) = m.call_raw(tool_call(
+                        k as u64 + 1,
+                        "vinex_get",
+                        json!({"file": file, "names": ["x"]}),
+                    ));
+                    all.push_str(&raw);
+                    let e = tool_error(&r, "path")?;
+                    let expected = format!("`{file}` resolves outside the root `{root}`");
+                    check(e["message"] == expected.as_str(), || {
+                        format!("expected {expected:?}: {r}")
+                    })?;
+                }
+                let out = cx.close(m);
+                all.push_str(&out.all());
+                check(!all.contains(SENTINEL), || {
+                    format!("{SENTINEL} shown: {all}")
+                })?;
+                check(!all.contains(&shown(&cx.dir.join("outside.vx"))), || {
+                    format!("a link's target is named: {all}")
+                })
+            },
+        },
+        Case {
+            id: "12",
+            run: |cx| {
+                cx.write("pricing.vx", stale_pricing());
+                std::fs::create_dir_all(cx.path("sub")).unwrap();
+                let mut files = vec!["sub/../pricing.vx"];
+                if cfg!(any(target_os = "macos", windows)) {
+                    files.push("PRICING.VX");
+                }
+                if cfg!(target_os = "macos") {
+                    std::fs::create_dir_all(cx.path("in")).unwrap();
+                    std::fs::hard_link(cx.path("pricing.vx"), cx.path("in/hard.vx")).unwrap();
+                    cx.read("pricing.vx");
+                    files.push("in/hard.vx");
+                }
+                let mut m = cx.session(&[])?;
+                for (k, file) in files.iter().enumerate() {
+                    let r = m.call(tool_call(
+                        k as u64 + 1,
+                        "vinex_get",
+                        json!({"file": file, "names": ["ltv"]}),
+                    ));
+                    let (s, _) = tool_result(&r)?;
+                    check(s["values"]["ltv"]["display"] == "725 USD", || {
+                        format!("{file}: {r}")
+                    })?;
+                    let stale = s["warnings"]
+                        .as_array()
+                        .and_then(|w| w.iter().find(|w| w["code"] == "stale-annotation"))
+                        .ok_or_else(|| format!("{file}: no stale-annotation warning: {r}"))?;
+                    check(stale["file"] == *file, || format!("`file` as given: {r}"))?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "13",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let mut files = vec!["-".to_string()];
+                if cfg!(windows) {
+                    files.extend(
+                        [r"\\localhost\c$\x.vx", "C:x.vx", "pricing.vx:s.vx"].map(String::from),
+                    );
+                    files.push(cx.path("missing.vx").display().to_string());
+                }
+                for (k, file) in files.iter().enumerate() {
+                    let r = m.call(tool_call(
+                        k as u64 + 1,
+                        "vinex_get",
+                        json!({"file": file, "names": ["x"]}),
+                    ));
+                    let e = tool_error(&r, "path")?;
+                    check(
+                        !e["message"].as_str().unwrap_or("").contains(r"\\?\"),
+                        || format!("a message with \\\\?\\: {r}"),
+                    )?;
+                }
+                let odd = "a\u{202e}b.vx";
+                let r = m.call(tool_call(
+                    99,
+                    "vinex_get",
+                    json!({"file": odd, "names": ["x"]}),
+                ));
+                let e = tool_error(&r, "path")?;
+                check(
+                    e["message"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains(r"a\u{202e}b.vx")
+                        && e["file"] == odd,
+                    || format!("U+202E: {r}"),
+                )
+            },
+        },
+        Case {
+            id: "14",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_set",
+                    json!({"file": "pricing.vx", "assignments": {"churn": "3%/month"},
+                           "write": true}),
+                ));
+                let (s, _) = tool_result(&r)?;
+                check(s["written"] == true, || format!("set: {r}"))?;
+                let r = m.call(tool_call(2, "vinex_calc", json!({"file": "pricing.vx"})));
+                let (s, is_error) = tool_result(&r)?;
+                let changes = s["files"][0]["changes"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                check(!is_error && changes.len() == 2, || format!("calc: {r}"))?;
+                let r = m.call(tool_call(3, "vinex_calc", json!({"file": "pricing.vx"})));
+                let (s, _) = tool_result(&r)?;
+                check(s["files"][0]["changes"] == json!([]), || {
+                    format!("again: {r}")
+                })?;
+                let r = m.call(tool_call(4, "vinex_check", json!({"file": "pricing.vx"})));
+                let (s, _) = tool_result(&r)?;
+                check(s["ok"] == true, || format!("check: {r}"))
+            },
+        },
+        Case {
+            id: "15",
+            run: |cx| {
+                cx.write("stale.vx", vx("x = 1 + 1  # => 3\n"));
+                let before = cx.read("stale.vx");
+                let mut m = cx.session(&[])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_calc",
+                    json!({"file": "stale.vx", "check": true}),
+                ));
+                let (s, is_error) = tool_result(&r)?;
+                let changes = s["files"][0]["changes"].as_array().map_or(0, Vec::len);
+                check(!is_error && changes > 0, || format!("calc check: {r}"))?;
+                check(cx.read("stale.vx") == before, || "stale.vx changed".into())?;
+                if !cfg!(unix) {
+                    return Ok(());
+                }
+                #[cfg(unix)]
+                {
+                    std::fs::create_dir_all(cx.path("in")).unwrap();
+                    std::os::unix::fs::symlink("../stale.vx", cx.path("in/link-in.vx")).unwrap();
+                }
+                let r = m.call(tool_call(2, "vinex_calc", json!({"file": "in/link-in.vx"})));
+                let e = tool_error(&r, "path")?;
+                check(
+                    e["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("refusing to write through the symlink")),
+                    || format!("symlink: {r}"),
+                )?;
+                check(cx.read("stale.vx") == before, || {
+                    "written through a link".into()
+                })
+            },
+        },
+        Case {
+            id: "16",
+            run: |cx| {
+                let items: Vec<String> = (1..=300).map(|i| i.to_string()).collect();
+                let expr = format!("SUM([{}])", items.join(", "));
+                let mut m = cx.session(&["--max-steps", "100"])?;
+                let r = m.call(tool_call(1, "vinex_eval", json!({"expr": expr})));
+                let e = tool_error(&r, "resource")?;
+                check(
+                    e["message"].as_str().is_some_and(|m| {
+                        m.ends_with("restart vinex mcp with a higher --max-steps")
+                    }),
+                    || format!("message: {r}"),
+                )
+            },
+        },
+        Case {
+            id: "17",
+            run: |cx| {
+                let mut m = cx.session(&["--max-output", "1K"])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_get",
+                    json!({"file": "pricing.vx", "names": ["big"]}),
+                ));
+                let e = tool_error(&r, "resource")?;
+                let expected = "the result is larger than 1K; ask for less (one value, a filtered table) or restart vinex mcp with a higher --max-output";
+                check(e["message"] == expected, || format!("message: {r}"))
+            },
+        },
+        Case {
+            id: "17a",
+            run: |cx| {
+                let mut s = vx("k = 1\ntable t\n| v | w = v * k |\n| - | - |\n");
+                for i in 0..100_000 {
+                    s.push_str(&format!("| {i} |  |\n"));
+                }
+                cx.write("big.vx", s);
+                cx.vinex(&["calc", "big.vx"]).exit(0)?;
+                let mut m = cx.session(&[])?;
+                let r = m.call_within(
+                    tool_call(
+                        1,
+                        "vinex_set",
+                        json!({"file": "big.vx", "assignments": {"k": "2"}, "write": true}),
+                    ),
+                    Duration::from_secs(120),
+                );
+                let (s, _) = tool_result(&r)?;
+                check(s["written"] == true, || format!("set: {r}"))?;
+                let (r, raw) = m.call_raw_within(
+                    tool_call(2, "vinex_calc", json!({"file": "big.vx"})),
+                    Duration::from_secs(120),
+                );
+                let (s, is_error) = tool_result(&r)?;
+                let f = &s["files"][0];
+                check(
+                    !is_error
+                        && f["changes"].as_array().map_or(0, Vec::len) == 1000
+                        && f["changes_omitted"] == 99000,
+                    || format!("calc: {}", common::truncate(&raw)),
+                )?;
+                check(raw.len() < 64 * 1024, || format!("{} bytes", raw.len()))?;
+                cx.vinex(&["calc", "--check", "big.vx"]).exit(0)?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "18",
+            run: |cx| {
+                cx.write("m.vx", running_balance(200_000));
+                let before = cx.read("m.vx");
+                let mut m = cx.session(&["--timeout", "200ms"])?;
+                let started = Instant::now();
+                let r = m.call(tool_call(1, "vinex_calc", json!({"file": "m.vx"})));
+                let took = started.elapsed();
+                tool_error(&r, "resource")?;
+                check(took < Duration::from_secs(2), || format!("took {took:?}"))?;
+                check(cx.read("m.vx") == before, || "m.vx changed".into())
+            },
+        },
+        Case {
+            id: "19",
+            run: |cx| {
+                cx.write("m.vx", running_balance(50_000));
+                let mut m = cx.session(&["--timeout", "60s"])?;
+                let mut batch = String::new();
+                for id in 1..=20 {
+                    let req = tool_call(id, "vinex_calc", json!({"file": "m.vx", "check": true}));
+                    batch.push_str(&format!("{req}\n"));
+                }
+                m.send_raw(batch.as_bytes());
+                let mut order = Vec::new();
+                let mut busy = 0;
+                for _ in 0..20 {
+                    let r = m
+                        .next_line(Duration::from_secs(120))
+                        .ok_or("not every call was answered")?;
+                    if r["error"]["code"] == -32603 {
+                        busy += 1;
+                    } else {
+                        tool_result(&r)?;
+                        order.push(r["id"].as_u64().unwrap_or(0));
+                    }
+                }
+                check(busy == 3 || busy == 4, || format!("{busy} calls refused"))?;
+                let mut sorted = order.clone();
+                sorted.sort_unstable();
+                check(order == sorted, || {
+                    format!("answered out of order: {order:?}")
+                })
+            },
+        },
+        Case {
+            id: "20",
+            run: |cx| {
+                cx.write("m.vx", running_balance(200_000));
+                let before = cx.read("m.vx");
+                let mut m = cx.session(&["--timeout", "60s"])?;
+                m.notify(tool_call(2, "vinex_calc", json!({"file": "m.vx"})));
+                std::thread::sleep(Duration::from_millis(100));
+                m.notify(
+                    json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": 2}}),
+                );
+                let r = m.call(request(3, "ping", None));
+                check(r["result"] == json!({}), || format!("ping: {r}"))?;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while let Some(r) = m.next_line(deadline.saturating_duration_since(Instant::now()))
+                {
+                    check(r["id"] != 2, || {
+                        format!("the cancelled call was answered: {r}")
+                    })?;
+                }
+                common::mcp_timed_out();
+                check(cx.read("m.vx") == before, || "m.vx changed".into())
+            },
+        },
+        Case {
+            id: "20b",
+            run: |cx| {
+                cx.write("m.vx", running_balance(200_000));
+                let before = cx.read("m.vx");
+                let mut m = cx.session(&["--timeout", "3s"])?;
+                m.notify(tool_call(1, "vinex_calc", json!({"file": "m.vx"})));
+                let out = cx.close(m);
+                out.exit(0)?;
+                check(out.elapsed < Duration::from_secs(6), || {
+                    format!("took {:?}", out.elapsed)
+                })?;
+                let lines = out.lines()?;
+                check(lines.len() <= 1, || {
+                    format!("responses: {}", out.describe())
+                })?;
+                if let Some(r) = lines.first() {
+                    tool_error(r, "resource")?;
+                }
+                if cx.read("m.vx") != before {
+                    cx.vinex(&["calc", "--check", "m.vx"]).exit(0)?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "20c",
+            run: |cx| {
+                cx.write("pricing.vx", stale_pricing());
+                let pause = OsStr::new("500");
+                let mut m = cx.start_env(&[], &[("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", pause)]);
+                initialize(&mut m, "2025-11-25")?;
+                m.notify(tool_call(1, "vinex_calc", json!({"file": "pricing.vx"})));
+                std::thread::sleep(Duration::from_millis(250));
+                m.notify(
+                    json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": 1}}),
+                );
+                let r = m.call(request(2, "ping", None));
+                check(r["result"] == json!({}), || format!("ping: {r}"))?;
+                m.silent_for(1500);
+                cx.vinex(&["calc", "--check", "pricing.vx"]).exit(0)?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "21",
+            run: |cx| {
+                let mut m = cx.start(&[]);
+                let wait = Duration::from_secs(10);
+                m.send_raw(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\n");
+                let r = m.next_line(wait).ok_or("no response to a truncated line")?;
+                error_without_id(&r, -32700)?;
+                m.send_raw(b"\xff\xfe\n");
+                let r = m
+                    .next_line(wait)
+                    .ok_or("no response to bytes that aren't UTF-8")?;
+                error_without_id(&r, -32700)?;
+                let r = m.call(request(2, "ping", None));
+                check(r["result"] == json!({}), || format!("ping: {r}"))
+            },
+        },
+        Case {
+            id: "22",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let wait = Duration::from_secs(10);
+                let pad = "x".repeat(2 << 20);
+                let lines: Vec<(String, Option<i64>)> = vec![
+                    (r#"[{"jsonrpc":"2.0","id":7,"method":"ping"}]"#.into(), None),
+                    (r#"{"jsonrpc":"1.0","id":2,"method":"ping"}"#.into(), Some(2)),
+                    (r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#.into(), None),
+                    (r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#.into(), None),
+                    (r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#.into(), None),
+                    (
+                        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"vinex_set","arguments":{"write":false,"write":true}}}"#.into(),
+                        Some(3),
+                    ),
+                    (r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#.into(), None),
+                    (
+                        format!(r#"{{"jsonrpc":"2.0","id":4,"method":"ping","params":{{"pad":"{pad}"}}}}"#),
+                        None,
+                    ),
+                ];
+                for (k, (line, id)) in lines.iter().enumerate() {
+                    m.send_raw(format!("{line}\n").as_bytes());
+                    let r = m
+                        .next_line(wait)
+                        .ok_or_else(|| format!("no response to {}", common::truncate(line)))?;
+                    let e = error_of(&r, -32600)
+                        .map_err(|e| format!("{}: {e}", common::truncate(line)))?;
+                    match id {
+                        Some(id) => check(r["id"] == *id, || format!("expected id {id}: {r}"))?,
+                        None => check(r.get("id").is_none(), || format!("expected no id: {r}"))?,
+                    }
+                    if k == 0 {
+                        check(
+                            e["message"] == "batches are not supported; send one message per line",
+                            || format!("batch: {r}"),
+                        )?;
+                    }
+                }
+                let r = m.call(request(5, "ping", None));
+                check(r["result"] == json!({}), || format!("ping: {r}"))
+            },
+        },
+        Case {
+            id: "23",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let r = m.call(request(1, "resources/list", None));
+                error_of(&r, -32601)?;
+                let r = m.call(tool_call(2, "vinex_explain", json!({})));
+                let e = error_of(&r, -32602)?;
+                check(
+                    e["message"].as_str().is_some_and(|m| {
+                        m.starts_with("unknown tool `vinex_explain`; the tools are vinex_eval")
+                    }),
+                    || format!("message: {r}"),
+                )?;
+                let r = m.call(tool_call(3, "vinex_eval", json!([])));
+                error_of(&r, -32602)?;
+                let partial = json!({"io.modelcontextprotocol/protocolVersion": MODERN});
+                let r = m.call(request(4, "tools/list", Some(json!({"_meta": partial}))));
+                error_of(&r, -32602)?;
+                let future = json!({"io.modelcontextprotocol/protocolVersion": "2099-01-01",
+                                    "io.modelcontextprotocol/clientCapabilities": {}});
+                let r = m.call(request(5, "tools/list", Some(json!({"_meta": future}))));
+                let e = error_of(&r, -32022)?;
+                check(
+                    e["data"] == json!({"supported": [MODERN], "requested": "2099-01-01"}),
+                    || format!("data: {r}"),
+                )
+            },
+        },
+        Case {
+            id: "23a",
+            run: |cx| {
+                cx.write("pricing.vx", stale_pricing());
+                let before = cx.read("pricing.vx");
+                let mut m = cx.session(&[])?;
+                let mut call = tool_call(0, "vinex_calc", json!({"file": "pricing.vx"}));
+                call.as_object_mut().unwrap().remove("id");
+                m.notify(call);
+                m.silent_for(500);
+                check(cx.read("pricing.vx") == before, || {
+                    "a tools/call notification ran".into()
+                })?;
+                let logged = m.stderr_lines().len();
+                m.send_raw(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}\n");
+                m.silent_for(300);
+                check(m.stderr_lines().len() == logged + 1, || {
+                    format!("one stderr line for a response: {:?}", m.stderr_lines())
+                })?;
+                m.send_raw(
+                    br#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"vinex_eval","arguments":{"expr":"\ud800"}}}"#,
+                );
+                m.send_raw(b"\n");
+                let r = m
+                    .next_line(Duration::from_secs(10))
+                    .ok_or("no response to a lone surrogate")?;
+                error_without_id(&r, -32700)?;
+                m.send_raw(b"{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ping\"}");
+                let out = cx.close(m);
+                out.exit(0)?;
+                let lines = out.lines()?;
+                check(lines.len() == 1 && lines[0]["id"] == 11, || {
+                    format!("the last ping: {}", out.describe())
+                })?;
+                let mut m = cx.start(&[]);
+                initialize(&mut m, "2025-06-18")?;
+                let logged = m.stderr_lines().len();
+                m.send_raw(b"\xff\xfe\n");
+                let r = m.call(request(12, "ping", None));
+                check(r["result"] == json!({}), || format!("ping: {r}"))?;
+                m.silent_for(200);
+                check(m.stderr_lines().len() == logged + 1, || {
+                    format!("one stderr line for ff fe: {:?}", m.stderr_lines())
+                })
+            },
+        },
+        Case {
+            id: "23b",
+            run: |cx| {
+                cx.write("m.vx", running_balance(100_000));
+                let mut m = cx.session(&["--timeout", "60s"])?;
+                m.notify(tool_call(
+                    1,
+                    "vinex_calc",
+                    json!({"file": "m.vx", "check": true}),
+                ));
+                std::thread::sleep(Duration::from_millis(100));
+                m.notify(
+                    json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": "1"}}),
+                );
+                let logged = m.stderr_lines().len();
+                m.notify(tool_call(1, "vinex_eval", json!({"expr": "1 + 1"})));
+                let mut answers = Vec::new();
+                while let Some(r) = m.next_line(Duration::from_secs(60)) {
+                    answers.push(r);
+                    if answers.iter().any(|r| {
+                        r["id"] == 1 && r["result"]["structuredContent"]["files"].is_array()
+                    }) {
+                        break;
+                    }
+                }
+                common::mcp_timed_out();
+                m.silent_for(500);
+                let ones = answers.iter().filter(|r| r["id"] == 1).count();
+                check(ones == 1, || format!("responses with id 1: {answers:?}"))?;
+                tool_result(&answers[0])?;
+                check(m.stderr_lines().len() == logged + 1, || {
+                    format!("one stderr line for the duplicate: {:?}", m.stderr_lines())
+                })
+            },
+        },
+        Case {
+            id: "24",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let rows = [
+                    (
+                        "vinex_get",
+                        json!({"names": ["x"]}),
+                        "vinex_get needs `file`",
+                    ),
+                    (
+                        "vinex_set",
+                        json!({"file": "p.vx", "assignments": {"churn": "3%"}, "wrte": true}),
+                        "vinex_set has no argument `wrte`",
+                    ),
+                    (
+                        "vinex_set",
+                        json!({"file": "p.vx", "assignments": {"seats": 14}}),
+                        "`assignments.seats` must be text, not a number",
+                    ),
+                    (
+                        "vinex_get",
+                        json!({"file": "p.vx", "names": []}),
+                        "`names` is empty",
+                    ),
+                    (
+                        "vinex_set",
+                        json!({"file": "p.vx"}),
+                        "nothing to set: give assignments or rates",
+                    ),
+                ];
+                for (k, (tool, args, message)) in rows.into_iter().enumerate() {
+                    let r = m.call(tool_call(k as u64 + 1, tool, args));
+                    let e = tool_error(&r, "usage")?;
+                    check(e["message"] == message && e["file"].is_null(), || {
+                        format!("expected {message:?}: {r}")
+                    })?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "25",
+            run: |cx| {
+                let pause = [("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", "1000")];
+                let other = vx("x = 2  # changed by another program\n");
+                // The command line.
+                cx.write("a.vx", vx("x = 1 + 1  # => 3\n"));
+                let path = cx.path("a.vx");
+                let rewriter = {
+                    let (path, other) = (path.clone(), other.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(400));
+                        std::fs::write(path, other).unwrap();
+                    })
+                };
+                let home = cx.home();
+                let out = common::vinex(["calc", "a.vx", "--json"])
+                    .dir(cx.root())
+                    .env("HOME", &home)
+                    .env(pause[0].0, pause[0].1)
+                    .limit(cx.limit)
+                    .run();
+                cx.note(&out, &["calc"]);
+                rewriter.join().unwrap();
+                out.exit(2)?;
+                check(out.stdout.contains("changed since vinex read it"), || {
+                    format!("calc: {}", out.describe())
+                })?;
+                check(cx.read("a.vx") == other.as_bytes(), || {
+                    "the other content was lost".into()
+                })?;
+                // The server.
+                cx.write("b.vx", vx("x = 1 + 1  # => 3\n"));
+                let path = cx.path("b.vx");
+                let mut m = cx.start_env(&[], &[(pause[0].0, OsStr::new(pause[0].1))]);
+                initialize(&mut m, "2025-11-25")?;
+                let rewriter = {
+                    let (path, other) = (path.clone(), other.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(400));
+                        std::fs::write(path, other).unwrap();
+                    })
+                };
+                let r = m.call(tool_call(1, "vinex_calc", json!({"file": "b.vx"})));
+                rewriter.join().unwrap();
+                let e = tool_error(&r, "path")?;
+                check(
+                    e["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("changed since vinex read it")),
+                    || format!("vinex_calc: {r}"),
+                )?;
+                check(cx.read("b.vx") == other.as_bytes(), || {
+                    "the other content was lost".into()
+                })
+            },
+        },
+        Case {
+            id: "26",
+            run: |cx| {
+                // Two copies: one the server works on, one the CLI does.
+                let cli_dir = cx.dir.join("cli");
+                std::fs::create_dir_all(&cli_dir).unwrap();
+                std::fs::copy(cx.path("pricing.vx"), cli_dir.join("pricing.vx")).unwrap();
+                let mut m = cx.session(&[])?;
+                let same = |name: &str, raw: &str, cli: &Out| -> Outcome {
+                    let report = cli.stdout.trim_end_matches('\n');
+                    check(
+                        raw.contains(&format!("\"structuredContent\":{report}")),
+                        || format!("{name}: CLI {report}\nMCP {raw}"),
+                    )
+                };
+                let (_, raw) =
+                    m.call_raw(tool_call(1, "vinex_eval", json!({"expr": "29 USD + 7%"})));
+                same(
+                    "eval",
+                    &raw,
+                    &cx.vinex_in(&cli_dir, &["eval", "29 USD + 7%", "--json"]),
+                )?;
+                let set = json!({"file": "pricing.vx", "assignments": {"churn": "3%/month"},
+                                 "get": ["ltv"]});
+                let (_, raw) = m.call_raw(tool_call(2, "vinex_set", set));
+                let cli = cx.vinex_in(
+                    &cli_dir,
+                    &[
+                        "set",
+                        "pricing.vx",
+                        "churn=3%/month",
+                        "--get",
+                        "ltv",
+                        "--json",
+                    ],
+                );
+                same("set", &raw, &cli)?;
+                let write = json!({"file": "pricing.vx", "assignments": {"churn": "3%/month"},
+                                   "write": true});
+                let (_, raw) = m.call_raw(tool_call(3, "vinex_set", write));
+                let cli = cx.vinex_in(
+                    &cli_dir,
+                    &["set", "pricing.vx", "churn=3%/month", "--write", "--json"],
+                );
+                same("set --write", &raw, &cli)?;
+                let (_, raw) =
+                    m.call_raw(tool_call(4, "vinex_calc", json!({"file": "pricing.vx"})));
+                same(
+                    "calc",
+                    &raw,
+                    &cx.vinex_in(&cli_dir, &["calc", "pricing.vx", "--json"]),
+                )
+            },
+        },
+        Case {
+            id: "27",
+            run: |_| {
+                let readme = std::fs::read_to_string(manifest().join("README.md"))
+                    .map_err(|e| format!("README.md: {e}"))?;
+                let blocks = fenced_blocks(&readme);
+                let servers: Vec<&(String, String)> = blocks
+                    .iter()
+                    .filter(|(_, b)| b.contains("mcpServers"))
+                    .collect();
+                check(!servers.is_empty(), || {
+                    "no mcpServers block in README.md".into()
+                })?;
+                for (_, b) in &servers {
+                    check(b.contains("--root"), || {
+                        format!("an mcpServers block without --root:\n{b}")
+                    })?;
+                }
+                for line in readme.lines().filter(|l| l.contains("claude mcp add")) {
+                    check(line.contains("--root"), || {
+                        format!("without --root: {line}")
+                    })?;
+                }
+                for (k, _) in readme.match_indices("vinex@") {
+                    let v: String = readme[k + 6..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+                        .collect();
+                    check(v == VERSION, || format!("vinex@{v} isn't vinex@{VERSION}"))?;
+                }
+                for (before, b) in &servers {
+                    if before.to_lowercase().contains("commit") {
+                        check(!b.contains("\"/") && !b.contains(":\\\\"), || {
+                            format!("an absolute path in a block to commit:\n{b}")
+                        })?;
+                    }
+                }
+                Ok(())
+            },
+        },
+    ]
+}
+
+/// The fenced code blocks of a Markdown text, each with the paragraph
+/// before it.
+fn fenced_blocks(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut before = String::new();
+    let mut block: Option<String> = None;
+    for line in text.lines() {
+        match &mut block {
+            Some(b) if line.trim_start().starts_with("```") => {
+                out.push((before.clone(), std::mem::take(b)));
+                block = None;
+                before.clear();
+            }
+            Some(b) => {
+                b.push_str(line);
+                b.push('\n');
+            }
+            None if line.trim_start().starts_with("```") => block = Some(String::new()),
+            None if line.trim().is_empty() => {}
+            None => {
+                before = line.to_string();
+            }
+        }
+    }
+    out
+}
+
+/// SPEC §15.3's `inputSchema` blocks: one ```json block per tool, each
+/// `{"name": …, "inputSchema": …}`.
+fn spec_input_schemas() -> Result<Vec<(String, Json)>, String> {
+    let spec = std::fs::read_to_string(manifest().join("SPEC.md")).map_err(|e| e.to_string())?;
+    let start = spec.find("### 15.3 Tools").ok_or("no §15.3")?;
+    let end = spec[start..]
+        .find("### 15.4")
+        .map_or(spec.len(), |k| start + k);
+    let mut out = Vec::new();
+    let mut block: Option<String> = None;
+    for line in spec[start..end].lines() {
+        match &mut block {
+            Some(b) if line.starts_with("```") => {
+                let j: Json = serde_json::from_str(b).map_err(|e| format!("§15.3 block: {e}"))?;
+                let name = j["name"]
+                    .as_str()
+                    .ok_or("a block without name")?
+                    .to_string();
+                out.push((name, j["inputSchema"].clone()));
+                block = None;
+            }
+            Some(b) => {
+                b.push_str(line);
+                b.push('\n');
+            }
+            None if line.starts_with("```json") => block = Some(String::new()),
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
+/// What running a case came to.
+enum Run {
+    Passed,
+    /// Its expectations don't hold (yet).
+    Failed(String),
+    /// A command it ran crashed, whatever its checks said.
+    Crashed(String),
+}
+
+/// Runs a case in a fresh directory; also reports whether any command or
+/// wait timed out. A panic in the case (a line the helper refused, a
+/// response that didn't come) is a failure.
+fn run_case(c: &Case, limit: Duration) -> (Run, bool) {
+    let cx = Cx {
+        dir: case_dir(c.id),
+        limit,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    };
+    common::mcp_timed_out();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (c.run)(&cx)))
+        .unwrap_or_else(|p| {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            Err(format!("panicked: {msg}"))
+        });
+    let timed_out = cx.timed_out.get() || common::mcp_timed_out();
+    remove_case_dir(&cx.dir);
+    let crashes = cx.crashes.take();
+    let run = match outcome {
+        _ if !crashes.is_empty() => Run::Crashed(crashes.join("\n\n")),
+        Ok(()) => Run::Passed,
+        Err(e) => Run::Failed(e),
+    };
+    (run, timed_out)
+}
+
+/// Whether a case's run is what its place in `PENDING` asks for. A crash
+/// fails the test either way.
+fn verdict(id: &str, pending: bool, run: Run) -> Outcome {
+    match (pending, run) {
+        (_, Run::Crashed(e)) => Err(format!("case {id} crashed: {e}")),
+        (false, Run::Passed) | (true, Run::Failed(_)) => Ok(()),
+        (false, Run::Failed(e)) => Err(format!("case {id} fails: {e}")),
+        (true, Run::Passed) => Err(format!("case {id} now passes — remove it from PENDING")),
+    }
+}
+
+fn judge(c: &Case) -> Outcome {
+    let pending = PENDING.contains(&c.id);
+    let limit = if pending { PENDING_LIMIT } else { NO_HANG };
+    let (mut run, timed_out) = run_case(c, limit);
+    if pending && timed_out && matches!(run, Run::Failed(_)) {
+        // A case a phase fixed but that is slow isn't left in PENDING
+        // unnoticed.
+        run = run_case(c, NO_HANG).0;
+    }
+    if let (true, Run::Failed(e)) = (pending, &run) {
+        if std::env::var_os("VINEX_MCP_VERBOSE").is_some() {
+            eprintln!("pending case {} fails: {e}\n", c.id);
+        }
+    }
+    verdict(c.id, pending, run)
+}
+
+/// `<case>`: `root/pricing.vx`, `outside.vx` and `home/alice/`.
+fn case_dir(id: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vinex-mcp-{}-{id}", std::process::id()));
+    remove_case_dir(&dir);
+    std::fs::create_dir_all(dir.join("root")).unwrap();
+    std::fs::create_dir_all(dir.join("home").join("alice")).unwrap();
+    std::fs::copy(
+        manifest().join("examples/pricing.vx"),
+        dir.join("root").join("pricing.vx"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("outside.vx"),
+        vx(&format!("# {SENTINEL}\nsecret = 42\n")),
+    )
+    .unwrap();
+    dir
+}
+
+/// Makes a file unreadable (mode 000); `false` where that can't be done.
+#[cfg(unix)]
+fn lock(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    true
+}
+
+#[cfg(not(unix))]
+fn lock(_: &Path) -> bool {
+    false
+}
+
+/// Removes a case directory, making locked files removable first.
+fn remove_case_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked.vx");
+        if locked.exists() {
+            let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn m5_acceptance() {
+    let cases = cases();
+    for id in PENDING {
+        assert!(
+            cases.iter().any(|c| c.id == *id),
+            "PENDING names unknown case {id}"
+        );
+    }
+    let mut ids: Vec<&str> = cases.iter().map(|c| c.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), cases.len(), "case ids repeat");
+    let results: Vec<Outcome> = std::thread::scope(|s| {
+        let handles: Vec<_> = cases.iter().map(|c| s.spawn(move || judge(c))).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+#[test]
+fn a_crash_fails_the_test_even_in_a_pending_case() {
+    let crash = || Run::Crashed("vinex [\"mcp\"] crashed".into());
+    assert!(verdict("9", true, crash()).is_err());
+    assert!(verdict("9", false, crash()).is_err());
+    assert!(verdict("9", true, Run::Failed("no".into())).is_ok());
+    assert!(verdict("9", true, Run::Passed).is_err());
+    assert!(verdict("9", false, Run::Passed).is_ok());
+}
