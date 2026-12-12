@@ -3,11 +3,15 @@ name: Release
 # Builds the release archives and installers with dist and installs them on
 # clean runners (plans/m4-installable-alpha.md §3.2). Written by hand: dist's
 # generated workflow is not used (design D2). No tag trigger: no workflow can
-# publish a release (D15).
+# publish a release (D15). A release is this workflow dispatched on main by
+# the human (D3): the same jobs, then release-check and draft-release, which
+# leave a checked draft for the human to publish (CONTRIBUTING.md,
+# "Releasing").
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -21,6 +25,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   DIST_VERSION: 0.34.0
+  CARGO_DENY_VERSION: 0.22.3
   # Workflow artifacts of pull-request runs keep 7 days; 0 is the repository's default.
   RETENTION_DAYS: ${{ github.event_name == 'pull_request' && 7 || 0 }}
 
@@ -338,3 +343,32 @@ jobs:
       container: ${{ matrix.container || '' }}
       cases: ${{ matrix.cases || '1,2,3,4,5,6,7,8,9' }}
       shell: ${{ matrix.shell || 'bash' }}
+
+  # Case 22, on a release run only: the run is on main, CHANGELOG.md has the
+  # version's section and its tag doesn't exist yet; and no advisory affects
+  # the dependencies (a new one blocks a release, design §4). cargo-deny is
+  # built here, not restored from a cache.
+  release-check:
+    name: release-check
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Check the ref, the changelog and the tag
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --locked --format-version 1 |
+            python3 -I -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          sh scripts/release-check.sh --ref "$GITHUB_REF" --version "$version" \
+            --changelog CHANGELOG.md --remote https://github.com/vinexhq/vinex.git
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+      - name: cargo deny check advisories
+        run: cargo deny --locked check advisories

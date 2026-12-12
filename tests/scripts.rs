@@ -624,3 +624,175 @@ fn dco_fixtures_ignore_an_inherited_git_dir() {
     );
     let _ = std::fs::remove_dir_all(&decoy);
 }
+
+/// A fixture for `release-check.sh` (M4 case 22): a changelog and a bare
+/// repository standing in for the remote, in a scratch directory.
+struct ReleaseFixture {
+    dir: std::path::PathBuf,
+}
+
+const ALPHA: &str = "0.1.0-alpha.1";
+
+impl ReleaseFixture {
+    /// A changelog with `changelog`'s text and an empty bare remote.
+    fn new(name: &str, changelog: &str) -> ReleaseFixture {
+        let fixture = ReleaseFixture {
+            dir: scratch(&format!("release-check-{name}")),
+        };
+        std::fs::write(fixture.dir.join("CHANGELOG.md"), changelog).unwrap();
+        let out = isolated("git")
+            .args(["init", "-q", "--bare", "remote.git"])
+            .current_dir(&fixture.dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fixture
+    }
+
+    /// `sh scripts/release-check.sh` with `--ref <git_ref> --version <ALPHA>`,
+    /// this fixture's changelog and remote: its exit code, stdout and stderr.
+    fn check(&self, git_ref: &str) -> (Option<i32>, String, String) {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-check.sh");
+        let out = isolated("sh")
+            .arg(script)
+            .args(["--ref", git_ref, "--version", ALPHA, "--changelog"])
+            .arg(self.dir.join("CHANGELOG.md"))
+            .arg("--remote")
+            .arg(self.dir.join("remote.git"))
+            .current_dir(&self.dir)
+            .output()
+            .expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+impl Drop for ReleaseFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A changelog with an `[Unreleased]` section and the alpha's.
+const RELEASED_CHANGELOG: &str = "# Changelog\n\n## [Unreleased]\n\n\
+    ## [0.1.0-alpha.1] - 2026-12-12\n\n### Added\n\n- Everything.\n";
+
+/// M4 case 22: on main, with the version's changelog section and no tag on
+/// the remote, the release may go ahead.
+#[test]
+fn release_check_passes_on_main_with_a_section_and_no_tag() {
+    let fixture = ReleaseFixture::new("ok", RELEASED_CHANGELOG);
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "release-check: ok v0.1.0-alpha.1\n", "stderr:\n{err}");
+}
+
+/// M4 case 22: a version without its changelog section is refused. An
+/// `[Unreleased]` section, or a longer version's, doesn't count.
+#[test]
+fn release_check_refuses_a_version_without_a_changelog_section() {
+    let fixture = ReleaseFixture::new(
+        "no-section",
+        "# Changelog\n\n## [Unreleased]\n\n## [0.1.0-alpha.10] - 2026-12-12\n\n\
+         Mentions [0.1.0-alpha.1] in passing.\n",
+    );
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert_eq!(
+        err,
+        "release-check: no CHANGELOG section for 0.1.0-alpha.1\n"
+    );
+}
+
+/// M4 case 22: a version whose tag the remote already has is refused (a
+/// version is never released twice).
+#[test]
+fn release_check_refuses_a_version_whose_tag_exists() {
+    let fixture = ReleaseFixture::new("tag-exists", RELEASED_CHANGELOG);
+    let work = fixture.dir.join("work");
+    for args in [
+        &["init", "-q", "-b", "main", "work"][..],
+        &[
+            "-C",
+            "work",
+            "-c",
+            "user.name=Alice Example",
+            "-c",
+            "user.email=alice@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ][..],
+        &["-C", "work", "tag", "v0.1.0-alpha.1"][..],
+        &[
+            "-C",
+            "work",
+            "push",
+            "-q",
+            "../remote.git",
+            "refs/tags/v0.1.0-alpha.1",
+        ][..],
+    ] {
+        let out = isolated("git")
+            .args(args)
+            .current_dir(&fixture.dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(work.is_dir());
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert_eq!(err, "release-check: tag v0.1.0-alpha.1 already exists\n");
+}
+
+/// M4 case 22: a release runs on main only: a branch, or a tag, is refused.
+#[test]
+fn release_check_refuses_a_ref_other_than_main() {
+    let fixture = ReleaseFixture::new("wrong-ref", RELEASED_CHANGELOG);
+    for git_ref in [
+        "refs/heads/feature",
+        "refs/heads/main-2",
+        "refs/tags/v0.1.0-alpha.1",
+    ] {
+        let (code, out, err) = fixture.check(git_ref);
+        assert_eq!(code, Some(1), "{git_ref}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(out, "", "{git_ref}: stderr:\n{err}");
+        assert_eq!(
+            err, "release-check: releases run on main only\n",
+            "{git_ref}"
+        );
+    }
+}
+
+/// A remote that can't be read is an error (exit 2), never "no tag".
+#[test]
+fn release_check_exits_2_when_the_remote_cannot_be_read() {
+    let fixture = ReleaseFixture::new("no-remote", RELEASED_CHANGELOG);
+    std::fs::remove_dir_all(fixture.dir.join("remote.git")).unwrap();
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert!(
+        err.ends_with(&format!(
+            "release-check: cannot read the tags of {}\n",
+            fixture.dir.join("remote.git").display()
+        )),
+        "{err}"
+    );
+}
