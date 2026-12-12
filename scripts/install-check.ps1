@@ -180,7 +180,7 @@ function Case-16 {
     $s = Fresh
     $appdata = Join-Path $s 'appdata'
     $shellHome = (& $powershell -NoProfile -Command '$HOME' | Out-String).Trim()
-    $want = Join-Path $shellHome '.local\bin'
+    $want = Join-Path $shellHome '.local\bin2'
     $exe = Join-Path $want 'vinex.exe'
     if (Test-Path -LiteralPath $exe) {
         Fail 16 "no $exe before the install (remove it to run case 16)" 'it exists'
