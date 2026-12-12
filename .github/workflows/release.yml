@@ -223,10 +223,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
-          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, archive: tar.gz, binary: vinex-x86_64-unknown-linux-musl/vinex, python: python3 }
+          - { target: aarch64-apple-darwin, runner: macos-15, archive: tar.gz, binary: vinex-aarch64-apple-darwin/vinex, python: python3 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, archive: zip, binary: vinex.exe, python: python }
     env:
       TARGET: ${{ matrix.target }}
+      ARCHIVE: vinex-${{ matrix.target }}.${{ matrix.archive }}
+      BINARY: ${{ matrix.binary }}
+      PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,12 +240,21 @@ jobs:
           name: local-${{ matrix.target }}
           path: ${{ runner.temp }}/local
       - name: Extract the archive
+        if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/extracted"
-          tar -xzf "$RUNNER_TEMP/local/vinex-$TARGET.tar.gz" -C "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/local/$ARCHIVE" -C "$RUNNER_TEMP/extracted"
           ls -l "$RUNNER_TEMP/extracted/vinex-$TARGET"
+      - name: Extract the archive (zip)
+        if: matrix.archive == 'zip'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'extracted'
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP "local\$env:ARCHIVE") -DestinationPath $dir
+          Get-ChildItem -LiteralPath $dir
       # Every case within the default resource limits and its limit for
       # this target (scripts/perf.py: 3x its median on this runner, 1.5x
       # its worst, and its roadmap ceiling). On aarch64-apple-darwin only,
@@ -251,12 +264,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          vinex="$RUNNER_TEMP/extracted/vinex-$TARGET/vinex"
+          vinex="$RUNNER_TEMP/extracted/$BINARY"
           echo "binary: $vinex"
           {
-            echo "## perf: $TARGET, from vinex-$TARGET.tar.gz"
+            echo "## perf: $TARGET, from $ARCHIVE"
             echo
-            python3 scripts/perf.py "$vinex" --enforce "$TARGET"
+            "$PYTHON" scripts/perf.py "$vinex" --enforce "$TARGET"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Installs this run's artifacts on clean runners (§7). PENDING (a row with
