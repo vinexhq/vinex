@@ -4,8 +4,11 @@
   Licence texts are written with triple braces: double braces would escape
   them as HTML. vinex itself is skipped (its licences are LICENSE-MIT and
   LICENSE-APACHE), and so is a section left empty without it. The last two
-  sections are software no crate declares. The MSVC runtime, statically
-  linked into the Windows binaries, needs no notice (design U11, resolved in
+  sections are software no crate declares, and follow the pinned toolchain
+  (rust-toolchain.toml): on a toolchain bump, update the standard library's
+  crates and the musl version.
+  The MSVC runtime, statically linked into the Windows binaries, needs no
+  notice (design U11, resolved in
   plans/m4-installable-alpha/phase-04-licences-notices.md).
 --}}
 Third-party software in vinex
@@ -31,32 +34,27 @@ Used by:
 {{/each}}
 
 ----------------------------------------------------------------------------
-The Rust standard library (MIT OR Apache-2.0)
+The Rust standard library (Apache-2.0)
 https://github.com/rust-lang/rust
-Linked into every vinex binary. Used under the MIT License.
+Linked into every vinex binary. Licensed under MIT OR Apache-2.0, and used
+under the Apache License 2.0, whose text is in LICENSE-APACHE beside this file.
 
-Copyright: The Rust Project Developers (see https://thanks.rust-lang.org)
+Copyright (c) The Rust Project Contributors.
 
-Some of its files, and the crates it is built from, carry their own notices;
-every Rust toolchain lists them in share/doc/rust/COPYRIGHT-library.html.
+It is built from these crates, which the vinex binaries also contain. Each is
+used under the Apache License 2.0 too (each offers it; none has a NOTICE file):
+  - addr2line 0.27.1 (Linux, macOS)
+  - gimli 0.34.0 (Linux, macOS)
+  - hashbrown 0.17.1
+  - miniz_oxide 0.9.1 (Linux)
+  - rustc-demangle 0.1.28
+and smaller ones that leave no name in the binaries, such as cfg-if and adler2.
+Its Unicode tables are Copyright (c) 1991-2024 Unicode, Inc., under the Unicode
+License v3, whose text is in the Unicode-3.0 section above.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+The Rust project lists every component and its license in
+https://github.com/rust-lang/rust/blob/1.100.1/COPYRIGHT
+and in the COPYRIGHT-library.html of each Rust release.
 
 ----------------------------------------------------------------------------
 musl libc (MIT)
