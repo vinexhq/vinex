@@ -62,6 +62,11 @@ For each phase:
    The `&&` chain is the script's last command (anything after it joins the chain with
    `&&`): `set -e` ignores a failure inside a chain that is followed by other commands.
    Before relying on a new gate script, see it exit non-zero with a step made to fail.
+   **A new CI check** (a job, or a check inside a step) is seen red once, for its own
+   reason, on a temporary commit that is pushed and then dropped (force-push with a
+   lease); when one step runs several checks, each is made red on its own, since the
+   first failure can end the step. A check whose tool is missing fails; it never skips.
+   The Handover links the red runs.
    Record the evidence in the phase file's **Handover** section: the commit range, the
    per-commit gate result, the test count, and any perf or differential numbers.
 3. **Commit** the phase.

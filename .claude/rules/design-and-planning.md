@@ -54,6 +54,10 @@ Before implementation starts:
   yet delivered sit in a `PENDING` list that the test asserts **still fail**; when a phase
   makes one pass, the test fails until the case leaves `PENDING`. Never `#[ignore]`.
 - Each phase lists concrete acceptance tests. Dependencies between phases are explicit.
+- A job that runs only at a human gate (a release, a publish) can't be run before it:
+  its logic lives in a script tested offline against stubs (a stub `gh`, a local
+  server), and the workflow step only fetches inputs and calls it. Its recovery tells a
+  wrong release (delete, yank, next version) from a wrong check (re-run, fix, re-dispatch).
 - Break the approved design into phase files: see [phases.md](./phases.md).
 
 ## Spec discipline

@@ -490,7 +490,7 @@ pull request.
 - [x] `draft-release`'s logic and the release mode of the install checks are tested
       offline (tasks 2 and 4).
 - [x] Gate green on every commit; every commit signed off.
-- [ ] Adversarial review in `reviews/m4-installable-alpha/phase-06-release-path.md`, all
+- [x] Adversarial review in `reviews/m4-installable-alpha/phase-06-release-path.md`, all
       blockers and should-fix items resolved, before task 7 deletes the directory.
       Its summary goes into the PR description.
 - [ ] Cases 26–29 pass at H7 (the human's run).
