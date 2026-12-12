@@ -238,7 +238,7 @@ The evidence is the musl perf run.
 - [x] Cases 11–14 pass in CI; `PENDING` holds only the Windows targets.
 - [x] Perf ceilings hold on the archived binaries for musl x86_64 and aarch64 macOS.
 - [x] Gate green on every commit; every commit signed off.
-- [ ] Adversarial review in `reviews/m4-installable-alpha/phase-02-unix-targets.md`, all
+- [x] Adversarial review in `reviews/m4-installable-alpha/phase-02-unix-targets.md`, all
       blockers and should-fix items resolved.
 
 ## Handover

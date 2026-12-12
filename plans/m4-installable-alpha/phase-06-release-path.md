@@ -378,9 +378,9 @@ record, unless they also come from `release.yml` by then.
 5. Stop and tell the human the pull request is ready.
 
 **Acceptance criteria:**
-- [ ] Every CI check on the pull request is green, and the PR is marked ready.
-- [ ] `sh scripts/dco-check.sh $(git merge-base HEAD origin/main) HEAD` exits 0.
-- [ ] `reviews/m4-installable-alpha/` is absent at the PR head (design D13: absent from
+- [x] Every CI check on the pull request is green, and the PR is marked ready.
+- [x] `sh scripts/dco-check.sh $(git merge-base HEAD origin/main) HEAD` exits 0.
+- [x] `reviews/m4-installable-alpha/` is absent at the PR head (design D13: absent from
       `main` at every release).
 
 ### Task 9 — HUMAN GATE H5: required checks and merge (agents stop)
@@ -841,6 +841,25 @@ Decisions on the "your call" nits:
   crates.io itself shows that the index paths and the package layout are still what
   the scripts read (the offline tests use fixtures the tests wrote). Taken off H5's
   required checks instead, so an outage can't block merging; the job's comment says so.
+
+### Task 8
+
+- Retrospective: `plans/retrospectives/m4-installable-alpha.md`, with three rules it
+  called for (`phases.md`: a new CI check is seen red once; `tdd.md`: tests clear
+  inherited `GIT_*` and run scripts in a scratch environment; `design-and-planning.md`:
+  gate-only jobs keep their logic in scripts tested against stubs).
+- Design §12 holds the one user-visible deviation (V1, signed off); §5.3 and the H7 row
+  follow the phase 6 fixes. `CHANGELOG.md`'s `[0.1.0-alpha.1]` section and the README's
+  Install section cover M4's changes.
+- `git fetch origin main && git rebase --signoff origin/main`: `main` is still
+  `a6812dc`, the branch's base, and every commit was already signed off, so the rebase (forced by
+  `--signoff`) rewrote all 114 commits with identical trees (`git range-diff`: no content
+  change). The original commits were kept (`git reset --hard` back) so that the SHAs these
+  Handovers cite stay valid.
+- The full gate on the tip: PASS, 767 tests (log `/private/tmp/m4p6/gate-tip.log`). `sh scripts/dco-check.sh origin/main HEAD`: every
+  commit signed off.
+- `reviews/m4-installable-alpha/` deleted in the last commit, after its summary went into
+  the pull request's description (design D13).
 
 ### Human steps (tasks 9–11), ready to hand over
 
