@@ -162,24 +162,28 @@ SCALED_CEILINGS = {"aarch64-apple-darwin": {"balance.vx"}}
 
 # (median, worst) seconds by target and case file.
 #
-# x86_64-unknown-linux-musl and aarch64-apple-darwin: the binaries of the
-# release archives (dist profile, thin LTO; musl with mimalloc), timed by
-# release.yml's perf job on ubuntu-latest and macos-15, runs 48923614809,
-# 48924275738 and 48924921023 (2026-12-12, M4 phase 2). The median is of
-# those three jobs. Three jobs show too little of a runner's noise, so the
-# worst is the larger of theirs and the median times the case's worst /
-# median over the 24 earlier runs below (ci.yml's `cargo build --release`):
-# the binary sets the level, the runner the spread.
+# Each target's entries: the binary of its release archive (dist profile,
+# thin LTO; musl with mimalloc, Windows with the static CRT), timed by
+# release.yml's perf job (ubuntu-latest, macos-15, windows-latest) on
+# feat/installable-alpha (M4), re-recorded in M4 phase 6 from the last 20
+# jobs that ran there (17 on Windows: all it had), the median and the worst
+# of each case. Left out: runs 48924275738 and 48934115975, deliberately red
+# (balance.vx's ceiling lowered to 1 s: its time there is the best of
+# three). On macOS the worst is of time / the speed applied, with the speed
+# recomputed from each job's benchmark and the BENCH_REF below.
 #
-# x86_64-pc-windows-msvc: the binary of the release archive (dist profile,
-# static CRT), timed by release.yml's perf job on windows-latest, runs
-# 48933367257, 48934115975 and 48934780035 (2026-12-12, M4 phase 3), the
-# same way: the earlier runs are ci.yml's perf jobs of runs 48576973567
-# (2026-12-10, M3a merged) to 48888565626 (2026-12-11), 24 runs of
-# `cargo build --release`. (Those runs gave the earlier Linux and macOS
-# entries too, 18 on macOS: on macOS the worst is of time / the job's
-# speed, at least 1, and those jobs had no benchmark, so their speed was
-# their cases' median of time / median.)
+# x86_64-unknown-linux-musl: runs 48931852677 to 48986445084 (2026-12-12),
+# 20 jobs: 48931852677, 48932537197, 48933367257, 48934780035, 48935472820,
+# 48936867631, 48937590166, 48938167502, 48939397745, 48970747049,
+# 48972734785, 48974202014, 48977623666, 48979761553, 48980705981,
+# 48982080294, 48983280057, 48984778435, 48985949175, 48986445084.
+#
+# aarch64-apple-darwin: the same runs, without 48985949175 (cancelled before
+# its macOS job ended) and with 48931144845: 20 jobs.
+#
+# x86_64-pc-windows-msvc: runs 48933367257 to 48986445084, every one that
+# ran Windows' job (all of the above from 48933367257 on, without
+# 48985949175): 17 jobs.
 #
 # Noisy on Windows: 10,000 MAX over 100,000 numbers (11.3 s to 42.3 s on
 # the same code: its limit there guards against hangs and blow-ups only;
@@ -190,52 +194,55 @@ SCALED_CEILINGS = {"aarch64-apple-darwin": {"balance.vx"}}
 # meet).
 OBSERVED = {
     "x86_64-unknown-linux-musl": {
-        "balance.vx": (3.39, 4.14), "concatmany.vx": (1.47, 2.02),
-        "convention.vx": (0.58, 0.71), "countmany.vx": (3.28, 4.58),
-        "datecols.vx": (4.06, 4.42), "decls.vx": (1.16, 1.46), "exceland.vx": (0.02, 0.03),
-        "excelmax.vx": (3.01, 4.32), "excelmaxnum.vx": (17.15, 22.26),
-        "excelmedian.vx": (4.03, 5.08), "excelor.vx": (3.86, 5.59),
-        "excelserials.vx": (1.48, 1.89), "exceltext.vx": (0.22, 0.27),
-        "findmany.vx": (4.84, 6.56), "findneedle.vx": (0.86, 2.24), "grid.vx": (0.38, 0.49),
-        "gridshare.vx": (0.71, 0.89), "gridsparse.vx": (0.03, 0.04),
-        "holders.vx": (1.02, 1.95), "magnitudes.vx": (0.93, 1.1),
-        "magnitudes_json.vx": (1.66, 1.96), "names.vx": (0.37, 0.5),
-        "rates.vx": (0.06, 0.09), "share.vx": (0.57, 0.73), "sorttext.vx": (2.84, 3.56),
-        "summany.vx": (2.96, 4.42), "textlist.vx": (0.58, 0.98),
-        "xlookupearly.vx": (2.57, 3.91), "xlookuplengths.vx": (1.64, 2.06),
-        "xlookupmany.vx": (1.89, 4.42),
+        "balance.vx": (3.58, 4.48), "concatmany.vx": (1.47, 1.95),
+        "convention.vx": (0.61, 0.77), "countmany.vx": (4.27, 5.22),
+        "datecols.vx": (3.96, 4.93), "decls.vx": (1.33, 1.7),
+        "exceland.vx": (0.02, 0.03), "excelmax.vx": (3.0, 4.52),
+        "excelmaxnum.vx": (15.27, 22.71), "excelmedian.vx": (4.35, 5.14),
+        "excelor.vx": (3.78, 5.77), "excelserials.vx": (1.73, 2.02),
+        "exceltext.vx": (0.23, 0.29), "findmany.vx": (5.65, 6.88),
+        "findneedle.vx": (1.69, 2.38), "grid.vx": (0.43, 0.55),
+        "gridshare.vx": (0.8, 1.0), "gridsparse.vx": (0.03, 0.04),
+        "holders.vx": (1.31, 2.03), "magnitudes.vx": (1.03, 1.27),
+        "magnitudes_json.vx": (1.85, 2.24), "names.vx": (0.42, 0.56),
+        "rates.vx": (0.08, 0.11), "share.vx": (0.61, 0.79), "sorttext.vx": (3.2, 3.75),
+        "summany.vx": (3.79, 5.07), "textlist.vx": (0.79, 1.16),
+        "xlookupearly.vx": (2.67, 3.4), "xlookuplengths.vx": (1.8, 2.26),
+        "xlookupmany.vx": (1.69, 2.39),
     },
     "aarch64-apple-darwin": {
-        "balance.vx": (6.76, 8.96), "concatmany.vx": (2.85, 3.33),
-        "convention.vx": (0.71, 1.53), "countmany.vx": (6.08, 8.02),
-        "datecols.vx": (8.35, 10.75), "decls.vx": (1.64, 2.48), "exceland.vx": (0.03, 0.04),
-        "excelmax.vx": (4.69, 5.14), "excelmaxnum.vx": (18.94, 23.9),
-        "excelmedian.vx": (4.86, 5.65), "excelor.vx": (3.97, 7.8),
-        "excelserials.vx": (3.72, 4.36), "exceltext.vx": (0.32, 0.35),
-        "findmany.vx": (9.09, 10.14), "findneedle.vx": (2.01, 2.44), "grid.vx": (0.7, 0.96),
-        "gridshare.vx": (0.99, 1.33), "gridsparse.vx": (0.07, 0.13),
-        "holders.vx": (1.19, 1.57), "magnitudes.vx": (1.9, 2.36),
-        "magnitudes_json.vx": (3.19, 3.74), "names.vx": (0.61, 0.98),
-        "rates.vx": (0.07, 0.17), "share.vx": (0.87, 1.03), "sorttext.vx": (9.41, 11.77),
-        "summany.vx": (9.15, 12.36), "textlist.vx": (0.78, 0.96),
-        "xlookupearly.vx": (4.07, 6.12), "xlookuplengths.vx": (2.87, 4.35),
-        "xlookupmany.vx": (3.67, 5.11),
+        "balance.vx": (7.71, 9.01), "concatmany.vx": (2.4, 2.91),
+        "convention.vx": (0.7, 1.28), "countmany.vx": (5.13, 7.22),
+        "datecols.vx": (7.05, 10.21), "decls.vx": (1.65, 2.1),
+        "exceland.vx": (0.03, 0.07), "excelmax.vx": (3.56, 4.95),
+        "excelmaxnum.vx": (17.52, 21.58), "excelmedian.vx": (4.96, 6.24),
+        "excelor.vx": (3.79, 4.36), "excelserials.vx": (2.25, 3.17),
+        "exceltext.vx": (0.29, 0.38), "findmany.vx": (8.47, 10.27),
+        "findneedle.vx": (1.82, 2.25), "grid.vx": (0.54, 0.73),
+        "gridshare.vx": (1.1, 1.8), "gridsparse.vx": (0.05, 0.08),
+        "holders.vx": (1.13, 1.48), "magnitudes.vx": (1.96, 2.72),
+        "magnitudes_json.vx": (3.46, 5.17), "names.vx": (0.55, 0.78),
+        "rates.vx": (0.08, 0.15), "share.vx": (0.86, 1.44), "sorttext.vx": (6.83, 8.9),
+        "summany.vx": (6.7, 8.68), "textlist.vx": (0.79, 1.12),
+        "xlookupearly.vx": (4.12, 6.48), "xlookuplengths.vx": (2.85, 5.2),
+        "xlookupmany.vx": (3.55, 4.76),
     },
     "x86_64-pc-windows-msvc": {
-        "balance.vx": (6.74, 8.34), "concatmany.vx": (2.98, 3.19),
-        "convention.vx": (1.02, 1.1), "countmany.vx": (6.08, 7.26),
-        "datecols.vx": (7.17, 7.91), "decls.vx": (2.23, 2.47), "exceland.vx": (0.03, 0.05),
-        "excelmax.vx": (5.58, 6.53), "excelmaxnum.vx": (25.45, 44.46),
-        "excelmedian.vx": (4.76, 6.62), "excelor.vx": (5.23, 7.48),
-        "excelserials.vx": (2.59, 2.79), "exceltext.vx": (0.44, 0.49),
-        "findmany.vx": (12.52, 18.14), "findneedle.vx": (6.27, 10.93),
-        "grid.vx": (0.75, 0.91), "gridshare.vx": (1.33, 1.44), "gridsparse.vx": (0.06, 0.08),
-        "holders.vx": (1.41, 1.51), "magnitudes.vx": (1.66, 1.8),
-        "magnitudes_json.vx": (2.88, 3.14), "names.vx": (0.73, 0.94),
-        "rates.vx": (0.11, 0.12), "share.vx": (1.09, 1.17), "sorttext.vx": (6.55, 7.29),
-        "summany.vx": (8.19, 9.32), "textlist.vx": (1.11, 1.17),
-        "xlookupearly.vx": (5.01, 6.85), "xlookuplengths.vx": (3.59, 4.27),
-        "xlookupmany.vx": (3.7, 13.51),
+        "balance.vx": (6.66, 7.42), "concatmany.vx": (2.98, 3.16),
+        "convention.vx": (1.0, 1.08), "countmany.vx": (5.8, 7.67),
+        "datecols.vx": (6.97, 7.73), "decls.vx": (2.23, 2.69),
+        "exceland.vx": (0.03, 0.05), "excelmax.vx": (4.84, 5.66),
+        "excelmaxnum.vx": (23.23, 33.62), "excelmedian.vx": (4.67, 6.12),
+        "excelor.vx": (4.73, 5.75), "excelserials.vx": (2.59, 3.09),
+        "exceltext.vx": (0.44, 0.55), "findmany.vx": (12.31, 17.11),
+        "findneedle.vx": (6.2, 10.22), "grid.vx": (0.75, 0.91),
+        "gridshare.vx": (1.31, 1.36), "gridsparse.vx": (0.05, 0.06),
+        "holders.vx": (1.41, 1.55), "magnitudes.vx": (1.64, 1.81),
+        "magnitudes_json.vx": (2.84, 3.08), "names.vx": (0.73, 0.83),
+        "rates.vx": (0.11, 0.12), "share.vx": (1.05, 1.27), "sorttext.vx": (6.45, 7.16),
+        "summany.vx": (7.89, 8.66), "textlist.vx": (1.11, 1.28),
+        "xlookupearly.vx": (5.0, 5.45), "xlookuplengths.vx": (3.59, 4.03),
+        "xlookupmany.vx": (3.39, 7.31),
     },
 }
 BASELINE_FACTOR = 3
@@ -243,12 +250,10 @@ HEADROOM = 1.5
 MIN_LIMIT_S = 1.0
 # Targets whose limits are scaled by the runner's speed (see the docstring).
 NORMALISED = {"aarch64-apple-darwin"}
-# Seconds `bench` takes on a runner of TARGET's usual speed. Provisional,
-# from the three macos-15 jobs that gave OBSERVED (0.507, 0.611 and
-# 0.652 s, their cases at 0.80, 1.04 and 1.00 times their medians; the
-# median of benchmark / cases' speed); refresh it from more jobs as the
-# docstring says.
-BENCH_REF = {"aarch64-apple-darwin": 0.63}
+# Seconds `bench` takes on a runner of TARGET's usual speed: the median,
+# over the 20 macos-15 jobs that gave OBSERVED, of the benchmark's seconds
+# (0.467 to 0.841) / the cases' speed against OBSERVED's medians.
+BENCH_REF = {"aarch64-apple-darwin": 0.6}
 SPEED_MIN_S = 0.5
 SPEED_CAP = 1.5
 # Runs more of a case over its limit, when enforcing (see `main`).
