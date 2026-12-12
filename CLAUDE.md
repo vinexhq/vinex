@@ -15,6 +15,9 @@ and fix the spec first if the spec is what changes.
 - Linter: clippy · Formatter: rustfmt · Tests: `cargo nextest run` locally (`cargo install cargo-nextest --locked`), `cargo test` in CI
 - Python 3, standard library only, is a development requirement: `scripts/oracle.py`
   (the tests run it, through `python3` or else `python`) and `scripts/perf.py`
+- `cargo-deny` and `cargo-about` are development tools for dependency changes (versions
+  pinned in `.github/workflows/deny.yml`): `cargo deny check`, and regenerate the notices
+  with `cargo about generate --frozen about.hbs -o THIRD-PARTY-NOTICES.txt`
 
 ## Layout
 
@@ -48,7 +51,8 @@ python3 -I scripts/oracle.py --check tests/builtins/   # closed-form references 
 ```
 
 Never use `--release` for quality gates — debug builds catch the same issues, faster. The
-one exception is the performance job, which measures the shipped release artifacts.
+one exception is the performance job: `perf` in `release.yml` times the release archives
+the build jobs made, the bytes that ship (`scripts/perf.py`).
 
 ## Quality gates (must all pass before every commit)
 
@@ -65,6 +69,7 @@ if one is added, run `cargo test --doc` too (nextest doesn't run them; CI's `car
 ## Git
 
 - **Never commit or push directly to `main`.** Branch and open a PR.
+- Sign every commit off: `git commit -s` (the DCO; see [CONTRIBUTING.md](CONTRIBUTING.md)).
 - Branches, commits, phases and PRs: see [workflow.md](.claude/rules/workflow.md).
 
 ## Rules live in `.claude/rules/`
