@@ -45,3 +45,46 @@ fn the_notices_name_the_standard_library_and_its_crates() {
         );
     }
 }
+
+/// The strings of the array `key = [ … ]` in a TOML file (one level, as
+/// these files write them), sorted.
+fn toml_list(file: &str, key: &str) -> Vec<String> {
+    let text = read(file);
+    let start = text
+        .lines()
+        .position(|l| l.trim_start().starts_with(&format!("{key} = [")))
+        .unwrap_or_else(|| panic!("no `{key} = [` in {file}"));
+    let mut array = String::new();
+    for line in text.lines().skip(start) {
+        // Comments may follow an entry; strings here hold no `#`.
+        array.push_str(line.split('#').next().unwrap());
+        if line.contains(']') {
+            break;
+        }
+    }
+    let inside = &array[array.find('[').unwrap() + 1..array.rfind(']').unwrap()];
+    let mut items: Vec<String> = inside
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_matches('"').to_string())
+        .collect();
+    items.sort();
+    items
+}
+
+/// M4 review N1: dist builds, cargo-about lists and cargo-deny checks the
+/// same six targets, and cargo-about accepts the licences cargo-deny allows.
+/// A target missing from one would ship crates nobody checked.
+#[test]
+fn release_targets_and_licences_agree_across_the_configuration() {
+    let targets = toml_list("dist-workspace.toml", "targets");
+    assert_eq!(targets.len(), 6, "{targets:?}");
+    assert_eq!(toml_list("about.toml", "targets"), targets, "about.toml");
+    assert_eq!(toml_list("deny.toml", "targets"), targets, "deny.toml");
+    assert_eq!(
+        toml_list("about.toml", "accepted"),
+        toml_list("deny.toml", "allow"),
+        "about.toml `accepted` and deny.toml `allow`"
+    );
+}
