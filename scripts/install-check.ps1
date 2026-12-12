@@ -61,18 +61,39 @@ function Get-UserPath {
     }
 }
 
-function Restore-UserPath($saved) {
-    if ($null -eq $saved) {
-        Remove-ItemProperty -LiteralPath 'HKCU:\Environment' -Name Path -ErrorAction SilentlyContinue
-    } else {
-        Set-ItemProperty -LiteralPath 'HKCU:\Environment' -Name Path -Value $saved.Value -Type $saved.Kind
-    }
-}
-
 # The entries of a saved user Path.
 function Entries($saved) {
     if ($null -eq $saved) { return @() }
     @($saved.Value -split ';' | Where-Object { $_ -ne '' })
+}
+
+# Puts the user Path back as it was before case $n, if it is unchanged but
+# for the installer's edit (one entry added in front), then broadcasts
+# WM_SETTINGCHANGE as the installer does, so that new shells see it.
+# Otherwise another program changed it during the case: it is left as it is,
+# and the case fails. (A change between this check and the write is still
+# lost; the window is short.)
+function Restore-UserPath($n, $saved) {
+    $now = Get-UserPath
+    if ($null -eq $now -and $null -eq $saved) { return }
+    if ($null -ne $now -and $null -ne $saved -and $now.Value -ceq $saved.Value -and $now.Kind -eq $saved.Kind) {
+        return
+    }
+    $nowEntries = @(Entries $now)
+    $savedEntries = @(Entries $saved)
+    if ($nowEntries.Count -ne $savedEntries.Count + 1 -or
+        (@($nowEntries | Select-Object -Skip 1) -join ';') -cne ($savedEntries -join ';')) {
+        Fail $n 'the user Path as saved, or with one entry added in front (left as it is)' "$($now.Value)"
+        return
+    }
+    if ($null -eq $saved) {
+        Remove-ItemProperty -LiteralPath 'HKCU:\Environment' -Name Path
+    } else {
+        Set-ItemProperty -LiteralPath 'HKCU:\Environment' -Name Path -Value $saved.Value -Type $saved.Kind
+    }
+    $dummy = 'vinex-install-check-' + [guid]::NewGuid().ToString()
+    [Environment]::SetEnvironmentVariable($dummy, 'x', 'User')
+    [Environment]::SetEnvironmentVariable($dummy, [NullString]::Value, 'User')
 }
 
 # Whether two paths name the same directory (a trailing \ or a / aside).
@@ -154,7 +175,7 @@ function Run-Case($n, [scriptblock]$body) {
     } catch {
         Fail $n 'no error' "$_"
     } finally {
-        Restore-UserPath $saved
+        Restore-UserPath $n $saved
     }
 }
 
