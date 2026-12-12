@@ -142,6 +142,8 @@ gh attestation verify vinex-x86_64-unknown-linux-musl.tar.gz --repo vinexhq/vine
 sha256sum -c vinex-x86_64-unknown-linux-musl.tar.gz.sha256
 ```
 
+On macOS, check the digest with `shasum -a 256 -c vinex-aarch64-apple-darwin.tar.gz.sha256`.
+
 A binary downloaded with a browser is quarantined: on macOS, clear it with
 `xattr -d com.apple.quarantine vinex`; on Windows, with `Unblock-File vinex.exe`. The
 one-liners don't set it. What the installers and releases guarantee is in

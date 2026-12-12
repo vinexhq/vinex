@@ -119,9 +119,9 @@ Open an issue first for a large change, so the design can be agreed before the c
 ## Releasing
 
 Releases are made by the maintainer, by hand, through GitHub's web UI or `gh`. No
-workflow can create a tag or publish a release: a tag ruleset lets only the repository
-admin create `v*` tags, and a release workflow run leaves a **draft** for the maintainer
-to publish. Published releases are immutable. Agents prepare releases but never
+workflow can create a tag or publish a release: a ruleset on all tags lets only the
+repository admin create, update or delete any tag, and a release workflow run leaves a
+**draft** for the maintainer to publish. Published releases are immutable. Agents prepare releases but never
 dispatch the workflow, publish a draft, approve the `crates-io` environment or hold a
 publishing credential.
 
@@ -143,7 +143,8 @@ crates.io's trusted publishing can't publish a crate's first version, so `0.1.0-
 is published by hand, on your own machine:
 
 1. Sign in to crates.io and create an API token (scope `publish-new`).
-2. `git checkout <merge commit> && cargo publish --locked`.
+2. `git checkout <merge commit> && cargo publish --locked`. The package records that
+   commit; release alpha.1 from it (below).
 3. On crates.io: vinex → Settings → Trusted Publishing → add GitHub: owner `vinexhq`,
    repository `vinex`, workflow `publish.yml`, environment `crates-io`.
 4. Delete the token.
@@ -153,28 +154,59 @@ exists.
 
 ### Making the release
 
-1. Actions → `release.yml` → **Run workflow** on `main` (or
+1. For a version already on crates.io (alpha.1, published by hand above): check that
+   `main` is still the commit it was packaged from. These two commands print the same
+   commit:
+
+   ```sh
+   sh scripts/crate-commit.sh vinex 0.1.0-alpha.1
+   git ls-remote https://github.com/vinexhq/vinex.git refs/heads/main
+   ```
+
+   If `main` has moved on (another pull request merged), don't release it as that
+   version: prepare the next one. The release run's `release-check` refuses it too.
+2. Actions → `release.yml` → **Run workflow** on `main` (or
    `gh workflow run release.yml --ref main`).
-2. When the run is green, open the draft **linked in the run summary**, check its 18
+3. When the run is green, open the draft **linked in the run summary**, check its 18
    assets against the summary's digests, and click **Publish release** (as a
    prerelease, for an alpha).
-3. Watch `publish.yml`: `verify-release`, `verify-attestations` and
+4. Watch `publish.yml`: `verify-release`, `verify-attestations` and
    `verify-unknown-version` (cases 26–28).
-4. If they are green, approve `crates-io`. A version already on crates.io (alpha.1,
+5. If they are green, approve `crates-io`. A version already on crates.io (alpha.1,
    published by hand above) is skipped.
-5. Watch `verify-crate` (case 29).
+6. Watch `verify-crate` (case 29: the crate installs, reports the version, and was
+   packaged from the tag's commit).
 
 ### Recovery
 
-- A red release run, or a draft not published, leaves nothing public: delete the draft.
-- A red `verify-release`: the release is public, and the run published no crate.
-  - Delete the release, or mark it broken in its notes (an immutable release's title
-    and notes can still be edited; its assets can't). Once the release is deleted its
-    tag can be deleted too, but GitHub never lets that tag name be used again.
-  - **For alpha.1, also `cargo yank --version 0.1.0-alpha.1 vinex`**, since it was
-    published by hand.
-  - Fix, then release the next alpha. Version numbers are never reused.
-- A red `verify-crate`: `cargo yank` that version, and release the next alpha.
-- `publish.yml` can be dispatched with a tag (Actions → `publish.yml` → **Run
-  workflow**, tag `v<version>`) to re-run the checks; it reaches crates.io only through
-  another approval, and skips a version already published.
+A red release run, or a draft not published, leaves nothing public: delete the draft.
+
+A red check in `publish.yml` (`verify-release`, `verify-attestations`,
+`verify-unknown-version` or `verify-crate`) blocks the crates.io publish until it is
+green. Read its log first: it says whether the release is wrong or the check is.
+
+**The release is wrong**: an installed `vinex` reports another version or doesn't
+run, an asset fails its checksum or its attestation, the manifest names another
+version, or the crate on crates.io comes from another commit.
+
+- The release is public, and the run published no crate (unless `verify-crate` is the
+  red one).
+- Delete the release, or mark it broken in its notes (an immutable release's title and
+  notes can still be edited; its assets can't). Once the release is deleted its tag can
+  be deleted too, but GitHub never lets that tag name be used again.
+- **For alpha.1, also `cargo yank --version 0.1.0-alpha.1 vinex`**, since it was
+  published by hand. After a red `verify-crate`, `cargo yank` that version.
+- Fix, then release the next alpha. Version numbers are never reused.
+
+**The check is wrong**: a runner or network failure (a download that times out, a
+runner that doesn't start), or a bug in the workflow or a script, in a job that has
+never run before H7. `verify-unknown-version` says nothing about the release: it
+checks a tag that doesn't exist (`v0.1.0-alpha.99`), so a red one is always this case.
+
+- Keep the release, and yank nothing.
+- A transient failure: **Re-run failed jobs** on the run.
+- A bug: fix it on `main` through a pull request, then dispatch `publish.yml` with the
+  tag (Actions → `publish.yml` → **Run workflow**, tag `v<version>`), which runs the
+  fixed checks against the same release.
+- Either way, `crates-io` needs your approval again, and a version already on crates.io
+  is skipped.
