@@ -117,7 +117,7 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
       every `console` block (README, SPEC §14.2, docs)
 - [ ] Accuracy benchmark published under M11's methodology, re-scored on `0.1.0-rc.1`
 - [ ] LICENSE, CHANGELOG, CONTRIBUTING (with D2's DCO), SECURITY present
-- [ ] `REVIEW.md` and all `reviews/` files removed from the repo before it goes public
+- [ ] `REVIEW.md` and all `reviews/` files absent from `main` at every release
 
 ## 4. Where the prototype stands
 
@@ -223,7 +223,7 @@ runs on its own branch alongside M6–M10 and touches only `bench/`. Sizes are r
 | M2 | Text safety | S | M1b |
 | M3a | Correct language core and JSON contract | L | M2 |
 | M3b | Built-in semantics | M | M3a |
-| M4 | Installable alpha | M | M3b; D2, D3, D6, D8, D9 decided |
+| M4 | Installable alpha | M | M3b; D2, D3, D8, D9 decided; D3's search done (D6 moved to M10 by M4 design D14) |
 | M5 | Agents (MCP) | M | M4 |
 | M6 | Read and edit commands | M | M5 |
 | M7 | Imports between files | S | M6 |
@@ -322,7 +322,8 @@ rather than display text, lookups, counts, `MOD`, `TEXT`, `VALUE`, the date rang
 `LEN(1234567)` → `7`; every built-in has a characterisation test.
 
 **M4 — Installable alpha.** Release pipeline (`cargo-dist`, six targets, install scripts,
-attestations, third-party notices); LICENSE, CONTRIBUTING (DCO), SECURITY, CHANGELOG.
+attestations, third-party notices); crates.io (first version by hand, then trusted
+publishing; M4 design D6); LICENSE, CONTRIBUTING (DCO), SECURITY, CHANGELOG.
 Phase 1 is one target and the sh installer only, with a red end-to-end test. Acceptance: on
 a clean runner per target, the installer installs `0.1.0-alpha.N` and
 `vinex eval "1 + 1"` prints `2`. Publishing the alpha is a human gate (§9).
@@ -334,7 +335,8 @@ packaging chosen by a POC that must answer: per-platform optional dependencies v
 publish ordering so a partial publish can't leave the main package pointing at missing
 platform packages; behaviour with `--ignore-scripts`. Tested against a local registry
 before any real publish. Copy-paste configs pin a version and include `--root`, with
-absolute-path guidance for GUI apps. Acceptance:
+absolute-path guidance for GUI apps. The Homebrew tap (moved from 0.1's channel list in
+M4's scope; M4 design D6). Acceptance:
 - `vinex mcp` started with cwd `/` and no `--root` → exit 2 with a hint
 - a stdio test performs the handshake and lists exactly the six tools with their schemas
 - `vinex_eval` with `{"expr": "29 USD + 7%"}` → `isError: true`, code `unit-mismatch`, hint
@@ -407,10 +409,12 @@ The autonomous loop stops and asks at each of these; agents never hold the crede
 
 - GitHub artifact attestations on every release artifact; `npm publish --provenance`;
   crates.io trusted publishing from CI
-- Checksums signed with minisign; the public key published in the README and in at least
+- Checksums signed with minisign at M12 (M4 design D8); the public key published in the README and in at least
   two places not deployed from the vinex repository (e.g. the maintainer's own website and
   the launch announcement), so a compromised repository alone can't swap it
-- macOS notarisation and Windows signing per D9
+- macOS notarisation and Windows signing per D9 (macOS notarisation: its own feature after
+  M4, before M12; M4 design D7)
+- GitHub immutable releases, on from M4 (M4 design D15)
 - MCP configs pin a version (`npx -y vinex@0.1.0 mcp --root …`); the docs explain the
   trade-off
 - `cargo deny`, `cargo-about` notices, GitHub Actions pinned by commit SHA
@@ -423,13 +427,13 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 |---|----------|----------------|
 | D1 | Excel `.xlsx` import and export | **Both in 0.2.0.** Overrides the policy note "never 0.2" for this purpose; CSV covers data exchange in 0.1.0. |
 | D2 | Licensing | Code **MIT OR Apache-2.0**; spec text **CC BY 4.0**; contributions under the **DCO** (sign-off), not a CLA — the open-core plan builds paid products on top rather than relicensing the core. |
-| D3 | Channels and name | Install script + GitHub Releases, crates.io, Homebrew tap, npm. Names are free on all four registries (checked 2026-12-07); **trademark search** (USPTO, EUIPO, INPI) and npm scope `@vinex` check before M4. Names get reserved by publishing the real alpha, not placeholders. |
+| D3 | Channels and name | Install script + GitHub Releases, crates.io, Homebrew tap, npm. Names are free on all four registries (checked 2026-12-07); **trademark search** (USPTO, EUIPO, INPI) and npm scope check before M4. *npm (2026-12-11): the `@vinex` scope was taken, so the human created the `vinexhq` organisation (scope `@vinexhq`); the unscoped `vinex` package name was still free. M5's npm POC picks the package layout (e.g. `vinex` with `@vinexhq/*` platform packages).* *Trademark screening (2026-12-11, agent, free databases: USPTO Trademark Search and WIPO Global Brand Database covering EUIPO, INPI-BR and Madrid; not legal advice): no live VINEX mark for software. Live VINEX marks are flame-resistant fabric and protective clothing (Milliken/Westex: US 24, EU 9/24/25, BR 9/24), asphalt chemicals (AECI, US 1/19), a wine exchange (Madrid 36) and sports goods (EU 28). Near marks in software: Winex (Winex Software GmbH, EU 9/39/42, registered 2024, logistics and AI software; identical in German pronunciation), VINIX (US 9/38/42, pending, business communication SaaS), VAINEX (BR 42, pending, software services). The human decided whether to proceed (see the M4 design, H1).* Names get reserved by publishing the real alpha, not placeholders. *(Amended 2026-12-11, M4 design D14: the trademark search and npm scope check were done before M4's phase 1; the human kept the name.)* |
 | D4 | Compatibility | The §2 contract, frozen at M12. |
 | D5 | `month` = 1/12 year | Keep, with the narrowly triggered `convention` warning (§6) on every surface and one line in the agent instructions. |
-| D6 | Docs domain | mdBook on GitHub Pages. **Outcome: domain still open** — choose before M4 (e.g. vinex.dev, availability not checked). |
+| D6 | Docs domain | mdBook on GitHub Pages. **Outcome: domain still open** — choose before M10 (M4 uses GitHub Release URLs; M4 design D14) (e.g. vinex.dev, availability not checked). |
 | D7 | Telemetry | None. |
-| D8 | Repository home | **Outcome: done 2026-12-08** — moved to the `vinexhq` organisation: `github.com/vinexhq/vinex` (still private). |
-| D9 | Signing | macOS notarisation (needs an Apple developer account) — recommended, since browser-downloaded binaries are blocked otherwise; Windows signing deferred, documented. |
+| D8 | Repository home | **Outcome: done 2026-12-08** — moved to the `vinexhq` organisation: `github.com/vinexhq/vinex`, public since creation; `plans/` and `reviews/` on branches and in pull-request history are public working artifacts (M4 design D13). |
+| D9 | Signing | macOS notarisation (needs an Apple developer account) — recommended, since browser-downloaded binaries are blocked otherwise; Windows signing deferred, documented. *(M4 design D7: notarisation is its own feature after M4, before M12.)* |
 | D10 | Benchmark outcome | Doesn't block the release; publish whatever it shows. |
 | D11 | Rust library API | The crate keeps its library (fuzz targets and tests use it), but every module is `#[doc(hidden)]` and the README states there's no API promise in 0.1. |
 | D12 | Mutation testing | 2026-12-11: mutation testing dropped (cost exceeded value; the characterisation tests with independent references and the oracle stay). |
@@ -457,7 +461,7 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 | Models don't call the tool unless prompted | M11 measures it; tool descriptions and instructions tuned |
 | MCP protocol changes | Pin a protocol version; handshake test |
 | Name or trademark conflict | D3 search before M4 |
-| One maintainer, many channels | One tag drives every channel; drop a channel rather than let it rot |
+| One maintainer, many channels | One release drives every channel: the human publishes the draft a checked run prepared, and that publish starts crates.io (M4 design D3); drop a channel rather than let it rot |
 | Bad release after launch | Patch process: CHANGELOG, yank rules for crates.io and npm, MSRV stated |
 
 ## 14. Non-goals for 0.1.0

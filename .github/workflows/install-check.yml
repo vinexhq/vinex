@@ -1,0 +1,178 @@
+name: install-check
+
+# Installs the calling run's `dist` artifact on a clean runner, served from
+# 127.0.0.1, and runs scripts/install-check.sh, or on Windows
+# scripts/install-check.ps1 under Windows PowerShell 5.1
+# (plans/m4-installable-alpha.md §7). This runner never builds vinex. A
+# pending target must be refused (Unix only: no Windows target is pending).
+# With `container`, the script runs inside a fresh container of that image
+# (host network, so it reaches the server); the image gets only the setup
+# below.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      pending:
+        type: boolean
+        required: true
+      container:
+        type: string
+        required: false
+        default: ""
+      cases:
+        type: string
+        required: false
+        default: "1,2,3,4,5,6,7,8,9"
+      shell:
+        type: string
+        required: false
+        default: bash
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ inputs.pending && 'pending' || 'run' }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    env:
+      TARGET: ${{ inputs.target }}
+      MODE: ${{ inputs.pending && 'pending' || 'run' }}
+      CONTAINER: ${{ inputs.container }}
+      CASES: ${{ inputs.cases }}
+      LOGIN_SHELL: ${{ inputs.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/served
+      # The server and the script share a step: nothing outlives it.
+      - name: Install from a local server
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$CONTAINER" ]; then
+            if [ "$MODE" != run ]; then
+              echo "::error::a container row can't be pending ($CONTAINER)"
+              exit 1
+            fi
+            # Each image, pinned by the digest of its multi-platform index,
+            # and the setup it gets. To refresh a pin:
+            # `docker buildx imagetools inspect <image>`, its "Digest:" line.
+            case "$CONTAINER" in
+            debian:bookworm-slim)
+              image=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+              setup='apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null'
+              ;;
+            alpine:3)
+              image=alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+              setup=:
+              ;;
+            *)
+              echo "::error::no pinned image for $CONTAINER"
+              exit 1
+              ;;
+            esac
+          else
+            # The installer checks the archive's checksum only if sha256sum
+            # is on PATH; macOS keeps it in /sbin.
+            case ":$PATH:" in *:/sbin:*) ;; *) PATH="$PATH:/sbin" ;; esac
+            echo "sha256sum: $(command -v sha256sum || echo none)"
+          fi
+          if command -v python3 >/dev/null 2>&1 && python3 -c '' >/dev/null 2>&1; then
+            py=python3
+          else
+            py=python
+          fi
+          # Python takes the runner's native path; the script, a POSIX one.
+          native="$RUNNER_TEMP/served"
+          served=$(cd "$native" && pwd)
+          port=$("$py" -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          url="http://127.0.0.1:$port"
+          "$py" -I -m http.server --bind 127.0.0.1 "$port" --directory "$native" >"$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          # On failure, the server's log says whether it served at all.
+          trap 'status=$?; kill "$server" 2>/dev/null || true; if [ "$status" -ne 0 ]; then echo "--- server log:"; cat "$RUNNER_TEMP/server.log"; fi' EXIT
+          for _ in $(seq 50); do
+            if curl -fs -o /dev/null "$url/vinex-installer.sh"; then break; fi
+            sleep 0.2
+          done
+          curl -fsS -o /dev/null "$url/vinex-installer.sh"
+          if [ "$MODE" = run ]; then
+            version=$("$py" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["releases"][0]["app_version"])' "$native/dist-manifest.json")
+          fi
+          if [ -n "$CONTAINER" ]; then
+            docker pull -q "$image"
+            # Design D5's premise: can a fresh container of this image
+            # extract a .tar.xz? Recorded, not enforced.
+            ctl=$(mktemp -d)
+            echo control >"$ctl/file.txt"
+            tar -cJf "$ctl/ctl.tar.xz" -C "$ctl" file.txt
+            ctl_status=0
+            docker run --rm -v "$ctl:/c:ro" -w /tmp "$image" tar xf /c/ctl.tar.xz >"$ctl/out" 2>&1 || ctl_status=$?
+            echo "control: tar xf ctl.tar.xz in a fresh $CONTAINER: exit $ctl_status"
+            sed 's/^/    control| /' "$ctl/out"
+            docker run --rm --network host -v "$GITHUB_WORKSPACE:/w:ro" -v "$native:/s" \
+              -e URL="$url" -e TARGET -e VERSION="$version" -e CASES -e LOGIN_SHELL \
+              "$image" sh -c "$setup"' && echo "sha256sum in the container: $(command -v sha256sum || echo none)" && sh /w/scripts/install-check.sh run --dir /s --url "$URL" --target "$TARGET" --version "$VERSION" --cases "$CASES" --shell "$LOGIN_SHELL"'
+          elif [ "$MODE" = run ]; then
+            sh scripts/install-check.sh run --dir "$served" --url "$url" --target "$TARGET" --version "$version" --cases "$CASES" --shell "$LOGIN_SHELL"
+          else
+            sh scripts/install-check.sh pending --dir "$served" --url "$url" --target "$TARGET"
+          fi
+      - name: Install from a local server (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:MODE -ne 'run' -or $env:CONTAINER) {
+            Write-Output "::error::a Windows row can't be pending or use a container"
+            exit 1
+          }
+          Write-Output "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
+          $served = Join-Path $env:RUNNER_TEMP 'served'
+          $listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $url = "http://127.0.0.1:$port"
+          $log = Join-Path $env:RUNNER_TEMP 'server'
+          $server = Start-Process -FilePath python -PassThru -NoNewWindow `
+            -ArgumentList '-I', '-m', 'http.server', '--bind', '127.0.0.1', "$port", '--directory', "`"$served`"" `
+            -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+          $status = 1
+          try {
+            for ($i = 0; $i -lt 50; $i++) {
+              try {
+                $null = Invoke-WebRequest -UseBasicParsing -Uri "$url/vinex-installer.ps1"
+                break
+              } catch {
+                Start-Sleep -Milliseconds 200
+              }
+            }
+            $null = Invoke-WebRequest -UseBasicParsing -Uri "$url/vinex-installer.ps1"
+            $manifest = Get-Content -Raw -LiteralPath (Join-Path $served 'dist-manifest.json') | ConvertFrom-Json
+            $version = $manifest.releases[0].app_version
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\install-check.ps1 `
+              run -Dir $served -Url $url -Target $env:TARGET -Version $version -Cases $env:CASES
+            $status = $LASTEXITCODE
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            # On failure, the server's log says whether it served at all.
+            if ($status -ne 0) {
+              Write-Output '--- server log:'
+              Get-Content -LiteralPath "$log.out", "$log.err" -ErrorAction SilentlyContinue
+            }
+          }
+          exit $status

@@ -1,0 +1,308 @@
+name: Release
+
+# Builds the release archives and installers with dist and installs them on
+# clean runners (plans/m4-installable-alpha.md §3.2). Written by hand: dist's
+# generated workflow is not used (design D2). No tag trigger: no workflow can
+# publish a release (D15).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# A pull request's newer push cancels its older run. Any other run (a push to
+# main, later a dispatch) has a group of its own, so no run, pending or in
+# progress, is ever cancelled by another commit's.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  DIST_VERSION: 0.34.0
+  # Workflow artifacts of pull-request runs keep 7 days; 0 is the repository's default.
+  RETENTION_DAYS: ${{ github.event_name == 'pull_request' && 7 || 0 }}
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # dist runs from its static musl build on the Linux runners. It
+        # publishes no arm64 Windows build: windows-11-arm runs the x64 one
+        # under emulation, and builds vinex natively.
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-22.04
+            dist-asset: cargo-dist-x86_64-unknown-linux-musl.tar.xz
+            archive: tar.gz
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-22.04-arm
+            dist-asset: cargo-dist-aarch64-unknown-linux-musl.tar.xz
+            archive: tar.gz
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            dist-asset: cargo-dist-aarch64-apple-darwin.tar.xz
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            dist-asset: cargo-dist-x86_64-apple-darwin.tar.xz
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+            dist-asset: cargo-dist-x86_64-pc-windows-msvc.zip
+            archive: zip
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            dist-asset: cargo-dist-x86_64-pc-windows-msvc.zip
+            archive: zip
+    env:
+      TARGET: ${{ matrix.target }}
+      DIST_ASSET: ${{ matrix.dist-asset }}
+      ARCHIVE: vinex-${{ matrix.target }}.${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain version is pinned in rust-toolchain.toml.
+      - name: Install the pinned toolchain
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add "$TARGET"
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: dist-${{ matrix.target }}
+      # dist's archive for this runner, checked against .github/dist-sha256.txt
+      # (digests verified with `gh attestation verify`) before it is extracted.
+      - name: Install dist
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/dist"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$DIST_ASSET" \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v$DIST_VERSION/$DIST_ASSET"
+          awk -v asset="$DIST_ASSET" '$2 == asset' "$GITHUB_WORKSPACE/.github/dist-sha256.txt" > expected.sha256
+          test "$(wc -l < expected.sha256)" -eq 1
+          # macOS may lack sha256sum on PATH; shasum is there.
+          if command -v sha256sum >/dev/null; then
+            sha256sum -c expected.sha256
+          else
+            shasum -a 256 -c expected.sha256
+          fi
+          tar -xJf "$DIST_ASSET" --strip-components=1
+          echo "$RUNNER_TEMP/dist" >> "$GITHUB_PATH"
+      - name: Install dist (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'dist'
+          $null = New-Item -ItemType Directory -Force -Path $dir
+          $zip = Join-Path $dir $env:DIST_ASSET
+          Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+            -Uri "https://github.com/axodotdev/cargo-dist/releases/download/v$env:DIST_VERSION/$env:DIST_ASSET"
+          $lines = @(Get-Content (Join-Path $env:GITHUB_WORKSPACE '.github\dist-sha256.txt') |
+            Where-Object { ($_ -split '\s+')[1] -ceq $env:DIST_ASSET })
+          if ($lines.Count -ne 1) { throw "$($lines.Count) lines for $env:DIST_ASSET in .github/dist-sha256.txt" }
+          $want = ($lines[0] -split '\s+')[0]
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          Write-Output "${env:DIST_ASSET}: want $want, got $got"
+          if ($got -cne $want) { throw "checksum mismatch: $env:DIST_ASSET" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      # The manifest is dist's JSON output; the global build reads it from
+      # target/distrib/ (without it the installer embeds no checksums).
+      - name: Build the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist build --artifacts=local --target "$TARGET" --output-format=json > "$RUNNER_TEMP/manifest.json"
+          cp "$RUNNER_TEMP/manifest.json" "target/distrib/$TARGET-dist-manifest.json"
+          ls -l target/distrib
+      # The machine type in vinex.exe's PE header, read from the archive.
+      - name: Check the machine type (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'pe-check'
+          Expand-Archive -LiteralPath "target\distrib\$env:ARCHIVE" -DestinationPath $dir
+          $bytes = [IO.File]::ReadAllBytes((Join-Path $dir 'vinex.exe'))
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ([Text.Encoding]::ASCII.GetString($bytes, $pe, 4) -cne "PE`0`0") { throw 'vinex.exe: no PE signature' }
+          $machine = [int][BitConverter]::ToUInt16($bytes, $pe + 4)
+          $name = @{ 0x8664 = 'AMD64'; 0xAA64 = 'ARM64'; 0x14C = 'I386' }[$machine]
+          Write-Output ('vinex.exe in {0}: Machine: {1} (0x{2:X4})' -f $env:ARCHIVE, $name, $machine)
+          $want = @{ 'x86_64-pc-windows-msvc' = 'AMD64'; 'aarch64-pc-windows-msvc' = 'ARM64' }[$env:TARGET]
+          if ($name -cne $want) { throw "expected Machine: $want" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-${{ matrix.target }}
+          path: |
+            target/distrib/${{ env.ARCHIVE }}
+            target/distrib/${{ env.ARCHIVE }}.sha256
+            target/distrib/${{ matrix.target }}-dist-manifest.json
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  global:
+    name: global
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DIST_ASSET: cargo-dist-x86_64-unknown-linux-musl.tar.xz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Install dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/dist"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$DIST_ASSET" \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v$DIST_VERSION/$DIST_ASSET"
+          awk -v asset="$DIST_ASSET" '$2 == asset' "$GITHUB_WORKSPACE/.github/dist-sha256.txt" > expected.sha256
+          test "$(wc -l < expected.sha256)" -eq 1
+          sha256sum -c expected.sha256
+          tar -xJf "$DIST_ASSET" --strip-components=1
+          echo "$RUNNER_TEMP/dist" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: local-*
+          path: target/distrib/
+          merge-multiple: true
+      # Installers with the archives' checksums embedded, sha256.sum, the
+      # source tarball and the merged manifest. The per-target manifests are
+      # not release assets.
+      - name: Build the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist build --artifacts=global --output-format=json > "$RUNNER_TEMP/dist-manifest.json"
+          mv "$RUNNER_TEMP/dist-manifest.json" target/distrib/dist-manifest.json
+          rm target/distrib/*-dist-manifest.json
+          ls -l target/distrib
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: target/distrib/
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  # Roadmap §3 on the binaries this run built (design S7): each target's
+  # archive, extracted and timed by scripts/perf.py against that target's
+  # limits. On a release run, these are the bytes published.
+  perf:
+    name: perf (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest, archive: tar.gz, binary: vinex-x86_64-unknown-linux-musl/vinex, python: python3 }
+          - { target: aarch64-apple-darwin, runner: macos-15, archive: tar.gz, binary: vinex-aarch64-apple-darwin/vinex, python: python3 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, archive: zip, binary: vinex.exe, python: python }
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: vinex-${{ matrix.target }}.${{ matrix.archive }}
+      BINARY: ${{ matrix.binary }}
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: local-${{ matrix.target }}
+          path: ${{ runner.temp }}/local
+      - name: Extract the archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/local/$ARCHIVE" -C "$RUNNER_TEMP/extracted"
+          ls -l "$RUNNER_TEMP/extracted/vinex-$TARGET"
+      - name: Extract the archive (zip)
+        if: matrix.archive == 'zip'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'extracted'
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP "local\$env:ARCHIVE") -DestinationPath $dir
+          Get-ChildItem -LiteralPath $dir
+      # Every case within the default resource limits and its limit for
+      # this target (scripts/perf.py: 3x its median on this runner, 1.5x
+      # its worst, and its roadmap ceiling). On aarch64-apple-darwin only,
+      # limits are scaled by the runner's speed (a Python benchmark,
+      # capped at 1.5x), and of the roadmap ceilings only balance.vx's.
+      - name: Run the performance cases
+        shell: bash
+        run: |
+          set -o pipefail
+          vinex="$RUNNER_TEMP/extracted/$BINARY"
+          echo "binary: $vinex"
+          {
+            echo "## perf: $TARGET, from $ARCHIVE"
+            echo
+            "$PYTHON" scripts/perf.py "$vinex" --enforce "$TARGET"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Installs this run's artifacts on clean runners (§7). PENDING (a row with
+  # `pending: true`, Unix only): a target not built yet, where the installer
+  # must still refuse the platform. None is pending.
+  install-check:
+    name: install-check (${{ matrix.runner }}, ${{ matrix.target }}${{ matrix.container && format(', {0}', matrix.container) || '' }})
+    needs: global
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Case 14 (a static binary) on the Linux hosts.
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, cases: "1,2,3,4,5,6,7,8,9,14" }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false, cases: "1,2,3,4,5,6,7,8,9,14" }
+          - { runner: macos-15, target: aarch64-apple-darwin, pending: false }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, pending: false }
+          # The PowerShell installer's cases, under Windows PowerShell 5.1.
+          - { runner: windows-2022, target: x86_64-pc-windows-msvc, pending: false, cases: "15,16,17" }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, pending: false, cases: "15,16" }
+          # Minimal containers (cases 12 and 13): Debian slim with only curl
+          # added; Alpine with busybox only, the installer fetched by wget.
+          # Case 7: the image's own sha256sum refuses a tampered archive.
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "debian:bookworm-slim", cases: "1,2,7" }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2,7", shell: sh }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, pending: false, container: "alpine:3", cases: "13,2,7", shell: sh }
+    uses: ./.github/workflows/install-check.yml
+    with:
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
+      pending: ${{ matrix.pending }}
+      container: ${{ matrix.container || '' }}
+      cases: ${{ matrix.cases || '1,2,3,4,5,6,7,8,9' }}
+      shell: ${{ matrix.shell || 'bash' }}

@@ -44,6 +44,24 @@ fn example_model_is_up_to_date() {
 }
 
 #[test]
+fn version_prints_the_name_and_crate_version() {
+    // SPEC §14: before the command, `--version` prints `vinex <version>`
+    // and a newline, `--json` or not. After `check` it is an unknown option.
+    let expected = format!("vinex {}\n", env!("CARGO_PKG_VERSION"));
+    for args in [&["--version"][..], &["-V"], &["--json", "--version"]] {
+        let (code, out, err) = vinex(args);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (0, expected.as_str(), ""),
+            "{args:?}"
+        );
+    }
+    let (code, out, err) = vinex(&["check", "--version"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.starts_with("error[usage]: "), "{err}");
+}
+
+#[test]
 fn exact_arithmetic_and_units() {
     assert_eq!(eval("0.1 + 0.2 == 0.3"), "true");
     assert_eq!(eval("-2^2"), "-4");

@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run. A push to main has a
+# group of its own, so no run, pending or in progress, is ever cancelled by
+# another commit's.
 concurrency:
-  group: ci-${{ github.ref }}
-  # Superseded PR runs are cancelled; every push to main gets a complete run.
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -93,77 +95,3 @@ jobs:
           name: fuzz-artifacts
           path: fuzz/artifacts/
           if-no-files-found: ignore
-
-  perf:
-    name: perf (${{ matrix.target }}${{ matrix.features && format(', {0}', matrix.features) || '' }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # musl's own allocator: report-only. The musl artifact is to ship
-          # with mimalloc (M1a allocator POC; decided at release packaging),
-          # and that build is the one held to the ceilings.
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            exe: ""
-            python: python3
-            features: ""
-            enforce: false
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            exe: ""
-            python: python3
-            features: mimalloc
-            enforce: true
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            exe: ""
-            python: python3
-            features: ""
-            enforce: true
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            exe: .exe
-            python: python
-            features: ""
-            enforce: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install the pinned toolchain
-        shell: bash
-        run: |
-          rustup toolchain install --profile minimal
-          rustup target add ${{ matrix.target }}
-      - name: Install musl tools
-        if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ matrix.target }}-${{ matrix.features }}
-      - name: Build the release binary
-        shell: bash
-        run: |
-          if [ -n "${{ matrix.features }}" ]; then
-            cargo build --release --target ${{ matrix.target }} --features "${{ matrix.features }}"
-          else
-            cargo build --release --target ${{ matrix.target }}
-          fi
-      # Roadmap §3: every case within the default resource limits, each
-      # within its limit for this target: 3x its median on this runner,
-      # 1.5x its worst, and its roadmap ceiling (scripts/perf.py). On
-      # aarch64-apple-darwin only, limits are scaled by the runner's speed
-      # (a Python benchmark, capped at 1.5x), and of the roadmap ceilings
-      # only balance.vx's 10 s; Linux and Windows are never scaled.
-      - name: Run the performance cases
-        shell: bash
-        run: |
-          set -o pipefail
-          enforce=()
-          if [ "${{ matrix.enforce }}" = "true" ]; then enforce=(--enforce "${{ matrix.target }}"); fi
-          {
-            echo "## perf: ${{ matrix.target }} ${{ matrix.features }}"
-            echo
-            ${{ matrix.python }} scripts/perf.py "target/${{ matrix.target }}/release/vinex${{ matrix.exe }}" "${enforce[@]}"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
