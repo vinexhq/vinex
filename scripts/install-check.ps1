@@ -83,9 +83,11 @@ $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powersh
 
 # Runs the documented one-liner in a new powershell.exe, from a fresh
 # directory, with this script's environment less GITHUB_PATH and XDG_*,
-# plus VINEX_DOWNLOAD_URL and the variables in $set. Returns its exit code,
-# stdout and stderr.
-function Install([hashtable]$set) {
+# plus VINEX_DOWNLOAD_URL, TEMP and TMP at <dir>\tmp (design §7: the
+# installer downloads and unpacks there), and the variables in $set.
+# Returns its exit code, stdout and stderr.
+function Install([string]$dir, [hashtable]$set) {
+    $tmp = (New-Item -ItemType Directory -Force -Path (Join-Path $dir 'tmp')).FullName
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $powershell
     $psi.Arguments = "-ExecutionPolicy Bypass -c `"irm $Url/vinex-installer.ps1 | iex`""
@@ -98,6 +100,9 @@ function Install([hashtable]$set) {
         if ($name -eq 'GITHUB_PATH' -or $name -like 'XDG_*') { $env_.Remove($name) }
     }
     $env_['VINEX_DOWNLOAD_URL'] = $Url
+    # GetTempPath reads TMP first, then TEMP.
+    $env_['TMP'] = $tmp
+    $env_['TEMP'] = $tmp
     foreach ($name in $set.Keys) { $env_[$name] = $set[$name] }
     $p = [Diagnostics.Process]::Start($psi)
     $out = $p.StandardOutput.ReadToEndAsync()
@@ -142,7 +147,7 @@ function Case-15 {
     $bin = Join-Path $s 'bin'
     $appdata = Join-Path $s 'appdata'
     $before = @(Entries (Get-UserPath))
-    $r = Install @{ XDG_BIN_HOME = $bin; LOCALAPPDATA = $appdata }
+    $r = Install $s @{ XDG_BIN_HOME = $bin; LOCALAPPDATA = $appdata }
     $after = @(Entries (Get-UserPath))
     Show 15 $r
     $exe = Join-Path $bin 'vinex.exe'
@@ -188,7 +193,7 @@ function Case-16 {
         return
     }
     try {
-        $r = Install @{ LOCALAPPDATA = $appdata }
+        $r = Install $s @{ LOCALAPPDATA = $appdata }
         Show 16 $r
         $to = Installed-To $r
         Say "    powershell.exe's `$HOME: $shellHome"
@@ -211,7 +216,7 @@ function Case-16 {
 # writes no vinex.exe (there or anywhere else under the case's directory).
 function Case-17 {
     $s = Fresh
-    $r = Install @{
+    $r = Install $s @{
         VINEX_DOWNLOAD_URL = "$Url/empty"
         XDG_BIN_HOME = (Join-Path $s 'bin')
         LOCALAPPDATA = (Join-Path $s 'appdata')
