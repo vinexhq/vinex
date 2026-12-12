@@ -1286,3 +1286,158 @@ fn draft_release_refuses_a_malformed_tag_before_calling_github() {
         assert_eq!(fixture.calls(), Vec::<String>::new(), "{tag}");
     }
 }
+
+/// `sh scripts/crate-published.sh <args>...`: its exit code, stdout and
+/// stderr.
+fn crate_published(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new("sh")
+        .arg("scripts/crate-published.sh")
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .output()
+        .expect("sh runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// M4 case 23: an index that can't be reached is an error (exit 2, the
+/// error on stderr), never "not published".
+#[test]
+fn crate_published_exits_2_when_the_index_is_unreachable() {
+    let (code, out, err) = crate_published(&["serde", "1.0.0", "http://127.0.0.1:9"]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert!(err.contains("curl: (7)"), "{err}");
+}
+
+/// A directory served over HTTP on 127.0.0.1 by `python3 -I -m
+/// http.server`, stopped (and the directory removed) on drop.
+struct Served {
+    dir: std::path::PathBuf,
+    server: std::process::Child,
+    url: String,
+}
+
+impl Served {
+    /// Serves a fresh scratch directory that `fill` populates first.
+    fn new(name: &str, fill: impl FnOnce(&Path)) -> Served {
+        let dir = scratch(name);
+        fill(&dir);
+        // A free port: bound, read, released, then given to the server.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = Command::new("python3")
+            .args(["-I", "-m", "http.server", "--bind", "127.0.0.1"])
+            .arg(port.to_string())
+            .arg("--directory")
+            .arg(&dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("python3 runs");
+        let served = Served {
+            dir,
+            server,
+            url: format!("http://127.0.0.1:{port}"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server didn't start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        served
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Writes a sparse-index entry: one JSON line per version.
+fn index_entry(root: &Path, path: &str, name: &str, versions: &[&str]) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let lines: String = versions
+        .iter()
+        .map(|v| {
+            format!(
+                "{{\"name\":\"{name}\",\"vers\":\"{v}\",\"deps\":[],\"cksum\":\"00\",\"features\":{{}},\"yanked\":false}}\n"
+            )
+        })
+        .collect();
+    std::fs::write(file, lines).unwrap();
+}
+
+/// M4 case 23: a version in the crate's index entry is published (exit 0);
+/// another version, or a crate the index doesn't have (404), is not (exit
+/// 1).
+#[test]
+fn crate_published_reads_the_versions_from_the_index() {
+    let index = Served::new("crate-index", |root| {
+        index_entry(
+            root,
+            "se/rd/serde",
+            "serde",
+            &["0.9.0", "1.0.0", "1.0.0-rc.1"],
+        );
+    });
+    for (name, version, expected) in [
+        ("serde", "1.0.0", 0),
+        ("serde", "999.0.0", 1),
+        ("serde", "1.0", 1),
+        ("serde", "1.0.0-rc", 1),
+        ("serdf", "1.0.0", 1),
+    ] {
+        let (code, out, err) = crate_published(&[name, version, &index.url]);
+        assert_eq!(
+            code,
+            Some(expected),
+            "{name} {version}: stdout:\n{out}\nstderr:\n{err}"
+        );
+    }
+}
+
+/// M4 case 23: the sparse index's path rule: `1/<n>`, `2/<n>`, `3/<c>/<n>`
+/// and `<ab>/<cd>/<name>`, lowercased.
+#[test]
+fn crate_published_follows_the_index_path_rule() {
+    let index = Served::new("crate-index-paths", |root| {
+        index_entry(root, "1/a", "a", &["1.0.0"]);
+        index_entry(root, "2/ab", "ab", &["1.0.0"]);
+        index_entry(root, "3/a/abc", "abc", &["1.0.0"]);
+        index_entry(root, "ab/cd/abcd", "abcd", &["1.0.0"]);
+        index_entry(root, "vi/ne/vinex", "vinex", &["1.0.0"]);
+    });
+    for name in ["a", "ab", "abc", "abcd", "vinex", "ViNeX"] {
+        let (code, out, err) = crate_published(&[name, "1.0.0", &index.url]);
+        assert_eq!(code, Some(0), "{name}: stdout:\n{out}\nstderr:\n{err}");
+    }
+}
+
+/// M4 case 23: any HTTP status but 200 and 404 is an error (exit 2), never
+/// "not published": here a redirect (the entry's path is a directory).
+#[test]
+fn crate_published_exits_2_on_an_unexpected_http_status() {
+    let index = Served::new("crate-index-status", |root| {
+        std::fs::create_dir_all(root.join("se/rd/serde")).unwrap();
+    });
+    let (code, out, err) = crate_published(&["serde", "1.0.0", &index.url]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        format!("crate-published: {}/se/rd/serde: HTTP 301\n", index.url)
+    );
+}

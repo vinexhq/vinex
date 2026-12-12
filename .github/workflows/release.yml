@@ -344,6 +344,35 @@ jobs:
       cases: ${{ matrix.cases || '1,2,3,4,5,6,7,8,9' }}
       shell: ${{ matrix.shell || 'bash' }}
 
+  # Case 23's network cases: scripts/crate-published.sh against crates.io's
+  # own index (its offline cases are in tests/scripts.rs). publish.yml's
+  # publish-crates relies on it to skip a version already published.
+  release-scripts:
+    name: release-scripts
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: crate-published.sh on crates.io
+        run: |
+          set -euo pipefail
+          failed=0
+          # check <name> <version> <expected exit>
+          check() {
+            status=0
+            sh scripts/crate-published.sh "$1" "$2" || status=$?
+            echo "crate-published.sh $1 $2: exit $status (expected $3)"
+            [ "$status" -eq "$3" ] || failed=1
+          }
+          check serde 1.0.0 0
+          check serde 999.0.0 1
+          exit "$failed"
+
   # Case 22, on a release run only: the run is on main, CHANGELOG.md has the
   # version's section and its tag doesn't exist yet; and no advisory affects
   # the dependencies (a new one blocks a release, design §4). cargo-deny is
