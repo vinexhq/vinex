@@ -15,11 +15,13 @@ on:
 
 permissions: {}
 
-# A pull request's newer push cancels its older run. Any other run (a push to
-# main, later a dispatch) has a group of its own, so no run, pending or in
-# progress, is ever cancelled by another commit's.
+# A pull request's newer push cancels its older run. Release runs (dispatches)
+# share one group and never cancel one another: one runs at a time, so two
+# can't both find no release and draft the same tag twice (a third dispatch
+# while one waits replaces the waiting one, as GitHub keeps one pending run
+# per group). Any other run (a push to main) has a group of its own.
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: release-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && 'dispatch' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -345,8 +347,11 @@ jobs:
       shell: ${{ matrix.shell || 'bash' }}
 
   # Case 23's network cases: scripts/crate-published.sh against crates.io's
-  # own index (its offline cases are in tests/scripts.rs). publish.yml's
-  # publish-crates relies on it to skip a version already published.
+  # own index, and scripts/crate-commit.sh against its downloads (their
+  # offline cases are in tests/scripts.rs). publish.yml relies on both, and
+  # only crates.io itself shows that its index paths and package layout are
+  # still what the scripts read; so this job uses the network, and is not a
+  # required check (an outage of crates.io mustn't block merging).
   release-scripts:
     name: release-scripts
     if: github.event_name != 'workflow_dispatch'
@@ -358,7 +363,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: crate-published.sh on crates.io
+      - name: crate-published.sh and crate-commit.sh on crates.io
+        env:
+          SERDE_COMMIT: "49d098debdf8b5c38bfb6868f455c6ce542c422c"
         run: |
           set -euo pipefail
           failed=0
@@ -371,6 +378,10 @@ jobs:
           }
           check serde 1.0.0 0
           check serde 999.0.0 1
+          # crate-commit.sh on a package whose commit is known.
+          got=$(sh scripts/crate-commit.sh serde 1.0.219) || failed=1
+          echo "crate-commit.sh serde 1.0.219: ${got:-none} (expected $SERDE_COMMIT)"
+          [ "${got:-}" = "$SERDE_COMMIT" ] || failed=1
           exit "$failed"
 
   # Case 22, on a release run only: the run is on main, CHANGELOG.md has the
@@ -397,6 +408,22 @@ jobs:
             python3 -I -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
           sh scripts/release-check.sh --ref "$GITHUB_REF" --version "$version" \
             --changelog CHANGELOG.md --remote https://github.com/vinexhq/vinex.git
+          # A version already on crates.io (alpha.1, published by hand at
+          # H6) is released only from the commit it was packaged from: one
+          # version, one program, on both channels (review S2).
+          status=0
+          sh scripts/crate-published.sh vinex "$version" || status=$?
+          case "$status" in
+          0)
+            commit=$(sh scripts/crate-commit.sh vinex "$version")
+            if [ "$commit" != "$GITHUB_SHA" ]; then
+              echo "::error::vinex $version is on crates.io from $commit, not $GITHUB_SHA"
+              exit 1
+            fi
+            echo "vinex $version is on crates.io from this commit" ;;
+          1) echo "vinex $version is not on crates.io yet" ;;
+          *) echo "::error::crates.io's index can't be read"; exit 1 ;;
+          esac
       - name: Install cargo-deny
         run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
       - name: cargo deny check advisories

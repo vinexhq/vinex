@@ -21,7 +21,9 @@ on:
 
 permissions: {}
 
-# One run per tag at a time; none is cancelled.
+# One run per tag at a time; a run in progress is never cancelled. A group
+# holds one waiting run: a dispatch for a tag whose run is in progress (say,
+# waiting for approval) replaces a dispatch already waiting, not the run.
 concurrency:
   group: publish-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
@@ -89,8 +91,10 @@ jobs:
             release -Tag $env:TAG -Version $env:VERSION
           exit $LASTEXITCODE
 
-  # Case 27: each of the 18 assets was attested by release.yml, run on main;
-  # the manifest names the version.
+  # Case 27: the release holds the 18 assets, each under the name its digest
+  # was recorded under (sha256.sum and the .sha256 files), each attested by
+  # release.yml, run on main, from the tag's commit; the manifest names the
+  # version (scripts/verify-assets.sh).
   verify-attestations:
     name: verify-attestations
     needs: tag
@@ -104,23 +108,18 @@ jobs:
       VERSION: ${{ needs.tag.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify the release's assets
         run: |
           set -euo pipefail
+          git fetch --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          echo "$TAG is $commit"
           dir="$RUNNER_TEMP/release"
           gh release download "$TAG" --repo vinexhq/vinex --dir "$dir"
-          count=$(find "$dir" -mindepth 1 | wc -l)
-          echo "$count assets"
-          test "$count" -eq 18
-          for f in "$dir"/*; do
-            gh attestation verify "$f" --repo vinexhq/vinex \
-              --signer-workflow vinexhq/vinex/.github/workflows/release.yml \
-              --source-ref refs/heads/main
-            echo "verified: $(basename "$f")"
-          done
-          got=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["releases"][0]["app_version"])' "$dir/dist-manifest.json")
-          echo "dist-manifest.json: app_version $got"
-          test "$got" = "$VERSION"
+          sh scripts/verify-assets.sh --dir "$dir" --sha "$commit" --repo vinexhq/vinex --version "$VERSION"
 
   # Case 28: the README's pipe form for a tag that doesn't exist exits 0 (22
   # under `set -o pipefail`), curl reports the 404, nothing is installed.
@@ -162,6 +161,13 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install --profile minimal
+      - name: The tag's Cargo.toml carries the version
+        run: |
+          set -euo pipefail
+          got=$(cargo metadata --no-deps --locked --format-version 1 |
+            python3 -I -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          echo "Cargo.toml at $TAG: $got"
+          test "$got" = "$VERSION"
       - name: Is the version on crates.io?
         id: published
         run: |
@@ -184,7 +190,8 @@ jobs:
         run: cargo publish --locked
 
   # Case 29: the version installs from crates.io with the pinned toolchain
-  # on a clean runner (no cache) and reports its version.
+  # on a clean runner (no cache) and reports its version; and crates.io's
+  # package of it was made from the tag's commit (review S2).
   verify-crate:
     name: verify-crate
     needs: [tag, publish-crates]
@@ -212,3 +219,10 @@ jobs:
           got=$("$root/bin/vinex" --version)
           echo "$got"
           test "$got" = "vinex $VERSION"
+      - name: crates.io's package is the tag's commit
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          packaged=$(sh scripts/crate-commit.sh vinex "$VERSION")
+          echo "tag $commit, crates.io package $packaged"
+          test "$packaged" = "$commit"

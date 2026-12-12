@@ -908,6 +908,17 @@ impl DraftFixture {
         for file in RELEASE_FILES {
             std::fs::write(dist.join(file), file).unwrap();
         }
+        // The checksums as dist 0.34 writes them: `<digest> *<name>` lines,
+        // each file ending in an empty line.
+        let mut sums = String::new();
+        for file in RELEASE_FILES {
+            if let Some(archive) = file.strip_suffix(".sha256") {
+                let line = format!("{} *{archive}\n", sha256(&dist.join(archive)));
+                std::fs::write(dist.join(file), format!("{line}\n")).unwrap();
+                sums.push_str(&line);
+            }
+        }
+        std::fs::write(dist.join("sha256.sum"), format!("{sums}\n")).unwrap();
         let manifest = serde_json::json!({
             "announcement_tag": "v0.1.0-alpha.1",
             "announcement_title": "0.1.0-alpha.1 - 2026-12-12",
@@ -933,9 +944,28 @@ impl DraftFixture {
         self.dir.join("dist")
     }
 
-    /// `sh scripts/draft-release.sh` on this fixture, the stub first on
-    /// `PATH` and `env` set: its exit code, stdout and stderr.
+    /// `sh scripts/draft-release.sh` on this fixture.
     fn run(&self, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let summary = self.dir.join("summary.md");
+        let summary = summary.to_str().unwrap();
+        self.script("draft-release.sh", &["--summary", summary], env)
+    }
+
+    /// `sh scripts/verify-assets.sh` on this fixture's `dist/`, as
+    /// publish.yml runs it on a published release's assets.
+    fn verify(&self, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        self.script("verify-assets.sh", &["--version", "0.1.0-alpha.1"], env)
+    }
+
+    /// `sh scripts/<script> --dir <dist> --sha <RELEASE_SHA> --repo
+    /// vinexhq/vinex <args>`, the stub first on `PATH` and `env` set: its
+    /// exit code, stdout and stderr.
+    fn script(
+        &self,
+        script: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String, String) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = format!(
             "{}:{}",
@@ -944,13 +974,12 @@ impl DraftFixture {
         );
         let mut command = Command::new("sh");
         command
-            .arg(root.join("scripts/draft-release.sh"))
+            .arg(root.join("scripts").join(script))
             .arg("--dir")
             .arg(self.dist())
-            .args(["--sha", "0123456789abcdef0123456789abcdef01234567"])
+            .args(["--sha", RELEASE_SHA])
             .args(["--repo", "vinexhq/vinex"])
-            .arg("--summary")
-            .arg(self.dir.join("summary.md"))
+            .args(args)
             .current_dir(&self.dir)
             .env("PATH", path)
             .env("GH_STUB_LOG", self.dir.join("gh.log"))
@@ -1002,9 +1031,14 @@ fn sha256(file: &Path) -> String {
         .to_owned()
 }
 
-/// The flags of every `gh attestation verify` (M4 case 27).
+/// The commit the fixtures' release was built from.
+const RELEASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The flags of every `gh attestation verify` (M4 case 27): made by
+/// release.yml, run on main, from the release's commit.
 const ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
-    --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main";
+    --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main \
+    --source-digest 0123456789abcdef0123456789abcdef01234567";
 
 /// draft-release: the draft is created from the run's 18 files, downloaded
 /// back and verified, in that order; the summary has its URL and the 18
@@ -1041,25 +1075,9 @@ fn draft_release_creates_checks_and_summarises_the_draft() {
         "{}",
         calls[2]
     );
-    let mut verified: Vec<String> = calls[3..21]
-        .iter()
-        .map(|call| {
-            let rest = call
-                .strip_prefix("attestation verify ")
-                .unwrap_or_else(|| panic!("{call}"));
-            let (file, flags) = rest.split_once(' ').unwrap();
-            assert_eq!(flags, ATTESTATION_FLAGS, "{call}");
-            Path::new(file)
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    verified.sort();
     let mut expected: Vec<String> = RELEASE_FILES.iter().map(|f| f.to_string()).collect();
     expected.sort();
-    assert_eq!(verified, expected);
+    assert_eq!(attested(&calls[3..21]), expected);
     assert_eq!(
         calls[21],
         "release view v0.1.0-alpha.1 --repo vinexhq/vinex --json url --jq .url"
@@ -1287,6 +1305,133 @@ fn draft_release_refuses_a_malformed_tag_before_calling_github() {
     }
 }
 
+/// The file names of the stub's `gh attestation verify` calls, sorted; each
+/// call has exactly the flags of case 27.
+fn attested(calls: &[String]) -> Vec<String> {
+    let mut files: Vec<String> = calls
+        .iter()
+        .map(|call| {
+            let rest = call
+                .strip_prefix("attestation verify ")
+                .unwrap_or_else(|| panic!("{call}"));
+            let (file, flags) = rest.split_once(' ').unwrap();
+            assert_eq!(flags, ATTESTATION_FLAGS, "{call}");
+            Path::new(file)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// verify-assets (M4 case 27): a published release whose 18 assets agree
+/// with their checksums, were each attested by release.yml from the tag's
+/// commit, and whose manifest names the version.
+#[test]
+fn verify_assets_passes_a_release_that_agrees_with_itself() {
+    let fixture = DraftFixture::new("verify-ok", true);
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let mut expected: Vec<String> = RELEASE_FILES.iter().map(|f| f.to_string()).collect();
+    expected.sort();
+    assert_eq!(attested(&fixture.calls()), expected);
+    assert!(
+        out.ends_with("dist-manifest.json: app_version 0.1.0-alpha.1\n"),
+        "{out}"
+    );
+}
+
+/// verify-assets: an archive swapped for another attested one under its
+/// name (the x64 Windows zip as the arm64 one, which arm64 Windows would
+/// run under emulation) fails on its checksum, though its attestation
+/// verifies (review S1).
+#[test]
+fn verify_assets_fails_on_an_attested_asset_under_another_name() {
+    let fixture = DraftFixture::new("verify-swap", true);
+    std::fs::copy(
+        fixture.dist().join("vinex-x86_64-pc-windows-msvc.zip"),
+        fixture.dist().join("vinex-aarch64-pc-windows-msvc.zip"),
+    )
+    .unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.contains("checksum failed vinex-aarch64-pc-windows-msvc.zip\n"),
+        "{err}"
+    );
+    // By sha256.sum and by its own `.sha256`; no other file.
+    assert!(
+        err.lines()
+            .filter(|l| l.starts_with("checksum failed"))
+            .all(|l| l == "checksum failed vinex-aarch64-pc-windows-msvc.zip"),
+        "{err}"
+    );
+}
+
+/// verify-assets: each `<f>.sha256` (what a user checks a download with)
+/// must give `<f>`'s digest under `<f>`'s name; another archive's attested
+/// `.sha256` in its place fails.
+#[test]
+fn verify_assets_fails_on_a_checksum_file_for_another_archive() {
+    let fixture = DraftFixture::new("verify-sha256", true);
+    std::fs::copy(
+        fixture
+            .dist()
+            .join("vinex-x86_64-pc-windows-msvc.zip.sha256"),
+        fixture
+            .dist()
+            .join("vinex-aarch64-pc-windows-msvc.zip.sha256"),
+    )
+    .unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.contains(
+            "vinex-aarch64-pc-windows-msvc.zip.sha256 does not name vinex-aarch64-pc-windows-msvc.zip\n"
+        ),
+        "{err}"
+    );
+}
+
+/// verify-assets: an asset whose attestation doesn't verify, and a manifest
+/// naming another version, each fail the check; every asset is still
+/// verified, so the log names every failure.
+#[test]
+fn verify_assets_fails_on_an_attestation_or_the_manifest_version() {
+    let fixture = DraftFixture::new("verify-attest", true);
+    let (code, out, err) = fixture.verify(&[("GH_STUB_ATTEST_FAIL", "source.tar.gz")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("attestation failed source.tar.gz\n"), "{err}");
+    assert_eq!(fixture.calls().len(), 18);
+
+    let fixture = DraftFixture::new("verify-version", true);
+    let (code, out, err) = fixture.script("verify-assets.sh", &["--version", "0.1.0-alpha.2"], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "dist-manifest.json: app_version 0.1.0-alpha.1, not 0.1.0-alpha.2\n"
+    );
+}
+
+/// verify-assets: the release holds exactly the 18 files; a missing one and
+/// one the release run didn't make are each named.
+#[test]
+fn verify_assets_fails_on_a_missing_or_unexpected_asset() {
+    let fixture = DraftFixture::new("verify-files", true);
+    std::fs::remove_file(fixture.dist().join("vinex-installer.ps1")).unwrap();
+    std::fs::write(fixture.dist().join("vinex-installer.ps1.bak"), "x").unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("missing asset vinex-installer.ps1\n"), "{err}");
+    assert!(
+        err.contains("unexpected asset vinex-installer.ps1.bak\n"),
+        "{err}"
+    );
+}
+
 /// `sh scripts/crate-published.sh <args>...`: its exit code, stdout and
 /// stderr.
 fn crate_published(args: &[&str]) -> (Option<i32>, String, String) {
@@ -1379,6 +1524,96 @@ fn index_entry(root: &Path, path: &str, name: &str, versions: &[&str]) {
         })
         .collect();
     std::fs::write(file, lines).unwrap();
+}
+
+/// Writes `crates/<name>/<name>-<version>.crate` under `root`, as
+/// static.crates.io serves it: a gzipped tar of `<name>-<version>/`, with
+/// `.cargo_vcs_info.json` holding `vcs_info` if given.
+fn crate_file(root: &Path, name: &str, version: &str, vcs_info: Option<&str>) {
+    let dir = root.join("crates").join(name);
+    let package = format!("{name}-{version}");
+    let source = root.join("src").join(&package);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(source.join("Cargo.toml"), "[package]\n").unwrap();
+    if let Some(info) = vcs_info {
+        std::fs::write(source.join(".cargo_vcs_info.json"), info).unwrap();
+    }
+    let tar = Command::new("tar")
+        .arg("-czf")
+        .arg(dir.join(format!("{package}.crate")))
+        .arg("-C")
+        .arg(root.join("src"))
+        .arg(&package)
+        .status()
+        .expect("tar runs");
+    assert!(tar.success());
+}
+
+/// `sh scripts/crate-commit.sh <args>...`: its exit code, stdout and stderr.
+fn crate_commit(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new("sh")
+        .arg("scripts/crate-commit.sh")
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .output()
+        .expect("sh runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// crate-commit (review S2): the commit a published version was packaged
+/// from, read from the `.cargo_vcs_info.json` cargo writes into the
+/// package.
+#[test]
+fn crate_commit_prints_the_commit_a_version_was_packaged_from() {
+    let served = Served::new("crate-commit-ok", |root| {
+        crate_file(
+            root,
+            "vinex",
+            "1.2.3",
+            Some(&format!(
+                "{{\n  \"git\": {{\n    \"sha1\": \"{RELEASE_SHA}\"\n  }},\n  \"path_in_vcs\": \"\"\n}}"
+            )),
+        );
+    });
+    let (code, out, err) = crate_commit(&["vinex", "1.2.3", &served.url]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, format!("{RELEASE_SHA}\n"));
+}
+
+/// crate-commit: a package with no commit to compare (no
+/// `.cargo_vcs_info.json`, or packaged with `--allow-dirty` from a modified
+/// checkout) exits 1 and says why; a version that can't be downloaded
+/// exits 2.
+#[test]
+fn crate_commit_refuses_a_package_without_a_clean_commit() {
+    let dirty =
+        format!("{{\"git\":{{\"sha1\":\"{RELEASE_SHA}\",\"dirty\":true}},\"path_in_vcs\":\"\"}}");
+    let served = Served::new("crate-commit-none", |root| {
+        crate_file(root, "vinex", "1.2.3", None);
+        crate_file(root, "vinex", "1.2.4", Some(&dirty));
+    });
+    let (code, out, err) = crate_commit(&["vinex", "1.2.3", &served.url]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "stderr:\n{err}");
+    assert_eq!(
+        err,
+        "crate-commit: vinex 1.2.3 has no .cargo_vcs_info.json\n"
+    );
+    let (code, out, err) = crate_commit(&["vinex", "1.2.4", &served.url]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "stderr:\n{err}");
+    assert_eq!(
+        err,
+        format!(
+            "crate-commit: vinex 1.2.4 was packaged from a modified checkout of {RELEASE_SHA}\n"
+        )
+    );
+    let (code, out, err) = crate_commit(&["vinex", "1.2.5", &served.url]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "stderr:\n{err}");
+    assert!(err.ends_with("vinex-1.2.5.crate: HTTP 404\n"), "{err}");
 }
 
 /// M4 case 23: a version in the crate's index entry is published (exit 0);

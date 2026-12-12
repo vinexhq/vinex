@@ -9,11 +9,14 @@
 #    <dist-dir>/dist-manifest.json.
 # 2. Creates the draft, targeting <commit>, with the 18 files.
 # 3. Downloads the draft's assets and compares each digest with the run's.
-# 4. Verifies each asset's attestation (made by release.yml on main).
+# 4. Verifies each asset's attestation (made by release.yml on main, from
+#    <commit>).
 # 5. Appends the draft's URL and the 18 digests to <summary>.
 #
-# Exits 1 when a check fails, 2 on a usage error. A failure after step 2
-# leaves the draft for the human to delete. Needs gh (GH_TOKEN) and python3.
+# Exits 1 when a check fails; 2 on a usage error, or when GitHub can't say
+# whether the release exists (never read as "it doesn't"). A failure after
+# step 2 leaves the draft for the human to delete. Needs gh (GH_TOKEN) and
+# python3.
 
 set -u
 # No globbing: file names are data.
@@ -162,11 +165,13 @@ done
 unexpected "$scratch/download" || mismatch=1
 [ "$mismatch" -eq 0 ] || exit 1
 
-# 4. Each asset was made by release.yml, run on main.
+# 4. Each asset was made by release.yml, run on main, from <commit>: not
+# by another run, on another commit, of the same version.
 unverified=0
 for f in $files; do
     if ! gh attestation verify "$scratch/download/$f" --repo "$repo" \
-        --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main; then
+        --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main \
+        --source-digest "$sha"; then
         echo "attestation failed $f" >&2
         unverified=1
     fi
