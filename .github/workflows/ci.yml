@@ -5,8 +5,7 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
+permissions: {}
 
 # A pull request's newer push cancels its older run. A push to main has a
 # group of its own, so no run, pending or in progress, is ever cancelled by
@@ -23,6 +22,8 @@ jobs:
     name: gates (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -47,10 +48,34 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 -I scripts/oracle.py --check tests/builtins/
 
+  # The Developer Certificate of Origin (CONTRIBUTING.md, design D9): every
+  # non-merge commit of the pull request is signed off by its author. Squash
+  # merges make commits on main that this never sees; the pull request's own
+  # commits are what it checks.
+  dco:
+    name: dco
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check every commit's Signed-off-by
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: sh scripts/dco-check.sh "$BASE" "$HEAD"
+
   fuzz:
     name: fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # cargo-fuzz needs nightly; `cargo +nightly` overrides rust-toolchain.toml.
