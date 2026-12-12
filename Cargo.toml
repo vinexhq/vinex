@@ -1,9 +1,25 @@
 [package]
 name = "vinex"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2021"
 description = "Plain-text reactive calculations that humans and LLMs can read, write and trust"
-publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/vinexhq/vinex"
+# The pinned toolchain's (rust-toolchain.toml); nothing is tested below it.
+rust-version = "1.100"
+# The crates.io package (design D6): the sources, the lock file (for
+# `cargo install --locked`), and the files an archive ships. Not the tests,
+# the spec (read only by `#[cfg(test)]` code), the plans or the scripts.
+include = [
+  "src/**/*",
+  "Cargo.toml",
+  "Cargo.lock",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE-MIT",
+  "LICENSE-APACHE",
+  "THIRD-PARTY-NOTICES.txt",
+]
 
 [[bin]]
 name = "vinex"
@@ -11,7 +27,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-mimalloc = { version = "0.1.52", optional = true }
 num-bigint = "0.4"
 num-integer = "0.1"
 num-rational = "0.4"
@@ -33,6 +48,12 @@ unicode-security = "=0.1.3"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# musl's own allocator is slow under heavy allocation: the musl builds (the
+# Linux release archives) use this one instead, about 25% faster on the
+# allocation-heavy perf cases (M1a POC).
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "0.1.52"
+
 # Windows: replace a file atomically (ReplaceFileW) and count its hard links.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
@@ -46,7 +67,7 @@ boon = "=0.6.1"
 # serde_json's default recursion limit. Test builds only.
 serde_json = { version = "1", features = ["unbounded_depth"] }
 
-[features]
-# Allocator POC (M1a phase 1): CI builds musl with and without it to compare.
-mimalloc = ["dep:mimalloc"]
-
+# The profile dist builds release archives with.
+[profile.dist]
+inherits = "release"
+lto = "thin"

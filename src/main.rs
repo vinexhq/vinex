@@ -115,14 +115,14 @@ fn combine(a: u8, b: u8) -> u8 {
     }
 }
 
-// Memory in use is counted for --max-memory (§14.6). musl's allocator is
-// slow under heavy allocation; the `mimalloc` feature lets CI measure the
-// alternative (M1a allocator POC).
-#[cfg(feature = "mimalloc")]
+// Memory in use is counted for --max-memory (§14.6). musl's own allocator is
+// slow under heavy allocation, so the musl builds (the Linux release archives)
+// use mimalloc; every other target uses the system allocator.
+#[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL: vinex::limits::Counting<mimalloc::MiMalloc> =
     vinex::limits::Counting(mimalloc::MiMalloc);
-#[cfg(not(feature = "mimalloc"))]
+#[cfg(not(target_env = "musl"))]
 #[global_allocator]
 static GLOBAL: vinex::limits::Counting<std::alloc::System> =
     vinex::limits::Counting(std::alloc::System);

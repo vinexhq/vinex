@@ -32,6 +32,11 @@ All vinex development follows strict test-driven development.
 - **Bugs get a reproducing test first**, then the fix. The test proves it's fixed and keeps it fixed.
 - A test that has never been seen failing proves nothing. If a new test passes immediately,
   check it can fail (break the code briefly) before trusting it.
+- **Tests never touch the developer's machine.** A test that runs git clears inherited
+  `GIT_*` variables (`isolated()` in `tests/scripts.rs`): under `git rebase --exec` in a
+  worktree, git exports `GIT_DIR`, and a fixture's `git init` once rewrote the shared
+  repository's config (M4 phase 5). A test that runs a script or an installer gives it a
+  scratch `HOME`, `TMP`/`TEMP` and working directory (`env -i` where it can).
 
 ## Where tests go
 

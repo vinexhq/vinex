@@ -1,0 +1,161 @@
+name: Dependencies
+
+# The dependency policy (deny.toml) and the third-party notices on every pull
+# request and push to main, and the advisory database once a day
+# (plans/m4-installable-alpha.md §4). cargo-deny and cargo-about are tools,
+# not crate dependencies: pinned versions, installed with --locked and cached.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * *'
+
+permissions: {}
+
+# A pull request's newer push cancels its older run; any other run has a
+# group of its own.
+concurrency:
+  group: deps-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_ABOUT_VERSION: 0.9.3
+
+jobs:
+  # Licences, bans and sources change only with the dependency graph.
+  deny:
+    name: deny
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain version is pinned in rust-toolchain.toml.
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Restore cargo-deny
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo-tools/deny
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+      # A no-op when the cached copy is this version.
+      - name: Install cargo-deny
+        run: |
+          set -euo pipefail
+          cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked --root ~/.cargo-tools/deny
+          echo "$HOME/.cargo-tools/deny/bin" >> "$GITHUB_PATH"
+      - name: cargo deny check bans licenses sources
+        run: cargo deny --locked check bans licenses sources
+
+  # A new advisory doesn't turn unrelated pull requests red: it is checked
+  # daily, on main, on pull requests that change Cargo.toml, Cargo.lock,
+  # deny.toml or this workflow, and (phase 6) before a release.
+  advisories:
+    name: advisories
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Does this run check advisories?
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "$EVENT: checking advisories"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The files this pull request changes, captured before grep reads
+          # them (no `grep -q` on a pipe under pipefail).
+          changed=$(git diff --name-only "$BASE_SHA...HEAD")
+          if printf '%s\n' "$changed" | grep -xE 'Cargo\.(toml|lock)|deny\.toml|\.github/workflows/deny\.yml'; then
+            echo "this pull request changes the dependencies or their policy: checking advisories"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "this pull request changes no dependency and no policy: advisories skipped"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install the pinned toolchain
+        if: steps.scope.outputs.run == 'true'
+        run: rustup toolchain install --profile minimal
+      - name: Restore cargo-deny
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo-tools/deny
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Install cargo-deny
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked --root ~/.cargo-tools/deny
+          echo "$HOME/.cargo-tools/deny/bin" >> "$GITHUB_PATH"
+      - name: cargo deny check advisories
+        if: steps.scope.outputs.run == 'true'
+        run: cargo deny --locked check advisories
+
+  # THIRD-PARTY-NOTICES.txt is checked in (design D12) and must be what
+  # about.hbs renders from Cargo.lock: whoever changes dependencies
+  # regenerates it.
+  notices:
+    name: notices
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Restore cargo-about
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo-tools/about
+          key: cargo-about-${{ env.CARGO_ABOUT_VERSION }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+      # Without the `cli` feature no binary is installed.
+      - name: Install cargo-about
+        run: |
+          set -euo pipefail
+          cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli --root ~/.cargo-tools/about
+          echo "$HOME/.cargo-tools/about/bin" >> "$GITHUB_PATH"
+      # The crates are fetched first: --frozen renders offline, from the
+      # crates' own licence files. A warning (a licence file that no longer
+      # matches its clarification in about.toml) fails the job too.
+      - name: Regenerate THIRD-PARTY-NOTICES.txt
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch THIRD-PARTY-NOTICES.txt
+          cargo fetch --locked
+          cargo about generate --frozen about.hbs -o THIRD-PARTY-NOTICES.txt 2> "$RUNNER_TEMP/about.log" || {
+            cat "$RUNNER_TEMP/about.log"
+            exit 1
+          }
+          cat "$RUNNER_TEMP/about.log"
+          if grep -E 'WARN|ERROR' "$RUNNER_TEMP/about.log"; then
+            echo "::error::cargo-about warned; see above"
+            exit 1
+          fi
+      - name: THIRD-PARTY-NOTICES.txt is up to date
+        run: |
+          if ! git diff --exit-code THIRD-PARTY-NOTICES.txt; then
+            echo "::error file=THIRD-PARTY-NOTICES.txt::THIRD-PARTY-NOTICES.txt is stale: run 'cargo about generate --frozen about.hbs -o THIRD-PARTY-NOTICES.txt' (cargo-about $CARGO_ABOUT_VERSION) and commit it"
+            exit 1
+          fi

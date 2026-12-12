@@ -1,0 +1,104 @@
+# Changelog
+
+All notable changes to vinex are recorded here. The format follows
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). The first alpha's "Changed" and "Fixed"
+compare with the prototype first merged to `main`.
+
+## [Unreleased]
+
+## [0.1.0-alpha.1] - 2026-12-12
+
+### Added
+
+- The vinex format, defined by `SPEC.md`: named values, exact rational arithmetic,
+  units and currencies with `rate` declarations, dates, user functions, Markdown-style
+  tables with typed and computed columns, grids with A1 references, Excel mode
+  (`table … excel` and grids; unstable in 0.1), and `# =>` result annotations.
+- The `vinex` CLI: `eval`, `get`, `set` (`--write`, `--rate`), `check`, `calc`
+  (`--check` exits 3 when results are out of date) and `inputs`. `vinex` blocks in
+  Markdown files are read and written (`isolated` and `skip`).
+- 73 built-in functions, each characterised against Microsoft's documented results, a
+  rule of the spec or an independent closed form. New: `FLOOR` and `CEILING`, and
+  optional arguments for `SUBSTITUTE`, `FIND` and `WEEKDAY` (Excel's types).
+- `@name` refers to the enclosing table row: `SUM((orders where customer == @customer).amount)`.
+- One JSON contract for every `--json` output, schema v1 (`schema/v1.json`): an
+  envelope with `errors`, `warnings` and `diagnostics`; each diagnostic names the values
+  it affects and the `cause` chain that led to it.
+- One error format everywhere: `file:line:col: error[code]: message`, with an excerpt,
+  a caret and a hint.
+- Warnings: `shadowed-name`, `confusable-name`, `case-name`, `invisible-text`,
+  `ambiguous-select` and `convention` (calendar ↔ fixed time conversions).
+- Limits: 10,000,000 table rows, list items and text characters, 256 levels of nesting
+  and 50 MB per file; `--max-steps`, `--max-memory` (default 2 GB) and `--timeout`
+  stop a file with `error[resource]` and write nothing.
+- Release archives for Linux (x86_64, arm64; static musl), macOS (x86_64, arm64) and
+  Windows (x64, arm64), each with `README.md`, `CHANGELOG.md`, the licences and
+  `THIRD-PARTY-NOTICES.txt`; sh and PowerShell installers. Alphas are GitHub
+  prereleases, installed by naming their tag (README, "Install").
+- The crate on crates.io: `cargo install vinex --version 0.1.0-alpha.1 --locked`.
+- `vinex --version` (or `-V`) prints `vinex <version>`.
+- Licences: MIT OR Apache-2.0 for the code, CC BY 4.0 for the specification.
+  `CONTRIBUTING.md` (contributions are signed off under the Developer Certificate of
+  Origin) and `SECURITY.md`.
+
+### Changed
+
+- Evaluation is demand-driven and iterative: a million-term expression or a
+  million-row chain runs on a fixed 32 MB stack, and a formula reads only the columns
+  it uses, so a column that filters or sorts its own table works.
+- A cycle wins at the point of reading: any value that reads one is `!cycle`, which no
+  function (`IFERROR`, `IS…`, `COUNT`) turns into a value. Cycles are found only on paths
+  actually evaluated, and `check` reports each one once.
+- `check` and `calc` find unknown names without evaluating, in untaken branches and
+  uncalled functions too.
+- Numbers stay exact up to 1,000 digits, then round to 34 significant digits; magnitudes
+  stay within 10^±10000. Huge and tiny numbers display in scientific form, and every
+  display reads back as itself.
+- Identifiers follow UAX #31 and are normalised to NFKC (`ｐｒｉｃｅ` is `price`);
+  keywords count only in ASCII.
+- Finance functions take the rate's time unit as the period:
+  `FV(6%/year, 10 years, -100 USD/month)` is `15,816.95 USD`. Currencies never convert
+  inside them.
+- A built-in argument of the wrong kind is `type`, and a fraction where a whole number
+  is needed is `arg`; empty inputs follow Excel (`MEDIAN([])` is `domain`).
+- Character functions read a plain number's canonical text (`LEN(1234567)` is `7`) and
+  refuse quantities, dates and booleans; `PROPER`, `TRIM` and `TEXT` follow Excel's
+  rules.
+- Rates must agree exactly around every loop of `rate` declarations.
+- Using a blank is a `blank` error outside Excel mode; in Excel mode blanks coerce, dates
+  are serials and aggregates skip text and booleans from cells, as Excel does.
+- Anything shaped like a date is a date: `2026-02-29` is a `parse` error, not a
+  subtraction. Dates run from 0001-01-01 to 9999-12-31.
+
+### Fixed
+
+- Inputs that crashed or hung the prototype give errors instead: huge exponents
+  (`1e999999`), deep nesting, zero or negative unit sizes, finance functions dividing by
+  zero, mixed-type sorts.
+- `set --write` writes exactly what was typed (`29.999` stays `29.999`) and reads the
+  file back before saving; `calc` keeps each line's own line ending and quotes text
+  that would read back differently.
+- Examples nested in other Markdown blocks, lists or blockquotes are never evaluated or
+  written; blocks are found with a CommonMark parser.
+- `calc` removes stale annotations and is stable when run twice.
+
+### Security
+
+- vinex reads and writes only `.vx`, `.md` and `.markdown` files and stdin; any other
+  path is `error[path]` and nothing from it is printed.
+- Writes never follow a symlink or touch a read-only file. A write normally replaces
+  the file atomically, keeping its permissions, group, ACL and extended attributes. It
+  writes in place instead, which is not atomic, only in the cases SPEC §14.6 lists: a
+  file with several hard links or another owner, a group, ACL or extended attributes
+  the new file can't be given exactly, or a directory where no new file can be created.
+- Evaluation never reaches the network.
+- Bidi, line-structure and tag characters are errors anywhere in a file, invisible
+  characters are errors in code, and all output escapes them. UTF-16, UTF-32, NUL bytes
+  and invalid UTF-8 are `parse` errors.
+- `SECURITY.md`: how to report a vulnerability (GitHub private vulnerability
+  reporting), and what the installers and releases do and don't guarantee.
+- `cargo deny` checks the dependencies' licences and sources on every pull request,
+  and their security advisories daily and before every release.
+- Every release asset has a GitHub artifact attestation from the release workflow run
+  on `main`, which `gh attestation verify` checks; published releases are immutable.

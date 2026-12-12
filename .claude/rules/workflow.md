@@ -18,6 +18,11 @@ When assigned a feature with an approved design and phase plans:
   then ask. The current list is in the active roadmap.
 - Packaging for registries is tested locally first (e.g. a local npm registry or packed
   tarballs) — never by publishing a real version to see what happens.
+- **Every feature adds its user-visible changes** under `## [Unreleased]` in
+  `CHANGELOG.md` (`Added`, `Changed`, `Fixed`, `Security`), in the same pull request.
+- **Releasing** follows CONTRIBUTING.md's "Releasing". Agents never dispatch a workflow,
+  approve an environment, push a tag or publish a release: the human does each of these,
+  even though agents act with the human's GitHub identity, which could.
 
 ## After all phases
 
@@ -47,7 +52,13 @@ When assigned a feature with an approved design and phase plans:
 - Format: `<type>(<scope>): <description>` — e.g. `feat(cli): add vinex explain`,
   `fix(eval): evaluate computed columns top to bottom`.
 - Commit as the repository's configured git identity (Vinicius Dacal). Never a bot identity.
-- End the body with the `Co-Authored-By:` line for the model doing the work.
+- End the body with the `Co-Authored-By:` line for the model doing the work; `git
+  commit -s` then adds the `Signed-off-by:` line after it, as the last line.
+- **Sign every commit off: `git commit -s`** (the Developer Certificate of Origin; the
+  human's standing instruction, M4 design D9). The `Signed-off-by` is the configured
+  identity's, matching the commit's author; the `dco` CI job fails a pull request with
+  any non-merge commit that lacks it (`scripts/dco-check.sh`). Fix one with
+  `git rebase --signoff <base>`.
 - Never commit or push to `main` directly.
 
 ## Quality gates (before every commit and push)

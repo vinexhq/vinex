@@ -1,0 +1,1811 @@
+//! The repository's shell scripts, run as CI runs them (`sh`, Unix only).
+#![cfg(unix)]
+
+use std::path::Path;
+use std::process::Command;
+
+/// M4 case 25: `install-check.sh --self-test` sees the script report a
+/// pending target that installs and a target that fails to install.
+#[test]
+fn install_check_self_test_inverts_pending() {
+    let out = Command::new("sh")
+        .args(["scripts/install-check.sh", "--self-test"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        // An exported CDPATH makes `cd` print the directory it found.
+        .env("CDPATH", ".")
+        .output()
+        .expect("sh runs");
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `sh scripts/archive-check.sh <archive> <target> <expected>...`: its exit
+/// code, stdout and stderr.
+fn archive_check(archive: &Path, target: &str, expected: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new("sh")
+        .arg("scripts/archive-check.sh")
+        .arg(archive)
+        .arg(target)
+        .args(expected)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .output()
+        .expect("sh runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A fresh scratch directory for one test.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("vinex-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `<dir>/vinex-t.tar.gz` holding `<dir>/vinex-t/`, which `fill` populates.
+fn tar_fixture(dir: &Path, fill: impl FnOnce(&Path)) -> std::path::PathBuf {
+    let top = dir.join("vinex-t");
+    std::fs::create_dir_all(&top).unwrap();
+    fill(&top);
+    let archive = dir.join("vinex-t.tar.gz");
+    let tar = Command::new("tar")
+        .arg("czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(dir)
+        .arg("vinex-t")
+        // macOS's tar would add AppleDouble (`._*`) entries for extended attributes.
+        .env("COPYFILE_DISABLE", "1")
+        .status()
+        .expect("tar runs");
+    assert!(tar.success());
+    archive
+}
+
+/// M4 case 18: `archive-check.sh` lists a release archive and names each
+/// file that is missing from it or unexpected in it.
+#[test]
+fn archive_check_reports_missing_and_unexpected_files() {
+    let dir = scratch("archive-check");
+    let archive = tar_fixture(&dir, |top| {
+        for name in ["vinex", "README.md", "extra.txt"] {
+            std::fs::write(top.join(name), name).unwrap();
+        }
+    });
+
+    let (code, out, err) = archive_check(&archive, "t", &["LICENSE-MIT", "README.md", "vinex"]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out, "missing vinex-t/LICENSE-MIT\nunexpected vinex-t/extra.txt\n",
+        "stderr:\n{err}"
+    );
+
+    let (code, out, err) = archive_check(&archive, "t", &["README.md", "extra.txt", "vinex"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        !out.contains("missing") && !out.contains("unexpected"),
+        "{out}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// M4 review N2: the expected names are not enough; each is a non-empty
+/// regular file, and the archive holds no other directory.
+#[test]
+fn archive_check_rejects_empty_and_non_regular_files_and_extra_directories() {
+    let dir = scratch("archive-check-kinds");
+    let archive = tar_fixture(&dir, |top| {
+        std::fs::write(top.join("vinex"), "binary").unwrap();
+        std::fs::write(top.join("THIRD-PARTY-NOTICES.txt"), "").unwrap();
+    });
+    let (code, out, err) = archive_check(&archive, "t", &["THIRD-PARTY-NOTICES.txt", "vinex"]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out, "empty vinex-t/THIRD-PARTY-NOTICES.txt\n",
+        "stderr:\n{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = scratch("archive-check-symlink");
+    let archive = tar_fixture(&dir, |top| {
+        std::fs::write(top.join("README.md"), "readme").unwrap();
+        std::os::unix::fs::symlink("README.md", top.join("vinex")).unwrap();
+    });
+    let (code, out, err) = archive_check(&archive, "t", &["README.md", "vinex"]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "not a regular file vinex-t/vinex\n", "stderr:\n{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = scratch("archive-check-directory");
+    let archive = tar_fixture(&dir, |top| {
+        std::fs::write(top.join("vinex"), "binary").unwrap();
+        std::fs::create_dir(top.join("docs")).unwrap();
+    });
+    let (code, out, err) = archive_check(&archive, "t", &["vinex"]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out, "unexpected directory vinex-t/docs/\n",
+        "stderr:\n{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// M4 review N2: a `.zip` (the Windows archives) holds its files at its
+/// root, and is checked the same way.
+#[test]
+fn archive_check_reads_a_zip() {
+    let dir = scratch("archive-check-zip");
+    for name in ["vinex.exe", "README.md", "extra.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+    }
+    let archive = dir.join("vinex-t.zip");
+    let zip = Command::new("zip")
+        .arg("-q")
+        .arg(&archive)
+        .args(["vinex.exe", "README.md", "extra.txt"])
+        .current_dir(&dir)
+        .status()
+        .expect("zip runs");
+    assert!(zip.success());
+
+    let (code, out, err) = archive_check(&archive, "t", &["LICENSE-MIT", "README.md", "vinex.exe"]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out, "missing LICENSE-MIT\nunexpected extra.txt\n",
+        "stderr:\n{err}"
+    );
+
+    let (code, out, err) = archive_check(&archive, "t", &["README.md", "extra.txt", "vinex.exe"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// M4 review S1: `notices-check.sh` names each crate whose source path is in
+/// a binary and that THIRD-PARTY-NOTICES.txt doesn't list.
+#[test]
+fn notices_check_reports_crates_the_notices_omit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("vinex-notices-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Source paths as panic locations leave them: Unix and Windows separators.
+    let binary = dir.join("vinex");
+    std::fs::write(
+        &binary,
+        b"\x7fELF\0\0/cargo/registry/25cd/hashbrown-0.17.1/src/raw.rs\0capacity\
+          \0C:\\r\\index\\serde_json-1.0.157\\src\\de.rs\0\xff\0",
+    )
+    .unwrap();
+    let check = |notices: &str| {
+        let path = dir.join("THIRD-PARTY-NOTICES.txt");
+        std::fs::write(&path, notices).unwrap();
+        let out = Command::new("sh")
+            .arg("scripts/notices-check.sh")
+            .arg(&binary)
+            .arg(&path)
+            .current_dir(root)
+            .output()
+            .expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    // `hashbrown 0.17.10` is not `hashbrown 0.17.1`.
+    let (code, out, err) = check("Used by:\n  - hashbrown 0.17.10\n  - serde_json 1.0.157\n");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out, "not in the notices: hashbrown 0.17.1\n",
+        "stderr:\n{err}"
+    );
+
+    let (code, out, err) =
+        check("  - hashbrown 0.17.1 (Linux, macOS)\nUsed by:\n  - serde_json 1.0.157\n");
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A git repository in a scratch directory for the DCO check (M4 case 21),
+/// isolated from the user's and the system's git configuration.
+struct Repo {
+    dir: std::path::PathBuf,
+}
+
+/// `(name, email)` of an author or a committer.
+type Ident<'a> = (&'a str, &'a str);
+
+const ALICE: Ident = ("Alice Example", "alice@example.com");
+
+/// `program` with no inherited `GIT_*` variable (`git rebase --exec` exports
+/// `GIT_DIR` in a linked worktree, and hooks more) and without the user's or
+/// the system's git configuration.
+fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+impl Repo {
+    /// A repository whose first commit, signed off by Alice, is the base.
+    fn new(name: &str) -> Repo {
+        let repo = Repo {
+            dir: scratch(&format!("dco-{name}")),
+        };
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.commit(
+            ALICE,
+            ALICE,
+            "base\n\nSigned-off-by: Alice Example <alice@example.com>",
+        );
+        repo
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = isolated("git")
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// Commits `message` (no files changed); returns the commit's SHA.
+    fn commit(&self, author: Ident, committer: Ident, message: &str) -> String {
+        let out = isolated("git")
+            .args(["commit", "-q", "--allow-empty", "-m", message])
+            .current_dir(&self.dir)
+            .env("GIT_AUTHOR_NAME", author.0)
+            .env("GIT_AUTHOR_EMAIL", author.1)
+            .env("GIT_COMMITTER_NAME", committer.0)
+            .env("GIT_COMMITTER_EMAIL", committer.1)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// `sh scripts/dco-check.sh <args>...` run in this repository: its exit
+    /// code, stdout and stderr.
+    fn dco_check(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/dco-check.sh");
+        let out = isolated("sh")
+            .arg(script)
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// M4 case 21: a commit signed off by its author passes.
+#[test]
+fn dco_check_passes_a_signed_off_commit() {
+    let repo = Repo::new("signed");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ALICE,
+        ALICE,
+        "feat: one\n\nSigned-off-by: Alice Example <alice@example.com>",
+    );
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+}
+
+/// M4 case 21: a commit without a sign-off fails, named by its short SHA.
+#[test]
+fn dco_check_names_a_commit_without_a_sign_off() {
+    let repo = Repo::new("unsigned");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(ALICE, ALICE, "feat: one\n\nNo trailer here.");
+    let short = repo.git(&["rev-parse", "--short", &head]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out,
+        format!("{short} missing Signed-off-by\n"),
+        "stderr:\n{err}"
+    );
+}
+
+/// M4 case 21: a sign-off by someone other than the author fails, whether
+/// the name or the email differs.
+#[test]
+fn dco_check_rejects_a_sign_off_that_does_not_match_the_author() {
+    for (name, trailer) in [
+        (
+            "other-name",
+            "Signed-off-by: Bob Example <alice@example.com>",
+        ),
+        (
+            "other-email",
+            "Signed-off-by: Alice Example <bob@example.com>",
+        ),
+    ] {
+        let repo = Repo::new(name);
+        let base = repo.git(&["rev-parse", "HEAD"]);
+        let head = repo.commit(ALICE, ALICE, &format!("feat: one\n\n{trailer}"));
+        let short = repo.git(&["rev-parse", "--short", &head]);
+        let (code, out, err) = repo.dco_check(&[&base, &head]);
+        assert_eq!(code, Some(1), "{name}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(
+            out,
+            format!(
+                "{short} Signed-off-by does not match the author (Alice Example <alice@example.com>)\n"
+            ),
+            "{name}: stderr:\n{err}"
+        );
+    }
+}
+
+/// M4 case 21: emails compare case-insensitively and names after trimming
+/// and collapsing runs of spaces; a name's case still counts.
+#[test]
+fn dco_check_compares_emails_without_case_and_names_without_extra_spaces() {
+    for (name, trailer, expected) in [
+        (
+            "email-case",
+            "Signed-off-by: Alice Example <Alice@EXAMPLE.com>",
+            Some(0),
+        ),
+        (
+            "spaces",
+            "Signed-off-by:   Alice   Example  <alice@example.com>  ",
+            Some(0),
+        ),
+        (
+            "name-case",
+            "Signed-off-by: alice example <alice@example.com>",
+            Some(1),
+        ),
+    ] {
+        let repo = Repo::new(name);
+        let base = repo.git(&["rev-parse", "HEAD"]);
+        let head = repo.commit(ALICE, ALICE, &format!("feat: one\n\n{trailer}"));
+        let (code, out, err) = repo.dco_check(&[&base, &head]);
+        assert_eq!(code, expected, "{name}: stdout:\n{out}\nstderr:\n{err}");
+    }
+}
+
+/// M4 case 21: of several sign-offs, the author's one is enough.
+#[test]
+fn dco_check_passes_when_one_of_two_sign_offs_is_the_author() {
+    let repo = Repo::new("two-trailers");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ALICE,
+        ALICE,
+        "feat: one\n\nSigned-off-by: Bob Example <bob@example.com>\n\
+         Signed-off-by: Alice Example <alice@example.com>",
+    );
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+}
+
+/// M4 case 21: merge commits are skipped; the signed commits on both sides
+/// are checked.
+#[test]
+fn dco_check_skips_merge_commits() {
+    let repo = Repo::new("merge");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let signed = "\n\nSigned-off-by: Alice Example <alice@example.com>";
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(ALICE, ALICE, &format!("feat: side{signed}"));
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit(ALICE, ALICE, &format!("feat: main{signed}"));
+    repo.git(&[
+        "-c",
+        "user.name=Alice Example",
+        "-c",
+        "user.email=alice@example.com",
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge branch side",
+        "side",
+    ]);
+    let head = repo.commit(ALICE, ALICE, &format!("feat: after{signed}"));
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 3 commit(s) signed off\n", "stderr:\n{err}");
+}
+
+/// M4 case 21: a commit made in GitHub's web UI (committer `GitHub
+/// <noreply@github.com>`) passes when its author signed off; only the
+/// author counts.
+#[test]
+fn dco_check_checks_the_author_not_the_committer() {
+    let github: Ident = ("GitHub", "noreply@github.com");
+    let repo = Repo::new("web-ui");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ALICE,
+        github,
+        "feat: edit in the browser\n\nSigned-off-by: Alice Example <alice@example.com>",
+    );
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+
+    let head = repo.commit(
+        ALICE,
+        github,
+        "feat: committer only\n\nSigned-off-by: GitHub <noreply@github.com>",
+    );
+    let short = repo.git(&["rev-parse", "--short", &head]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out,
+        format!(
+            "{short} Signed-off-by does not match the author (Alice Example <alice@example.com>)\n"
+        ),
+        "stderr:\n{err}"
+    );
+}
+
+/// M4 case 21: a missing or empty argument, or a range git can't resolve, is
+/// a usage error (exit 2), not a pass. (`..` alone would mean `HEAD..HEAD`:
+/// no commits, a vacuous pass.)
+#[test]
+fn dco_check_exits_2_on_a_missing_argument_or_a_bad_range() {
+    let repo = Repo::new("usage");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    for args in [&[][..], &[head.as_str()][..], &["", ""][..]] {
+        let (code, out, err) = repo.dco_check(args);
+        assert_eq!(code, Some(2), "{args:?}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(err, "usage: dco-check.sh <base> <head>\n", "{args:?}");
+        assert_eq!(out, "", "{args:?}");
+    }
+    let (code, out, err) = repo.dco_check(&["no-such-base", &head]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert!(err.contains("no-such-base"), "{err}");
+}
+
+/// M4 phase 5 review N1: a commit whose author has no email fails, even
+/// when a sign-off repeats the empty email: `<>` names no one.
+#[test]
+fn dco_check_rejects_an_author_without_an_email() {
+    let repo = Repo::new("no-email");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ("Alice Example", ""),
+        ALICE,
+        "feat: one\n\nSigned-off-by: Alice Example <>",
+    );
+    let short = repo.git(&["rev-parse", "--short", &head]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out,
+        format!("{short} author has no email\n"),
+        "stderr:\n{err}"
+    );
+}
+
+/// M4 phase 5 review N3: the user's log configuration doesn't leak into
+/// what the check reads. With `log.showSignature`, `git log` would print a
+/// signed commit's verification text into the author and the trailers.
+#[test]
+fn dco_check_ignores_log_show_signature() {
+    let repo = Repo::new("show-signature");
+    let key = repo.dir.join("signing-key");
+    let keygen = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", ""])
+        .arg("-f")
+        .arg(&key)
+        .status()
+        .expect("ssh-keygen runs");
+    assert!(keygen.success());
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let key = key.to_str().unwrap();
+    repo.git(&[
+        "-c",
+        "user.name=Alice Example",
+        "-c",
+        "user.email=alice@example.com",
+        "-c",
+        "gpg.format=ssh",
+        "-c",
+        &format!("user.signingkey={key}"),
+        "commit",
+        "-q",
+        "-S",
+        "--allow-empty",
+        "-m",
+        "feat: signed\n\nSigned-off-by: Alice Example <alice@example.com>",
+    ]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["config", "log.showSignature", "true"]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+}
+
+/// In a linked worktree, `git rebase --exec` (the per-commit gate) exports
+/// `GIT_DIR`. The DCO fixtures must ignore it: otherwise their `git init`
+/// re-initialises the repository it names, setting `core.bare` in its shared
+/// config, and their commits land in it.
+#[test]
+fn dco_fixtures_ignore_an_inherited_git_dir() {
+    let decoy = scratch("dco-decoy");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = isolated("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir(decoy.join("main")).unwrap();
+    git(&decoy.join("main"), &["init", "-q"]);
+    git(
+        &decoy.join("main"),
+        &[
+            "-c",
+            "user.name=D",
+            "-c",
+            "user.email=d@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "decoy",
+        ],
+    );
+    git(&decoy.join("main"), &["worktree", "add", "-q", "../wt"]);
+    let config = decoy.join("main/.git/config");
+    let config_before = std::fs::read_to_string(&config).unwrap();
+    let commits_before = git(&decoy.join("main"), &["rev-list", "--all", "--reflog"]);
+
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "dco_check_passes_a_signed_off_commit"])
+        .env("GIT_DIR", decoy.join("main/.git/worktrees/wt"))
+        .output()
+        .expect("the test binary runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), config_before);
+    assert_eq!(
+        git(&decoy.join("main"), &["rev-list", "--all", "--reflog"]),
+        commits_before
+    );
+    let _ = std::fs::remove_dir_all(&decoy);
+}
+
+/// A fixture for `release-check.sh` (M4 case 22): a changelog and a bare
+/// repository standing in for the remote, in a scratch directory.
+struct ReleaseFixture {
+    dir: std::path::PathBuf,
+}
+
+const ALPHA: &str = "0.1.0-alpha.1";
+
+impl ReleaseFixture {
+    /// A changelog with `changelog`'s text and an empty bare remote.
+    fn new(name: &str, changelog: &str) -> ReleaseFixture {
+        let fixture = ReleaseFixture {
+            dir: scratch(&format!("release-check-{name}")),
+        };
+        std::fs::write(fixture.dir.join("CHANGELOG.md"), changelog).unwrap();
+        let out = isolated("git")
+            .args(["init", "-q", "--bare", "remote.git"])
+            .current_dir(&fixture.dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fixture
+    }
+
+    /// `sh scripts/release-check.sh` with `--ref <git_ref> --version <ALPHA>`,
+    /// this fixture's changelog and remote: its exit code, stdout and stderr.
+    fn check(&self, git_ref: &str) -> (Option<i32>, String, String) {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-check.sh");
+        let out = isolated("sh")
+            .arg(script)
+            .args(["--ref", git_ref, "--version", ALPHA, "--changelog"])
+            .arg(self.dir.join("CHANGELOG.md"))
+            .arg("--remote")
+            .arg(self.dir.join("remote.git"))
+            .current_dir(&self.dir)
+            .output()
+            .expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+impl Drop for ReleaseFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A changelog with an `[Unreleased]` section and the alpha's.
+const RELEASED_CHANGELOG: &str = "# Changelog\n\n## [Unreleased]\n\n\
+    ## [0.1.0-alpha.1] - 2026-12-12\n\n### Added\n\n- Everything.\n";
+
+/// M4 case 22: on main, with the version's changelog section and no tag on
+/// the remote, the release may go ahead.
+#[test]
+fn release_check_passes_on_main_with_a_section_and_no_tag() {
+    let fixture = ReleaseFixture::new("ok", RELEASED_CHANGELOG);
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "release-check: ok v0.1.0-alpha.1\n", "stderr:\n{err}");
+}
+
+/// M4 case 22: a version without its changelog section is refused. An
+/// `[Unreleased]` section, or a longer version's, doesn't count.
+#[test]
+fn release_check_refuses_a_version_without_a_changelog_section() {
+    let fixture = ReleaseFixture::new(
+        "no-section",
+        "# Changelog\n\n## [Unreleased]\n\n## [0.1.0-alpha.10] - 2026-12-12\n\n\
+         Mentions [0.1.0-alpha.1] in passing.\n",
+    );
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert_eq!(
+        err,
+        "release-check: no CHANGELOG section for 0.1.0-alpha.1\n"
+    );
+}
+
+/// M4 case 22: a version whose tag the remote already has is refused (a
+/// version is never released twice).
+#[test]
+fn release_check_refuses_a_version_whose_tag_exists() {
+    let fixture = ReleaseFixture::new("tag-exists", RELEASED_CHANGELOG);
+    let work = fixture.dir.join("work");
+    for args in [
+        &["init", "-q", "-b", "main", "work"][..],
+        &[
+            "-C",
+            "work",
+            "-c",
+            "user.name=Alice Example",
+            "-c",
+            "user.email=alice@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ][..],
+        &["-C", "work", "tag", "v0.1.0-alpha.1"][..],
+        &[
+            "-C",
+            "work",
+            "push",
+            "-q",
+            "../remote.git",
+            "refs/tags/v0.1.0-alpha.1",
+        ][..],
+    ] {
+        let out = isolated("git")
+            .args(args)
+            .current_dir(&fixture.dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(work.is_dir());
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert_eq!(err, "release-check: tag v0.1.0-alpha.1 already exists\n");
+}
+
+/// M4 case 22: a release runs on main only: a branch, or a tag, is refused.
+#[test]
+fn release_check_refuses_a_ref_other_than_main() {
+    let fixture = ReleaseFixture::new("wrong-ref", RELEASED_CHANGELOG);
+    for git_ref in [
+        "refs/heads/feature",
+        "refs/heads/main-2",
+        "refs/tags/v0.1.0-alpha.1",
+    ] {
+        let (code, out, err) = fixture.check(git_ref);
+        assert_eq!(code, Some(1), "{git_ref}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(out, "", "{git_ref}: stderr:\n{err}");
+        assert_eq!(
+            err, "release-check: releases run on main only\n",
+            "{git_ref}"
+        );
+    }
+}
+
+/// A remote that can't be read is an error (exit 2), never "no tag".
+#[test]
+fn release_check_exits_2_when_the_remote_cannot_be_read() {
+    let fixture = ReleaseFixture::new("no-remote", RELEASED_CHANGELOG);
+    std::fs::remove_dir_all(fixture.dir.join("remote.git")).unwrap();
+    let (code, out, err) = fixture.check("refs/heads/main");
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert!(
+        err.ends_with(&format!(
+            "release-check: cannot read the tags of {}\n",
+            fixture.dir.join("remote.git").display()
+        )),
+        "{err}"
+    );
+}
+
+/// The 18 files of a release (design §1.3).
+const RELEASE_FILES: [&str; 18] = [
+    "dist-manifest.json",
+    "sha256.sum",
+    "source.tar.gz",
+    "source.tar.gz.sha256",
+    "vinex-installer.ps1",
+    "vinex-installer.sh",
+    "vinex-aarch64-apple-darwin.tar.gz",
+    "vinex-aarch64-apple-darwin.tar.gz.sha256",
+    "vinex-x86_64-apple-darwin.tar.gz",
+    "vinex-x86_64-apple-darwin.tar.gz.sha256",
+    "vinex-aarch64-unknown-linux-musl.tar.gz",
+    "vinex-aarch64-unknown-linux-musl.tar.gz.sha256",
+    "vinex-x86_64-unknown-linux-musl.tar.gz",
+    "vinex-x86_64-unknown-linux-musl.tar.gz.sha256",
+    "vinex-aarch64-pc-windows-msvc.zip",
+    "vinex-aarch64-pc-windows-msvc.zip.sha256",
+    "vinex-x86_64-pc-windows-msvc.zip",
+    "vinex-x86_64-pc-windows-msvc.zip.sha256",
+];
+
+/// A stand-in for `gh`, first on `PATH` in the draft-release tests: it logs
+/// each call's arguments to `$GH_STUB_LOG`, one line per call, and plays
+/// GitHub. `release create` keeps the files it is given in `$GH_STUB_STORE`
+/// (and the notes in `$GH_STUB_STORE.notes`); `release download` returns
+/// them. Variables make it misbehave: `GH_STUB_EXISTS` (the release
+/// exists), `GH_STUB_VIEW_ERROR` (GitHub can't be asked),
+/// `GH_STUB_CORRUPT=<file>` (that file comes back altered),
+/// `GH_STUB_EXTRA=<file>` (the draft has that asset too),
+/// `GH_STUB_ATTEST_FAIL=<file>` (its attestation doesn't verify).
+const GH_STUB: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >>"$GH_STUB_LOG"
+store=$GH_STUB_STORE
+case "$1 $2" in
+"release view")
+    case " $* " in
+    *" --json "*)
+        echo "https://github.com/vinexhq/vinex/releases/tag/untagged-0123456789abcdef"
+        exit 0
+        ;;
+    esac
+    if [ -n "${GH_STUB_EXISTS:-}" ]; then
+        echo "title:	0.1.0-alpha.1 - 2026-12-12"
+        exit 0
+    fi
+    if [ -n "${GH_STUB_VIEW_ERROR:-}" ]; then
+        echo "HTTP 502: Bad Gateway (https://api.github.com/repos/vinexhq/vinex/releases)" >&2
+        exit 1
+    fi
+    echo "release not found" >&2
+    exit 1
+    ;;
+"release create")
+    shift 2
+    mkdir -p "$store"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --notes-file) cp "$2" "$store.notes"; shift 2 ;;
+        --target | --title | --repo) shift 2 ;;
+        --*) shift ;;
+        *) if [ -f "$1" ]; then cp "$1" "$store/"; fi; shift ;;
+        esac
+    done
+    ;;
+"release download")
+    dir=""
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --dir ]; then dir=$2; fi
+        shift
+    done
+    mkdir -p "$dir"
+    cp "$store"/* "$dir/"
+    if [ -n "${GH_STUB_CORRUPT:-}" ]; then printf x >>"$dir/$GH_STUB_CORRUPT"; fi
+    if [ -n "${GH_STUB_EXTRA:-}" ]; then echo extra >"$dir/$GH_STUB_EXTRA"; fi
+    ;;
+"attestation verify")
+    if [ "$(basename "$3")" = "${GH_STUB_ATTEST_FAIL:-}" ]; then
+        echo "Error: verifying with issuer \"sigstore.dev\"" >&2
+        exit 1
+    fi
+    ;;
+*)
+    echo "gh stub: unexpected call: $*" >&2
+    exit 3
+    ;;
+esac
+"#;
+
+/// A draft-release test's scratch directory: `dist/` (the run's 18 files,
+/// each holding its own name, and a manifest), `bin/gh` (the stub), its log,
+/// its store and the run summary.
+struct DraftFixture {
+    dir: std::path::PathBuf,
+}
+
+/// The manifest's release notes in the fixtures.
+const NOTES: &str =
+    "## [0.1.0-alpha.1] - 2026-12-12\n\nThe first alpha.\n\n## Install vinex 0.1.0-alpha.1\n";
+
+impl DraftFixture {
+    /// A fixture whose manifest says `prerelease`.
+    fn new(name: &str, prerelease: bool) -> DraftFixture {
+        let fixture = DraftFixture {
+            dir: scratch(&format!("draft-release-{name}")),
+        };
+        let dist = fixture.dist();
+        std::fs::create_dir(&dist).unwrap();
+        for file in RELEASE_FILES {
+            std::fs::write(dist.join(file), file).unwrap();
+        }
+        // The checksums as dist 0.34 writes them: `<digest> *<name>` lines,
+        // each file ending in an empty line.
+        let mut sums = String::new();
+        for file in RELEASE_FILES {
+            if let Some(archive) = file.strip_suffix(".sha256") {
+                let line = format!("{} *{archive}\n", sha256(&dist.join(archive)));
+                std::fs::write(dist.join(file), format!("{line}\n")).unwrap();
+                sums.push_str(&line);
+            }
+        }
+        std::fs::write(dist.join("sha256.sum"), format!("{sums}\n")).unwrap();
+        let manifest = serde_json::json!({
+            "announcement_tag": "v0.1.0-alpha.1",
+            "announcement_title": "0.1.0-alpha.1 - 2026-12-12",
+            "announcement_is_prerelease": prerelease,
+            "announcement_github_body": NOTES,
+            "releases": [{ "app_name": "vinex", "app_version": "0.1.0-alpha.1" }],
+        });
+        std::fs::write(dist.join("dist-manifest.json"), manifest.to_string()).unwrap();
+        let bin = fixture.dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("gh"), GH_STUB).unwrap();
+        let chmod = Command::new("chmod")
+            .arg("+x")
+            .arg(bin.join("gh"))
+            .status()
+            .expect("chmod runs");
+        assert!(chmod.success());
+        std::fs::write(fixture.dir.join("gh.log"), "").unwrap();
+        fixture
+    }
+
+    fn dist(&self) -> std::path::PathBuf {
+        self.dir.join("dist")
+    }
+
+    /// `sh scripts/draft-release.sh` on this fixture.
+    fn run(&self, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let summary = self.dir.join("summary.md");
+        let summary = summary.to_str().unwrap();
+        self.script("draft-release.sh", &["--summary", summary], env)
+    }
+
+    /// `sh scripts/verify-assets.sh` on this fixture's `dist/`, as
+    /// publish.yml runs it on a published release's assets.
+    fn verify(&self, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        self.script("verify-assets.sh", &["--version", "0.1.0-alpha.1"], env)
+    }
+
+    /// `sh scripts/<script> --dir <dist> --sha <RELEASE_SHA> --repo
+    /// vinexhq/vinex <args>`, the stub first on `PATH` and `env` set: its
+    /// exit code, stdout and stderr.
+    fn script(
+        &self,
+        script: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String, String) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut command = Command::new("sh");
+        command
+            .arg(root.join("scripts").join(script))
+            .arg("--dir")
+            .arg(self.dist())
+            .args(["--sha", RELEASE_SHA])
+            .args(["--repo", "vinexhq/vinex"])
+            .args(args)
+            .current_dir(&self.dir)
+            .env("PATH", path)
+            .env("GH_STUB_LOG", self.dir.join("gh.log"))
+            .env("GH_STUB_STORE", self.dir.join("store"));
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let out = command.output().expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// The stub's calls, one line each.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("gh.log"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What the script appended to the run summary.
+    fn summary(&self) -> String {
+        std::fs::read_to_string(self.dir.join("summary.md")).unwrap_or_default()
+    }
+}
+
+impl Drop for DraftFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The SHA-256 of a file, by `shasum`.
+fn sha256(file: &Path) -> String {
+    let out = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(file)
+        .output()
+        .expect("shasum runs");
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// The commit the fixtures' release was built from.
+const RELEASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The flags of every `gh attestation verify` (M4 case 27): made by
+/// release.yml, run on main, from the release's commit.
+const ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
+    --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main \
+    --source-digest 0123456789abcdef0123456789abcdef01234567";
+
+/// draft-release: the draft is created from the run's 18 files, downloaded
+/// back and verified, in that order; the summary has its URL and the 18
+/// digests.
+#[test]
+fn draft_release_creates_checks_and_summarises_the_draft() {
+    let fixture = DraftFixture::new("ok", true);
+    let (code, out, err) = fixture.run(&[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+
+    let calls = fixture.calls();
+    assert_eq!(calls.len(), 22, "{calls:#?}");
+    assert_eq!(calls[0], "release view v0.1.0-alpha.1 --repo vinexhq/vinex");
+    let create = &calls[1];
+    assert!(
+        create.starts_with(
+            "release create v0.1.0-alpha.1 --repo vinexhq/vinex --draft --prerelease \
+             --target 0123456789abcdef0123456789abcdef01234567 \
+             --title 0.1.0-alpha.1 - 2026-12-12 --notes-file "
+        ),
+        "{create}"
+    );
+    // The scratch paths hold no space.
+    for file in RELEASE_FILES {
+        let path = fixture.dist().join(file).display().to_string();
+        assert_eq!(
+            create.split(' ').filter(|arg| *arg == path).count(),
+            1,
+            "{file} in {create}"
+        );
+    }
+    assert!(
+        calls[2].starts_with("release download v0.1.0-alpha.1 --repo vinexhq/vinex --dir "),
+        "{}",
+        calls[2]
+    );
+    let mut expected: Vec<String> = RELEASE_FILES.iter().map(|f| f.to_string()).collect();
+    expected.sort();
+    assert_eq!(attested(&calls[3..21]), expected);
+    assert_eq!(
+        calls[21],
+        "release view v0.1.0-alpha.1 --repo vinexhq/vinex --json url --jq .url"
+    );
+
+    let notes = std::fs::read_to_string(fixture.dir.join("store.notes")).unwrap();
+    assert_eq!(notes, NOTES);
+
+    let summary = fixture.summary();
+    assert!(
+        summary.contains("https://github.com/vinexhq/vinex/releases/tag/untagged-0123456789abcdef"),
+        "{summary}"
+    );
+    for file in RELEASE_FILES {
+        let line = format!("{}  {file}", sha256(&fixture.dist().join(file)));
+        assert_eq!(
+            summary.lines().filter(|l| *l == line).count(),
+            1,
+            "{line} in:\n{summary}"
+        );
+    }
+}
+
+/// draft-release: the run's directory must hold exactly the 18 files; a
+/// missing or an extra one stops the script before it calls GitHub.
+#[test]
+fn draft_release_refuses_a_missing_or_unexpected_asset_before_calling_github() {
+    let fixture = DraftFixture::new("assets", true);
+    std::fs::remove_file(fixture.dist().join("vinex-x86_64-pc-windows-msvc.zip")).unwrap();
+    std::fs::write(
+        fixture
+            .dist()
+            .join("x86_64-unknown-linux-musl-dist-manifest.json"),
+        "{}",
+    )
+    .unwrap();
+    let (code, out, err) = fixture.run(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "missing asset vinex-x86_64-pc-windows-msvc.zip\n\
+         unexpected asset x86_64-unknown-linux-musl-dist-manifest.json\n"
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    assert_eq!(fixture.summary(), "");
+}
+
+/// draft-release: a release (or a draft) with the tag already exists: the
+/// script stops before creating another.
+#[test]
+fn draft_release_stops_when_the_release_exists() {
+    let fixture = DraftFixture::new("exists", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_EXISTS", "1")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(err, "release v0.1.0-alpha.1 already exists\n");
+    assert_eq!(
+        fixture.calls(),
+        ["release view v0.1.0-alpha.1 --repo vinexhq/vinex"]
+    );
+    assert_eq!(fixture.summary(), "");
+}
+
+/// draft-release: only "release not found" means there is no release; any
+/// other failure to ask GitHub stops the script (exit 2) before it creates
+/// anything.
+#[test]
+fn draft_release_stops_when_github_cannot_say_whether_the_release_exists() {
+    let fixture = DraftFixture::new("view-error", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_VIEW_ERROR", "1")]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("cannot tell whether release v0.1.0-alpha.1 exists\n"),
+        "{err}"
+    );
+    assert!(err.contains("HTTP 502"), "{err}");
+    assert_eq!(
+        fixture.calls(),
+        ["release view v0.1.0-alpha.1 --repo vinexhq/vinex"]
+    );
+}
+
+/// The subcommands (`release view`, …) of the stub's calls, in order.
+fn subcommands(calls: &[String]) -> Vec<String> {
+    calls
+        .iter()
+        .map(|call| call.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// draft-release: an asset of the draft whose digest differs from the run's
+/// file fails the script, which leaves the draft (never deletes it) and
+/// writes no digests to the summary.
+#[test]
+fn draft_release_fails_on_a_digest_mismatch() {
+    let fixture = DraftFixture::new("digest", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_CORRUPT", "vinex-installer.sh")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("digest mismatch vinex-installer.sh\n"),
+        "{err}"
+    );
+    assert_eq!(err.matches("digest mismatch").count(), 1, "{err}");
+    assert_eq!(
+        subcommands(&fixture.calls()),
+        ["release view", "release create", "release download"]
+    );
+    assert!(!fixture.summary().contains("vinex-installer.sh"));
+}
+
+/// draft-release: an asset in the draft that the run didn't make (added by
+/// someone else before the check) fails the script.
+#[test]
+fn draft_release_fails_on_an_unexpected_asset_in_the_draft() {
+    let fixture = DraftFixture::new("extra", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_EXTRA", "vinex-installer.sh.bak")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("unexpected asset vinex-installer.sh.bak\n"),
+        "{err}"
+    );
+    assert_eq!(
+        subcommands(&fixture.calls()),
+        ["release view", "release create", "release download"]
+    );
+}
+
+/// draft-release: an asset whose attestation doesn't verify fails the
+/// script; every asset is still checked, and the summary gets no digests.
+#[test]
+fn draft_release_fails_when_an_attestation_does_not_verify() {
+    let fixture = DraftFixture::new("attestation", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_ATTEST_FAIL", "source.tar.gz")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.ends_with("attestation failed source.tar.gz\n"), "{err}");
+    assert_eq!(err.matches("attestation failed").count(), 1, "{err}");
+    let calls = subcommands(&fixture.calls());
+    assert_eq!(calls.len(), 21, "{calls:?}");
+    assert!(
+        calls[3..].iter().all(|c| c == "attestation verify"),
+        "{calls:?}"
+    );
+    assert!(!fixture.summary().contains("source.tar.gz"));
+}
+
+/// draft-release: `--prerelease` follows the manifest's
+/// `announcement_is_prerelease` (true for an alpha, false for 0.1.0).
+#[test]
+fn draft_release_marks_a_prerelease_only_when_the_manifest_says_so() {
+    for prerelease in [true, false] {
+        let fixture = DraftFixture::new(&format!("prerelease-{prerelease}"), prerelease);
+        let (code, out, err) = fixture.run(&[]);
+        assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+        let create = fixture.calls()[1].clone();
+        assert!(create.starts_with("release create "), "{create}");
+        assert_eq!(
+            create.split(' ').any(|arg| arg == "--prerelease"),
+            prerelease,
+            "{create}"
+        );
+    }
+}
+
+/// draft-release: the release is always created as a draft, and nothing
+/// the script calls publishes, edits or deletes one, whatever happens.
+#[test]
+fn draft_release_only_ever_drafts() {
+    for (name, env) in [
+        ("draft-ok", &[][..]),
+        ("draft-digest", &[("GH_STUB_CORRUPT", "sha256.sum")][..]),
+        ("draft-attest", &[("GH_STUB_ATTEST_FAIL", "sha256.sum")][..]),
+    ] {
+        let fixture = DraftFixture::new(name, false);
+        let (_, out, err) = fixture.run(env);
+        let calls = fixture.calls();
+        let create = calls
+            .iter()
+            .find(|c| c.starts_with("release create "))
+            .unwrap_or_else(|| panic!("{name}: {calls:#?}\nstdout:\n{out}\nstderr:\n{err}"));
+        assert!(create.split(' ').any(|arg| arg == "--draft"), "{create}");
+        for call in &calls {
+            assert!(
+                !call.contains("--draft=false")
+                    && !call.starts_with("release edit")
+                    && !call.starts_with("release delete")
+                    && !call.starts_with("release upload")
+                    && !call.starts_with("api "),
+                "{name}: {call}"
+            );
+        }
+    }
+}
+
+/// draft-release: the manifest's tag must be `v` + its version, in the
+/// release tag form, before it reaches `gh` (a tag such as `--clobber`
+/// would be read as an option).
+#[test]
+fn draft_release_refuses_a_malformed_tag_before_calling_github() {
+    for (tag, version) in [
+        ("--clobber", "0.1.0-alpha.1"),
+        ("v0.1.0-alpha.2", "0.1.0-alpha.1"),
+        ("v0.1.0 alpha", "0.1.0 alpha"),
+        ("0.1.0-alpha.1", "0.1.0-alpha.1"),
+    ] {
+        let fixture = DraftFixture::new("bad-tag", true);
+        let manifest = serde_json::json!({
+            "announcement_tag": tag,
+            "announcement_title": "t",
+            "announcement_is_prerelease": true,
+            "announcement_github_body": "b",
+            "releases": [{ "app_name": "vinex", "app_version": version }],
+        });
+        std::fs::write(
+            fixture.dist().join("dist-manifest.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
+        let (code, out, err) = fixture.run(&[]);
+        assert_eq!(code, Some(1), "{tag}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(
+            err,
+            format!("dist-manifest.json: announcement_tag {tag:?} is not v<app_version> ({version:?})\n"),
+            "{tag}"
+        );
+        assert_eq!(fixture.calls(), Vec::<String>::new(), "{tag}");
+    }
+}
+
+/// The file names of the stub's `gh attestation verify` calls, sorted; each
+/// call has exactly the flags of case 27.
+fn attested(calls: &[String]) -> Vec<String> {
+    let mut files: Vec<String> = calls
+        .iter()
+        .map(|call| {
+            let rest = call
+                .strip_prefix("attestation verify ")
+                .unwrap_or_else(|| panic!("{call}"));
+            let (file, flags) = rest.split_once(' ').unwrap();
+            assert_eq!(flags, ATTESTATION_FLAGS, "{call}");
+            Path::new(file)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// verify-assets (M4 case 27): a published release whose 18 assets agree
+/// with their checksums, were each attested by release.yml from the tag's
+/// commit, and whose manifest names the version.
+#[test]
+fn verify_assets_passes_a_release_that_agrees_with_itself() {
+    let fixture = DraftFixture::new("verify-ok", true);
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let mut expected: Vec<String> = RELEASE_FILES.iter().map(|f| f.to_string()).collect();
+    expected.sort();
+    assert_eq!(attested(&fixture.calls()), expected);
+    assert!(
+        out.ends_with("dist-manifest.json: app_version 0.1.0-alpha.1\n"),
+        "{out}"
+    );
+}
+
+/// verify-assets: an archive swapped for another attested one under its
+/// name (the x64 Windows zip as the arm64 one, which arm64 Windows would
+/// run under emulation) fails on its checksum, though its attestation
+/// verifies (review S1).
+#[test]
+fn verify_assets_fails_on_an_attested_asset_under_another_name() {
+    let fixture = DraftFixture::new("verify-swap", true);
+    std::fs::copy(
+        fixture.dist().join("vinex-x86_64-pc-windows-msvc.zip"),
+        fixture.dist().join("vinex-aarch64-pc-windows-msvc.zip"),
+    )
+    .unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.contains("checksum failed vinex-aarch64-pc-windows-msvc.zip\n"),
+        "{err}"
+    );
+    // By sha256.sum and by its own `.sha256`; no other file.
+    assert!(
+        err.lines()
+            .filter(|l| l.starts_with("checksum failed"))
+            .all(|l| l == "checksum failed vinex-aarch64-pc-windows-msvc.zip"),
+        "{err}"
+    );
+}
+
+/// verify-assets: each `<f>.sha256` (what a user checks a download with)
+/// must give `<f>`'s digest under `<f>`'s name; another archive's attested
+/// `.sha256` in its place fails.
+#[test]
+fn verify_assets_fails_on_a_checksum_file_for_another_archive() {
+    let fixture = DraftFixture::new("verify-sha256", true);
+    std::fs::copy(
+        fixture
+            .dist()
+            .join("vinex-x86_64-pc-windows-msvc.zip.sha256"),
+        fixture
+            .dist()
+            .join("vinex-aarch64-pc-windows-msvc.zip.sha256"),
+    )
+    .unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.contains(
+            "vinex-aarch64-pc-windows-msvc.zip.sha256 does not name vinex-aarch64-pc-windows-msvc.zip\n"
+        ),
+        "{err}"
+    );
+}
+
+/// verify-assets: an asset whose attestation doesn't verify, and a manifest
+/// naming another version, each fail the check; every asset is still
+/// verified, so the log names every failure.
+#[test]
+fn verify_assets_fails_on_an_attestation_or_the_manifest_version() {
+    let fixture = DraftFixture::new("verify-attest", true);
+    let (code, out, err) = fixture.verify(&[("GH_STUB_ATTEST_FAIL", "source.tar.gz")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("attestation failed source.tar.gz\n"), "{err}");
+    assert_eq!(fixture.calls().len(), 18);
+
+    let fixture = DraftFixture::new("verify-version", true);
+    let (code, out, err) = fixture.script("verify-assets.sh", &["--version", "0.1.0-alpha.2"], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "dist-manifest.json: app_version 0.1.0-alpha.1, not 0.1.0-alpha.2\n"
+    );
+}
+
+/// verify-assets: the release holds exactly the 18 files; a missing one and
+/// one the release run didn't make are each named.
+#[test]
+fn verify_assets_fails_on_a_missing_or_unexpected_asset() {
+    let fixture = DraftFixture::new("verify-files", true);
+    std::fs::remove_file(fixture.dist().join("vinex-installer.ps1")).unwrap();
+    std::fs::write(fixture.dist().join("vinex-installer.ps1.bak"), "x").unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("missing asset vinex-installer.ps1\n"), "{err}");
+    assert!(
+        err.contains("unexpected asset vinex-installer.ps1.bak\n"),
+        "{err}"
+    );
+}
+
+/// `sh scripts/crate-published.sh <args>...`: its exit code, stdout and
+/// stderr.
+fn crate_published(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new("sh")
+        .arg("scripts/crate-published.sh")
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .output()
+        .expect("sh runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// M4 case 23: an index that can't be reached is an error (exit 2, the
+/// error on stderr), never "not published".
+#[test]
+fn crate_published_exits_2_when_the_index_is_unreachable() {
+    let (code, out, err) = crate_published(&["serde", "1.0.0", "http://127.0.0.1:9"]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert!(err.contains("curl: (7)"), "{err}");
+}
+
+/// A directory served over HTTP on 127.0.0.1 by `python3 -I -m
+/// http.server`, stopped (and the directory removed) on drop.
+struct Served {
+    dir: std::path::PathBuf,
+    server: std::process::Child,
+    url: String,
+}
+
+impl Served {
+    /// Serves a fresh scratch directory that `fill` populates first.
+    fn new(name: &str, fill: impl FnOnce(&Path)) -> Served {
+        let dir = scratch(name);
+        fill(&dir);
+        // A free port: bound, read, released, then given to the server.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = Command::new("python3")
+            .args(["-I", "-m", "http.server", "--bind", "127.0.0.1"])
+            .arg(port.to_string())
+            .arg("--directory")
+            .arg(&dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("python3 runs");
+        let served = Served {
+            dir,
+            server,
+            url: format!("http://127.0.0.1:{port}"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server didn't start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        served
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Writes a sparse-index entry: one JSON line per version.
+fn index_entry(root: &Path, path: &str, name: &str, versions: &[&str]) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let lines: String = versions
+        .iter()
+        .map(|v| {
+            format!(
+                "{{\"name\":\"{name}\",\"vers\":\"{v}\",\"deps\":[],\"cksum\":\"00\",\"features\":{{}},\"yanked\":false}}\n"
+            )
+        })
+        .collect();
+    std::fs::write(file, lines).unwrap();
+}
+
+/// Writes `crates/<name>/<name>-<version>.crate` under `root`, as
+/// static.crates.io serves it: a gzipped tar of `<name>-<version>/`, with
+/// `.cargo_vcs_info.json` holding `vcs_info` if given.
+fn crate_file(root: &Path, name: &str, version: &str, vcs_info: Option<&str>) {
+    let dir = root.join("crates").join(name);
+    let package = format!("{name}-{version}");
+    let source = root.join("src").join(&package);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(source.join("Cargo.toml"), "[package]\n").unwrap();
+    if let Some(info) = vcs_info {
+        std::fs::write(source.join(".cargo_vcs_info.json"), info).unwrap();
+    }
+    let tar = Command::new("tar")
+        .arg("-czf")
+        .arg(dir.join(format!("{package}.crate")))
+        .arg("-C")
+        .arg(root.join("src"))
+        .arg(&package)
+        .status()
+        .expect("tar runs");
+    assert!(tar.success());
+}
+
+/// `sh scripts/crate-commit.sh <args>...`: its exit code, stdout and stderr.
+fn crate_commit(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new("sh")
+        .arg("scripts/crate-commit.sh")
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .output()
+        .expect("sh runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// crate-commit (review S2): the commit a published version was packaged
+/// from, read from the `.cargo_vcs_info.json` cargo writes into the
+/// package.
+#[test]
+fn crate_commit_prints_the_commit_a_version_was_packaged_from() {
+    let served = Served::new("crate-commit-ok", |root| {
+        crate_file(
+            root,
+            "vinex",
+            "1.2.3",
+            Some(&format!(
+                "{{\n  \"git\": {{\n    \"sha1\": \"{RELEASE_SHA}\"\n  }},\n  \"path_in_vcs\": \"\"\n}}"
+            )),
+        );
+    });
+    let (code, out, err) = crate_commit(&["vinex", "1.2.3", &served.url]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, format!("{RELEASE_SHA}\n"));
+}
+
+/// crate-commit: a package with no commit to compare (no
+/// `.cargo_vcs_info.json`, or packaged with `--allow-dirty` from a modified
+/// checkout) exits 1 and says why; a version that can't be downloaded
+/// exits 2.
+#[test]
+fn crate_commit_refuses_a_package_without_a_clean_commit() {
+    let dirty =
+        format!("{{\"git\":{{\"sha1\":\"{RELEASE_SHA}\",\"dirty\":true}},\"path_in_vcs\":\"\"}}");
+    let served = Served::new("crate-commit-none", |root| {
+        crate_file(root, "vinex", "1.2.3", None);
+        crate_file(root, "vinex", "1.2.4", Some(&dirty));
+    });
+    let (code, out, err) = crate_commit(&["vinex", "1.2.3", &served.url]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "stderr:\n{err}");
+    assert_eq!(
+        err,
+        "crate-commit: vinex 1.2.3 has no .cargo_vcs_info.json\n"
+    );
+    let (code, out, err) = crate_commit(&["vinex", "1.2.4", &served.url]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "stderr:\n{err}");
+    assert_eq!(
+        err,
+        format!(
+            "crate-commit: vinex 1.2.4 was packaged from a modified checkout of {RELEASE_SHA}\n"
+        )
+    );
+    let (code, out, err) = crate_commit(&["vinex", "1.2.5", &served.url]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "stderr:\n{err}");
+    assert!(err.ends_with("vinex-1.2.5.crate: HTTP 404\n"), "{err}");
+}
+
+/// M4 case 23: a version in the crate's index entry is published (exit 0);
+/// another version, or a crate the index doesn't have (404), is not (exit
+/// 1).
+#[test]
+fn crate_published_reads_the_versions_from_the_index() {
+    let index = Served::new("crate-index", |root| {
+        index_entry(
+            root,
+            "se/rd/serde",
+            "serde",
+            &["0.9.0", "1.0.0", "1.0.0-rc.1"],
+        );
+    });
+    for (name, version, expected) in [
+        ("serde", "1.0.0", 0),
+        ("serde", "999.0.0", 1),
+        ("serde", "1.0", 1),
+        ("serde", "1.0.0-rc", 1),
+        ("serdf", "1.0.0", 1),
+    ] {
+        let (code, out, err) = crate_published(&[name, version, &index.url]);
+        assert_eq!(
+            code,
+            Some(expected),
+            "{name} {version}: stdout:\n{out}\nstderr:\n{err}"
+        );
+    }
+}
+
+/// M4 case 23: the sparse index's path rule: `1/<n>`, `2/<n>`, `3/<c>/<n>`
+/// and `<ab>/<cd>/<name>`, lowercased.
+#[test]
+fn crate_published_follows_the_index_path_rule() {
+    let index = Served::new("crate-index-paths", |root| {
+        index_entry(root, "1/a", "a", &["1.0.0"]);
+        index_entry(root, "2/ab", "ab", &["1.0.0"]);
+        index_entry(root, "3/a/abc", "abc", &["1.0.0"]);
+        index_entry(root, "ab/cd/abcd", "abcd", &["1.0.0"]);
+        index_entry(root, "vi/ne/vinex", "vinex", &["1.0.0"]);
+    });
+    for name in ["a", "ab", "abc", "abcd", "vinex", "ViNeX"] {
+        let (code, out, err) = crate_published(&[name, "1.0.0", &index.url]);
+        assert_eq!(code, Some(0), "{name}: stdout:\n{out}\nstderr:\n{err}");
+    }
+}
+
+/// M4 case 23: any HTTP status but 200 and 404 is an error (exit 2), never
+/// "not published": here a redirect (the entry's path is a directory).
+#[test]
+fn crate_published_exits_2_on_an_unexpected_http_status() {
+    let index = Served::new("crate-index-status", |root| {
+        std::fs::create_dir_all(root.join("se/rd/serde")).unwrap();
+    });
+    let (code, out, err) = crate_published(&["serde", "1.0.0", &index.url]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        format!("crate-published: {}/se/rd/serde: HTTP 301\n", index.url)
+    );
+}
+
+/// A stand-in for dist's sh installer in the release-mode tests: installs a
+/// `vinex` script that reports version 1.2.3 and evaluates `1 + 1`, and
+/// prints the GitHub base URL it was given.
+const STUB_INSTALLER: &str = r#"echo "github base: ${VINEX_INSTALLER_GITHUB_BASE_URL:-unset}"
+mkdir -p "$HOME/.local/bin"
+cat >"$HOME/.local/bin/vinex" <<'EOF'
+#!/bin/sh
+case "$1" in
+--version) echo "vinex 1.2.3" ;;
+eval) [ "$2" = "1 + 1" ] && echo 2 ;;
+esac
+EOF
+chmod +x "$HOME/.local/bin/vinex"
+echo "everything's installed!"
+"#;
+
+/// A local "GitHub" serving the stub installer as release v1.2.3's.
+fn stub_release(name: &str) -> Served {
+    Served::new(name, |root| {
+        let dir = root.join("vinexhq/vinex/releases/download/v1.2.3");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("vinex-installer.sh"), STUB_INSTALLER).unwrap();
+    })
+}
+
+/// `sh scripts/install-check.sh <args>...`: its exit code and its stdout
+/// and stderr, together.
+fn install_check(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new("sh")
+        .arg("scripts/install-check.sh")
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .output()
+        .expect("sh runs");
+    (
+        out.status.code(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// M4 case 26, offline: `install-check.sh release` runs the README's
+/// download-then-run one-liner for the tag against a local GitHub, then the
+/// installed vinex.
+#[test]
+fn install_check_release_runs_the_one_liner_and_the_installed_vinex() {
+    let github = stub_release("release-26-ok");
+    let (code, out) = install_check(&[
+        "release",
+        "--tag",
+        "v1.2.3",
+        "--version",
+        "1.2.3",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.lines().any(|l| l == "ok 26"), "{out}");
+    assert!(
+        out.contains(&format!("github base: {}", github.url)),
+        "{out}"
+    );
+}
+
+/// M4 case 26, offline: an installed vinex that reports another version
+/// fails the case.
+#[test]
+fn install_check_release_fails_on_another_version() {
+    let github = stub_release("release-26-version");
+    let (code, out) = install_check(&[
+        "release",
+        "--tag",
+        "v1.2.3",
+        "--version",
+        "1.2.4",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l == "FAIL 26: expected vinex 1.2.4 2, exit 0 / got vinex 1.2.3 2, exit 0"),
+        "{out}"
+    );
+}
+
+/// M4 case 28, offline: the pipe form for a tag that doesn't exist exits 0
+/// without `pipefail` and 22 with it, curl reports the 404, and nothing is
+/// installed.
+#[test]
+fn install_check_unknown_version_records_the_pipe_forms() {
+    let github = stub_release("release-28-ok");
+    let (code, out) = install_check(&[
+        "unknown-version",
+        "--tag",
+        "v0.1.0-alpha.99",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.lines().any(|l| l == "ok 28"), "{out}");
+    assert!(
+        out.contains("curl: (22) The requested URL returned error: 404"),
+        "{out}"
+    );
+}
+
+/// M4 case 28, offline: a tag that does exist (the stub installs) fails the
+/// case.
+#[test]
+fn install_check_unknown_version_fails_when_the_tag_exists() {
+    let github = stub_release("release-28-exists");
+    let (code, out) = install_check(&[
+        "unknown-version",
+        "--tag",
+        "v1.2.3",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with(
+            "FAIL 28: expected exit 0 (sh) and 22 (pipefail), curl's 404, nothing installed / got "
+        )),
+        "{out}"
+    );
+    assert!(out.contains("pipefail: exit 0, not 22;"), "{out}");
+    assert!(out.contains("sh: installed .local"), "{out}");
+}

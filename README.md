@@ -24,6 +24,139 @@ total_mrr = SUM(customers.mrr)  # => 1,276 USD/month
 The language is defined in [SPEC.md](SPEC.md). This repository holds the
 **prototype** implementation in Rust.
 
+## Install
+
+vinex 0.1.0-alpha.1 is an alpha. Alphas are GitHub *prereleases*, which
+`releases/latest` never serves, so every command below names its tag.
+
+### macOS and Linux
+
+Download the installer, then run it (it fails loudly if the download does):
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh
+```
+
+```console
+downloading vinex 0.1.0-alpha.1 aarch64-apple-darwin
+installing to /Users/alice/.local/bin
+  vinex
+everything's installed!
+```
+
+Or pipe it to `sh`:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh | sh
+```
+
+Careful in scripts: when the tag doesn't exist (a mistyped version), `curl` fails, `sh`
+runs an empty script and the pipe **exits 0** with nothing installed (exit 22 under
+`set -o pipefail`). The download-then-run form exits 22.
+
+The Linux binaries are static (musl): no glibc version is needed.
+
+### Windows
+
+In PowerShell or `cmd`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.ps1 | iex"
+```
+
+This is the way to install on Windows. It puts `vinex.exe` in `.local\bin` under
+PowerShell's `$HOME` (usually `%USERPROFILE%\.local\bin`) and adds that directory to
+your user `Path`; open a new terminal to use it. Git Bash and MSYS2 aren't supported:
+the sh installer would run there, but untested, and without adding vinex to the Windows
+`Path`.
+
+### Agents and CI
+
+`VINEX_UNMANAGED_INSTALL=<dir>` installs only the binary, in `<dir>`: no receipt, no
+`PATH` or shell file edits.
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh -o vinex-installer.sh && VINEX_UNMANAGED_INSTALL="$HOME/bin" sh vinex-installer.sh
+```
+
+`<dir>` is created if needed, and isn't added to `PATH`: in GitHub Actions, append it
+to `GITHUB_PATH` yourself (a managed install does that itself).
+
+### Installer variables
+
+| Variable | Effect |
+|----------|--------|
+| `VINEX_INSTALL_DIR`, `CARGO_DIST_FORCE_INSTALL_DIR` | install there |
+| `VINEX_UNMANAGED_INSTALL=<dir>` | install only the binary there: no receipt, no `PATH` edits |
+| `VINEX_NO_MODIFY_PATH=1`, `INSTALLER_NO_MODIFY_PATH=1` | no `PATH` edits |
+| `XDG_BIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` | move the binary (`$XDG_BIN_HOME`, else `$XDG_DATA_HOME/../bin`), and the env scripts and the receipt (`$XDG_CONFIG_HOME/vinex`) |
+| `VINEX_DOWNLOAD_URL`, `INSTALLER_DOWNLOAD_URL` | download the archives from another base URL. `INSTALLER_DOWNLOAD_URL` is generic: a value set for another dist-built tool redirects vinex too |
+| `VINEX_INSTALLER_GITHUB_BASE_URL`, `VINEX_INSTALLER_GHE_BASE_URL` | another GitHub host; the release path `/vinexhq/vinex/releases/download/<tag>` is appended |
+| `VINEX_GITHUB_TOKEN` | sent as `Authorization: Bearer` to **whatever download URL is in use**, mirrors included: don't set it with a mirror |
+| `HTTPS_PROXY`, `ALL_PROXY` | proxy |
+
+An overridden URL may be plain `http://`: the installer doesn't insist on HTTPS there.
+
+### What the installer writes
+
+The sh installer, in an empty `HOME`:
+
+```text
+~/.local/bin/vinex
+~/.config/vinex/env.sh
+~/.config/vinex/env.fish
+~/.config/vinex/vinex-receipt.json
+~/.profile                              (created)
+~/.zshrc                                (created, whatever your shell)
+~/.config/fish/conf.d/vinex.env.fish
+```
+
+In general, the binary goes to the first of `$XDG_BIN_HOME`, `$XDG_DATA_HOME/../bin` and
+`~/.local/bin` that is set, and `env.sh`, `env.fish` and the receipt to
+`${XDG_CONFIG_HOME:-~/.config}/vinex/`. The line `. "$HOME/.config/vinex/env.sh"` is
+added once to `~/.profile` (created if missing), to every existing one of `.bashrc`,
+`.bash_profile` and `.bash_login`, and to the first existing of `.zshrc` and `.zshenv`
+(creating `.zshrc` if neither exists); the fish file is always written. With
+`VINEX_NO_MODIFY_PATH=1`, only the binary and the receipt are written.
+
+The PowerShell installer writes `vinex.exe` (above), the receipt in
+`%LOCALAPPDATA%\vinex\` (or `$env:XDG_CONFIG_HOME\vinex`), and the user `Path` entry.
+
+### Uninstalling
+
+Delete the binary (`~/.local/bin/vinex`, or `vinex.exe` on Windows) and
+`~/.config/vinex/` (Windows: `%LOCALAPPDATA%\vinex\`). Then remove the
+`. "$HOME/.config/vinex/env.sh"` lines from the shell files listed above and
+`~/.config/fish/conf.d/vinex.env.fish`, or on Windows the `.local\bin` entry of your
+user `Path` (Settings → System → About → Advanced system settings → Environment
+Variables).
+
+### Verifying a download
+
+Every file of a release has a GitHub artifact attestation made by the release
+workflow, run on `main`. To install from a downloaded archive, check it first (with
+the [GitHub CLI](https://cli.github.com/)):
+
+```console
+gh attestation verify vinex-x86_64-unknown-linux-musl.tar.gz --repo vinexhq/vinex --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main
+sha256sum -c vinex-x86_64-unknown-linux-musl.tar.gz.sha256
+```
+
+On macOS, check the digest with `shasum -a 256 -c vinex-aarch64-apple-darwin.tar.gz.sha256`.
+
+A binary downloaded with a browser is quarantined: on macOS, clear it with
+`xattr -d com.apple.quarantine vinex`; on Windows, with `Unblock-File vinex.exe`. The
+one-liners don't set it. What the installers and releases guarantee is in
+[SECURITY.md](SECURITY.md).
+
+### From crates.io
+
+With a Rust toolchain (1.100 or newer); `--version` is needed for a prerelease:
+
+```sh
+cargo install vinex --version 0.1.0-alpha.1 --locked
+```
+
 ## Build
 
 ```console
@@ -66,6 +199,9 @@ blocks are read and written (`isolated` and `skip` attributes are supported).
 of the test suite.
 
 ## Prototype status
+
+The first alpha, **0.1.0-alpha.1**, is installable (above). It is a prototype: the
+format and the CLI may still change before 0.1.0.
 
 Implemented from the spec:
 
@@ -144,3 +280,14 @@ python3 -I scripts/oracle.py --check tests/builtins/
 The first runs every test, including the spec's examples and the built-ins'
 characterisation files; the second recomputes those files' closed-form
 references independently.
+
+## Licence
+
+Copyright © 2026 The vinex contributors.
+
+The code is licensed under either the [MIT licence](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. The specification,
+[SPEC.md](SPEC.md), is licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The third-party
+software in the release binaries, with its licences, is listed in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
