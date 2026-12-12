@@ -68,7 +68,7 @@ TIMEOUT_S = 120
 # ceilings are roadmap §3's, and cap their limit on every target.
 CEILINGS = {
     "share.vx": 2.0,
-    "balance.vx": 10.0,
+    "balance.vx": 1.0,
     "grid.vx": 2.0,
     "decls.vx": 3.0,
     # Not from the roadmap: whole-column ranges stay linear (M3a phase 5
