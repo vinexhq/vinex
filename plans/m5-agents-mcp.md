@@ -1,8 +1,8 @@
 # M5 — Agents (MCP)
 
-- **Status:** draft 2, after the adversarial design review
-  (`reviews/m5-agents-mcp/design.md`: B1–B2, S1–S17, N1–N22; how each was handled is in
-  its Resolution). For the human's sign-off.
+- **Status:** draft 3, after the adversarial design review and its re-review
+  (`reviews/m5-agents-mcp/design.md`: B1–B2, S1–S17, N1–N22, then R1–R9; how each was
+  handled is in its Resolution). For the human's sign-off.
 - **Date:** 2026-12-12
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M5. Contract item 4 (§2: MCP tool names,
   input schemas and result shapes); the §6 row for SPEC §15; the threat model of §7 for MCP;
@@ -372,8 +372,10 @@ no effect.
 - **Ids** are a text or an integer, compared by type and value: `"1"` and `1` are
   different ids, and a `notifications/cancelled` naming `"1"` doesn't touch call `1`.
 - A `tools/call` whose `id` equals that of a call waiting or running (MCP: the client
-  MUST NOT reuse one) gets `-32600` with that `id` and is not run; the earlier call is
-  unaffected, and a cancellation naming the `id` reaches the earlier call.
+  MUST NOT reuse one) is **ignored**, with one line on stderr, and not run (R7): an
+  error carrying that `id` would be taken by the client as the answer to its earlier
+  call, which then gets a second response. The earlier call is unaffected, and a
+  cancellation naming the `id` reaches it.
 - **Errors without `id`.** When the `id` can't be read (the line isn't JSON, is over
   1 MiB, nests deeper than 128, repeats the `id` key) or isn't a text or an integer
   (`1.5`, `null`, `true`), the error response has **no `id` member** (2025-11-25 and
@@ -393,7 +395,7 @@ JSON-RPC errors; "input validation errors" are tool results with `isError: true`
 | JSON-RPC error | When |
 |---|---|
 | `-32700` | not JSON: invalid UTF-8, malformed, a lone surrogate, nested deeper than 128 — no `id` |
-| `-32600` | not an object (a batch included), `jsonrpc` ≠ `"2.0"`, `method` not text, `id` neither text nor integer (no `id`), **a key repeated in any object** (no `id` if the key is `id`), a line over 1 MiB (no `id`), a `tools/call` reusing the `id` of a call in progress |
+| `-32600` | not an object (a batch included), `jsonrpc` ≠ `"2.0"`, `method` not text, `id` neither text nor integer (no `id`), **a key repeated in any object** (no `id` if the key is `id`), a line over 1 MiB (no `id`) |
 | `-32601` | a method not in SPEC §15.2's table; `initialize` or `ping` with modern `_meta` |
 | `-32602` | `params` not an object; `tools/call` without a text `name`, naming no vinex tool, or with `arguments` not an object (absent is `{}`); modern `_meta` with a version that isn't text or without an object `clientCapabilities`; `server/discover` without modern `_meta`; `tools/*` without modern `_meta` before `initialize` |
 | `-32022` | modern `_meta` naming a version other than `2026-07-28`: `data: {"supported":["2026-07-28"],"requested":"…"}` |
@@ -547,17 +549,21 @@ satisfies:
   `structuredContent.errors[]`, as in the CLI's JSON.
 - **Long report lists are capped (D15, S7).** In an MCP result, a report list longer than
   **1,000** items keeps its first 1,000, and the object holding it gains
-  `<list>_omitted` with the count left out, present only when it is above 0:
-  `changes`/`changes_omitted` in a `calc` file entry, `errors`/`errors_omitted` and
-  `warnings`/`warnings_omitted` in the envelope, a diagnostic's `names`/`names_omitted`,
-  `check`'s `overrides`/`overrides_omitted`, `inputs`' `inputs`/`inputs_omitted`. The
-  model of `cause`/`cause_omitted` (SPEC §14.3), additive under schema 1 (optional
-  members in `schema/v1.json`). **Values are never capped**: a list, a table or a column
-  the request asked for is whole or refused by `--max-output`, because a silently cut
-  value is a wrong answer. Capping a report list loses no work: `calc` still wrote every
-  change, the file is the record, and `vinex_check` or `vinex_get` reads it. The CLI
-  doesn't cap (its output is streamed, and a person can page it); so for these lists
-  only, `structuredContent` differs from the CLI's JSON (case 26 uses short lists).
+  `<list>_omitted` with the count left out: `changes`/`changes_omitted` in a `calc` file
+  entry, `errors`/`errors_omitted` and `warnings`/`warnings_omitted` in the envelope, a
+  diagnostic's `names`/`names_omitted`. Capped lists are a by-product of the call, not
+  what it was asked for. Unlike `cause_omitted` (SPEC §14.3, always present), a
+  `<list>_omitted` member is **present only when above 0** (R6), so a result whose lists
+  are short is byte-equal to the CLI's JSON; additive under schema 1 (optional members in
+  `schema/v1.json`). **What the call asks for is never capped** (R5): a value, a list, a
+  table or a column; `vinex_inputs`' `inputs` (each entry carries the input's value,
+  and an agent that can't see an input's name can't ask for it) and `vinex_check`'s
+  `overrides` with `overrides: true`. Those are whole or refused by `--max-output`,
+  because a silently cut answer is a wrong one; 1,500 inputs are a few hundred KB, well
+  under 4M. Capping a report list loses no work: `calc` still wrote every change, the
+  file is the record, and `vinex_check` or `vinex_get` reads it. The CLI doesn't cap (its
+  output is streamed, and a person can page it); so for these lists only,
+  `structuredContent` differs from the CLI's JSON (case 26 uses short lists).
 
 ### 3.4 Arguments that don't match
 
@@ -603,24 +609,38 @@ by spelling (so `/Users/Alice` on a case-insensitive disk is caught):
 - missing flag → `usage`; missing path, not a directory, unreadable → `path`;
 - **a filesystem, drive or share root**: a resolved path with no parent (`/`, `C:\`,
   `\\server\share\`) → `path`;
-- **the home directory or a directory holding it** (`/Users`, `/home`, `C:\Users`);
-- **a directory holding the home directories under another name**: one whose direct
-  child `Users` or `home` has the identity of the home directory's parent. This catches
-  macOS's `/System/Volumes/Data` (whose `Users` is `/Users`) and any other mount that
-  shows the same users' directory through a second path;
-- **under WSL** (`WSL_DISTRO_NAME` set): `/mnt/<letter>` and `/mnt/<letter>/Users`, the
-  Windows drives and their users' directory, whose Windows home Linux doesn't know as
-  `HOME`.
+- **a directory holding the home directory, by path or by mount (D6, R4)**: the root's
+  identity is in the *refused set*, built once at start from the home directory `H`:
+  - `H` and each of its ancestors (`/Users/alice`, `/Users`, `/`);
+  - the mount point `M` of the file system holding `H`, and each of *its* ancestors.
+    `M` is `statfs`'s `f_mntonname` on macOS and the BSDs, the longest mount point in
+    `/proc/self/mountinfo` that is a prefix of `H`'s resolved path on Linux, and
+    `GetVolumePathNameW` on Windows (`windows-sys`' `Win32_Storage_FileSystem`, already
+    enabled);
+  - **under WSL** (`/proc/self/mountinfo` lists Windows drives: type `drvfs`, or `9p`
+    whose options say `aname=drvfs`): each such mount point `D`, its ancestors, `D/Users`
+    and every directory in `D/Users`. That is the Windows home and every other Windows
+    profile, wherever `[automount] root` puts the drives (`/mnt/c`, or `/c` with `root
+    = /`).
+
+  Comparing identities rather than paths means a second path to the same directory is
+  refused too: on macOS `M` is `/System/Volumes/Data`, so `/System/Volumes/Data`,
+  `/System/Volumes` and `/System` are refused, and `/System/Volumes/Data/Users` has
+  `/Users`' identity; a Docker bind of `/home` at `/data` has `/home`'s identity.
 
 The **home directory** is `HOME` on Unix and `USERPROFILE` on Windows, read from the
 environment so tests can redirect it; if unset, the OS's (`getpwuid_r`; Windows
 `FOLDERID_Profile`); if neither, the home checks are skipped and the server says so on
-stderr. Not refused: other mount points. A devcontainer's or Codespace's
-`/workspaces/<repo>` is a bind mount and is a project; a disk mounted at
-`/Volumes/USB` is served if asked (it holds no home directory; on Windows the same disk
-at `E:\` is a drive root and refused). D6 (b) would refuse every mount point, which breaks
-devcontainers; (c), the roadmap's literal list, misses `/System/Volumes/Data` and
-`/mnt/c`.
+stderr. If `M` can't be found (no `/proc`, an error), only that part is skipped, also
+said on stderr. Not refused: anything else. In a devcontainer or Codespace, `H`
+(`/home/vscode`) is on the container's root file system, so `M` is `/` and only `/` is
+added; `/workspaces/<repo>`, a bind mount, is served. A disk mounted at `/Volumes/USB` is
+served if asked (on Windows the same disk at `E:\` is a drive root and refused).
+`/mnt/c/Users/alice/projects/p` under WSL is served. D6 (b) would refuse every mount
+point, which breaks devcontainers; (c), the roadmap's literal list, misses
+`/System/Volumes/Data` and the WSL drives. Draft 2's per-layout rules (a `Users` child,
+`/mnt/<letter>`) are replaced: they missed `/System/Volumes`, `/mnt/c/Users/alice` and
+drives mounted outside `/mnt`.
 
 If, during a call, the root's path no longer resolves to the directory with that identity
 (moved, replaced by a symlink), the call fails with `path`: "the root `…` was moved or
@@ -638,15 +658,23 @@ For each `file`:
 3. **Lexical containment (S5):** fold `.` and `..` in the joined path without touching the
    file system, and note whether the result is under the root's path (as given or as
    resolved, component by component). This decides only *which message* a failure
-   gets, never whether a path is accepted (step 5 decides that).
+   gets, never whether a path is accepted (step 5 decides that), and never stands in
+   for resolving: after a symlink, `link/..` is the parent of `link`'s *target*, not
+   the directory holding `link`.
 4. Resolve fully (`canonicalize`): symlinks anywhere, `..`. **If resolving fails**
    (missing, `EACCES`, a loop), the OS's reason is shown only for a path known to be
-   inside: lexically outside → `` `../x.vx` is outside the root `<root>` ``; lexically
-   inside, canonicalize the deepest ancestor that resolves and check its containment
-   (step 5): outside → `` `link/x.vx` resolves outside the root `<root>` ``; inside →
-   §14.6's `path` error with the OS's reason (`cannot read …`), named as given. So the
-   answer about a path outside the root is the same whether it exists, is missing or is
-   unreadable: the server is not an oracle for the rest of the disk. (A lexically
+   inside:
+   - lexically outside → `` `../x.vx` is outside the root `<root>` ``;
+   - otherwise take the **unfolded** joined path, components as written (`..`
+     included), and resolve its longest prefix the OS can resolve, one component at a
+     time, following symlinks as the OS does (R3). If that prefix resolves outside the
+     root (step 5) → `` `link/../x.vx` resolves outside the root `<root>` ``, whatever
+     the folded spelling said; inside → §14.6's `path` error with the OS's reason
+     (`cannot read …`), named as given. The failing lookup then happened in a directory
+     inside the root, so its reason says nothing about the rest of the disk.
+
+   So the answer about a path outside the root is the same whether it exists, is missing
+   or is unreadable, through `..`, absolute paths and symlinks alike. (A lexically
    outside spelling of a missing file inside the root, `/private/tmp/r/x.vx` for root
    `/tmp/r`, is reported as outside; existing, it is served.)
 5. **Containment by identity:** walk the resolved path's ancestors; one must have the
@@ -723,8 +751,11 @@ cases (2 s ceilings). 4M: no model reads more in one result; a `get` of a whole 
 table is refused with a hint rather than flooding the client. Report lists are capped at
 1,000 items before the output limit applies (§3.3, D15), so a `calc` that changes every
 row of a 100,000-row table writes them all and returns a result of about 50 KB (1,000
-changes and `"changes_omitted": 99000`), well under 4M: the agent can always run the
-`calc` its instructions tell it to. What `--max-output` still refuses is a value too
+changes and `"changes_omitted": 99000`), well under 4M: the agent can nearly always run
+the `calc` its instructions tell it to. Not always (R8): caps are per list, so 1,000
+diagnostics each naming 1,000 places can still pass 4M, and such a `calc` writes nothing
+(the result is built before writing); its `resource` hint says to run `vinex_check` and
+fix the errors first, or restart with a higher `--max-output`. What `--max-output` still refuses is a value too
 large to return, which the agent can narrow (one cell, a filtered expression).
 
 ### 4.5 Calls, cancellation, end of input
@@ -755,7 +786,10 @@ large to return, which the agent can narrow (one cell, a filtered expression).
   exits and the OS ends the thread. `--timeout` and cancellation are checked between
   evaluation steps, so neither interrupts a blocking read; SPEC §15.6 says so. With npm
   this matters: when a client kills `npx`, the vinex child lives on until its stdin
-  closes (§13 Q1); it then goes within the bound.
+  closes (§13 Q1); it then goes within the bound. A consequence, stated in SPEC §15.6
+  (R9): end of input doesn't tell a client that closed stdin from one that died, so a
+  call received before it, a `vinex_set` with `write: true` included, may write after
+  the client is gone; the first response that fails with `EPIPE` stops the rest.
 - **stdout closed (N7):** a write to stdout that fails (`EPIPE`, the client went away
   without closing stdin) ends the server quietly with exit 0: the running call is
   cancelled (a write in progress completes), the queue dropped, nothing more is written:
@@ -770,7 +804,7 @@ large to return, which the agent can narrow (one cell, a filtered expression).
 
 | Roadmap §7 for MCP | Mechanism | Test (§11) |
 |---|---|---|
-| `--root` required; not `/`, drive root, home, a directory holding home directories (D6) | §4.1 | cases 1–3 |
+| `--root` required; not `/`, drive root, home, a directory holding it by path or by mount, WSL's Windows profiles (D6) | §4.1 | cases 1–3 |
 | No read outside the root (`..`, absolute, symlink, Windows forms, case); no existence oracle | §4.2 | cases 10–13, fuzz |
 | Never print a refused file's contents | §14.6 as today; refusal messages name only the request's spelling | case 12, fuzz sentinel |
 | Writes only by `vinex_set`+`write`, `vinex_calc`; atomic; no symlink; never from a notification | §4.3, §2.2, annotations | cases 9, 14, 15, 22, fuzz |
@@ -850,7 +884,7 @@ Vec<String>`, the synchronous core the stdio loop wraps (calls run inline; no th
 | `src/commands.rs` (new) | The six commands moved out of `src/main.rs` into the library, writing to an `Output`: stdout/stderr streams for the CLI (unchanged behaviour, still streamed), or a buffer capped at `--max-output` for MCP; a `Surface` for §3.5's wording. Needed because the fuzz target and the server use the library |
 | `src/mcp.rs` (new) | JSON-RPC reading (a `serde_json` visitor that refuses repeated keys, keeps key order and counts nesting itself, 128, N22), the era table (§2.2), dispatch, `Server` (sync) and `serve_stdio` (reader and worker threads, end of input, `EPIPE`) |
 | `src/tools.rs` (new) | §5's table, argument checking (§3.4), mapping to commands, the report-list caps (D15) |
-| `src/root.rs` (new) | §4.1–4.2: root checks (D6, WSL), home lookup, request paths, lexical then identity containment, the after-open check, Windows display without `\\?\` |
+| `src/root.rs` (new) | §4.1–4.2: root checks (D6: the refused set from home, its mount point and WSL's drives), home lookup, request paths, lexical then identity containment, the after-open check, Windows display without `\\?\` |
 | `src/limits.rs` | `Exceeded::Cancelled` and the cancel flag; per-call reset |
 | `src/files.rs` | `load_as(path, display)`; the changed-since-read check in `save` |
 | `src/main.rs` | clap and dispatch only; `mcp`, `agent-instructions` |
@@ -899,7 +933,8 @@ result is under 64 KB with `"changes_omitted": 99000`, within the CLI `calc`'s t
 
 `release.yml`'s `global` job runs `scripts/npm-packages.sh <distrib> <version> <out>`
 (§13's POC script, hardened; its `--release <tag> <out>` form downloads a published
-release's archives and checks them with `gh attestation verify` first, for H2) and
+release's archives and checks them with `gh attestation verify` first, for phase 2's
+`npm-pack-alpha1`) and
 `npm pack`s the seven packages; the tarballs become
 **release assets** (D10), attested with the other files, and `scripts/verify-assets.sh`
 learns them. A new job, `npm-check` (×6 runners, the M4 install-check runners), on every
@@ -922,12 +957,30 @@ Verdaccio is pinned whole: `packaging/verdaccio/package.json` and its committed
 `package-lock.json`, installed with `npm ci --ignore-scripts` (N14), not `npx -y
 verdaccio@<v>`, whose transitive dependencies would float on every run.
 
-**alpha.1's tarballs are checked too (S11).** In phase 2 only, `npm-check` also runs on
-the seven tarballs `npm-packages.sh --release v0.1.0-alpha.1` builds from the published,
-attested alpha.1 archives, on the same six runners, and prints each tarball's `sha512`
-integrity; the Handover records them. H2 publishes with `npm-publish.sh --expect
-<integrities-file>`, which refuses any tarball whose integrity isn't the recorded one, so
-the first real npm publish is bytes CI has run.
+**alpha.1's tarballs: built once, checked, published as is (S11, R1, R2).** Phase 2 adds
+two jobs to the workflow that runs `npm-check`, for as long as H2 hasn't happened:
+
+- `npm-pack-alpha1` (one Linux runner) runs `npm-packages.sh --release v0.1.0-alpha.1
+  out/` (downloads the published archives, `gh attestation verify`s them, builds the
+  seven tarballs with the branch's launcher) and uploads `out/` as the run artifact
+  `npm-v0.1.0-alpha.1`: the seven `.tgz` and `integrities.txt` (`<tarball>
+  <sha512-integrity>` lines, also printed in the log), kept 90 days. The tarballs are
+  built **once**; nothing assumes two `npm pack` runs on different machines (zlib
+  versions, Windows mode bits) give the same bytes.
+- `npm-check-alpha1` (×6) downloads that artifact and runs the four steps alpha.1 can
+  pass: `--version`, `eval`, `install -g` and `--omit=optional` (the launcher, and so
+  its hint, is the branch's). The smoke step is left out because alpha.1 has no `mcp`
+  command (D9); the branch's own tarballs run it in `npm-check`.
+
+The Handover records the run's URL and `integrities.txt`. At H2 the human downloads that
+artifact (`gh run download <run> -n npm-v0.1.0-alpha.1 -D out/`), checks
+`out/integrities.txt` equals the Handover's, and publishes `out/` with
+`npm-publish.sh --expect out/integrities.txt`, which refuses any tarball whose integrity
+differs: the first real npm publish is the very files CI ran, and nothing is rebuilt on
+the human's machine. If the artifact has expired, the human re-runs the job (agents
+never dispatch), the new integrities replace the old in the Handover, and
+`npm-check-alpha1` runs on them first. After H2, phase 6's last commit removes both jobs
+(kept if H2 hasn't happened yet, noted in the PR).
 
 ### 8.3 Publish order
 
@@ -948,7 +1001,8 @@ cleanly and fails at run time — and `npx` caches that broken install, which ke
 3. Only then `vinex`, the same way.
 
 `--expect <file>` (H2's mode) takes `<tarball> <sha512-integrity>` lines and checks every
-local tarball against them before step 1.
+local tarball against them before step 1; a tarball not listed, or listed with another
+integrity, fails the run before anything is published.
 
 `npm pack` is deterministic (local integrity equalled the registry's, §13), which makes the
 skip safe. A partial run leaves at most orphan platform packages, which nothing points to;
@@ -1054,13 +1108,16 @@ start, exit 2, without `--root` (`error[usage]`), and with a root
 - is a filesystem, drive or share root (`/`, `C:\`, `\\server\share\`);
 - is the user's home directory (`HOME`; on Windows `USERPROFILE`) or holds it
   (`/Users`, `/home`, `C:\Users`);
-- holds the users' directory under another name: it has a `Users` or `home`
-  child that is the home directory's parent (macOS's `/System/Volumes/Data`);
-- under WSL, is a Windows drive or its users' directory (`/mnt/c`,
-  `/mnt/c/Users`).
+- is the mount point of the file system holding the home directory, or holds
+  it (macOS: `/System/Volumes/Data`, `/System/Volumes`, `/System`);
+- under WSL, is a mounted Windows drive, holds one, or is its `Users`
+  directory or a directory in it (`/mnt/c`, `/mnt/c/Users`,
+  `/mnt/c/Users/alice`, wherever the drives are mounted).
 
-Directories are compared by identity, not by spelling. Other mount points
-(a devcontainer's `/workspaces/<repo>`) are served.
+Directories are compared by identity, not by spelling, so another path to a
+refused directory is refused too. Everything else is served, other mount
+points included (a devcontainer's `/workspaces/<repo>`,
+`/mnt/c/Users/alice/projects/p`).
 
 ```console
 $ vinex mcp
@@ -1128,7 +1185,8 @@ has `io.modelcontextprotocol/protocolVersion`):
 A message without an `id` is a notification. Only the two above have an
 effect; any other, `tools/call` included, is ignored: never run, never
 answered. A message without `method` that has `result` or `error` (a
-response) is ignored. Ids are a text or an integer and are compared with
+response) is ignored, and so is a `tools/call` whose `id` is that of a call
+still waiting or running. Ids are a text or an integer and are compared with
 their type: `"1"` is not `1`. **Protocol errors** are JSON-RPC errors; a
 notification never gets a response. When the request's `id` can't be read
 or isn't a text or an integer, the error has no `id`; in a session that
@@ -1139,7 +1197,7 @@ match a tool's schema, is a tool result ([§15.4](#154-results)).
 | Code | When |
 |------|------|
 | `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128. No `id`. |
-| `-32600` | Not a JSON object (batches aren't supported), `jsonrpc` not `"2.0"`, `method` not a text, an `id` that is neither a text nor an integer, a key repeated in any object, a line over 1 MiB, or a `tools/call` whose `id` is that of a call still waiting or running. |
+| `-32600` | Not a JSON object (batches aren't supported), `jsonrpc` not `"2.0"`, `method` not a text, an `id` that is neither a text nor an integer, a key repeated in any object, or a line over 1 MiB. |
 | `-32601` | A method not in the table above, or not in the request's revision. |
 | `-32602` | `params` not an object; `tools/call` without a text `name`, with a name that isn't a vinex tool, or with `arguments` that aren't an object (absent means `{}`); the revision rows above. |
 | `-32022` | Modern `_meta` names a revision other than `2026-07-28`; `data` is `{"supported": ["2026-07-28"], "requested": …}`: the earlier revisions have no per-request version and are reached through `initialize`. |
@@ -1189,10 +1247,11 @@ value passes through binary floating point.
   argument, an empty `names`) are a `usage` error, `file` `null`, checked
   before any file is read.
 - A report list longer than 1,000 items (`changes`, `errors`, `warnings`, a
-  diagnostic's `names`, `overrides`, `inputs`) keeps its first 1,000, and
-  the object holding it gets `<list>_omitted`, the number left out, when
-  that is above 0, as `cause_omitted` does. Values asked for are never cut:
-  one too large for `--max-output` is `error[resource]`.
+  diagnostic's `names`) keeps its first 1,000, and the object holding it
+  gets `<list>_omitted`, the number left out, only when that is above 0.
+  What a call asks for is never cut (values, `vinex_inputs`' `inputs`,
+  `vinex_check`'s `overrides`): one too large for `--max-output` is
+  `error[resource]`.
 
 ### 15.5 Files
 
@@ -1241,7 +1300,9 @@ value passes through binary floating point.
   interrupted.
 - When stdin closes, the calls received are answered for at most one
   `--timeout` in total; then the server cancels the rest and exits 0, without
-  waiting for a call blocked reading a file.
+  waiting for a call blocked reading a file. A call received before stdin
+  closed may therefore write after the client is gone; when stdout is
+  closed, nothing more runs.
 
 ### 15.7 Agent instructions
 
@@ -1298,7 +1359,11 @@ The old table's `vinex_explain`, `vinex_query`, `vinex_add_row`, `vinex_delete_r
   changed since it was read"; `resource` gains "or the size of an MCP result
   (`--max-output`)".
 - **§14.3:** the optional `<list>_omitted` members of MCP results (D15) are listed next to
-  `cause_omitted`, as appearing only in `vinex mcp` results.
+  `cause_omitted`, as appearing only in `vinex mcp` results, and only when above 0.
+- **§14.4, exit 1 row (R5):** "all of them in JSON `errors`, each with its `names`"
+  gains "(in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with
+  `errors_omitted` and `names_omitted` counting the rest,
+  [§15.4](#154-results))".
 - Nothing else: file semantics, display, exit codes and existing JSON shapes don't change.
 
 ## 11. E2E acceptance test
@@ -1328,7 +1393,7 @@ of `PENDING` (S9): phase 1 delivers 1–4b, 5a, 6a, 7, 7a, 8, 21–23; phase 3 1
 | # | P | Input | Expected |
 |---|---|---|---|
 | 1 | 1 | `vinex mcp`, cwd `/` (roadmap) | exit 2; stderr exactly the §1.1 two lines; stdout empty |
-| 2 | 1 | `--root /`; with `HOME` (Windows: `USERPROFILE`) set to `<scratch>/home/alice`: `--root <scratch>/home/alice`, `--root <scratch>/home`; Unix: `--root <scratch>/vol` where `<scratch>/vol/home` is a symlink to `<scratch>/home` (the macOS data-volume shape); `--root <scratch>/nosuch`; Windows: `--root C:\`. Served: `--root <scratch>/workspaces/repo` (a devcontainer's shape). Unit tests of `root::refused` with an injected environment: `WSL_DISTRO_NAME` set → `/mnt/c` and `/mnt/c/Users` refused, `/mnt/c/Users/alice/p` served; unset → `/mnt/c` served | exit 2, `error[path]`, the §1.1 messages; the served one prints its `serving` line |
+| 2 | 1 | `--root /`; with `HOME` (Windows: `USERPROFILE`) set to `<scratch>/home/alice`: `--root <scratch>/home/alice`, `--root <scratch>/home`; Unix: `--root <scratch>/alias` where `<scratch>/alias` is a symlink to `<scratch>/home` (another path to a refused directory); `--root <scratch>/nosuch`; Windows: `--root C:\`. Served: `--root <scratch>/workspaces/repo` (a devcontainer's shape). Unit tests of `root::refused_set` with an injected home, mount table and `statfs` result (R4): macOS (`M` = `/System/Volumes/Data`) → `/System/Volumes/Data`, `/System/Volumes`, `/System` refused, `/System/Volumes/Data/Users/alice/p` served; Linux devcontainer (`M` = `/`, `/workspaces/repo` a bind mount) → `/workspaces/repo` served; WSL with `C:` as `9p` `aname=drvfs` at `/mnt/c` → `/mnt`, `/mnt/c`, `/mnt/c/Users`, `/mnt/c/Users/alice` refused, `/mnt/c/Users/alice/p` served; the same at `/c` (`[automount] root = /`) → `/c/Users/alice` refused | exit 2, `error[path]`, the §1.1 messages; the served one prints its `serving` line |
 | 3 | 1 | `vinex mcp --json`; `vinex mcp --json --root /` | exit 2; **stdout empty**; stderr the text refusals of §1.1 (N6) |
 | 4 | 1 | `--root <scratch>/root`, then close stdin | stderr `vinex mcp: serving <root> (vinex <version>)`; exit 0 within 5 s |
 | 4a | 1 | one write of `initialize`, a `vinex_eval` `{"expr":"1 + 1"}` call, then stdin closed at once (S4) | both responses, in order, the call's `display` `2`; exit 0 |
@@ -1344,7 +1409,7 @@ of `PENDING` (S9): phase 1 delivers 1–4b, 5a, 6a, 7, 7a, 8, 21–23; phase 3 1
 | 8 | 1 | `vinex_eval` `{"expr": "29 USD + 7%"}` (roadmap) | `isError: true`; `structuredContent` byte-equal to §1.2's (code `unit-mismatch`, hint `to increase by 7%, write  29 USD * (1 + 7%)`); `content[0].text` parses to it |
 | 9 | 4 | `vinex_set` `{"file": "pricing.vx", "assignments": {"churn": "3%/month"}, "get": ["ltv"]}` (roadmap) | `isError: false`; `values.ltv.value.display` `966.67 USD`, `values.ltv.was.display` `725 USD`, `written: false`; `pricing.vx` byte-identical |
 | 10 | 3 | `vinex_get` with `file` `../outside.vx` (roadmap); `<scratch>/outside.vx` absolute; `../missing.vx` and `<scratch>/missing.vx` (S5); Unix: `../locked.vx`, mode 000 | each `isError: true`, code `path`, message `` `<file as given>` is outside the root `<root>` ``, the same form whether the file exists, is missing or is unreadable; `outside.vx`'s marker in no output |
-| 11 | 3 | `vinex_get` on `in/link.vx` → `../../outside.vx` (Unix), on `dirlink/x.vx` and on `dirlink/missing.vx` with `dirlink` → `<scratch>` | `path`, `` `in/link.vx` resolves outside the root `<root>` `` (likewise the others, the missing one included); the target not named |
+| 11 | 3 | `vinex_get` on `in/link.vx` → `../../outside.vx` (Unix), on `dirlink/x.vx` and on `dirlink/missing.vx` with `dirlink` → `<scratch>`; with `outdir` → `<scratch>/away` (a directory beside the root): `outdir/../outside.vx` (exists) and `outdir/../missing.vx` (doesn't) (R3) | `path`, `` `in/link.vx` resolves outside the root `<root>` `` (likewise the others, the missing ones included: the two `outdir/..` requests get the same message form); the target not named |
 | 12 | 3 | `vinex_get` on `sub/../pricing.vx` and on `PRICING.VX` (macOS, Windows); a hard link `in/hard.vx` to `pricing.vx` read after `cat` of the original (N10, macOS) | values as for `pricing.vx`; `file` as given |
 | 13 | 3 | `vinex_get` `file` `-`; on Windows `\\localhost\c$\x.vx`, `C:x.vx`, `pricing.vx:s.vx`, and a missing file by its absolute path; a `file` with U+202E | `path`; on Windows no message holds `\\?\` (N8); the U+202E shown as `\u{202e}` in `message`, exact in `file` |
 | 14 | 4 | `vinex_calc` `{"file": "pricing.vx"}` after `vinex_set` with `write: true` | `set`: `written: true`; `calc`: `files[0].changes` the annotations; a second `calc`: `changes` `[]`; `vinex_check` → `ok: true` |
@@ -1361,7 +1426,7 @@ of `PENDING` (S9): phase 1 delivers 1–4b, 5a, 6a, 7, 7a, 8, 21–23; phase 3 1
 | 22 | 1 | a batch; `"jsonrpc":"1.0"`; `"id": 1.5`; `"id": null`; `"id": true`; `{"write":false,"write":true}` inside arguments; `"id":1,"id":2`; a 2 MiB line | `-32600` each; with `id` for `1.0` and the repeated `write`; without an `id` member for the others |
 | 23 | 1 | `resources/list`; `tools/call` with `vinex_explain`; with `arguments: []`; a 2026 request without `clientCapabilities`; `_meta` version `2099-01-01` | `-32601`; `-32602` ×3; `-32022` with `data` `{"supported":["2026-07-28"],"requested":"2099-01-01"}` |
 | 23a | 3 | (S2, S3) `tools/call` `vinex_calc` on a stale `pricing.vx` **without `id`**; `{"jsonrpc":"2.0","id":5,"result":{}}`; `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"vinex_eval","arguments":{"expr":"\ud800"}}}`; a last `ping` without `\n` before end of input; after `initialize` at `2025-06-18`, bytes `ff fe` then `ping` | no response, `pricing.vx` byte-identical; no response, one stderr line; `-32700` without `id`; the `ping` answered; no response to `ff fe` (a stderr line), the `ping` answered |
-| 23b | 4 | (S3) call `1` (a slow `vinex_calc`) running: `notifications/cancelled` naming `"1"`; a `tools/call` with `id` `1` | call `1` still answered; `-32600` with `id` `1`, and call `1`'s own result follows |
+| 23b | 4 | (S3, R7) call `1` (a slow `vinex_calc`) running: `notifications/cancelled` naming `"1"`; a `tools/call` with `id` `1` | call `1` still answered, exactly one response with `id` `1`; one stderr line for the duplicate, which isn't run |
 | 24 | 4 | §3.4's five argument errors | `isError: true`, `usage`, those messages |
 | 25 | 4 | a write while another process changes the file between read and write (a hook compiled only with `debug_assertions`: `VINEX_TEST_PAUSE_BEFORE_SAVE_MS` pauses after the last cancellation check and before `files::save`, and the test rewrites the file meanwhile; it executes nothing) — CLI `calc` and `vinex_calc` | `path`, `` changed since vinex read it ``; the other process's content kept |
 | 26 | 4 | for cases 8, 9, 14: the CLI equivalent with `--json` | `structuredContent` byte-equal to its stdout (MCP-worded hints excepted, none in these cases). Case 10 has no CLI equivalent: the CLI has no root (S9) |
@@ -1399,10 +1464,12 @@ push.
 error, give up after the tries without publishing `vinex`, `--expect` refusing a
 different tarball, the three metadata fields on every package); the seven tarballs as
 release assets in `global`, attested, in `verify-assets.sh`; `npm-check` (×6) with the
-pinned Verdaccio; `scripts/mcp-smoke.py`; the launcher's §1.5 message. Opens the draft PR.
-Acceptance: `npm-check` green on six runners for the branch's build **and** for alpha.1's
-tarballs (`--release v0.1.0-alpha.1`), whose integrities the Handover records (S11).
-Then **H2** (D9) may run.
+pinned Verdaccio; `scripts/mcp-smoke.py`; the launcher's §1.5 message; `npm-pack-alpha1`
+and `npm-check-alpha1` (§8.2). Opens the draft PR. Acceptance: `npm-check` (five steps)
+green on six runners for the branch's build, and `npm-check-alpha1` (four steps, no
+smoke: alpha.1 has no `mcp`) green on six runners for the `npm-v0.1.0-alpha.1` artifact;
+the Handover records the run and the artifact's `integrities.txt` (S11, R1, R2). Then
+**H2** (D9) may run.
 
 | New check | Made red by (pushed, then dropped) |
 |---|---|
@@ -1412,13 +1479,16 @@ Then **H2** (D9) may run.
 | `npm-check` `install -g` step | the `bin` field removed from `vinex`'s `package.json` |
 | `npm-check` `--omit=optional` step | the expected hint text changed by a word |
 | Verdaccio missing | `npm ci` of `packaging/verdaccio` skipped: the job fails, never skips |
+| `npm-pack-alpha1` | `gh attestation verify` given a wrong `--signer-workflow` |
+| `npm-check-alpha1` (each of its four steps) | the same plants as `npm-check`'s, on the artifact's launcher |
 | `verify-assets.sh` with tarballs | one tarball left out of the release assets |
 
 **Phase 3 — Reading tools and paths.** Move `get`, `check` and `inputs` into
-`src/commands.rs`; `src/root.rs` (§4.1–4.2, Unix and Windows, lexical-then-identity
-containment, WSL and data-volume refusals, display without `\\?\`); `vinex_eval` with
+`src/commands.rs`; `src/root.rs`'s request paths (§4.2, Unix and Windows,
+lexical-then-identity containment, display without `\\?\`; the root checks of §4.1,
+D6's whole refused set included, are phase 1's); `vinex_eval` with
 `file`, `vinex_get`, `vinex_check`, `vinex_inputs`; §3.5's wording; `--max-output`;
-D15's caps for `errors`, `warnings`, `names`, `overrides`, `inputs`; §2.2's wire rows
+D15's caps for `errors`, `warnings`, `names` (never `inputs` or `overrides`); §2.2's wire rows
 that need no worker (notifications not run, client responses ignored, lone surrogates,
 the last line without `\n`, the 2025-06-18 no-response rule). Acceptance: the phase-3
 cases; SPEC §15.5. Push; CI run recorded. No new CI check.
@@ -1602,16 +1672,16 @@ containment (§4.2) doesn't depend on either.
 | D3 | `content` of a result | (a) the same JSON as `structuredContent`; (b) the CLI's text output (`ltv = 966.67 USD    (was 725 USD)`, compiler-style errors), JSON only in `structuredContent` | **(a)**: MCP says SHOULD; one rendering; the model sees `display`, `code`, `hint` and the exact `fraction`. M11 measures tokens and accuracy; (b) can be revisited only in 0.2 (result shapes are contract) |
 | D4 | `outputSchema` | (a) the small open envelope (§3.2); (b) none; (c) the full v1 envelope per tool, bundled | **(a)**: honest, tiny; (c) adds ~60 KB to every `tools/list`, which some clients pass to the model |
 | D5 | Resource limits | (a) server flags only, applied per call; (b) also per-request arguments that can only lower them | **(a)**: least contract; a request can't loosen what the person set |
-| D6 | Roots refused (redefined in draft 2, S6) | (a) a path with no parent (`/`, drive and share roots); home and its ancestors; a directory whose `Users`/`home` child is home's parent (macOS `/System/Volumes/Data`); under WSL `/mnt/<letter>` and `/mnt/<letter>/Users`; other mount points served; (b) (a) plus **every mount point**; (c) exactly roadmap §7's list | **(a)**: closes the second paths to every user's files that (c) misses, and keeps devcontainers' `/workspaces/<repo>` (a bind mount) working, which (b) breaks (§4.1); amendment §17 |
+| D6 | Roots refused (redefined in draft 2, S6, and again in draft 3, R4) | (a) a path with no parent (`/`, drive and share roots); by identity, the home directory, its ancestors, the mount point of the file system holding it and that mount point's ancestors; under WSL each Windows drive's mount point, its ancestors, its `Users` and every directory in it; everything else served; (b) (a) plus **every mount point**; (c) exactly roadmap §7's list | **(a)**: one rule that follows where home actually lives, so it covers macOS's `/System/Volumes/Data` and its parents, a Docker bind of `/home`, the Windows home under WSL wherever drives are mounted, without listing layouts; devcontainers' `/workspaces/<repo>` stays served, which (b) breaks; (c) misses all of these (§4.1); amendment §17 |
 | D7 | A file changed between read and write | (a) refused, for the CLI and MCP (SPEC §14.6); (b) MCP only; (c) last writer wins | **(a)**: an agent's `calc` would otherwise revert an edit saved meanwhile; the CLI has the same race, smaller |
 | D8 | npm layout | (a) `vinex` + six `@vinexhq/vinex-<os>-<cpu>` optional dependencies, launcher, no scripts; (b) a postinstall download; (c) all under `@vinexhq/vinex` | **(a)**: §13 Q1; unscoped `vinex` gives `npx -y vinex@…`; (c) makes every config longer |
-| D9 | npm's first versions | (a) after phase 2, the human publishes **`0.1.0-alpha.1`**'s seven packages by hand (built by `npm-packages.sh` from the attested alpha.1 archives, `npm-publish.sh`, 2FA), reserving the names with the real alpha; then configures trusted publishing; from alpha.2, `publish.yml`; (b) the same with alpha.2, after M5 merges; (c) a token in the `npm` environment for the first publish | **(a)**: the names are reserved weeks earlier, by a real release (roadmap D3: no placeholders); trusted publishing needs the packages to exist; no token is ever stored. The tarballs H2 publishes are the ones `npm-check` ran in phase 2, checked by integrity (`--expect`, S11). **Gap, stated:** alpha.1 on npm has no provenance, against roadmap §3/§10's "npm published with provenance" (amended in §17); alpha.1's npm packages have no MCP command (README says alpha.2) |
+| D9 | npm's first versions | (a) after phase 2, the human publishes **`0.1.0-alpha.1`**'s seven packages by hand (built once in CI by `npm-packages.sh` from the attested alpha.1 archives, downloaded as the run's artifact, `npm-publish.sh --expect`, 2FA), reserving the names with the real alpha; then configures trusted publishing; from alpha.2, `publish.yml`; (b) the same with alpha.2, after M5 merges; (c) a token in the `npm` environment for the first publish | **(a)**: the names are reserved weeks earlier, by a real release (roadmap D3: no placeholders); trusted publishing needs the packages to exist; no token is ever stored. The tarballs H2 publishes are the files `npm-check-alpha1` ran in phase 2, downloaded, not rebuilt, and checked by integrity (`--expect`, S11, R2). **Gap, stated:** alpha.1 on npm has no provenance, against roadmap §3/§10's "npm published with provenance" (amended in §17); alpha.1's npm packages have no MCP command (README says alpha.2) |
 | D10 | npm tarballs and `vinex.rb` | (a) built in the release run, attested release assets, published byte for byte; (b) rebuilt at publish time from the archives | **(a)**: the npm tarballs `npm-check` ran are the bytes published (M4's rule). For `vinex.rb` the formula `brew-check` installs differs from the published one in its URL prefix only (checked by `brew-check`'s equivalence step), and the published file itself is installed and tested by the tap's `update.yml` before it is committed (S14); the release gains 8 assets |
 | D11 | Homebrew formula | (a) our generator from `sha256.sum`, with a `test do` block; (b) dist's `homebrew` installer | **(a)**: dist's has no test block and aliases for unbuilt targets (§13 Q2); ours is 40 lines, tested offline |
 | D12 | Updating the tap | (a) the tap's own workflow, dispatched by the human, fetches and verifies the attested `vinex.rb`; (b) `publish.yml` pushes with a token for the tap in a `homebrew` environment | **(a)**: no credential crosses repositories; one click per release |
 | D13 | Configs for GUI apps | (a) the vinex binary by absolute path (installer or Homebrew), npx with `env.PATH` as the alternative; (b) `npx` everywhere | **(a)**: §13 Q1 (8); terminal clients (Claude Code) use `npx` |
 | D14 | Version | `0.1.0-alpha.2` for M5, bumped in phase 5 (with the README configs that name it) | **yes** |
-| D15 | Long report lists in MCP results (new in draft 2, S7) | (a) lists of the report (`changes`, `errors`, `warnings`, `names`, `overrides`, `inputs`) keep their first 1,000 items plus `<list>_omitted`; values never cut; (b) exempt `changes` from `--max-output`, nothing capped; (c) a `vinex_calc` argument to leave `changes` out | **(a)**: a 100,000-row `calc` works over MCP at about 50 KB instead of failing at 4M; one rule for every list, modelled on `cause_omitted`, additive under schema 1; (b) floods the client with 4.5 MB; (c) adds contract and the agent must know to use it |
+| D15 | Long report lists in MCP results (new in draft 2, S7; narrowed in draft 3, R5) | (a) by-product lists (`changes`, `errors`, `warnings`, a diagnostic's `names`) keep their first 1,000 items plus `<list>_omitted` (only when above 0); what the call asks for (values, `vinex_inputs`' `inputs`, `vinex_check`'s `overrides`) never cut; (b) exempt `changes` from `--max-output`, nothing capped; (c) a `vinex_calc` argument to leave `changes` out | **(a)**: a 100,000-row `calc` works over MCP at about 50 KB instead of failing at 4M; nothing an agent asked for is silently cut; additive under schema 1; (b) floods the client with 4.5 MB; (c) adds contract and the agent must know to use it |
 
 ### Settled (done as described unless you object)
 
@@ -1622,7 +1692,9 @@ containment (§4.2) doesn't depend on either.
 - No response after a cancelled call, even one whose write completed (N4); end of input
   answers the calls received within one `--timeout` (S4); `EPIPE` exits 0.
 - `vinex mcp` refusals are text on stderr, `--json` or not (N6).
-- Paths outside the root get the same answer whether they exist or not (S5).
+- Paths outside the root get the same answer whether they exist or not, `..` after a
+  symlink included (S5, R3).
+- A `tools/call` reusing an in-progress `id` is ignored, not answered (R7).
 - `--timeout 30s` and `--max-output 4M` defaults for `vinex mcp`; other limits as the CLI.
 - Values as text in tool arguments; `additionalProperties: false`; `file` singular.
 - Root containment by identity; the after-open check; hard links accepted (documented).
@@ -1637,7 +1709,7 @@ repositories or tokens, dispatch workflows or approve environments.
 | # | When | Step |
 |---|---|---|
 | H1 | now | Sign off this design (D1–D15). |
-| H2 | after phase 2, under D9 (a) | Prerequisites: 2FA on for the npm account, npm ≥ 11.15.0, no granular token with bypass-2FA. On your machine, from a checkout of the branch: `scripts/npm-packages.sh --release v0.1.0-alpha.1 out/` (downloads and verifies the archives), `npm login`, `scripts/npm-publish.sh --expect <phase 2's Handover integrities> out/ 0.1.0-alpha.1 alpha` (refuses any tarball other than those `npm-check` ran; 2FA prompts). Then for each of the seven packages `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish` (or its web page). Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass, deployment refs `main` and tags `v*`, no secrets. Record U4. |
+| H2 | after phase 2, under D9 (a) | Prerequisites: 2FA on for the npm account, npm ≥ 11.15.0, no granular token with bypass-2FA. On your machine, from a checkout of the branch: `gh run download <phase 2's run> -n npm-v0.1.0-alpha.1 -D out/` (the tarballs CI built and checked; nothing is rebuilt), `npm login`, read `out/integrities.txt` and check it equals the Handover's copy, `scripts/npm-publish.sh --expect out/integrities.txt out/ 0.1.0-alpha.1 alpha` (refuses any tarball other than those `npm-check-alpha1` ran; 2FA prompts). Then for each of the seven packages `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish` (or its web page). Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass, deployment refs `main` and tags `v*`, no secrets. Record U4. |
 | H3 | after phase 5 | Client checks with a binary built from the branch (`cargo build --release`, absolute path): **Claude Desktop launched from the Dock** (roadmap): the six tools listed, `vinex_eval` of `29 USD + 7%` shows the error and hint, a `vinex_get` outside the root refused. Optionally Cursor and VS Code with §1.3's configs (U3). Report what you saw. |
 | H4 | before phase 6 ends | Create the public repository `vinexhq/homebrew-tap` and push `packaging/homebrew-tap/`'s files to it yourself (agents never push to a repository's default branch); Actions permissions: `contents: write` for its workflows. |
 | H5 | after phase 6 | Add `npm-check` and `brew-check` to `main`'s required checks; review and merge the PR. |
@@ -1646,8 +1718,9 @@ repositories or tokens, dispatch workflows or approve environments.
 ## 17. Roadmap amendments (applied after sign-off)
 
 - **§7, Project root, MCP:** "the resolved root is a filesystem or drive root, or the
-  user's home directory" gains "or a directory holding it, or holding the users'
-  directory under another name, or under WSL a Windows drive (M5 design D6)".
+  user's home directory" gains "or a directory holding it, the mount point of the file
+  system holding it or a directory holding that, or under WSL a Windows drive, a
+  directory holding one, its `Users` or a profile in it (M5 design D6)".
 - **§3, Distribution:** "npm published with provenance" gains "(from the first version
   published by `publish.yml`; the first, published by hand, has none: M5 design D9)".
 - **§8, M5 acceptance:** "`vinex_set` on `tests/fixtures/pricing.vx`" becomes "on

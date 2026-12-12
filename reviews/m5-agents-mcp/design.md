@@ -647,3 +647,212 @@ against the published `schema.json` of `2025-06-18`, `2025-11-25` and `2026-07-2
   moves to phase 5 (S9). Added to Settled: the era table, `destructiveHint: true` for
   `vinex_calc`, no response after a cancelled write, the bounded end-of-input drain,
   stderr-only refusals, the uniform answer for outside paths.
+
+## Re-review (draft 2)
+
+- **Reviewer:** the same adversarial reviewer agent (Claude Opus 5.5), scoped fix re-review
+- **Diff:** `git diff b7e7ffa..c6d9891` (`plans/m5-agents-mcp.md` draft 2, the Resolution
+  above)
+- **Date:** 2026-12-12
+
+**Verified resolved:**
+- **B1:** no `"id": null` anywhere. Errors without an id omit the member, which
+  `JSONRPCErrorResponse` of 2025-11-25 and 2026-07-28 allows, and 2025-06-18 is handled
+  by not answering.
+- **B2:** `ttlMs`/`cacheScope` (plus `resultType`, and `serverInfo` in `_meta`) are on
+  `server/discover` and `tools/list`, matching `required` in the 2026-07-28 schema.
+- **S1, S2, S3, S8, S10, S12, S13, S14, S15, S16, S17.**
+- **S4, S5, S6, S7, S9, S11:** resolved except for the points below.
+- The era table matches the schema and the versioning page:
+  - `server/discover` requires `params._meta`;
+  - `ping` and `initialize` don't exist in 2026-07-28;
+  - the 2026 `_meta` rule holds regardless of earlier messages.
+
+Still open, or introduced by draft 2:
+
+### Should-fix
+
+**R1. S11 is not resolved: phase 2's alpha.1 acceptance can't pass.**
+- **What draft 2 says:**
+  - §8.2: in phase 2, `npm-check` "also runs on the seven tarballs `npm-packages.sh
+    --release v0.1.0-alpha.1` builds".
+  - §12, phase 2's acceptance: "`npm-check` green on six runners … **and** for alpha.1's
+    tarballs".
+  - One of `npm-check`'s five steps is `mcp-smoke.py`, which runs `npx -y
+    vinex@<version> mcp --root <scratch>` and expects `vinex_eval` in `tools/list`.
+- **Why it can't pass:** `0.1.0-alpha.1` has no `mcp` command (D9 says so itself).
+- **Scenario:** `npm-check` on alpha.1's tarballs, smoke step. `vinex mcp` exits 2
+  (`error[usage]`, an unknown command), so the step is red. Phase 2 can never meet its
+  acceptance, and H2 is blocked.
+- **Fix:** for alpha.1's tarballs, run the four steps that apply (`--version`, `eval`,
+  `install -g`, `--omit=optional`) and say why the smoke step is skipped.
+
+**R2. S11's `--expect` assumes `npm pack` gives identical bytes across machines. Nothing
+shows that, and draft 2 doesn't say which integrities are recorded.**
+- **What draft 2 says:**
+  - §8.2: each of the six runners builds alpha.1's tarballs and "prints each tarball's
+    `sha512`".
+  - H2 rebuilds them on the human's machine (`npm-packages.sh --release … out/`), then
+    publishes with `--expect <phase 2's Handover integrities>`.
+- **Why that's not enough:** the POC (§13 Q1 (6)) only showed that a tarball's integrity
+  equals the registry's copy *of that same tarball*. It never showed that two builds on
+  different machines agree.
+- **What can make builds differ:** gzip output follows the zlib bundled with each Node
+  version, and mode bits can differ when packing on Windows (`bin/vinex` 755).
+- **Scenarios:**
+  - The windows-latest runner and the macos-15 runner print different integrities for
+    `@vinexhq/vinex-linux-x64`, and nothing says which one goes in the Handover.
+  - The human's Node 25 rebuild matches neither, so `--expect` refuses at H2 and there's
+    no recovery path.
+- **Fix:** build the tarballs once, in one job, and upload them as a run artifact. Every
+  `npm-check` runner tests those same files. H2 downloads that artifact (`gh run
+  download <run>`) and publishes it with `--expect`, so nothing is rebuilt locally. Or, if
+  rebuilding is kept, prove cross-machine determinism in phase 2 (the same integrities
+  from all six runners and from the human's machine).
+
+**R3. S5 leaves an oracle open: `..` is folded lexically after a symlink.**
+- **What draft 2 says:**
+  - §4.2 step 3 folds `.` and `..` "without touching the file system".
+  - Step 4: when resolving fails and the folded spelling is inside, "canonicalize the
+    deepest ancestor that resolves". It doesn't say whether that is an ancestor of the
+    folded path or of the path as joined.
+- **Why folding goes wrong:** the OS resolves `link/..` to the *parent of `link`'s
+  target*, so folding it to the root's path is wrong.
+- **Scenario:**
+  - A cloned repository holds `link → /Users/alice/.aws/x` (git stores symlinks).
+  - `{"file":"link/../credentials.vx"}` folds to `<root>/credentials.vx`, which is
+    lexically inside.
+  - If the file exists, it resolves to `/Users/alice/.aws/credentials.vx` and the
+    answer is "resolves outside the root".
+  - If it's missing, canonicalize fails and the deepest resolvable ancestor *of the
+    folded path* is `<root>`, which is inside. The answer is then "cannot read
+    `link/../credentials.vx`: No such file or directory".
+  - So existence outside the root is revealed through any outward symlink in the
+    repository. Case 11 covers `dirlink/missing.vx` but not `dirlink/../x.vx`.
+- **Fix:**
+  - Take the deepest resolvable prefix of the **unfolded** joined path. If it resolves
+    outside by identity, answer "resolves outside", whatever the folded spelling says.
+  - Add `dirlink/../missing.vx` and `dirlink/../outside.vx` to case 11, expecting the
+    same message for both.
+
+**R4. S6's new rules still serve directories that hold a home directory.**
+- **The Windows home under WSL:** draft 2 refuses `/mnt/<letter>` and
+  `/mnt/<letter>/Users`, and case 2 asserts `/mnt/c/Users/alice/p` is served. It never
+  refuses `/mnt/c/Users/alice`, the Windows home directory.
+  - **Scenario:** `vinex mcp --root /mnt/c/Users/alice` under WSL is served (it holds
+    `.ssh`, `AppData` and every project). Natively, `vinex.exe mcp --root
+    C:\Users\alice` is refused, so the same directory is refused on one path and served
+    on the other.
+- **WSL drives mounted elsewhere:** the rule names `/mnt/` literally. WSL's
+  `/etc/wsl.conf` `[automount] root = /` (a common setting) mounts the drives at `/c`,
+  `/d`, so `--root /c` is served.
+- **macOS, one level up:** the new "child `Users` or `home`" rule catches
+  `/System/Volumes/Data` but not its parent.
+  - **Scenario:** `--root /System/Volumes`. It has no parent issue, isn't on
+    `/Users/alice`'s ancestor walk, and has no direct child `Users` (its child is
+    `Data`), so it is served while holding `Data/Users/*`.
+- **Fix:** replace the shape-based rules with one that follows mounts:
+  - Find the mount point of the filesystem that holds the home directory (`statfs`
+    `f_mntonname` on macOS, `/proc/self/mountinfo` on Linux). Refuse that mount point and
+    every path ancestor of it, in addition to home and its ancestors. That gives
+    `/System/Volumes/Data`, `/System/Volumes` and `/System` on macOS, and only `/` in a
+    devcontainer, where `/workspaces/<repo>` stays served.
+  - Under WSL, take the Windows drives from `/proc/self/mountinfo` (filesystem types
+    `9p`/`drvfs`) rather than `/mnt/<letter>`, and refuse each drive root, its `Users`,
+    and the `Users` children. Add `/mnt/c/Users/alice` and `/System/Volumes` to case 2.
+
+**R5. D15 caps `inputs`, which contradicts its own "values are never capped" and leaves
+the agent stuck.**
+- **What draft 2 says:** §3.3 and SPEC §15.4: "Values are never capped: a list, a table
+  or a column the request asked for is whole or refused". Yet `inputs`' `inputs` list is
+  capped at 1,000.
+- **Why that's a value:** each entry carries the input's `value`, and the list is exactly
+  what `vinex_inputs` was asked for. Over MCP there is no paging or filter argument.
+- **Scenario:** a model with 1,500 inputs. `vinex_inputs` returns 1,000 entries and
+  `"inputs_omitted": 500`. The agent can't learn the omitted inputs' names, so it can't
+  `vinex_get` them either: a dead end the CLI doesn't have.
+- **SPEC §14.4 isn't amended:** it still says "all of them in JSON `errors`", while D15
+  caps `errors` at 1,000 in MCP results, and §10.2 still says "Nothing else" changes.
+- **Fix (one of):**
+  - Treat `inputs` as a value: whole, or `--max-output`'s `resource`. A 1,500-input
+    list is a few hundred KB, well under 4M.
+  - Keep the cap and add paging (`offset`) to `vinex_inputs`. That is new contract.
+
+  Either way, amend §14.4's sentence for MCP results.
+
+### Nits
+
+- **R6.** SPEC §15.4 (draft 2) says `<list>_omitted` appears "when that is above 0, as
+  `cause_omitted` does". SPEC §14.3's `cause_omitted` is always present (`0`
+  otherwise). Either always emit the new members, or drop "as `cause_omitted` does".
+- **R7.** Duplicate in-flight `id` (§2.2, case 23b): the reply is `-32600` *with `id`
+  `1`*, and then call `1`'s own result follows. The client receives two responses
+  carrying id `1` and correlates the first, an error, to its pending request. Ignoring
+  the duplicate with a stderr line (as for client responses) avoids the ambiguous
+  response. The client broke a MUST NOT, so this is low stakes.
+- **R8.** §4.4 says "the agent can always run the `calc` its instructions tell it to".
+  Caps are per list, so up to 1,000 diagnostics, each with up to 1,000 `names`, can still
+  exceed 4M. A `calc` that hits `--max-output` writes nothing (§15.6). Say "nearly
+  always", or count capped report lists outside `--max-output`.
+- **R9.** End-of-input drain (§4.5): when the client has exited, the queued calls still
+  run, and a queued `vinex_set` `write: true` writes the file. Only the first
+  response's `EPIPE` stops the rest. That's reasonable, but SPEC §15.6 should say that
+  calls received before end of input may write after the client is gone.
+
+**Verdict:** no blockers; 5 should-fix (R1–R5) and 4 nits remain. CHANGES REQUESTED,
+scoped to these items.
+
+### Resolution (draft 3)
+
+All in draft 3 of `plans/m5-agents-mcp.md`.
+
+- **R1 — fixed.** alpha.1's tarballs run in a separate `npm-check-alpha1` job with the
+  four steps alpha.1 can pass (`--version`, `eval`, `install -g`, `--omit=optional`); the
+  smoke step is left out because alpha.1 has no `mcp`, and the branch's own tarballs
+  still run it in `npm-check`. §8.2, phase 2's acceptance and red-check table (§12).
+- **R2 — fixed (the reviewer's first option).** `npm-pack-alpha1` builds the seven
+  tarballs once, on one runner, and uploads them with `integrities.txt` as the run
+  artifact `npm-v0.1.0-alpha.1` (90 days); `npm-check-alpha1` (×6) tests those files.
+  H2 downloads the artifact (`gh run download`), checks `integrities.txt` against the
+  Handover's copy and publishes with `npm-publish.sh --expect out/integrities.txt`.
+  Nothing is rebuilt, so cross-machine `npm pack` determinism is never assumed; an
+  expired artifact means the human re-runs the job and the new integrities are
+  re-recorded. §8.2, §8.3 (`--expect` refuses unlisted tarballs), §12 phase 2, §15 D9,
+  §16 H2.
+- **R3 — fixed.** §4.2 step 4: when resolving fails and the spelling is lexically
+  inside, the longest OS-resolvable prefix of the **unfolded** joined path decides
+  ("resolves outside" if that prefix is outside, the OS's reason only if it is inside);
+  step 3 says folding never stands in for resolving (`link/..` is the parent of the
+  target). Case 11 adds `outdir/../outside.vx` and `outdir/../missing.vx`, expecting the
+  same message form.
+- **R4 — fixed; D6 changed.** §4.1 replaces the per-layout rules with one refused set,
+  compared by identity: home and its ancestors; the mount point of the file system
+  holding home (`statfs` `f_mntonname`, `/proc/self/mountinfo`, `GetVolumePathNameW`) and
+  its ancestors; under WSL, each Windows drive found in `mountinfo` (`drvfs`, or `9p`
+  with `aname=drvfs`), its ancestors, its `Users` and every directory in it. That
+  covers `/System/Volumes`, `/mnt/c/Users/alice` and drives mounted at `/c`, and serves
+  `/workspaces/<repo>` (home's mount is `/` in a devcontainer). SPEC §15.1, case 2 (unit
+  tests with an injected mount table for macOS, devcontainer, WSL at `/mnt` and at `/`),
+  D6, §17 amendment, §4.6.
+- **R5 — fixed; D15 changed.** What a call asks for is never capped: values,
+  `vinex_inputs`' `inputs` and, for the same reason, `vinex_check`'s `overrides` with
+  `overrides: true`. Only by-product lists are capped (`changes`, `errors`, `warnings`,
+  a diagnostic's `names`). §3.3, SPEC §15.4, D15, phase 3. §10.2 now amends SPEC §14.4's
+  exit-1 row ("all of them in JSON `errors`") for MCP results.
+- **R6 — fixed.** `<list>_omitted` stays present only when above 0, so short results are
+  byte-equal to the CLI's; the wording now says "unlike `cause_omitted`" (§3.3, SPEC
+  §15.4, §10.2's §14.3 entry).
+- **R7 — fixed.** A `tools/call` reusing an in-progress `id` is ignored with a stderr
+  line, never answered (§2.2, §2.3 table, SPEC §15.2, case 23b: exactly one response
+  with `id` `1`).
+- **R8 — fixed.** §4.4 says "nearly always", and names the remaining case (1,000
+  diagnostics × 1,000 names over 4M writes nothing; the hint says to fix errors first or
+  raise `--max-output`).
+- **R9 — fixed.** §4.5 and SPEC §15.6: a call received before end of input, a write
+  included, may run after the client is gone; a closed stdout stops the rest.
+
+**Decision changes:** D6 (a) is redefined (mount-based refused set instead of
+per-layout rules); D15 (a) is narrowed (`inputs` and `overrides` never capped). D9's
+recommendation is unchanged; its procedure now publishes CI's artifact instead of a local
+rebuild. Added to Settled: duplicate in-flight ids ignored; `..` after a symlink gives
+no existence oracle.
