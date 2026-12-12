@@ -21,6 +21,7 @@ pub mod report;
 pub mod resolve;
 pub mod root;
 pub mod text;
+pub mod tools;
 pub mod units;
 pub mod util;
 pub mod value;

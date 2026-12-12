@@ -34,7 +34,15 @@ num-traits = "0.2"
 # Markdown files: `vinex` blocks are found per CommonMark (SPEC §14.5); fences
 # are too subtle to match by hand. No HTML rendering, so no default features.
 pulldown-cmark = { version = "0.13", default-features = false }
-serde_json = "1"
+# `vinex mcp`'s request reader is a `serde::de::Visitor` (it refuses a key
+# repeated in an object and counts nesting itself): `serde_core`, the traits
+# serde_json itself depends on, is a direct dependency for them. No new crate.
+serde_core = "1"
+# `vinex mcp` reads requests nested up to 128 levels, counting the depth
+# itself, so serde_json's own limit (127) is turned off for that reader
+# (`disable_recursion_limit`, which `unbounded_depth` provides). The tests
+# read JSON values nested 256 levels deep (§14.3) the same way.
+serde_json = { version = "1", features = ["unbounded_depth"] }
 # Names are normalised to NFKC and must be XID identifiers (SPEC §4.3,
 # UAX #31). Pinned: the Unicode version they carry (18.0) is part of the
 # language, and changes only deliberately (`unicode_versions_match_the_spec`).
@@ -71,9 +79,6 @@ windows-sys = { version = "0.101", features = [
 # 2020-12, with `unevaluatedProperties` for the closed overlay). Chosen over
 # `jsonschema` in the M3a phase 1 POC: half the build time. Test-only.
 boon = "=0.6.1"
-# The tests read JSON values nested 256 levels deep (§14.3), deeper than
-# serde_json's default recursion limit. Test builds only.
-serde_json = { version = "1", features = ["unbounded_depth"] }
 
 # The profile dist builds release archives with.
 [profile.dist]

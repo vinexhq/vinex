@@ -30,10 +30,13 @@ and fix the spec first if the spec is what changes.
 | `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, safe file I/O and the write engine, CLI |
 | `src/commands.rs` | the commands as library functions writing to an `Output` (CLI streams or an MCP buffer) |
 | `src/root.rs` | `vinex mcp`'s root: identity, the refused set (D6), path display; request paths from phase 3 |
+| `src/mcp.rs` | the MCP server: JSON-RPC lines, protocol eras, dispatch, the stdio loop |
+| `src/tools.rs` | the MCP tool table, argument checking, the agent instructions |
 | `src/markdown.rs` | `vinex` blocks in Markdown, found per CommonMark (`pulldown-cmark`) and mapped back to file bytes (SPEC §14.5) |
 | `tests/cli.rs` | end-to-end tests through the binary |
 | `tests/builtins.rs`, `tests/builtins/` | M3b acceptance test; the built-ins' characterisation files, whose `closed-form` references `scripts/oracle.py` recomputes |
 | `tests/safety.rs` | M1a acceptance test: every crash, hang and unsafe-write case, through the binary |
+| `tests/mcp.rs` | M5 acceptance test: the MCP server through the binary |
 | `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown; run in CI), known findings in `fuzz/KNOWN.md` |
 | `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
 | `reviews/` | adversarial reviews for the feature in progress |

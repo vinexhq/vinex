@@ -770,6 +770,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "pulldown-cmark",
+ "serde_core",
  "serde_json",
  "unicode-ident",
  "unicode-normalization",
