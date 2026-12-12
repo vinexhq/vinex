@@ -157,6 +157,56 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
 
+  # Roadmap §3 on the binaries this run built (design S7): each target's
+  # archive, extracted and timed by scripts/perf.py against that target's
+  # limits. On a release run, these are the bytes published.
+  perf:
+    name: perf (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: local-${{ matrix.target }}
+          path: ${{ runner.temp }}/local
+      - name: Extract the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/local/vinex-$TARGET.tar.gz" -C "$RUNNER_TEMP/extracted"
+          ls -l "$RUNNER_TEMP/extracted/vinex-$TARGET"
+      # Every case within the default resource limits and its limit for
+      # this target (scripts/perf.py: 3x its median on this runner, 1.5x
+      # its worst, and its roadmap ceiling). On aarch64-apple-darwin only,
+      # limits are scaled by the runner's speed (a Python benchmark,
+      # capped at 1.5x), and of the roadmap ceilings only balance.vx's.
+      - name: Run the performance cases
+        shell: bash
+        run: |
+          set -o pipefail
+          vinex="$RUNNER_TEMP/extracted/vinex-$TARGET/vinex"
+          echo "binary: $vinex"
+          {
+            echo "## perf: $TARGET, from vinex-$TARGET.tar.gz"
+            echo
+            python3 scripts/perf.py "$vinex" --enforce "$TARGET"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Installs this run's artifacts on clean runners (§7). PENDING: the targets
   # not built yet, where the installer must still refuse the platform.
   install-check:
