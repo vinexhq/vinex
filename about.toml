@@ -1,0 +1,48 @@
+# cargo-about 0.9.3: renders about.hbs into THIRD-PARTY-NOTICES.txt, the
+# notices of every crate the release binaries contain
+# (plans/m4-installable-alpha.md §4). Regenerate after changing dependencies:
+#   cargo about generate --frozen about.hbs -o THIRD-PARTY-NOTICES.txt
+# The same licences as deny.toml's `allow`.
+accepted = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib", "Unlicense"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# The release targets (dist-workspace.toml).
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+]
+
+# windows-sys and windows-link indent their licence files, below the scan's
+# confidence: without these, the notices would carry the generic MIT text
+# without Microsoft's copyright line. If a new version changes a file, its
+# checksum no longer matches: cargo-about warns, and the CI `notices` job
+# fails on any warning.
+[windows-sys.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-sys.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[[windows-sys.clarify.files]]
+path = "license-apache-2.0"
+license = "Apache-2.0"
+checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+
+[windows-link.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-link.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[[windows-link.clarify.files]]
+path = "license-apache-2.0"
+license = "Apache-2.0"
+checksum = "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"

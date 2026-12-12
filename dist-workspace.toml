@@ -20,3 +20,5 @@ targets = [
 unix-archive = ".tar.gz"
 install-path = ["$XDG_BIN_HOME/", "$XDG_DATA_HOME/../bin", "~/.local/bin"]
 install-updater = false
+# Added to every archive, beside README.md and the LICENSE-* files dist adds itself.
+include = ["THIRD-PARTY-NOTICES.txt"]
