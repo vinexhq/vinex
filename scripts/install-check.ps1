@@ -10,9 +10,10 @@
 # the archives; `run` adds `empty\` to it while it runs. `-Cases` runs the
 # listed cases in that order (default: 15).
 # Each case prints `ok <n>` or `FAIL <n>: expected ... / got ...`; the script
-# exits 1 if any case failed, 2 on a usage error. Every installer runs with
-# GITHUB_PATH and the XDG_* variables removed from its environment, and the
-# user Path (HKCU\Environment) is restored after each case, even on failure.
+# exits 1 if any case failed, 2 on a usage error. Every installer runs in a
+# minimal environment (see $inherited), with TEMP in the scratch directory,
+# and the user Path (HKCU\Environment) is restored after each case, even on
+# failure.
 
 param(
     [string]$Mode = '',
@@ -81,11 +82,25 @@ function Same-Dir([string]$a, [string]$b) {
 
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
+# The variables the installer inherits from this script: what Windows and
+# powershell.exe need to start, and what $HOME comes from (HOMEDRIVE,
+# HOMEPATH, USERPROFILE). Nothing else: no GITHUB_PATH, XDG_*, VINEX_*,
+# INSTALLER_*, CARGO_*, proxy or other variable of the caller's reaches it,
+# as `env -i` does in install-check.sh.
+$inherited = @(
+    'ALLUSERSPROFILE', 'APPDATA', 'COMPUTERNAME', 'ComSpec', 'CommonProgramFiles',
+    'CommonProgramFiles(x86)', 'CommonProgramW6432', 'HOMEDRIVE', 'HOMEPATH',
+    'LOCALAPPDATA', 'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT',
+    'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'PROCESSOR_LEVEL',
+    'PROCESSOR_REVISION', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)',
+    'ProgramW6432', 'PUBLIC', 'SystemDrive', 'SystemRoot', 'USERDOMAIN', 'USERNAME',
+    'USERPROFILE', 'windir'
+)
+
 # Runs the documented one-liner in a new powershell.exe, from a fresh
-# directory, with this script's environment less GITHUB_PATH and XDG_*,
-# plus VINEX_DOWNLOAD_URL, TEMP and TMP at <dir>\tmp (design §7: the
-# installer downloads and unpacks there), and the variables in $set.
-# Returns its exit code, stdout and stderr.
+# directory, with only the $inherited variables, VINEX_DOWNLOAD_URL, TEMP
+# and TMP at <dir>\tmp (design §7: the installer downloads and unpacks
+# there), and the variables in $set. Returns its exit code, stdout and stderr.
 function Install([string]$dir, [hashtable]$set) {
     $tmp = (New-Item -ItemType Directory -Force -Path (Join-Path $dir 'tmp')).FullName
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -96,8 +111,10 @@ function Install([string]$dir, [hashtable]$set) {
     $psi.RedirectStandardError = $true
     $psi.WorkingDirectory = Fresh
     $env_ = $psi.EnvironmentVariables
-    foreach ($name in @($env_.Keys)) {
-        if ($name -eq 'GITHUB_PATH' -or $name -like 'XDG_*') { $env_.Remove($name) }
+    $env_.Clear()
+    foreach ($name in $inherited) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($null -ne $value) { $env_[$name] = $value }
     }
     $env_['VINEX_DOWNLOAD_URL'] = $Url
     # GetTempPath reads TMP first, then TEMP.
