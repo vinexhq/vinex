@@ -505,6 +505,27 @@ fn dco_check_exits_2_on_a_missing_argument_or_a_bad_range() {
     assert!(err.contains("no-such-base"), "{err}");
 }
 
+/// M4 phase 5 review N1: a commit whose author has no email fails, even
+/// when a sign-off repeats the empty email: `<>` names no one.
+#[test]
+fn dco_check_rejects_an_author_without_an_email() {
+    let repo = Repo::new("no-email");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ("Alice Example", ""),
+        ALICE,
+        "feat: one\n\nSigned-off-by: Alice Example <>",
+    );
+    let short = repo.git(&["rev-parse", "--short", &head]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out,
+        format!("{short} author has no email\n"),
+        "stderr:\n{err}"
+    );
+}
+
 /// In a linked worktree, `git rebase --exec` (the per-commit gate) exports
 /// `GIT_DIR`. The DCO fixtures must ignore it: otherwise their `git init`
 /// re-initialises the repository it names, setting `core.bare` in its shared

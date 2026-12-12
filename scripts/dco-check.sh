@@ -10,7 +10,8 @@
 # GitHub's web UI passes when its author signed it off. Names compare exactly
 # after trimming and collapsing runs of blanks; emails compare without case.
 # Prints one line per failing commit (`<sha> missing Signed-off-by`, `<sha>
-# Signed-off-by does not match the author (<name> <email>)`) and exits 1;
+# Signed-off-by does not match the author (<name> <email>)`, `<sha> author has
+# no email`) and exits 1;
 # prints `dco: <n> commit(s) signed off` and exits 0 when every commit passes;
 # exits 2 on a usage error or a range git can't resolve.
 
@@ -42,6 +43,12 @@ for sha in $commits; do
     signoffs=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")
     author=$(git log -1 --format='%an <%ae>' "$sha")
     want=$(normalise "$author")
+    # A sign-off names a reachable identity; `<>` names no one.
+    if [ -z "$(git log -1 --format=%ae "$sha")" ]; then
+        echo "$short author has no email"
+        failed=1
+        continue
+    fi
     if [ -z "$signoffs" ]; then
         echo "$short missing Signed-off-by"
         failed=1
