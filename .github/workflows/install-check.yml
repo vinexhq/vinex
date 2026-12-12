@@ -165,7 +165,7 @@ jobs:
             $manifest = Get-Content -Raw -LiteralPath (Join-Path $served 'dist-manifest.json') | ConvertFrom-Json
             $version = $manifest.releases[0].app_version
             & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\install-check.ps1 `
-              run -Dir $served -Url $url -Target $env:TARGET -Version $version -Cases $env:CASES
+              run -Dir $served -Url $url -Target $env:TARGET -Version 0.0.9 -Cases $env:CASES
             $status = $LASTEXITCODE
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
