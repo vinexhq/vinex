@@ -268,7 +268,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 Used by:
   - libmimalloc-sys 0.1.49
-  - libmimalloc-sys 0.1.49
 
 MIT License
 
