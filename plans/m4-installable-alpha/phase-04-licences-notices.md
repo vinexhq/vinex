@@ -244,12 +244,13 @@ files come through `include` in `dist-workspace.toml`.
 - [x] Cases 18 (licences and notices), 19 and 20 pass; `cargo deny --locked check` is
       clean.
 - [x] Gate green on every commit; every commit signed off.
-- [ ] Adversarial review in `reviews/m4-installable-alpha/phase-04-licences-notices.md`,
+- [x] Adversarial review in `reviews/m4-installable-alpha/phase-04-licences-notices.md`,
       all blockers and should-fix items resolved.
 
 ## Handover
 
-**Status: implemented, CI green; awaiting the adversarial review.**
+**Status: done; reviewed (S1, N1–N6), every finding resolved (fix range `46d947e..f03bc5f`,
+see the addendum at the end). Phase 4 is closed.**
 
 **Commits** (base `55df132`, the phase 3 close; each signed off once and co-authored):
 
@@ -339,7 +340,14 @@ human (not a notice question, not decided here): the Distributable List
 merge modules and `VC\redist`, not the static libraries (`libcmt.lib`, `libucrt.lib`)
 that `msvc-crt-static` links; and the "agree to terms that protect the Distributable
 Code" requirement is one every MSVC-built open-source binary lives with. Neither changes
-what the notices say.
+what the notices say. The review adds: the UCRT part (`libucrt.lib`) comes from the
+Windows SDK, under the SDK's terms, which were not read; and the Linux binaries contain
+musl's libm (`log10`, `log1p`…), whose sources carry Sun's "provided that this notice is
+preserved", which musl's COPYRIGHT names but doesn't quote (musl's documented practice,
+followed by distributions of static musl binaries). **For the human, and for the PR
+description:** keep the static CRT (the usual choice for Rust release binaries; the
+alternative, the dynamic CRT, makes users install the VC++ redistributable), or decide
+otherwise.
 
 The notices: 738 lines, SHA-256 `877de5d0…c792`; 16 crate licence sections (40 crate
 lines; proc-macro crates included, as in the POC), then the Rust standard library and
@@ -407,3 +415,36 @@ the same SHA-256 as the repository's (`877de5d0…`, `7fb62b08…`, `cfc7749b…
   untracked file; `archive-check.sh` lists zips with bsdtar where `unzip` is missing (the
   phase file said `unzip` was in Git Bash); the red runs were force-pushed away rather
   than reverted in history.
+
+**Review fixes (addendum).** Review: `reviews/m4-installable-alpha/phase-04-licences-notices.md`
+(`7062fe8`), one should-fix and six nits, no blocker; each resolution there, with its
+commit.
+
+| Commit | What | Gate |
+|--------|------|------|
+| `46d947e` | S1: the standard library under Apache-2.0, its crates named, the Rust `COPYRIGHT` URL; test | PASS, 721 tests |
+| `ae72548` | S1, N5: `scripts/notices-check.sh` and the musl-version check in each `build`; musl 1.2.5 named | PASS, 722 tests |
+| `b35068f` | N4: `libmimalloc-sys` listed once | PASS, 722 tests |
+| `2dcfc9e` | N1: target and licence lists agree (test) | PASS, 723 tests |
+| `560ef2d` | N2: archive-check rejects empty files, links and extra directories; zip test | PASS, 725 tests |
+| `a59c0b1` | N3: advisories on pull requests that change `deny.toml` or `deny.yml` | PASS, 725 tests |
+| `f03bc5f` | N6: README "Licence" section; SPEC line names the copyright holder | PASS, 725 tests |
+
+`git rebase --exec '<gate>' 7062fe8` ran the gate on the seven: 7 × `PASS`, HEAD
+unchanged. Test count at the tip: **725**. The notices are now 732 lines.
+
+CI on `f03bc5f`, all green:
+[48977623597](https://github.com/vinexhq/vinex/actions/runs/48977623597) (Dependencies:
+`deny`, `advisories` ("changes the dependencies or their policy: checking advisories"),
+`notices`), [48977623666](https://github.com/vinexhq/vinex/actions/runs/48977623666)
+(Release, 19 jobs; each `build` prints `holds the 5 expected files` and
+`notices-check: THIRD-PARTY-NOTICES.txt names the N crates` with N = 20 on the musl
+targets, 19 on macOS, 18 on Windows; both musl rows `musl in …/libc.a: 1.2.5`),
+[48977623610](https://github.com/vinexhq/vinex/actions/runs/48977623610) (CI: gates on
+three OSes, fuzz).
+
+Further deviations, internal: `scripts/notices-check.sh` and `tests/release_files.rs` are
+new files; archive-check extracts the archive as well as listing it.
+User-visible: the notices' standard library section is now under Apache-2.0 and lists
+its crates, musl's heading names 1.2.5; the README gains a "Licence" section and the
+SPEC licence line a copyright holder.

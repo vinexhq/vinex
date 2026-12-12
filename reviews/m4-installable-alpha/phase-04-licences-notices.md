@@ -201,4 +201,63 @@
 
 ## Resolution
 
-(For the author.)
+Fix range `46d947e..f03bc5f` (base `7062fe8`). Each commit made with `<gate> && git
+commit -s`; `git rebase --exec '<gate>' 7062fe8` over the seven: 7 × `PASS` (721, 722,
+722, 723, 725, 725, 725 tests). CI on `f03bc5f`: see the Handover's addendum.
+
+- **S1: fixed** in `46d947e` and `ae72548`. The standard library section is now "The Rust
+  standard library (Apache-2.0)": licensed MIT OR Apache-2.0, used under Apache-2.0 with
+  the text in `LICENSE-APACHE` beside the file, "Copyright (c) The Rust Project
+  Contributors." (the Rust repository's `COPYRIGHT`), and the crates it is built from
+  that the binaries name, each also used under Apache-2.0 (each offers it; crates.io:
+  addr2line `Apache-2.0 OR MIT`, gimli and hashbrown `MIT OR Apache-2.0`, miniz_oxide
+  `MIT OR Zlib OR Apache-2.0`, rustc-demangle `MIT/Apache-2.0`; `COPYRIGHT-library.html`
+  lists no NOTICE file among its crates' notices):
+  `addr2line 0.27.1 (Linux, macOS)`, `gimli 0.34.0 (Linux, macOS)`, `hashbrown 0.17.1`,
+  `miniz_oxide 0.9.1 (Linux)`, `rustc-demangle 0.1.28`. The list comes from the crate
+  source paths in each of the six release binaries of run 48972734785 (Windows names
+  only hashbrown and rustc-demangle). It names the Unicode-3.0 section for core's
+  Unicode tables, and points to `https://github.com/rust-lang/rust/blob/1.100.1/COPYRIGHT`
+  instead of a toolchain file. Two checks: the test
+  `the_notices_name_the_standard_library_and_its_crates` (seen failing on the old
+  section: heading `(MIT OR Apache-2.0)`) fails if the section, its crates, the
+  `LICENSE-APACHE` reference or the Unicode section go missing; and each `build` job runs
+  the new `scripts/notices-check.sh` on its binary: every `<crate>-<version>/src/` path
+  in it must be a `  - <crate> <version>` line in the notices (test
+  `notices_check_reports_crates_the_notices_omit`, seen failing with exit 127; on the
+  old notices file it prints the five std crates and exits 1). CI: 20, 20, 19, 19, 18,
+  18 crates named on the six targets.
+- **N1: fixed** in `2dcfc9e`: `release_targets_and_licences_agree_across_the_configuration`
+  compares the three target lists and the two licence lists. Seen failing twice: a target
+  dropped from `about.toml` (`assertion failed: about.toml`, five targets against six),
+  and `ISC` added to `deny.toml`'s `allow` only.
+- **N2: fixed** in `560ef2d`: the script also extracts the archive and reports
+  `not a regular file <path>`, `empty <path>` and `unexpected directory <path>/` (the only
+  directory allowed is a `.tar.gz`'s `vinex-<target>/`). Each seen failing first (exit 0
+  where 1 was expected). `archive_check_reads_a_zip` builds a zip with `zip` and runs the
+  zip branch (seen failing with the zip prefix broken). The bsdtar branch was run here on
+  the x64 Windows zip with a `PATH` without `unzip`, and in CI on both Windows runners
+  (`holds the 5 expected files`). Comparing the archived files' bytes with the
+  repository's is not added: the non-empty check and the staleness job cover the cases
+  found.
+- **N3: fixed** in `a59c0b1`: the step also matches `deny.toml` and
+  `.github/workflows/deny.yml`. Tried: against `560ef2d` it checks (`deny.yml` changed),
+  against HEAD it skips; this pull request's run logs "this pull request changes the
+  dependencies or their policy: checking advisories".
+- **N4: fixed** in `b35068f`: a `libmimalloc-sys` clarification names its `LICENSE.txt`
+  and `c_src/mimalloc/v3/LICENSE` (it builds v3 unless the `v2` feature is on, which
+  vinex doesn't set); the crate is listed once.
+- **N5: fixed** in `ae72548`: the section reads "musl libc 1.2.5 (MIT)". Source: Rust
+  1.100.1's `src/ci/docker/scripts/musl.sh` (`MUSL=musl-1.2.5`) and
+  `musl-toolchain.sh` (`MUSL_VER=1.2.5`, with three CVE patches). The cheap check: the
+  toolchain's `self-contained/libc.a` holds the string `1.2.5`; on the musl `build` rows
+  a step reads it and requires the notices line `musl libc <version> (MIT)` (CI: `musl in
+  …/libc.a: 1.2.5` on both). `about.hbs` says the last two sections follow the toolchain.
+- **N6: fixed** in `f03bc5f`: a "Licence" section in the README (copyright © 2026 The
+  vinex contributors; the code under MIT or Apache-2.0 at the user's option, as roadmap
+  D2 and `Cargo.toml` say, not MIT alone; SPEC.md under CC BY 4.0; the notices file), and
+  SPEC.md's line now reads "Copyright © 2026 The vinex contributors. This specification
+  is licensed under CC BY 4.0." `calc --check SPEC.md` passes.
+- **U11 and musl's libm** (notes for the human): no code change; the Handover's U11
+  paragraph now carries both, for the PR description.
+
