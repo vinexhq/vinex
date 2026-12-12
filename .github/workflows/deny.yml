@@ -55,8 +55,8 @@ jobs:
         run: cargo deny --locked check bans licenses sources
 
   # A new advisory doesn't turn unrelated pull requests red: it is checked
-  # daily, on main, on pull requests that change Cargo.toml or Cargo.lock,
-  # and (phase 6) before a release.
+  # daily, on main, on pull requests that change Cargo.toml, Cargo.lock,
+  # deny.toml or this workflow, and (phase 6) before a release.
   advisories:
     name: advisories
     runs-on: ubuntu-22.04
@@ -83,11 +83,11 @@ jobs:
           # The files this pull request changes, captured before grep reads
           # them (no `grep -q` on a pipe under pipefail).
           changed=$(git diff --name-only "$BASE_SHA...HEAD")
-          if printf '%s\n' "$changed" | grep -xE 'Cargo\.(toml|lock)'; then
-            echo "this pull request changes Cargo.toml or Cargo.lock: checking advisories"
+          if printf '%s\n' "$changed" | grep -xE 'Cargo\.(toml|lock)|deny\.toml|\.github/workflows/deny\.yml'; then
+            echo "this pull request changes the dependencies or their policy: checking advisories"
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "this pull request changes neither Cargo.toml nor Cargo.lock: advisories skipped"
+            echo "this pull request changes no dependency and no policy: advisories skipped"
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Install the pinned toolchain
