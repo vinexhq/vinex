@@ -180,3 +180,47 @@
 **CHANGES REQUESTED**: one should-fix (S1). No blockers.
 
 ## Resolution
+
+Fix commits on `0326450` (this review): `8960915`, `4500565`, `3827b8f` and `8788624`
+(docs). Gate: `git rebase --exec '<gate>' 0326450` over the three non-docs commits,
+3 × `PASS`, 719 tests each, HEAD unchanged; `8788624` touches only `plans/`.
+
+- **S1, fixed in `8960915`.** Reproduced first, with this run's `dist` artifact
+  (48925715444) in `alpine:3` with `/usr/bin/sha256sum` (the busybox applet) removed:
+  `--cases 13,2` printed the `skipping sha256 checksum verification` line, `ok 13`,
+  `ok 2`, exit 0. Both remedies are in:
+  - cases 1 and 13 fail on that line, which covers every row. The same container then
+    printed `FAIL 13: expected the archive's checksum checked / got skipping sha256
+    checksum verification (it requires the 'sha256sum' command)`, and `--cases 1,2`
+    printed `FAIL 1` with the same message. On the macOS host with `/sbin` (and Homebrew)
+    off `PATH`, case 1 now fails too.
+  - the three container rows run case 7: `1,2,7` (Debian) and `13,2,7` (Alpine).
+  With the tool present, locally: Alpine `13,2,7` → `ok 13`, `ok 2`, `ok 7`; Debian
+  `1,2,7` → `ok 1`, `ok 2`, `ok 7`; the macOS host 1–9 all `ok`.
+- **N1, fixed in `4500565`.** Both images are pinned by the digest of their multi-platform
+  index (`alpine:3@sha256:69447917…bc`, `debian:bookworm-slim@sha256:e67eeead…0e`). The
+  pins live in `install-check.yml`, next to each image's setup, with how to refresh them
+  (`docker buildx imagetools inspect <image>`, its "Digest:" line). The matrix keeps the
+  readable `container` value, so check names don't change when a pin does. An image
+  without a pin fails with `::error::no pinned image for <image>`.
+- **N2, fixed in `4500565`.** Container rows print `sha256sum in the container: …` from
+  inside the container; the host's line is printed only on host rows. Locally:
+  `/usr/bin/sha256sum` in both images.
+- **N3, fixed in `4500565`.** A container row marked pending fails before anything starts:
+  `::error::a container row can't be pending (alpine:3)`, exit 1 (the step run locally
+  with `MODE=pending`).
+- **N4, fixed in `3827b8f`.** `--self-test` checks that `--cases ,` and `--cases 10` exit 2
+  with the usage. In a copy without the empty-list guard: `FAIL self-test --cases ,:
+  expected exit 2 and the usage / got exit 0`; in a copy without the unknown-number check:
+  `FAIL self-test --cases 10: …got exit 0`; each self-test exited 1.
+- **N5, fixed in `8788624`.** Phase 6 has a new task 7 (the later tasks renumbered 8–11):
+  before H5, re-record `OBSERVED` for musl and macOS and `BENCH_REF` from the
+  `release.yml` perf jobs accumulated by then (at least 10 runs per target), as
+  `perf.py`'s docstring says.
+- **N6, no change.** Already disclosed in the Handover; it goes into the retrospective.
+
+CI on `8788624`: [release 48928742863](https://github.com/vinexhq/vinex/actions/runs/48928742863)
+**success**, all 16 jobs; the container rows printed `sha256sum in the container:
+/usr/bin/sha256sum`, then `ok 13`, `ok 2`, `ok 7` (Alpine, both architectures) and
+`ok 1`, `ok 2`, `ok 7` (Debian). [CI 48928742840](https://github.com/vinexhq/vinex/actions/runs/48928742840)
+**success** (gates ×3, fuzz). No blockers: phase 2 is closed.
