@@ -217,3 +217,350 @@ fn notices_check_reports_crates_the_notices_omit() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A git repository in a scratch directory for the DCO check (M4 case 21),
+/// isolated from the user's and the system's git configuration.
+struct Repo {
+    dir: std::path::PathBuf,
+}
+
+/// `(name, email)` of an author or a committer.
+type Ident<'a> = (&'a str, &'a str);
+
+const ALICE: Ident = ("Alice Example", "alice@example.com");
+
+/// `program` with no inherited `GIT_*` variable (`git rebase --exec` exports
+/// `GIT_DIR` in a linked worktree, and hooks more) and without the user's or
+/// the system's git configuration.
+fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+impl Repo {
+    /// A repository whose first commit, signed off by Alice, is the base.
+    fn new(name: &str) -> Repo {
+        let repo = Repo {
+            dir: scratch(&format!("dco-{name}")),
+        };
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.commit(
+            ALICE,
+            ALICE,
+            "base\n\nSigned-off-by: Alice Example <alice@example.com>",
+        );
+        repo
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = isolated("git")
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// Commits `message` (no files changed); returns the commit's SHA.
+    fn commit(&self, author: Ident, committer: Ident, message: &str) -> String {
+        let out = isolated("git")
+            .args(["commit", "-q", "--allow-empty", "-m", message])
+            .current_dir(&self.dir)
+            .env("GIT_AUTHOR_NAME", author.0)
+            .env("GIT_AUTHOR_EMAIL", author.1)
+            .env("GIT_COMMITTER_NAME", committer.0)
+            .env("GIT_COMMITTER_EMAIL", committer.1)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// `sh scripts/dco-check.sh <args>...` run in this repository: its exit
+    /// code, stdout and stderr.
+    fn dco_check(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/dco-check.sh");
+        let out = isolated("sh")
+            .arg(script)
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// M4 case 21: a commit signed off by its author passes.
+#[test]
+fn dco_check_passes_a_signed_off_commit() {
+    let repo = Repo::new("signed");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ALICE,
+        ALICE,
+        "feat: one\n\nSigned-off-by: Alice Example <alice@example.com>",
+    );
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+}
+
+/// M4 case 21: a commit without a sign-off fails, named by its short SHA.
+#[test]
+fn dco_check_names_a_commit_without_a_sign_off() {
+    let repo = Repo::new("unsigned");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(ALICE, ALICE, "feat: one\n\nNo trailer here.");
+    let short = repo.git(&["rev-parse", "--short", &head]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out,
+        format!("{short} missing Signed-off-by\n"),
+        "stderr:\n{err}"
+    );
+}
+
+/// M4 case 21: a sign-off by someone other than the author fails, whether
+/// the name or the email differs.
+#[test]
+fn dco_check_rejects_a_sign_off_that_does_not_match_the_author() {
+    for (name, trailer) in [
+        (
+            "other-name",
+            "Signed-off-by: Bob Example <alice@example.com>",
+        ),
+        (
+            "other-email",
+            "Signed-off-by: Alice Example <bob@example.com>",
+        ),
+    ] {
+        let repo = Repo::new(name);
+        let base = repo.git(&["rev-parse", "HEAD"]);
+        let head = repo.commit(ALICE, ALICE, &format!("feat: one\n\n{trailer}"));
+        let short = repo.git(&["rev-parse", "--short", &head]);
+        let (code, out, err) = repo.dco_check(&[&base, &head]);
+        assert_eq!(code, Some(1), "{name}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(
+            out,
+            format!(
+                "{short} Signed-off-by does not match the author (Alice Example <alice@example.com>)\n"
+            ),
+            "{name}: stderr:\n{err}"
+        );
+    }
+}
+
+/// M4 case 21: emails compare case-insensitively and names after trimming
+/// and collapsing runs of spaces; a name's case still counts.
+#[test]
+fn dco_check_compares_emails_without_case_and_names_without_extra_spaces() {
+    for (name, trailer, expected) in [
+        (
+            "email-case",
+            "Signed-off-by: Alice Example <Alice@EXAMPLE.com>",
+            Some(0),
+        ),
+        (
+            "spaces",
+            "Signed-off-by:   Alice   Example  <alice@example.com>  ",
+            Some(0),
+        ),
+        (
+            "name-case",
+            "Signed-off-by: alice example <alice@example.com>",
+            Some(1),
+        ),
+    ] {
+        let repo = Repo::new(name);
+        let base = repo.git(&["rev-parse", "HEAD"]);
+        let head = repo.commit(ALICE, ALICE, &format!("feat: one\n\n{trailer}"));
+        let (code, out, err) = repo.dco_check(&[&base, &head]);
+        assert_eq!(code, expected, "{name}: stdout:\n{out}\nstderr:\n{err}");
+    }
+}
+
+/// M4 case 21: of several sign-offs, the author's one is enough.
+#[test]
+fn dco_check_passes_when_one_of_two_sign_offs_is_the_author() {
+    let repo = Repo::new("two-trailers");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ALICE,
+        ALICE,
+        "feat: one\n\nSigned-off-by: Bob Example <bob@example.com>\n\
+         Signed-off-by: Alice Example <alice@example.com>",
+    );
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+}
+
+/// M4 case 21: merge commits are skipped; the signed commits on both sides
+/// are checked.
+#[test]
+fn dco_check_skips_merge_commits() {
+    let repo = Repo::new("merge");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let signed = "\n\nSigned-off-by: Alice Example <alice@example.com>";
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(ALICE, ALICE, &format!("feat: side{signed}"));
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit(ALICE, ALICE, &format!("feat: main{signed}"));
+    repo.git(&[
+        "-c",
+        "user.name=Alice Example",
+        "-c",
+        "user.email=alice@example.com",
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge branch side",
+        "side",
+    ]);
+    let head = repo.commit(ALICE, ALICE, &format!("feat: after{signed}"));
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 3 commit(s) signed off\n", "stderr:\n{err}");
+}
+
+/// M4 case 21: a commit made in GitHub's web UI (committer `GitHub
+/// <noreply@github.com>`) passes when its author signed off; only the
+/// author counts.
+#[test]
+fn dco_check_checks_the_author_not_the_committer() {
+    let github: Ident = ("GitHub", "noreply@github.com");
+    let repo = Repo::new("web-ui");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let head = repo.commit(
+        ALICE,
+        github,
+        "feat: edit in the browser\n\nSigned-off-by: Alice Example <alice@example.com>",
+    );
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "dco: 1 commit(s) signed off\n", "stderr:\n{err}");
+
+    let head = repo.commit(
+        ALICE,
+        github,
+        "feat: committer only\n\nSigned-off-by: GitHub <noreply@github.com>",
+    );
+    let short = repo.git(&["rev-parse", "--short", &head]);
+    let (code, out, err) = repo.dco_check(&[&base, &head]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out,
+        format!(
+            "{short} Signed-off-by does not match the author (Alice Example <alice@example.com>)\n"
+        ),
+        "stderr:\n{err}"
+    );
+}
+
+/// M4 case 21: a missing or empty argument, or a range git can't resolve, is
+/// a usage error (exit 2), not a pass. (`..` alone would mean `HEAD..HEAD`:
+/// no commits, a vacuous pass.)
+#[test]
+fn dco_check_exits_2_on_a_missing_argument_or_a_bad_range() {
+    let repo = Repo::new("usage");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    for args in [&[][..], &[head.as_str()][..], &["", ""][..]] {
+        let (code, out, err) = repo.dco_check(args);
+        assert_eq!(code, Some(2), "{args:?}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(err, "usage: dco-check.sh <base> <head>\n", "{args:?}");
+        assert_eq!(out, "", "{args:?}");
+    }
+    let (code, out, err) = repo.dco_check(&["no-such-base", &head]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(out, "", "stderr:\n{err}");
+    assert!(err.contains("no-such-base"), "{err}");
+}
+
+/// In a linked worktree, `git rebase --exec` (the per-commit gate) exports
+/// `GIT_DIR`. The DCO fixtures must ignore it: otherwise their `git init`
+/// re-initialises the repository it names, setting `core.bare` in its shared
+/// config, and their commits land in it.
+#[test]
+fn dco_fixtures_ignore_an_inherited_git_dir() {
+    let decoy = scratch("dco-decoy");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = isolated("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir(decoy.join("main")).unwrap();
+    git(&decoy.join("main"), &["init", "-q"]);
+    git(
+        &decoy.join("main"),
+        &[
+            "-c",
+            "user.name=D",
+            "-c",
+            "user.email=d@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "decoy",
+        ],
+    );
+    git(&decoy.join("main"), &["worktree", "add", "-q", "../wt"]);
+    let config = decoy.join("main/.git/config");
+    let config_before = std::fs::read_to_string(&config).unwrap();
+    let commits_before = git(&decoy.join("main"), &["rev-list", "--all", "--reflog"]);
+
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "dco_check_passes_a_signed_off_commit"])
+        .env("GIT_DIR", decoy.join("main/.git/worktrees/wt"))
+        .output()
+        .expect("the test binary runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), config_before);
+    assert_eq!(
+        git(&decoy.join("main"), &["rev-list", "--all", "--reflog"]),
+        commits_before
+    );
+    let _ = std::fs::remove_dir_all(&decoy);
+}
