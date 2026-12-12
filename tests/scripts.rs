@@ -796,3 +796,493 @@ fn release_check_exits_2_when_the_remote_cannot_be_read() {
         "{err}"
     );
 }
+
+/// The 18 files of a release (design §1.3).
+const RELEASE_FILES: [&str; 18] = [
+    "dist-manifest.json",
+    "sha256.sum",
+    "source.tar.gz",
+    "source.tar.gz.sha256",
+    "vinex-installer.ps1",
+    "vinex-installer.sh",
+    "vinex-aarch64-apple-darwin.tar.gz",
+    "vinex-aarch64-apple-darwin.tar.gz.sha256",
+    "vinex-x86_64-apple-darwin.tar.gz",
+    "vinex-x86_64-apple-darwin.tar.gz.sha256",
+    "vinex-aarch64-unknown-linux-musl.tar.gz",
+    "vinex-aarch64-unknown-linux-musl.tar.gz.sha256",
+    "vinex-x86_64-unknown-linux-musl.tar.gz",
+    "vinex-x86_64-unknown-linux-musl.tar.gz.sha256",
+    "vinex-aarch64-pc-windows-msvc.zip",
+    "vinex-aarch64-pc-windows-msvc.zip.sha256",
+    "vinex-x86_64-pc-windows-msvc.zip",
+    "vinex-x86_64-pc-windows-msvc.zip.sha256",
+];
+
+/// A stand-in for `gh`, first on `PATH` in the draft-release tests: it logs
+/// each call's arguments to `$GH_STUB_LOG`, one line per call, and plays
+/// GitHub. `release create` keeps the files it is given in `$GH_STUB_STORE`
+/// (and the notes in `$GH_STUB_STORE.notes`); `release download` returns
+/// them. Variables make it misbehave: `GH_STUB_EXISTS` (the release
+/// exists), `GH_STUB_VIEW_ERROR` (GitHub can't be asked),
+/// `GH_STUB_CORRUPT=<file>` (that file comes back altered),
+/// `GH_STUB_EXTRA=<file>` (the draft has that asset too),
+/// `GH_STUB_ATTEST_FAIL=<file>` (its attestation doesn't verify).
+const GH_STUB: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >>"$GH_STUB_LOG"
+store=$GH_STUB_STORE
+case "$1 $2" in
+"release view")
+    case " $* " in
+    *" --json "*)
+        echo "https://github.com/vinexhq/vinex/releases/tag/untagged-0123456789abcdef"
+        exit 0
+        ;;
+    esac
+    if [ -n "${GH_STUB_EXISTS:-}" ]; then
+        echo "title:	0.1.0-alpha.1 - 2026-12-12"
+        exit 0
+    fi
+    if [ -n "${GH_STUB_VIEW_ERROR:-}" ]; then
+        echo "HTTP 502: Bad Gateway (https://api.github.com/repos/vinexhq/vinex/releases)" >&2
+        exit 1
+    fi
+    echo "release not found" >&2
+    exit 1
+    ;;
+"release create")
+    shift 2
+    mkdir -p "$store"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --notes-file) cp "$2" "$store.notes"; shift 2 ;;
+        --target | --title | --repo) shift 2 ;;
+        --*) shift ;;
+        *) if [ -f "$1" ]; then cp "$1" "$store/"; fi; shift ;;
+        esac
+    done
+    ;;
+"release download")
+    dir=""
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --dir ]; then dir=$2; fi
+        shift
+    done
+    mkdir -p "$dir"
+    cp "$store"/* "$dir/"
+    if [ -n "${GH_STUB_CORRUPT:-}" ]; then printf x >>"$dir/$GH_STUB_CORRUPT"; fi
+    if [ -n "${GH_STUB_EXTRA:-}" ]; then echo extra >"$dir/$GH_STUB_EXTRA"; fi
+    ;;
+"attestation verify")
+    if [ "$(basename "$3")" = "${GH_STUB_ATTEST_FAIL:-}" ]; then
+        echo "Error: verifying with issuer \"sigstore.dev\"" >&2
+        exit 1
+    fi
+    ;;
+*)
+    echo "gh stub: unexpected call: $*" >&2
+    exit 3
+    ;;
+esac
+"#;
+
+/// A draft-release test's scratch directory: `dist/` (the run's 18 files,
+/// each holding its own name, and a manifest), `bin/gh` (the stub), its log,
+/// its store and the run summary.
+struct DraftFixture {
+    dir: std::path::PathBuf,
+}
+
+/// The manifest's release notes in the fixtures.
+const NOTES: &str =
+    "## [0.1.0-alpha.1] - 2026-12-12\n\nThe first alpha.\n\n## Install vinex 0.1.0-alpha.1\n";
+
+impl DraftFixture {
+    /// A fixture whose manifest says `prerelease`.
+    fn new(name: &str, prerelease: bool) -> DraftFixture {
+        let fixture = DraftFixture {
+            dir: scratch(&format!("draft-release-{name}")),
+        };
+        let dist = fixture.dist();
+        std::fs::create_dir(&dist).unwrap();
+        for file in RELEASE_FILES {
+            std::fs::write(dist.join(file), file).unwrap();
+        }
+        let manifest = serde_json::json!({
+            "announcement_tag": "v0.1.0-alpha.1",
+            "announcement_title": "0.1.0-alpha.1 - 2026-12-12",
+            "announcement_is_prerelease": prerelease,
+            "announcement_github_body": NOTES,
+            "releases": [{ "app_name": "vinex", "app_version": "0.1.0-alpha.1" }],
+        });
+        std::fs::write(dist.join("dist-manifest.json"), manifest.to_string()).unwrap();
+        let bin = fixture.dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("gh"), GH_STUB).unwrap();
+        let chmod = Command::new("chmod")
+            .arg("+x")
+            .arg(bin.join("gh"))
+            .status()
+            .expect("chmod runs");
+        assert!(chmod.success());
+        std::fs::write(fixture.dir.join("gh.log"), "").unwrap();
+        fixture
+    }
+
+    fn dist(&self) -> std::path::PathBuf {
+        self.dir.join("dist")
+    }
+
+    /// `sh scripts/draft-release.sh` on this fixture, the stub first on
+    /// `PATH` and `env` set: its exit code, stdout and stderr.
+    fn run(&self, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut command = Command::new("sh");
+        command
+            .arg(root.join("scripts/draft-release.sh"))
+            .arg("--dir")
+            .arg(self.dist())
+            .args(["--sha", "0123456789abcdef0123456789abcdef01234567"])
+            .args(["--repo", "vinexhq/vinex"])
+            .arg("--summary")
+            .arg(self.dir.join("summary.md"))
+            .current_dir(&self.dir)
+            .env("PATH", path)
+            .env("GH_STUB_LOG", self.dir.join("gh.log"))
+            .env("GH_STUB_STORE", self.dir.join("store"));
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let out = command.output().expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// The stub's calls, one line each.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("gh.log"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What the script appended to the run summary.
+    fn summary(&self) -> String {
+        std::fs::read_to_string(self.dir.join("summary.md")).unwrap_or_default()
+    }
+}
+
+impl Drop for DraftFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The SHA-256 of a file, by `shasum`.
+fn sha256(file: &Path) -> String {
+    let out = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(file)
+        .output()
+        .expect("shasum runs");
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// The flags of every `gh attestation verify` (M4 case 27).
+const ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
+    --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main";
+
+/// draft-release: the draft is created from the run's 18 files, downloaded
+/// back and verified, in that order; the summary has its URL and the 18
+/// digests.
+#[test]
+fn draft_release_creates_checks_and_summarises_the_draft() {
+    let fixture = DraftFixture::new("ok", true);
+    let (code, out, err) = fixture.run(&[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+
+    let calls = fixture.calls();
+    assert_eq!(calls.len(), 22, "{calls:#?}");
+    assert_eq!(calls[0], "release view v0.1.0-alpha.1 --repo vinexhq/vinex");
+    let create = &calls[1];
+    assert!(
+        create.starts_with(
+            "release create v0.1.0-alpha.1 --repo vinexhq/vinex --draft --prerelease \
+             --target 0123456789abcdef0123456789abcdef01234567 \
+             --title 0.1.0-alpha.1 - 2026-12-12 --notes-file "
+        ),
+        "{create}"
+    );
+    // The scratch paths hold no space.
+    for file in RELEASE_FILES {
+        let path = fixture.dist().join(file).display().to_string();
+        assert_eq!(
+            create.split(' ').filter(|arg| *arg == path).count(),
+            1,
+            "{file} in {create}"
+        );
+    }
+    assert!(
+        calls[2].starts_with("release download v0.1.0-alpha.1 --repo vinexhq/vinex --dir "),
+        "{}",
+        calls[2]
+    );
+    let mut verified: Vec<String> = calls[3..21]
+        .iter()
+        .map(|call| {
+            let rest = call
+                .strip_prefix("attestation verify ")
+                .unwrap_or_else(|| panic!("{call}"));
+            let (file, flags) = rest.split_once(' ').unwrap();
+            assert_eq!(flags, ATTESTATION_FLAGS, "{call}");
+            Path::new(file)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    verified.sort();
+    let mut expected: Vec<String> = RELEASE_FILES.iter().map(|f| f.to_string()).collect();
+    expected.sort();
+    assert_eq!(verified, expected);
+    assert_eq!(
+        calls[21],
+        "release view v0.1.0-alpha.1 --repo vinexhq/vinex --json url --jq .url"
+    );
+
+    let notes = std::fs::read_to_string(fixture.dir.join("store.notes")).unwrap();
+    assert_eq!(notes, NOTES);
+
+    let summary = fixture.summary();
+    assert!(
+        summary.contains("https://github.com/vinexhq/vinex/releases/tag/untagged-0123456789abcdef"),
+        "{summary}"
+    );
+    for file in RELEASE_FILES {
+        let line = format!("{}  {file}", sha256(&fixture.dist().join(file)));
+        assert_eq!(
+            summary.lines().filter(|l| *l == line).count(),
+            1,
+            "{line} in:\n{summary}"
+        );
+    }
+}
+
+/// draft-release: the run's directory must hold exactly the 18 files; a
+/// missing or an extra one stops the script before it calls GitHub.
+#[test]
+fn draft_release_refuses_a_missing_or_unexpected_asset_before_calling_github() {
+    let fixture = DraftFixture::new("assets", true);
+    std::fs::remove_file(fixture.dist().join("vinex-x86_64-pc-windows-msvc.zip")).unwrap();
+    std::fs::write(
+        fixture
+            .dist()
+            .join("x86_64-unknown-linux-musl-dist-manifest.json"),
+        "{}",
+    )
+    .unwrap();
+    let (code, out, err) = fixture.run(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "missing asset vinex-x86_64-pc-windows-msvc.zip\n\
+         unexpected asset x86_64-unknown-linux-musl-dist-manifest.json\n"
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    assert_eq!(fixture.summary(), "");
+}
+
+/// draft-release: a release (or a draft) with the tag already exists: the
+/// script stops before creating another.
+#[test]
+fn draft_release_stops_when_the_release_exists() {
+    let fixture = DraftFixture::new("exists", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_EXISTS", "1")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(err, "release v0.1.0-alpha.1 already exists\n");
+    assert_eq!(
+        fixture.calls(),
+        ["release view v0.1.0-alpha.1 --repo vinexhq/vinex"]
+    );
+    assert_eq!(fixture.summary(), "");
+}
+
+/// draft-release: only "release not found" means there is no release; any
+/// other failure to ask GitHub stops the script (exit 2) before it creates
+/// anything.
+#[test]
+fn draft_release_stops_when_github_cannot_say_whether_the_release_exists() {
+    let fixture = DraftFixture::new("view-error", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_VIEW_ERROR", "1")]);
+    assert_eq!(code, Some(2), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("cannot tell whether release v0.1.0-alpha.1 exists\n"),
+        "{err}"
+    );
+    assert!(err.contains("HTTP 502"), "{err}");
+    assert_eq!(
+        fixture.calls(),
+        ["release view v0.1.0-alpha.1 --repo vinexhq/vinex"]
+    );
+}
+
+/// The subcommands (`release view`, …) of the stub's calls, in order.
+fn subcommands(calls: &[String]) -> Vec<String> {
+    calls
+        .iter()
+        .map(|call| call.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// draft-release: an asset of the draft whose digest differs from the run's
+/// file fails the script, which leaves the draft (never deletes it) and
+/// writes no digests to the summary.
+#[test]
+fn draft_release_fails_on_a_digest_mismatch() {
+    let fixture = DraftFixture::new("digest", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_CORRUPT", "vinex-installer.sh")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("digest mismatch vinex-installer.sh\n"),
+        "{err}"
+    );
+    assert_eq!(err.matches("digest mismatch").count(), 1, "{err}");
+    assert_eq!(
+        subcommands(&fixture.calls()),
+        ["release view", "release create", "release download"]
+    );
+    assert!(!fixture.summary().contains("vinex-installer.sh"));
+}
+
+/// draft-release: an asset in the draft that the run didn't make (added by
+/// someone else before the check) fails the script.
+#[test]
+fn draft_release_fails_on_an_unexpected_asset_in_the_draft() {
+    let fixture = DraftFixture::new("extra", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_EXTRA", "vinex-installer.sh.bak")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("unexpected asset vinex-installer.sh.bak\n"),
+        "{err}"
+    );
+    assert_eq!(
+        subcommands(&fixture.calls()),
+        ["release view", "release create", "release download"]
+    );
+}
+
+/// draft-release: an asset whose attestation doesn't verify fails the
+/// script; every asset is still checked, and the summary gets no digests.
+#[test]
+fn draft_release_fails_when_an_attestation_does_not_verify() {
+    let fixture = DraftFixture::new("attestation", true);
+    let (code, out, err) = fixture.run(&[("GH_STUB_ATTEST_FAIL", "source.tar.gz")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.ends_with("attestation failed source.tar.gz\n"), "{err}");
+    assert_eq!(err.matches("attestation failed").count(), 1, "{err}");
+    let calls = subcommands(&fixture.calls());
+    assert_eq!(calls.len(), 21, "{calls:?}");
+    assert!(
+        calls[3..].iter().all(|c| c == "attestation verify"),
+        "{calls:?}"
+    );
+    assert!(!fixture.summary().contains("source.tar.gz"));
+}
+
+/// draft-release: `--prerelease` follows the manifest's
+/// `announcement_is_prerelease` (true for an alpha, false for 0.1.0).
+#[test]
+fn draft_release_marks_a_prerelease_only_when_the_manifest_says_so() {
+    for prerelease in [true, false] {
+        let fixture = DraftFixture::new(&format!("prerelease-{prerelease}"), prerelease);
+        let (code, out, err) = fixture.run(&[]);
+        assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+        let create = fixture.calls()[1].clone();
+        assert!(create.starts_with("release create "), "{create}");
+        assert_eq!(
+            create.split(' ').any(|arg| arg == "--prerelease"),
+            prerelease,
+            "{create}"
+        );
+    }
+}
+
+/// draft-release: the release is always created as a draft, and nothing
+/// the script calls publishes, edits or deletes one, whatever happens.
+#[test]
+fn draft_release_only_ever_drafts() {
+    for (name, env) in [
+        ("draft-ok", &[][..]),
+        ("draft-digest", &[("GH_STUB_CORRUPT", "sha256.sum")][..]),
+        ("draft-attest", &[("GH_STUB_ATTEST_FAIL", "sha256.sum")][..]),
+    ] {
+        let fixture = DraftFixture::new(name, false);
+        let (_, out, err) = fixture.run(env);
+        let calls = fixture.calls();
+        let create = calls
+            .iter()
+            .find(|c| c.starts_with("release create "))
+            .unwrap_or_else(|| panic!("{name}: {calls:#?}\nstdout:\n{out}\nstderr:\n{err}"));
+        assert!(create.split(' ').any(|arg| arg == "--draft"), "{create}");
+        for call in &calls {
+            assert!(
+                !call.contains("--draft=false")
+                    && !call.starts_with("release edit")
+                    && !call.starts_with("release delete")
+                    && !call.starts_with("release upload")
+                    && !call.starts_with("api "),
+                "{name}: {call}"
+            );
+        }
+    }
+}
+
+/// draft-release: the manifest's tag must be `v` + its version, in the
+/// release tag form, before it reaches `gh` (a tag such as `--clobber`
+/// would be read as an option).
+#[test]
+fn draft_release_refuses_a_malformed_tag_before_calling_github() {
+    for (tag, version) in [
+        ("--clobber", "0.1.0-alpha.1"),
+        ("v0.1.0-alpha.2", "0.1.0-alpha.1"),
+        ("v0.1.0 alpha", "0.1.0 alpha"),
+        ("0.1.0-alpha.1", "0.1.0-alpha.1"),
+    ] {
+        let fixture = DraftFixture::new("bad-tag", true);
+        let manifest = serde_json::json!({
+            "announcement_tag": tag,
+            "announcement_title": "t",
+            "announcement_is_prerelease": true,
+            "announcement_github_body": "b",
+            "releases": [{ "app_name": "vinex", "app_version": version }],
+        });
+        std::fs::write(
+            fixture.dist().join("dist-manifest.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
+        let (code, out, err) = fixture.run(&[]);
+        assert_eq!(code, Some(1), "{tag}: stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(
+            err,
+            format!("dist-manifest.json: announcement_tag {tag:?} is not v<app_version> ({version:?})\n"),
+            "{tag}"
+        );
+        assert_eq!(fixture.calls(), Vec::<String>::new(), "{tag}");
+    }
+}
