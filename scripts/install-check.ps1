@@ -206,8 +206,9 @@ function Case-16 {
     }
 }
 
-# No archive at the download URL: the install fails, naming the URL, and
-# writes no vinex.exe.
+# No archive at the download URL: the install fails on the server's 404,
+# naming the URL, downloading into the case's own temporary directory, and
+# writes no vinex.exe (there or anywhere else under the case's directory).
 function Case-17 {
     $s = Fresh
     $r = Install @{
@@ -217,11 +218,17 @@ function Case-17 {
     }
     Show 17 $r
     $missing = "$Url/empty/vinex-$Target.zip"
+    $tmp = Join-Path $s 'tmp'
+    # "  failed to download <url> to <path>: <the WebClient error>"
+    $notFound = @(Lines $r.Out | Where-Object {
+        $_ -match '^\s*failed to download (\S+) to (.+): The remote server returned an error: \(404\)' -and
+        $Matches[1] -ceq $missing -and $Matches[2].StartsWith("$tmp\", [StringComparison]::OrdinalIgnoreCase)
+    })
     $written = @(Get-ChildItem -LiteralPath $s -Recurse -Filter 'vinex.exe' -Name)
     if ($r.Code -eq 0) {
         Fail 17 'a non-zero exit' 'exit 0'
-    } elseif (-not ($r.Out + $r.Err).Contains($missing)) {
-        Fail 17 "an error naming $missing" "$($r.Out)$($r.Err)"
+    } elseif ($notFound.Count -ne 1) {
+        Fail 17 "the line 'failed to download $missing to $tmp\...: The remote server returned an error: (404) ...'" "$($r.Out)$($r.Err)"
     } elseif ($written.Count -ne 0) {
         Fail 17 'no vinex.exe' ($written -join ' ')
     } else {
