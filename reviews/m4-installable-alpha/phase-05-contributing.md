@@ -184,4 +184,48 @@ D9 found: placement, case, co-author, committer, unicode, multiple trailers and 
 semantics all behave as specified. The test isolation fix covers every git-running test.
 
 ## Resolution
-(to be filled in by the author)
+
+Fix range `c9a487c..2b37e3d` (base `8e6d382`, this review), every commit signed off.
+`git rebase --exec '<gate>' 8e6d382` over the fix commits: 5 × `PASS` (735 tests at
+`c9a487c`, 736 from `21ff694`), and the shared repository config byte-identical
+before and after (`cmp`).
+
+- **S1, fixed in `f9b1c14`.** CHANGELOG's Security entry now says a write normally
+  replaces the file atomically, and writes in place, which is not atomic, only in the
+  cases SPEC §14.6 lists (several hard links or another owner, a group, ACL or extended
+  attributes the new file can't be given exactly, no new file possible in the
+  directory).
+- **N1, fixed in `c9a487c`.** A commit whose `%ae` is empty fails with `<sha> author has
+  no email`. Test first: `dco_check_rejects_an_author_without_an_email` (author `Alice
+  Example <>`, sign-off `Alice Example <>`) was seen failing with exit 0.
+- **N2, accepted under D9.** Merge commits are skipped by design, as GitHub's DCO app
+  does; a merge's own changes are not checked. No change.
+- **N3, fixed in `21ff694`.** Every field is read through one helper,
+  `git -c log.showSignature=false log -1 --no-show-signature --format=…`. Test first:
+  `dco_check_ignores_log_show_signature` makes an SSH-signed, signed-off commit
+  (`ssh-keygen`, `gpg.format=ssh`) and sets `log.showSignature = true` in the fixture;
+  it failed with `No signature` inside the author (`… does not match the author (No
+  signature`), as reported, and passes now.
+- **N4, fixed in `2b37e3d`.** Phase 6's task 9 (H5) now lists, by their exact names on
+  the pull request, every check to add to the `main` ruleset: `dco`, `deny`, `notices`
+  (not `advisories`), the six `build (…)`, `global`, the three `perf (…)` and the nine
+  `install-check (…) / run`; task 8's PR description carries the list. PR #8's body
+  lists no required checks today, so it was not edited.
+- **N5, fixed in `2b37e3d` (plan only; no setting changed).** Phase 6's task 9 gains a
+  human step: "Require contributors to sign off on web-based commits" (Settings →
+  General), with `gh api -X PATCH repos/vinexhq/vinex -F web_commit_signoff_required=true`
+  and its read-back.
+- **N6, fixed in `2b37e3d`.** workflow.md: "End the body with the `Co-Authored-By:` line
+  …; `git commit -s` then adds the `Signed-off-by:` line after it, as the last line."
+- **N7, fixed in `aaf881d`.** `persist-credentials: false` on the `gates` and `fuzz`
+  checkouts.
+
+CI on `2b37e3d`, all green:
+- CI <https://github.com/vinexhq/vinex/actions/runs/48983280081>: `dco` (`dco: 100 commit(s) signed off`),
+  `gates` (ubuntu, macos, windows), `fuzz`;
+- Release <https://github.com/vinexhq/vinex/actions/runs/48983280057>: six `build`,
+  `global`, three `perf`, nine `install-check`;
+- Dependencies <https://github.com/vinexhq/vinex/actions/runs/48983280059>: `deny`,
+  `notices`, `advisories`.
+
+No blockers; S1 and every nit resolved or accepted. **Phase 5 is closed.**

@@ -223,12 +223,14 @@ user-visible work of M1a, M1b, M2, M3a, M3b and M4.
 
 - [x] Cases 18 (complete list) and 21 pass; the `dco` job is green on this pull request.
 - [x] Gate green on every commit; every commit signed off.
-- [ ] Adversarial review in `reviews/m4-installable-alpha/phase-05-contributing.md`, all
+- [x] Adversarial review in `reviews/m4-installable-alpha/phase-05-contributing.md`, all
       blockers and should-fix items resolved.
 
 ## Handover
 
-**Status: implemented, awaiting the adversarial review.**
+**Status: done; reviewed (S1, N1–N7), every finding resolved or accepted (N2, under
+D9); fix range `c9a487c..2b37e3d`, see `reviews/m4-installable-alpha/phase-05-contributing.md`.
+Phase 5 is closed.**
 
 **Commits** (base `b455fb4`, the phase 4 close; each made with `git commit -s` and
 co-authored; `sh scripts/dco-check.sh b455fb4 HEAD` prints `dco: 5 commit(s) signed off`):
