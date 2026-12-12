@@ -152,7 +152,10 @@ jobs:
           fi
       # Roadmap §3: every case within the default resource limits, each
       # within its limit for this target: 3x its median on this runner,
-      # 1.5x its worst, and its roadmap ceiling (scripts/perf.py).
+      # 1.5x its worst, and its roadmap ceiling (scripts/perf.py). On
+      # aarch64-apple-darwin only, limits are scaled by the runner's speed
+      # (a Python benchmark, capped at 1.5x), and of the roadmap ceilings
+      # only balance.vx's 10 s; Linux and Windows are never scaled.
       - name: Run the performance cases
         shell: bash
         run: |

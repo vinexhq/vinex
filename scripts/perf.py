@@ -39,8 +39,10 @@ Noise:
   that a slower vinex can't raise its own limits: a fixed Python
   workload (`bench`), timed before and after the cases, the faster of the
   two over BENCH_REF[TARGET]. Its limits are multiplied by that speed,
-  kept between 1 and SPEED_CAP, except the roadmap §3 ceilings, which
-  hold as they are. Until BENCH_REF has TARGET, the speed is 1.
+  kept between 1 and SPEED_CAP. The roadmap §3 ceilings hold as they
+  are, except those in SCALED_CEILINGS[TARGET]: only balance.vx's 10 s on
+  aarch64-apple-darwin, checked against the time divided by the speed
+  (human decision on PR #9). Until BENCH_REF has TARGET, the speed is 1.
 
 To update OBSERVED, collect the "times measured" and "speed" lines of
 each enforcing perf job over the last ~20 CI runs; for each case take the
@@ -152,6 +154,11 @@ CEILINGS = {
 
 # The cases whose CEILINGS entry is roadmap §3's ceiling.
 ROADMAP = {"share.vx", "balance.vx", "grid.vx", "decls.vx"}
+# The roadmap ceilings scaled by the runner's speed, by target: only the
+# 1,000,000-row balance on macOS, which exceeded 10 s on slow runners
+# alone (11.5 s to 13.3 s with the other cases at 1.2x to 1.6x their
+# median). Every other roadmap ceiling, on every target, isn't scaled.
+SCALED_CEILINGS = {"aarch64-apple-darwin": {"balance.vx"}}
 
 # (median, worst) seconds by target and case file, from the CI perf jobs
 # of runs 48576973567 (2026-12-10, M3a merged) to 48888565626 (2026-12-11):
@@ -715,17 +722,16 @@ def run_case(vinex, path, command, expected, timeout, exit_code=0):
 def limit_of(target, filename, speed=1.0):
     """The case's limit in seconds on `target` for a runner of `speed`, or
     None if the case isn't timed (see the docstring). A roadmap §3
-    ceiling isn't scaled."""
+    ceiling is scaled only if SCALED_CEILINGS[target] has the case."""
     observed = OBSERVED.get(target, {}).get(filename) if target else None
+    scaled = filename not in ROADMAP or filename in SCALED_CEILINGS.get(target, ())
     if observed is None:
         limit = CEILINGS.get(filename)
-        if limit is None or filename in ROADMAP:
-            return limit
-        return limit * speed
+        return limit * (speed if scaled else 1.0) if limit is not None else None
     median, worst = observed
     limit = max(min(BASELINE_FACTOR * median, HEADROOM * worst), MIN_LIMIT_S) * speed
     if filename in ROADMAP:
-        limit = min(limit, CEILINGS[filename])
+        limit = min(limit, CEILINGS[filename] * (speed if scaled else 1.0))
     return limit
 
 
