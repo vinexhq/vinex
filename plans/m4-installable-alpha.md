@@ -903,3 +903,13 @@ Roadmap amendments, proposed for sign-off with this design and applied only afte
   notarisation: its own feature after M4, before M12 (M4 design D7)"; "Checksums signed
   with minisign" gains "at M12 (M4 design D8)"; the supply-chain list gains "GitHub
   immutable releases, on from M4 (M4 design D15)".
+
+## 12. Deviations during implementation
+
+User-visible deviations, each with the human's sign-off:
+
+| # | Phase | Deviation | Decision |
+|---|-------|-----------|----------|
+| V1 | 3 | With the Windows targets in `dist-workspace.toml`, `vinex-installer.sh` lists the two Windows zips: under Git Bash or MSYS2 it installs `vinex.exe` to `~/.local/bin`, writes the rc lines and `%LOCALAPPDATA%\vinex\` (env scripts, receipt) and leaves the Windows user `Path` alone, where phase 2 saw it refuse the platform (`x86_64-pc-windows-gnu`). Untested: no CI row runs it (phase 3 review S2) | **Signed off 2026-12-12**: no code change, the sh installer keeps dist's behaviour there; on Windows the README says to use the PowerShell one-liner, and that Git Bash and MSYS2 aren't supported (phase 6, task 6) |
+
+Internal deviations are recorded in each phase file's Handover.

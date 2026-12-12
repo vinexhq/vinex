@@ -186,8 +186,11 @@ unchanged.
   "no `vinex.exe`" search covers the whole case directory, that temporary directory
   included. In [48938167502](https://github.com/vinexhq/vinex/actions/runs/48938167502):
   `… vinex-x86_64-pc-windows-msvc.zip to C:\Users\runneradmin\AppData\Local\Temp\bcdba6b5-…\db508256\tmp\94ce9273-…\vinex.zip …`, `ok 17`.
-- **S2: pending the human's decision** (the sh installer now installs on Git Bash/MSYS2;
-  user-visible, raised with the human by the coordinator). Nothing changed yet.
+- **S2: decided by the human, 2026-12-12.** No code change: the sh installer keeps
+  dist's behaviour under Git Bash/MSYS2. On Windows the README says to use the PowerShell
+  one-liner, and that Git Bash and MSYS2 aren't supported. Recorded as a signed-off
+  user-visible deviation in the design (§12, V1) and in phase 3's Handover, and added to
+  phase 6's task 6 (the README's Install section), which delivers the README text.
 - **N1: fixed** (`c291561`; the 404 part in `70bff70`). The installer starts from a
   cleared environment holding only `$inherited` (the variables Windows and
   `powershell.exe` need, with `HOMEDRIVE`, `HOMEPATH` and `USERPROFILE` for `$HOME`),

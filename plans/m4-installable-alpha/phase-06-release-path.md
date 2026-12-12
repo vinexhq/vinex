@@ -288,7 +288,9 @@ README: "Build" becomes **Install**, then Build. Install shows, for `v0.1.0-alph
 - the download-then-run form first:
   `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh`;
 - then the `| sh` form, with the caveat that it exits 0 when the tag doesn't exist;
-- the Windows one-liner;
+- the Windows one-liner, as the way to install on Windows, and that Git Bash and MSYS2
+  aren't supported (the sh installer would install there; human decision on M4 phase 3
+  review S2, design §12 V1);
 - `VINEX_UNMANAGED_INSTALL=<dir>` for agents and CI;
 - the variables table:
   - `VINEX_INSTALL_DIR`, `CARGO_DIST_FORCE_INSTALL_DIR`;

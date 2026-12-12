@@ -168,12 +168,12 @@ environment for every case. Modes, mirroring the sh script:
       `install-check` row are green.
 - [x] The three roadmap perf runners are green on the shipped archives.
 - [x] Gate green on every commit; every commit signed off.
-- [ ] Adversarial review in `reviews/m4-installable-alpha/phase-03-windows.md`, all
+- [x] Adversarial review in `reviews/m4-installable-alpha/phase-03-windows.md`, all
       blockers and should-fix items resolved.
 
 ## Handover
 
-**Status: tasks 1–3 done; the adversarial review is next.**
+**Status: done; reviewed, every finding resolved. Phase 3 is closed.**
 
 **Commits** (base `154077b`, the phase 2 close; each signed off once and co-authored, as
 `git log --format='%(trailers:key=Signed-off-by)' 154077b..HEAD` shows):
@@ -355,8 +355,14 @@ pull request's CI takes about 14 minutes, under U12's 15.
 8. Run 48932537197's failed jobs were re-run once, for a network error unrelated to the
    change (above).
 
-**Observed, for the human** (not a deviation): `vinex-installer.sh` now lists the two
-Windows zips (`x86_64-pc-windows-gnu` and `-msvc` map to the x64 zip), so under Git Bash
-or MSYS2 it would install the Windows build where phase 2's pending rows saw it refuse
-the platform. That path is untested: no CI row runs the sh installer on Windows any more,
-and the design's Windows one-liner is the PowerShell one.
+**User-visible deviation, signed off 2026-12-12** (review S2; design §12 V1):
+`vinex-installer.sh` now lists the two Windows zips (`x86_64-pc-windows-gnu` and `-msvc`
+map to the x64 zip), so under Git Bash or MSYS2 it installs the Windows build where phase
+2's pending rows saw it refuse the platform. That path is untested: no CI row runs the sh
+installer on Windows. The human's decision: no code change, the sh installer keeps
+dist's behaviour there; on Windows the README says to use the PowerShell one-liner, and
+that Git Bash and MSYS2 aren't supported (added to phase 6's task 6).
+
+**Review:** `reviews/m4-installable-alpha/phase-03-windows.md`, no blockers; S1 and N1–N4
+fixed in `70bff70..93ac209` (gate over the six: 6 × `PASS`, 719 tests; release run
+48938167502 and ci run 48938167564 green); S2 decided as above.
