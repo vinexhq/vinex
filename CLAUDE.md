@@ -28,6 +28,7 @@ and fix the spec first if the spec is what changes.
 | `src/eval.rs`, `src/ops.rs`, `src/functions.rs` | lazy memoised evaluation, operators, built-ins |
 | `src/units.rs`, `src/num.rs`, `src/dates.rs`, `src/value.rs` | units and rates, rationals, dates, display/JSON |
 | `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, safe file I/O and the write engine, CLI |
+| `src/commands.rs` | the commands as library functions writing to an `Output` (CLI streams or an MCP buffer) |
 | `src/markdown.rs` | `vinex` blocks in Markdown, found per CommonMark (`pulldown-cmark`) and mapped back to file bytes (SPEC §14.5) |
 | `tests/cli.rs` | end-to-end tests through the binary |
 | `tests/builtins.rs`, `tests/builtins/` | M3b acceptance test; the built-ins' characterisation files, whose `closed-form` references `scripts/oracle.py` recomputes |

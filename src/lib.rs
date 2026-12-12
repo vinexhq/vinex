@@ -1,6 +1,7 @@
 //! vinex: plain-text reactive calculations. See SPEC.md.
 
 pub mod ast;
+pub mod commands;
 pub mod dates;
 pub mod doc;
 pub mod emoji;
