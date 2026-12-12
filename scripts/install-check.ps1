@@ -7,7 +7,8 @@
 #       run -Dir <served-dir> -Url <base-url> -Target <triple> -Version <v> [-Cases <n>,<n>...]
 #
 # <served-dir> is the directory served at <base-url>: vinex-installer.ps1 and
-# the archives. `-Cases` runs the listed cases in that order (default: 15).
+# the archives; `run` adds `empty\` to it while it runs. `-Cases` runs the
+# listed cases in that order (default: 15).
 # Each case prints `ok <n>` or `FAIL <n>: expected ... / got ...`; the script
 # exits 1 if any case failed, 2 on a usage error. Every installer runs with
 # GITHUB_PATH and the XDG_* variables removed from its environment, and the
@@ -205,26 +206,58 @@ function Case-16 {
     }
 }
 
+# No archive at the download URL: the install fails, naming the URL, and
+# writes no vinex.exe.
+function Case-17 {
+    $s = Fresh
+    $r = Install @{
+        VINEX_DOWNLOAD_URL = "$Url/empty"
+        XDG_BIN_HOME = (Join-Path $s 'bin')
+        LOCALAPPDATA = (Join-Path $s 'appdata')
+    }
+    Show 17 $r
+    $missing = "$Url/empty/vinex-$Target.zip"
+    $written = @(Get-ChildItem -LiteralPath $s -Recurse -Filter 'vinex.exe' -Name)
+    if ($r.Code -eq 0) {
+        Fail 17 'a non-zero exit' 'exit 0'
+    } elseif (-not ($r.Out + $r.Err).Contains($missing)) {
+        Fail 17 "an error naming $missing" "$($r.Out)$($r.Err)"
+    } elseif ($written.Count -ne 0) {
+        Fail 17 'no vinex.exe' ($written -join ' ')
+    } else {
+        Ok 17
+    }
+}
+
 if ($Mode -ne 'run' -or -not $Dir -or -not $Url -or -not $Target -or -not $Version) { Usage }
 $list = @($Cases -split ',')
 foreach ($n in $list) {
-    if ($n -notin @('15', '16')) { Usage }
+    if ($n -notin @('15', '16', '17')) { Usage }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $Dir 'vinex-installer.ps1') -PathType Leaf)) {
     [Console]::Error.WriteLine("no vinex-installer.ps1 in $Dir")
     exit 2
 }
 
+# <served-dir>\empty, served while the cases run (case 17), removed after.
+$empty = Join-Path $Dir 'empty'
+if (Test-Path -LiteralPath $empty) {
+    [Console]::Error.WriteLine("$empty exists (left by an earlier run?)")
+    exit 2
+}
+$null = New-Item -ItemType Directory -Path $empty
 $script:scratch = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
 try {
     foreach ($n in $list) {
         switch ($n) {
             '15' { Run-Case 15 { Case-15 } }
             '16' { Run-Case 16 { Case-16 } }
+            '17' { Run-Case 17 { Case-17 } }
         }
     }
 } finally {
     Remove-Item -LiteralPath $script:scratch -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $empty -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($script:failed) { exit 1 }
