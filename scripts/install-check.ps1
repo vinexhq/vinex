@@ -216,7 +216,7 @@ function Case-17 {
         LOCALAPPDATA = (Join-Path $s 'appdata')
     }
     Show 17 $r
-    $missing = "$Url/empty/vinex-$Target.zip"
+    $missing = "$Url/empty/vinex-$Target.tar.gz"
     $written = @(Get-ChildItem -LiteralPath $s -Recurse -Filter 'vinex.exe' -Name)
     if ($r.Code -eq 0) {
         Fail 17 'a non-zero exit' 'exit 0'
