@@ -222,7 +222,8 @@ function Case-15 {
 
 # No XDG_* set: the installer goes to PowerShell's own $HOME joined with
 # .local\bin (design U7), as powershell.exe resolves $HOME on this runner.
-# The binary it writes there is removed after the case.
+# The binary it writes there is removed after the case, and so are .local\bin
+# and .local if the case created them and they are left empty.
 function Case-16 {
     $s = Fresh
     $appdata = Join-Path $s 'appdata'
@@ -233,6 +234,8 @@ function Case-16 {
         Fail 16 "no $exe before the install (remove it to run case 16)" 'it exists'
         return
     }
+    # Innermost first.
+    $created = @($want, (Split-Path -Parent $want)) | Where-Object { -not (Test-Path -LiteralPath $_) }
     try {
         $r = Install $s @{ LOCALAPPDATA = $appdata }
         Show 16 $r
@@ -249,6 +252,11 @@ function Case-16 {
         }
     } finally {
         Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+        foreach ($d in $created) {
+            if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) {
+                Remove-Item -LiteralPath $d -Force
+            }
+        }
     }
 }
 
