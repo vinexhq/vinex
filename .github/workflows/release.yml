@@ -133,7 +133,8 @@ jobs:
           cp "$RUNNER_TEMP/manifest.json" "target/distrib/$TARGET-dist-manifest.json"
           ls -l target/distrib
       # Case 18: exactly these files, in vinex-<target>/ in a .tar.gz and at
-      # the root of a .zip (dist's layouts). Phase 5 adds CHANGELOG.md.
+      # the root of a .zip (dist's layouts). dist adds README.md, CHANGELOG.md
+      # and the LICENSE-* files itself; dist-workspace.toml adds the notices.
       - name: Check the archive's files
         shell: bash
         run: |
@@ -141,7 +142,7 @@ jobs:
           binary=vinex
           if [ "$RUNNER_OS" = Windows ]; then binary=vinex.exe; fi
           sh scripts/archive-check.sh "target/distrib/$ARCHIVE" "$TARGET" \
-            LICENSE-APACHE LICENSE-MIT README.md THIRD-PARTY-NOTICES.txt "$binary"
+            CHANGELOG.md LICENSE-APACHE LICENSE-MIT README.md THIRD-PARTY-NOTICES.txt "$binary"
       # The notices name every crate whose source paths are in the binary,
       # the standard library's own crates included (the archive holds these
       # bytes).
