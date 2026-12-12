@@ -88,3 +88,26 @@ fn release_targets_and_licences_agree_across_the_configuration() {
         "about.toml `accepted` and deny.toml `allow`"
     );
 }
+
+/// M4 phase 6: the README's Install section gives the commands for the
+/// crate's version: the download-then-run form (what install-check.sh's
+/// case 26 runs), the PowerShell one-liner and `cargo install`.
+#[test]
+fn the_readme_installs_the_crates_version() {
+    let readme = read("README.md");
+    let v = env!("CARGO_PKG_VERSION");
+    let base = format!("https://github.com/vinexhq/vinex/releases/download/v{v}");
+    for line in [
+        format!(
+            "curl --proto '=https' --tlsv1.2 -LsSf {base}/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh"
+        ),
+        format!("curl --proto '=https' --tlsv1.2 -LsSf {base}/vinex-installer.sh | sh"),
+        format!("powershell -ExecutionPolicy Bypass -c \"irm {base}/vinex-installer.ps1 | iex\""),
+        format!("cargo install vinex --version {v} --locked"),
+    ] {
+        assert!(
+            readme.lines().any(|l| l == line),
+            "README.md has no line\n{line}"
+        );
+    }
+}

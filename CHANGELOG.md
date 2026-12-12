@@ -2,10 +2,12 @@
 
 All notable changes to vinex are recorded here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/). Nothing has been released yet: until the
-first alpha, "Changed" and "Fixed" compare with the prototype first merged to `main`.
+[Semantic Versioning](https://semver.org/). The first alpha's "Changed" and "Fixed"
+compare with the prototype first merged to `main`.
 
 ## [Unreleased]
+
+## [0.1.0-alpha.1] - 2026-12-12
 
 ### Added
 
@@ -32,7 +34,10 @@ first alpha, "Changed" and "Fixed" compare with the prototype first merged to `m
   stop a file with `error[resource]` and write nothing.
 - Release archives for Linux (x86_64, arm64; static musl), macOS (x86_64, arm64) and
   Windows (x64, arm64), each with `README.md`, `CHANGELOG.md`, the licences and
-  `THIRD-PARTY-NOTICES.txt`; sh and PowerShell installers.
+  `THIRD-PARTY-NOTICES.txt`; sh and PowerShell installers. Alphas are GitHub
+  prereleases, installed by naming their tag (README, "Install").
+- The crate on crates.io: `cargo install vinex --version 0.1.0-alpha.1 --locked`.
+- `vinex --version` (or `-V`) prints `vinex <version>`.
 - Licences: MIT OR Apache-2.0 for the code, CC BY 4.0 for the specification.
   `CONTRIBUTING.md` (contributions are signed off under the Developer Certificate of
   Origin) and `SECURITY.md`.
@@ -94,4 +99,6 @@ first alpha, "Changed" and "Fixed" compare with the prototype first merged to `m
 - `SECURITY.md`: how to report a vulnerability (GitHub private vulnerability
   reporting), and what the installers and releases do and don't guarantee.
 - `cargo deny` checks the dependencies' licences and sources on every pull request,
-  and their security advisories daily.
+  and their security advisories daily and before every release.
+- Every release asset has a GitHub artifact attestation from the release workflow run
+  on `main`, which `gh attestation verify` checks; published releases are immutable.
