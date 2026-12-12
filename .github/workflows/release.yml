@@ -132,6 +132,16 @@ jobs:
           dist build --artifacts=local --target "$TARGET" --output-format=json > "$RUNNER_TEMP/manifest.json"
           cp "$RUNNER_TEMP/manifest.json" "target/distrib/$TARGET-dist-manifest.json"
           ls -l target/distrib
+      # Case 18: exactly these files, in vinex-<target>/ in a .tar.gz and at
+      # the root of a .zip (dist's layouts). Phase 5 adds CHANGELOG.md.
+      - name: Check the archive's files
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=vinex
+          if [ "$RUNNER_OS" = Windows ]; then binary=vinex.exe; fi
+          sh scripts/archive-check.sh "target/distrib/$ARCHIVE" "$TARGET" \
+            LICENSE-APACHE LICENSE-MIT README.md THIRD-PARTY-NOTICES.txt "$binary"
       # The machine type in vinex.exe's PE header, read from the archive.
       - name: Check the machine type (Windows)
         if: runner.os == 'Windows'
