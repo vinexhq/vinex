@@ -1,0 +1,32 @@
+# cargo-deny 0.22.3: the dependency policy (plans/m4-installable-alpha.md §4).
+# CI runs `cargo deny --locked check bans licenses sources` on every pull
+# request and push, and `check advisories` daily, on main and on pull
+# requests that change Cargo.toml or Cargo.lock (.github/workflows/deny.yml).
+
+[graph]
+all-features = false
+# The release targets (dist-workspace.toml).
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# The same list as about.toml's `accepted`.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib", "Unlicense"]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
