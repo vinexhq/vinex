@@ -1441,3 +1441,136 @@ fn crate_published_exits_2_on_an_unexpected_http_status() {
         format!("crate-published: {}/se/rd/serde: HTTP 301\n", index.url)
     );
 }
+
+/// A stand-in for dist's sh installer in the release-mode tests: installs a
+/// `vinex` script that reports version 1.2.3 and evaluates `1 + 1`, and
+/// prints the GitHub base URL it was given.
+const STUB_INSTALLER: &str = r#"echo "github base: ${VINEX_INSTALLER_GITHUB_BASE_URL:-unset}"
+mkdir -p "$HOME/.local/bin"
+cat >"$HOME/.local/bin/vinex" <<'EOF'
+#!/bin/sh
+case "$1" in
+--version) echo "vinex 1.2.3" ;;
+eval) [ "$2" = "1 + 1" ] && echo 2 ;;
+esac
+EOF
+chmod +x "$HOME/.local/bin/vinex"
+echo "everything's installed!"
+"#;
+
+/// A local "GitHub" serving the stub installer as release v1.2.3's.
+fn stub_release(name: &str) -> Served {
+    Served::new(name, |root| {
+        let dir = root.join("vinexhq/vinex/releases/download/v1.2.3");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("vinex-installer.sh"), STUB_INSTALLER).unwrap();
+    })
+}
+
+/// `sh scripts/install-check.sh <args>...`: its exit code and its stdout
+/// and stderr, together.
+fn install_check(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new("sh")
+        .arg("scripts/install-check.sh")
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .output()
+        .expect("sh runs");
+    (
+        out.status.code(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// M4 case 26, offline: `install-check.sh release` runs the README's
+/// download-then-run one-liner for the tag against a local GitHub, then the
+/// installed vinex.
+#[test]
+fn install_check_release_runs_the_one_liner_and_the_installed_vinex() {
+    let github = stub_release("release-26-ok");
+    let (code, out) = install_check(&[
+        "release",
+        "--tag",
+        "v1.2.3",
+        "--version",
+        "1.2.3",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.lines().any(|l| l == "ok 26"), "{out}");
+    assert!(
+        out.contains(&format!("github base: {}", github.url)),
+        "{out}"
+    );
+}
+
+/// M4 case 26, offline: an installed vinex that reports another version
+/// fails the case.
+#[test]
+fn install_check_release_fails_on_another_version() {
+    let github = stub_release("release-26-version");
+    let (code, out) = install_check(&[
+        "release",
+        "--tag",
+        "v1.2.3",
+        "--version",
+        "1.2.4",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l == "FAIL 26: expected vinex 1.2.4 2, exit 0 / got vinex 1.2.3 2, exit 0"),
+        "{out}"
+    );
+}
+
+/// M4 case 28, offline: the pipe form for a tag that doesn't exist exits 0
+/// without `pipefail` and 22 with it, curl reports the 404, and nothing is
+/// installed.
+#[test]
+fn install_check_unknown_version_records_the_pipe_forms() {
+    let github = stub_release("release-28-ok");
+    let (code, out) = install_check(&[
+        "unknown-version",
+        "--tag",
+        "v0.1.0-alpha.99",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.lines().any(|l| l == "ok 28"), "{out}");
+    assert!(
+        out.contains("curl: (22) The requested URL returned error: 404"),
+        "{out}"
+    );
+}
+
+/// M4 case 28, offline: a tag that does exist (the stub installs) fails the
+/// case.
+#[test]
+fn install_check_unknown_version_fails_when_the_tag_exists() {
+    let github = stub_release("release-28-exists");
+    let (code, out) = install_check(&[
+        "unknown-version",
+        "--tag",
+        "v1.2.3",
+        "--github-base",
+        &github.url,
+    ]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with(
+            "FAIL 28: expected exit 0 (sh) and 22 (pipefail), curl's 404, nothing installed / got "
+        )),
+        "{out}"
+    );
+    assert!(out.contains("pipefail: exit 0, not 22;"), "{out}");
+    assert!(out.contains("sh: installed .local"), "{out}");
+}

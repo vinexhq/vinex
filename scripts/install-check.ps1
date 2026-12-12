@@ -5,6 +5,12 @@
 #
 #   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\install-check.ps1 `
 #       run -Dir <served-dir> -Url <base-url> -Target <triple> -Version <v> [-Cases <n>,<n>...]
+#   powershell.exe ... -File scripts\install-check.ps1 release -Tag <tag> -Version <v> [-GithubBase <url>]
+#
+# `release` checks a published release (case 26): the README's one-liner for
+# <tag> installs a vinex that reports <version>. -GithubBase replaces
+# https://github.com in the one-liner and is given to the installer as
+# VINEX_INSTALLER_GITHUB_BASE_URL (a local test).
 #
 # <served-dir> is the directory served at <base-url>: vinex-installer.ps1 and
 # the archives; `run` adds `empty\` to it while it runs. `-Cases` runs the
@@ -21,7 +27,9 @@ param(
     [string]$Url = '',
     [string]$Target = '',
     [string]$Version = '',
-    [string]$Cases = '15'
+    [string]$Cases = '15',
+    [string]$Tag = '',
+    [string]$GithubBase = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,8 +37,14 @@ $script:failed = $false
 
 function Usage {
     [Console]::Error.WriteLine('usage: install-check.ps1 run -Dir <served-dir> -Url <base-url> -Target <triple> -Version <v> [-Cases <n>,<n>...]')
+    [Console]::Error.WriteLine('       install-check.ps1 release -Tag <tag> -Version <v> [-GithubBase <url>]')
     exit 2
 }
+
+# What the one-liner fetches, and the installer's VINEX_DOWNLOAD_URL (none in
+# release mode: the installer's own release URL is what is checked).
+$script:installerUrl = "$Url/vinex-installer.ps1"
+$script:downloadUrl = $Url
 
 function Say([string]$line) {
     [Console]::Out.WriteLine($line)
@@ -118,15 +132,16 @@ $inherited = @(
     'USERPROFILE', 'windir'
 )
 
-# Runs the documented one-liner in a new powershell.exe, from a fresh
-# directory, with only the $inherited variables, VINEX_DOWNLOAD_URL, TEMP
-# and TMP at <dir>\tmp (design §7: the installer downloads and unpacks
-# there), and the variables in $set. Returns its exit code, stdout and stderr.
+# Runs the documented one-liner (for $script:installerUrl) in a new
+# powershell.exe, from a fresh directory, with only the $inherited
+# variables, VINEX_DOWNLOAD_URL ($script:downloadUrl, if any), TEMP and TMP
+# at <dir>\tmp (design §7: the installer downloads and unpacks there), and
+# the variables in $set. Returns its exit code, stdout and stderr.
 function Install([string]$dir, [hashtable]$set) {
     $tmp = (New-Item -ItemType Directory -Force -Path (Join-Path $dir 'tmp')).FullName
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $powershell
-    $psi.Arguments = "-ExecutionPolicy Bypass -c `"irm $Url/vinex-installer.ps1 | iex`""
+    $psi.Arguments = "-ExecutionPolicy Bypass -c `"irm $script:installerUrl | iex`""
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -137,7 +152,7 @@ function Install([string]$dir, [hashtable]$set) {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($null -ne $value) { $env_[$name] = $value }
     }
-    $env_['VINEX_DOWNLOAD_URL'] = $Url
+    if ($script:downloadUrl) { $env_['VINEX_DOWNLOAD_URL'] = $script:downloadUrl }
     # GetTempPath reads TMP first, then TEMP.
     $env_['TMP'] = $tmp
     $env_['TEMP'] = $tmp
@@ -288,6 +303,52 @@ function Case-17 {
     } else {
         Ok 17
     }
+}
+
+# Case 26: the README's one-liner for -Tag, with XDG_BIN_HOME and
+# LOCALAPPDATA in a scratch directory, installs a vinex.exe that reports
+# -Version and evaluates.
+function Case-26 {
+    $s = Fresh
+    $bin = Join-Path $s 'bin'
+    $set = @{ XDG_BIN_HOME = $bin; LOCALAPPDATA = (Join-Path $s 'appdata') }
+    if ($GithubBase) { $set['VINEX_INSTALLER_GITHUB_BASE_URL'] = $GithubBase }
+    $r = Install $s $set
+    Say "# one-liner: irm $script:installerUrl | iex"
+    Show 26 $r
+    $exe = Join-Path $bin 'vinex.exe'
+    if ($r.Code -ne 0) {
+        Fail 26 'exit 0' "exit $($r.Code): $($r.Err)"
+    } elseif (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        Fail 26 $exe (@(Get-ChildItem -LiteralPath $s -Recurse -Name) -join ' ')
+    } else {
+        $got = @(& $exe --version)
+        $codes = @($LASTEXITCODE)
+        $got += @(& $exe eval '1 + 1')
+        $codes += $LASTEXITCODE
+        $want = @("vinex $Version", '2')
+        if (($got -join "`n") -cne ($want -join "`n") -or ($codes -join ',') -ne '0,0') {
+            Fail 26 "$($want -join ', '), exit 0 twice" "$($got -join ', '), exit $($codes -join ' then ')"
+        } else {
+            Ok 26
+        }
+    }
+}
+
+if ($Mode -eq 'release') {
+    if (-not $Tag -or -not $Version) { Usage }
+    $base = 'https://github.com'
+    if ($GithubBase) { $base = $GithubBase }
+    $script:installerUrl = "$base/vinexhq/vinex/releases/download/$Tag/vinex-installer.ps1"
+    $script:downloadUrl = $null
+    $script:scratch = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+    try {
+        Run-Case 26 { Case-26 }
+    } finally {
+        Remove-Item -LiteralPath $script:scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($script:failed) { exit 1 }
+    exit 0
 }
 
 if ($Mode -ne 'run' -or -not $Dir -or -not $Url -or -not $Target -or -not $Version) { Usage }

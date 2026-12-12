@@ -7,6 +7,8 @@
 #   sh scripts/install-check.sh run     --dir <served-dir> --url <base-url> --target <triple> --version <v>
 #                                       [--cases <n>,<n>…] [--shell sh|bash]
 #   sh scripts/install-check.sh pending --dir <served-dir> --url <base-url> --target <triple>
+#   sh scripts/install-check.sh release --tag <tag> --version <v> [--github-base <url>]
+#   sh scripts/install-check.sh unknown-version --tag <tag> [--github-base <url>]
 #   sh scripts/install-check.sh --self-test
 #
 # <served-dir> is the directory served at <base-url>: `vinex-installer.sh` and
@@ -15,6 +17,14 @@
 # is the login shell of case 2 (default: bash). Each case prints `ok <n>` or
 # `FAIL <n>: expected … / got …`; the script exits 1 if any case failed.
 # `pending` asserts the installer has no download for this platform yet.
+# `release` checks a published release (case 26): the README's one-liner for
+# <tag>, run in a scratch HOME, installs a vinex that reports <version>.
+# `--github-base` replaces https://github.com in the one-liner and is given
+# to the installer as VINEX_INSTALLER_GITHUB_BASE_URL (a local test; an
+# http:// base is fetched over http). `unknown-version` records what the
+# README's pipe form does for a <tag> that doesn't exist (case 28): exit 0
+# under sh, 22 under `set -o pipefail` (bash), curl's 404 on stderr, nothing
+# installed.
 # `--self-test` checks that the script reports both a pending target that
 # installs and a target that fails to install.
 
@@ -24,6 +34,8 @@ usage() {
     echo "usage: sh $0 run --dir <served-dir> --url <base-url> --target <triple> --version <v>" >&2
     echo "                [--cases <n>,<n>...] [--shell sh|bash]" >&2
     echo "       sh $0 pending --dir <served-dir> --url <base-url> --target <triple>" >&2
+    echo "       sh $0 release --tag <tag> --version <v> [--github-base <url>]" >&2
+    echo "       sh $0 unknown-version --tag <tag> [--github-base <url>]" >&2
     echo "       sh $0 --self-test" >&2
     exit 2
 }
@@ -337,6 +349,87 @@ case_14() {
     esac
 }
 
+# The README's curl command for $tag's installer, without its output part.
+# With a local --github-base, the same command against that host.
+fetch() {
+    proto="'=https'"
+    case "$github_base" in http://*) proto="'=http'" ;; esac
+    echo "curl --proto $proto --tlsv1.2 -LsSf $github_base/vinexhq/vinex/releases/download/$tag/vinex-installer.sh"
+}
+
+# The README's install command: download the installer, then run it.
+one_liner() {
+    echo "$(fetch) -o vinex-installer.sh && sh vinex-installer.sh"
+}
+
+# released <home> <shell> <command>: runs <command> with `<shell> -c` in a
+# clean environment (HOME, PATH, SHELL, and VINEX_INSTALLER_GITHUB_BASE_URL
+# with a --github-base), from a fresh directory. Sets $code; output to $out,
+# $err.
+released() {
+    work=$(fresh)
+    (cd "$work" && env -i HOME="$1" PATH="$PATH" SHELL=/bin/bash \
+        ${base_given:+"VINEX_INSTALLER_GITHUB_BASE_URL=$github_base"} "$2" -c "$3") >"$out" 2>"$err"
+    code=$?
+}
+
+# Case 26: the one-liner installs, and the installed vinex reports the
+# release's version and evaluates.
+case_26() {
+    home=$(fresh)
+    command=$(one_liner)
+    released "$home" sh "$command"
+    echo "# case 26 (exit $code): $command"
+    show stdout "$out"
+    show stderr "$err"
+    bin="$home/.local/bin/vinex"
+    if [ "$code" -ne 0 ]; then
+        fail 26 "exit 0" "exit $code: $(cat "$err")"
+    elif [ ! -x "$bin" ]; then
+        fail 26 "$bin" "$(list "$(files "$home")")"
+    else
+        got=$("$bin" --version 2>&1 && "$bin" eval "1 + 1" 2>&1)
+        status=$?
+        want="vinex $version
+2"
+        if [ "$status" -ne 0 ] || [ "$got" != "$want" ]; then
+            fail 26 "$(list "$want"), exit 0" "$(list "$got"), exit $status"
+        else
+            ok 26
+        fi
+    fi
+}
+
+# Case 28: the pipe form for a tag that doesn't exist. Under sh, curl fails
+# and sh runs an empty script: exit 0. Under `set -o pipefail`, curl's 22.
+case_28() {
+    command="$(fetch) | sh"
+    problem=""
+    for form in sh pipefail; do
+        home=$(fresh)
+        if [ "$form" = sh ]; then
+            released "$home" sh "$command"
+            want=0
+        else
+            released "$home" bash "set -o pipefail; $command"
+            want=22
+        fi
+        echo "# case 28, $form (exit $code): $command"
+        show stdout "$out"
+        show stderr "$err"
+        in_home=$(entries "$home")
+        [ "$code" -eq "$want" ] || problem="$problem $form: exit $code, not $want;"
+        grep -F -q 'curl: (22) The requested URL returned error: 404' "$err" ||
+            problem="$problem $form: no curl 404 on stderr;"
+        [ -z "$in_home" ] || problem="$problem $form: installed $(list "$in_home");"
+    done
+    if [ -n "$problem" ]; then
+        fail 28 "exit 0 (sh) and 22 (pipefail), curl's 404, nothing installed" "$problem"
+    else
+        ok 28
+    fi
+}
+
 # Creates <served-dir>/<name>, removed on exit.
 served() {
     mkdir "$dir/$1" || {
@@ -504,7 +597,31 @@ version=""
 installed=""
 cases=1,2,3,4,5,6,7,8,9
 login_shell=bash
+tag=""
+github_base=https://github.com
+base_given=""
 case "$mode" in
+release | unknown-version)
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage
+        case "$1" in
+        --tag) tag=$2 ;;
+        --version) version=$2 ;;
+        --github-base)
+            github_base=$2
+            base_given=1
+            ;;
+        *) usage ;;
+        esac
+        shift 2
+    done
+    [ "$mode" = unknown-version ] || [ -n "$version" ] || usage
+    [ -n "$tag" ] && [ -n "$github_base" ] || usage
+    scratch=$(mktemp -d) || exit 2
+    out="$scratch/stdout"
+    err="$scratch/stderr"
+    if [ "$mode" = release ]; then case_26; else case_28; fi
+    ;;
 run | pending)
     while [ $# -gt 0 ]; do
         [ $# -ge 2 ] || usage

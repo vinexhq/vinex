@@ -1,0 +1,214 @@
+name: Publish
+
+# Runs when the human publishes a release (plans/m4-installable-alpha.md
+# §3.2, D3): an event only that publish can cause, since no workflow can
+# create a tag (D15). It checks the published release on clean runners (M4
+# cases 26–28), then publishes the crate to crates.io once the human
+# approves the `crates-io` environment (D6: trusted publishing, no stored
+# credential), then installs it from crates.io (case 29). Dispatched with a
+# tag, it re-runs the checks; a re-run reaches crates.io only through another
+# approval, and skips a version already published. CONTRIBUTING.md,
+# "Releasing", is the human's procedure.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag to check, v<version>"
+        required: true
+        type: string
+
+permissions: {}
+
+# One run per tag at a time; none is cancelled.
+concurrency:
+  group: publish-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The tag, from the release or the dispatch input, checked against the
+  # release tag form before any job uses it; the version is the tag without
+  # its `v`.
+  tag:
+    name: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Check the tag
+        id: tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' ||
+            [ "$(printf '%s\n' "$TAG" | wc -l)" -ne 1 ]; then
+            echo "::error::not a release tag: $TAG"
+            exit 1
+          fi
+          echo "tag $TAG, version ${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  # Case 26: the README's one-liner for the tag, on a clean runner of each
+  # target, in a scratch HOME (Windows: scratch XDG_BIN_HOME and
+  # LOCALAPPDATA), installs a vinex that reports the version and evaluates.
+  verify-release:
+    name: verify-release (${{ matrix.runner }})
+    needs: tag
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel, windows-2022, windows-11-arm]
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
+      VERSION: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install with the sh one-liner
+        if: runner.os != 'Windows'
+        run: sh scripts/install-check.sh release --tag "$TAG" --version "$VERSION"
+      - name: Install with the PowerShell one-liner
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\install-check.ps1 `
+            release -Tag $env:TAG -Version $env:VERSION
+          exit $LASTEXITCODE
+
+  # Case 27: each of the 18 assets was attested by release.yml, run on main;
+  # the manifest names the version.
+  verify-attestations:
+    name: verify-attestations
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify the release's assets
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo vinexhq/vinex --dir "$dir"
+          count=$(find "$dir" -mindepth 1 | wc -l)
+          echo "$count assets"
+          test "$count" -eq 18
+          for f in "$dir"/*; do
+            gh attestation verify "$f" --repo vinexhq/vinex \
+              --signer-workflow vinexhq/vinex/.github/workflows/release.yml \
+              --source-ref refs/heads/main
+            echo "verified: $(basename "$f")"
+          done
+          got=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["releases"][0]["app_version"])' "$dir/dist-manifest.json")
+          echo "dist-manifest.json: app_version $got"
+          test "$got" = "$VERSION"
+
+  # Case 28: the README's pipe form for a tag that doesn't exist exits 0 (22
+  # under `set -o pipefail`), curl reports the 404, nothing is installed.
+  verify-unknown-version:
+    name: verify-unknown-version
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pipe form for an unknown version
+        run: sh scripts/install-check.sh unknown-version --tag v0.1.0-alpha.99
+
+  # Waits for the human's approval in the `crates-io` environment, then
+  # publishes the tag's source through crates.io trusted publishing (an OIDC
+  # token exchanged for a short-lived one, revoked when the job ends). A
+  # version already on crates.io (alpha.1, published by hand) is skipped; an
+  # index that can't be read fails the job.
+  publish-crates:
+    name: publish-crates
+    needs: [tag, verify-release, verify-attestations, verify-unknown-version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
+      VERSION: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Is the version on crates.io?
+        id: published
+        run: |
+          set -euo pipefail
+          status=0
+          sh scripts/crate-published.sh vinex "$VERSION" || status=$?
+          case "$status" in
+          0) echo "vinex $VERSION is on crates.io: skipped"; echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+          1) echo "vinex $VERSION is not on crates.io: publishing"; echo "skip=false" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::crates.io's index can't be read"; exit 1 ;;
+          esac
+      - name: Authenticate to crates.io
+        if: steps.published.outputs.skip == 'false'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: cargo publish
+        if: steps.published.outputs.skip == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
+  # Case 29: the version installs from crates.io with the pinned toolchain
+  # on a clean runner (no cache) and reports its version.
+  verify-crate:
+    name: verify-crate
+    needs: [tag, publish-crates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      - name: cargo install vinex
+        run: |
+          set -euo pipefail
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          echo "toolchain $toolchain"
+          rustup toolchain install "$toolchain" --profile minimal
+          root="$RUNNER_TEMP/scratch"
+          # Outside the checkout: only the crates.io package is built.
+          cd "$RUNNER_TEMP"
+          cargo "+$toolchain" install vinex --version "$VERSION" --locked --root "$root"
+          got=$("$root/bin/vinex" --version)
+          echo "$got"
+          test "$got" = "vinex $VERSION"
