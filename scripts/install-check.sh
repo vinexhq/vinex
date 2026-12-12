@@ -442,6 +442,18 @@ EOF
     check_self "run that fails" 1 "FAIL 1: expected exit 0 / got exit 1: ERROR: something went wrong" \
         run "$broken" "$t"
     check_self "pending that is refused" 0 "ok pending $t" pending "$refuses" "$t"
+    # A case list that names no case, or an unknown one, is a usage error:
+    # a run that checked nothing must not pass.
+    for list in "," 10; do
+        sh "$self" run --dir "$broken" --url http://127.0.0.1:9 --target "$t" \
+            --version 0.0.0 --cases "$list" >"$out" 2>&1
+        got_exit=$?
+        if [ "$got_exit" -ne 2 ] || ! grep -q '^usage:' "$out"; then
+            fail "self-test --cases $list" "exit 2 and the usage" "exit $got_exit: $(cat "$out")"
+        else
+            ok "self-test --cases $list"
+        fi
+    done
     writes=$(fresh)
     cat >"$writes/vinex-installer.sh" <<'EOF'
 mkdir -p "$HOME/.config/vinex" && : >"$HOME/.config/vinex/env.sh"
