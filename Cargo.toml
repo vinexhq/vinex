@@ -7,16 +7,23 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/vinexhq/vinex"
 # The pinned toolchain's (rust-toolchain.toml); nothing is tested below it.
 rust-version = "1.100"
-publish = false
+# The crates.io package (design D6): the sources, the lock file (for
+# `cargo install --locked`), and the files an archive ships. Not the tests,
+# the spec (read only by `#[cfg(test)]` code), the plans or the scripts.
+include = [
+  "src/**/*",
+  "Cargo.toml",
+  "Cargo.lock",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE-MIT",
+  "LICENSE-APACHE",
+  "THIRD-PARTY-NOTICES.txt",
+]
 
 [[bin]]
 name = "vinex"
 path = "src/main.rs"
-
-# dist (dist-workspace.toml) builds the release archives. `publish = false`
-# hides the binary from dist otherwise.
-[package.metadata.dist]
-dist = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

@@ -72,6 +72,33 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: sh scripts/dco-check.sh "$BASE" "$HEAD"
 
+  # Case 24 (design D6): the crates.io package holds only Cargo.toml's
+  # `include` list (the sources, the lock file, the README, the changelog,
+  # the licences and the notices), and builds from those files alone.
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: cargo package --list
+        run: |
+          set -euo pipefail
+          cargo package --list --locked > "$RUNNER_TEMP/package.txt"
+          cat "$RUNNER_TEMP/package.txt"
+          if grep -E '^(tests|plans|reviews|fuzz|scripts|examples|schema|\.github|\.claude)/|^SPEC\.md$' "$RUNNER_TEMP/package.txt"; then
+            echo "::error::the package holds the paths above"
+            exit 1
+          fi
+      - name: cargo publish --dry-run
+        run: cargo publish --dry-run --locked
+
   fuzz:
     name: fuzz
     runs-on: ubuntu-latest
