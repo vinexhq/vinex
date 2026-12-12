@@ -166,6 +166,15 @@ Windows (PowerShell installer, run by Windows PowerShell 5.1 as `powershell.exe`
 
 ```console
 > powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.ps1 | iex"
+downloading vinex 0.1.0-alpha.1 (x86_64-pc-windows-msvc)
+installing to C:\Users\alice\.local\bin
+  vinex.exe
+everything's installed!
+
+To add C:\Users\alice\.local\bin to your PATH, either restart your shell or run:
+
+    set Path=C:\Users\alice\.local\bin;%Path%   (cmd)
+    $env:Path = "C:\Users\alice\.local\bin;$env:Path"   (powershell)
 > vinex --version
 vinex 0.1.0-alpha.1
 > vinex eval "1 + 1"
@@ -177,7 +186,22 @@ From the generated script: the binary goes to `$env:XDG_BIN_HOME`, else
 `.local\bin` (not `$env:USERPROFILE`; under 5.1, `$HOME` may come from `HOMEDRIVE` and
 `HOMEPATH`); the receipt goes to `$env:XDG_CONFIG_HOME\vinex`, else `$env:LOCALAPPDATA\vinex`;
 the directory is added to the user `Path` in `HKCU\Environment`, and to `GITHUB_PATH` when
-set. Its console output is captured in phase 3 (no PowerShell on the POC machine; U7).
+set. The output above is case 16's in phase 3 (run 48932537197, `powershell.exe` 5.1 on
+windows-2022, a local server standing in for GitHub, the user and version substituted):
+every line goes to stdout, the first names the target detected (`aarch64-pc-windows-msvc`
+on windows-11-arm, whose 5.1 reports the OS architecture). With `XDG_BIN_HOME` set (case
+15), the same lines name that directory, without a trailing `\`, and so does the entry
+added to the user `Path`. The `Path` edit reaches new shells only; the current one needs
+the line printed. A missing archive (case 17, `VINEX_DOWNLOAD_URL` at an empty directory)
+exits 1, nothing installed:
+
+```console
+downloading vinex 0.1.0 (x86_64-pc-windows-msvc)
+failed to download from http://127.0.0.1:58622/empty
+  failed to download http://127.0.0.1:58622/empty/vinex-x86_64-pc-windows-msvc.zip to C:\Users\runneradmin\AppData\Local\Temp\b04a69b6-faf9-43b2-beb3-8d1cef34b466\vinex.zip: The remote server returned an error: (404) Not Found.
+failed to download binaries
+```
+
 `%USERPROFILE%\.local\bin` is an unusual place on Windows (D4); the README says where the
 binary went and how to remove it.
 
