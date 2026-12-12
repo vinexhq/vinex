@@ -207,10 +207,13 @@ function Case-15 {
         Fail 15 "the user Path gaining $bin" "$($after -join ';') (before: $($before -join ';'))"
     } else {
         Say "    user Path entry added: $($after[0])"
-        $got = @(& $exe --version) + @(& $exe eval '1 + 1')
+        $got = @(& $exe --version)
+        $codes = @($LASTEXITCODE)
+        $got += @(& $exe eval '1 + 1')
+        $codes += $LASTEXITCODE
         $want = @("vinex $Version", '2')
-        if (($got -join "`n") -cne ($want -join "`n")) {
-            Fail 15 ($want -join ', ') ($got -join ', ')
+        if (($got -join "`n") -cne ($want -join "`n") -or ($codes -join ',') -ne '0,0') {
+            Fail 15 "$($want -join ', '), exit 0 twice" "$($got -join ', '), exit $($codes -join ' then ')"
         } else {
             Ok 15
         }
