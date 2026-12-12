@@ -259,8 +259,9 @@ jobs:
             python3 scripts/perf.py "$vinex" --enforce "$TARGET"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Installs this run's artifacts on clean runners (§7). PENDING: the targets
-  # not built yet, where the installer must still refuse the platform.
+  # Installs this run's artifacts on clean runners (§7). PENDING (a row with
+  # `pending: true`, Unix only): a target not built yet, where the installer
+  # must still refuse the platform. None is pending.
   install-check:
     name: install-check (${{ matrix.runner }}, ${{ matrix.target }}${{ matrix.container && format(', {0}', matrix.container) || '' }})
     needs: global
