@@ -714,7 +714,7 @@ log their calls and print canned output chosen by an env var):
 - [x] the eleven tests pass, each seen failing first (break the script line it guards)
 - [x] `publish-npm` and `verify-npm` contain no logic beyond downloading inputs and calling the scripts (review it)
 - [x] `actionlint` (or the repository's existing workflow lint, if any) clean on `publish.yml`; recorded
-- [ ] the Handover states: these jobs run only at H6 and can't be seen red before it; the offline stub tests stand in (design-and-planning.md)
+- [x] the Handover states: these jobs run only at H6 and can't be seen red before it; the offline stub tests stand in (design-and-planning.md)
 
 ### Task 9: Close the phase
 
@@ -734,10 +734,10 @@ covered by task 8's offline tests, which run in CI's existing test job. Everythi
 in this phase is in `cargo nextest run`, already a CI check.
 
 **Acceptance criteria:**
-- [ ] `PENDING` = `["5c", "6c", "27"]`
-- [ ] every commit of the phase green under the gate (count recorded)
-- [ ] the draft PR's CI run for the phase tip green, URL recorded
-- [ ] review file `reviews/m5-agents-mcp/phase-04-writing-tools.md` written, blockers and should-fix resolved
+- [x] `PENDING` = `["5c", "6c", "27"]`
+- [x] every commit of the phase green under the gate (count recorded)
+- [x] the draft PR's CI run for the phase tip green, URL recorded
+- [x] review file `reviews/m5-agents-mcp/phase-04-writing-tools.md` written, blockers and should-fix resolved
 
 ## Human gates around this phase
 
@@ -749,15 +749,206 @@ in this phase is in `cargo nextest run`, already a CI check.
 
 ## Phase acceptance
 
-- [ ] Cases 5b, 6b, 9, 14, 15, 17a, 18, 19, 20, 20b, 20c, 23b, 24, 25, 26 pass; `PENDING`
+- [x] Cases 5b, 6b, 9, 14, 15, 17a, 18, 19, 20, 20b, 20c, 23b, 24, 25, 26 pass; `PENDING`
       is 5c, 6c, 27
-- [ ] D7 holds for the CLI (`calc` and `set --write`) and MCP
-- [ ] SPEC §12.1, §14.6, §15.2–15.4 (this phase's parts) and §15.6 updated; `calc --check
+- [x] D7 holds for the CLI (`calc` and `set --write`) and MCP
+- [x] SPEC §12.1, §14.6, §15.2–15.4 (this phase's parts) and §15.6 updated; `calc --check
       SPEC.md` passes
-- [ ] Timings of tasks 1–7 recorded and within their targets
-- [ ] Task 8's eleven script tests pass
-- [ ] Gate green on every commit; CI green on the pushed tip
-- [ ] Adversarial review resolved
-- [ ] User-visible deviations from this plan listed for the human (none expected)
+- [x] Timings of tasks 1–7 recorded and within their targets
+- [x] Task 8's eleven script tests pass
+- [x] Gate green on every commit; CI green on the pushed tip
+- [x] Adversarial review resolved
+- [x] User-visible deviations from this plan listed for the human (none expected)
 
 ## Handover
+
+**Commits** (base `a15edbf`), every one signed off:
+
+| Commit | Task | Gate (`git rebase --exec /private/tmp/m5p4/gate.sh a15edbf`) | Tests |
+|---|---|---|---|
+| `d633c72` feat(mcp): vinex_set, without writing | 1 | PASS | 858 |
+| `0110c57` feat(cli): refuse to write a file changed since vinex read it | 2 | PASS | 862 |
+| `69587a3` feat(mcp): vinex_calc, written once its result is built | 3 | PASS | 863 |
+| `05bffd1` feat(mcp): vinex_set writes, and a write re-walks its path first | 4 | PASS | 864 |
+| `d72d26f` feat(mcp): calls run on a worker thread, behind a queue of 16 | 5 | PASS | 865 |
+| `8c839ad` feat(mcp): notifications/cancelled stops or removes a call | 6 | PASS | 866 |
+| `9cf4d51` feat(mcp): the end of input is bounded by --timeout; exits wait for a write | 7 | PASS | 867 |
+| `7cfee53` feat(release): publish-npm and verify-npm, their logic in scripts | 8 | PASS | 879 |
+
+Review fixes (`git rebase --exec /private/tmp/m5p4/gate.sh 7cfee53`, over these only):
+
+| Commit | Finding | Gate | Tests |
+|---|---|---|---|
+| `865ee29` test(mcp): time-bound cases hold on loaded CI runners | CI red on `7cfee53` | PASS | 879 |
+| `ef91260` fix(mcp): a refused tools/call reusing a call's id is ignored too | S1 | PASS | 879 |
+| `80c8be1` fix(set): out of time or memory is a resource error, not a usage one | S2 | PASS | 880 |
+| `902973d` fix(set): the CLI saves before it prints the values set | N6 | PASS | 880 |
+| `85d8fa2` docs(spec): end of input is bounded in §15.1; a line may be cut at exit | N4, N5 | PASS | 880 |
+| `40f3e8f` test(mcp): case 18 bounded by a call out of time at once; caps unlimited | CI red on `85d8fa2` | PASS (gated before the commit; the only commit after the rebase) | 880 |
+
+The gate is the full one: nextest, clippy, fmt, `calc --check SPEC.md`, the oracle, and
+clippy for `x86_64-pc-windows-msvc`. `PENDING` is 5c, 6c, 27.
+`calc_keeps_acls_and_extended_attributes` (the known macOS flake) passed on every commit; no test was retried.
+
+**Timings** (macOS). The plan's default is a debug build, median of 5. Tasks 1–4 and 6
+were measured on release builds instead (before and after interleaved; the number of runs
+per row is given): their targets are ratios between two runs of one build, which a release
+build gives as well, and the long `set --write` loops take minutes in debug. They were
+not re-measured in debug. Tasks 5 and 7 are debug, as their targets are.
+
+| Task | Shape | Before / CLI | After / MCP | Target |
+|---|---|---|---|---|
+| 1 | 1,000 assignments, `vinex_set` without `write` vs `set` (release) | CLI 0.051 s | MCP 0.048 s (0.94×) | ≤ CLI + 10% |
+| 2 | `calc` on the 200,000-row `prev` model, D7's compare added (release, median of 5) | 0.526 s | 0.535 s (1.016×) | within +5% |
+| 2 | 1,000 × `set pricing.vx churn=… --write` (release, median of 5) | 14.420 s | 14.490 s (1.005×) | within +5% |
+| 3 | the wide model's 100,000 changes, one call (release) | `calc --json` 0.397 s | `vinex_calc` 0.287 s (0.72×) | ≤ CLI + 10% |
+| 4 | 1,000 set writes on `pricing.vx` (release, median of 3) | CLI 14.381 s | MCP, one session, 13.003 s (0.90×) | ≤ CLI + 10% |
+| 5 | 1,000 sequential `vinex_eval` `"1 + 1"` (debug) | | 0.904 s | < 2 s |
+| 5 | 1,000 calls in one write (debug) | | 0.041 s: 41 answered, 959 refused with -32603 | < 4 s, 16 waiting at most |
+| 6 | `calc --check` on the 200,000-row model, the cancel flag in `step` (release, median of 7) | 0.529 s | 0.530 s (1.001×) | within +3% |
+| 7 | end of input with a call blocked forever, `--timeout 500ms` (debug, unit test) | | `serve` returned in 0.531 s | ≤ one timeout + slack |
+
+- `scripts/perf.py --enforce aarch64-apple-darwin` on the task 6 release build: exit 0,
+  every case at about 0.61× its observed median.
+- The release binary holds `VINEX_TEST_PAUSE_BEFORE_SAVE_MS` 0 times (debug: 1): the
+  pause hook is debug-only.
+- Case 17a's response is 85,909 bytes (87,715 for the plan's wide model), not under
+  64 KB: the 1,000 change entries are in both `content` and `structuredContent`. The cap
+  is as designed; the bound in the test is 128 KB; design doc §7 has the note.
+
+**Seen failing** (tdd.md):
+- D7 (task 2): both CLI tests were red before the compare. The streaming compare's unit
+  test failed with the compare reading only the first piece.
+- Results built first (tasks 3, 4): calc-result-first and set-result-first wrote the file
+  before; the two `…_out_of_time_once_its_report_is_built_writes_nothing` unit tests fail
+  with `limits::check()` removed from `last_check`; case 25 fails with the re-print off.
+- Recheck (task 4): moved-while-writing, root-moved-while-writing and
+  relinked-while-writing (fails without the last directory's identity) were red first.
+- Worker (task 5): ping-while-a-call-runs (the ping took 4.8 s); the panic unit test.
+- Cancellation (task 6): cancel-a-waiting-call and cancel-names-the-id-with-its-type;
+  the limits unit test (compile first, then behaviour).
+- End of input (task 7): the blocked-call unit test (still serving after 5 s);
+  exit-waits-for-a-write, red with the pause before the lock and with the exit not
+  taking it.
+- Two cases passed by timing alone and were strengthened to close stdin and check the
+  exit, the output and the file: case 20 (task 5) and cancel-a-waiting-call (task 6).
+- Task 8: all twelve script tests were red with the scripts missing. Then 22 guarded
+  lines of `npm-release.sh` and `verify-npm.sh`, and 3 of the owner check, were each
+  broken and their test seen red (`/private/tmp/m5p4/mut/t8.py`, `t8b.py`).
+  `verify_npm_fails_when_npx_fails` stayed green with its guard removed (the version
+  check caught it), so it now pins npx's message.
+
+**Task 8: `publish-npm` and `verify-npm`.** These jobs run only when the human publishes
+a release (H6); a pushed-then-dropped commit can't trigger them, so they can't be seen red
+before it. The offline stub tests stand in (design-and-planning.md): twelve tests in
+`tests/scripts.rs`, run by CI's existing test jobs. `actionlint` (Homebrew) on
+`publish.yml`: exit 0, no output. `shellcheck` on `npm-release.sh`, `verify-npm.sh` and
+`npm-publish.sh`: exit 0. Both jobs only download inputs and call the scripts.
+
+**CI:**
+- `7cfee53` (the phase tip), run [49094553788](https://github.com/vinexhq/vinex/actions/runs/49094553788):
+  `gates` was red on all three runners, in `m5_acceptance`, each for a timing bound or a
+  race under CI's load:
+  - `ping-while-a-call-runs`: a ping took 273–293 ms, against 200 ms.
+  - Case 18: 2.18–2.40 s, against 2 s, on macOS and Windows. Reading and parsing the
+    200,000-row file come before the first step.
+  - Case 23a on Windows: the serving line was still in the pipe when stderr was counted.
+
+  fuzz, dco and package were green, and so were Release
+  [49094553785](https://github.com/vinexhq/vinex/actions/runs/49094553785), Dependencies
+  [49094553807](https://github.com/vinexhq/vinex/actions/runs/49094553807) and npm alpha.1
+  [49094553776](https://github.com/vinexhq/vinex/actions/runs/49094553776).
+- `865ee29` fixes the three cases:
+  - The ping case keeps the fastest of three pings, and requires every ping answered
+    before call 1. It was seen red with the calls run inline.
+  - Case 18 keeps the fastest of three calls. It was seen red with the timeout tripping
+    2.1 s late.
+  - Case 23a waits for the serving line.
+
+  Its run, [49096487610](https://github.com/vinexhq/vinex/actions/runs/49096487610), was
+  green on all jobs, as were Release, Dependencies and npm alpha.1.
+- `85d8fa2`, run [49097963295](https://github.com/vinexhq/vinex/actions/runs/49097963295):
+  `gates` was red on Windows and macOS. Ubuntu, dco, package, Release, Dependencies and
+  npm alpha.1 were green.
+  - Windows, case 18: 2.06 s at best of three. Reading and parsing alone take about 2 s
+    on that runner.
+  - Windows, `caps`: "errors differ from the CLI's". The server's default `--timeout
+    30s`, under load, against a CLI that has no limit.
+  - macOS: `draft_release_refuses_a_missing_or_unexpected_asset_before_calling_github`
+    got an extra stderr line, `draft-release.sh: line 109: printf: write error: Broken
+    pipe`. That is a race already in `printf … | grep -q` (also in `verify-assets.sh:78`):
+    `grep -q` exits at its match while `printf` is still writing. It predates this phase,
+    no test can make it happen on demand, and it isn't fixed here. **Listed for the
+    human.**
+- `40f3e8f`:
+  - Case 18 now times the same call with `--timeout 1ms` (out of time at once) and
+    requires the 200 ms call to take less than a second more. It was seen red with the
+    timeout tripping 1.5 s late.
+  - `caps` runs with `--timeout 10m` and prints both lists if it fails.
+
+  Its runs were all green: CI
+  [49099361949](https://github.com/vinexhq/vinex/actions/runs/49099361949) (gates on
+  ubuntu, macos and windows; fuzz, dco and package), Release
+  [49099361947](https://github.com/vinexhq/vinex/actions/runs/49099361947), Dependencies
+  [49099361948](https://github.com/vinexhq/vinex/actions/runs/49099361948) and npm alpha.1
+  [49099361966](https://github.com/vinexhq/vinex/actions/runs/49099361966).
+- **No new CI check** in this phase, so there was nothing to see red on a dropped commit.
+  `publish-npm` and `verify-npm` run only when the human publishes a release (H6): a
+  pushed-then-dropped commit can't trigger them, and they can't be seen red before H6. The
+  twelve offline stub tests in `tests/scripts.rs` stand in, and they run in CI's existing
+  `gates` jobs (design-and-planning.md).
+
+**Deviations from this plan.** User-visible (wording only):
+- `vinex_set`'s hint lists the inputs typed and in the schema's order.
+- A text given where another type is wanted reads "not a text", not the plan's "not
+  text": `` `check` must be true or false, not a text ``.
+
+Design claim, for the human:
+- Case 17a's response is about 86 KB, not under 64 KB (above). The cap is unchanged.
+
+Release CI (task 8), not user-visible:
+- Under trusted publishing `npm whoami` has no login (npm's trusted-publishers page,
+  read 2026-12-13: other commands "still require traditional authentication methods";
+  `npm whoami` "is not a check of trusted publishing permissions"). Phase 2's owner check
+  would have failed `publish-npm` at H6 for every release once `vinex` exists.
+  `npm-publish.sh` gains `--owners-from <pkg>`, and `npm-release.sh` passes
+  `@vinexhq/vinex-linux-x64`: an existing `vinex` must share an owner with the scope's
+  package. This adds a 12th test (`npm_release_checks_the_owners_of_vinex_without_a_login`)
+  and a 5th file to the task. Design §8.4 missed it.
+- Node 24, not `node-version: 22`. Node 22 bundles npm 10, which step 4 refuses. Node 24
+  is npm's own example and what the repository's other jobs use.
+  `package-manager-cache: false`.
+- `verify-npm` has `permissions: contents: read`, not `{}`: it checks out the tag for
+  the script, as `verify-release` does.
+- The tarballs keep phase 2's names, `npm-vinex.tgz` and `npm-vinex-<key>.tgz`, as the
+  task says.
+- The npm fixture's `script` helper runs through `isolated()` with a scratch `TMPDIR`.
+
+Review fixes, user-visible:
+- `vinex set … --write` on the CLI now saves before it prints. A refused write prints
+  nothing (N6).
+- A `set` out of time or memory is `error[resource]`, not `usage` (S2).
+- A failing `tools/call` that reuses a call's id gets no response (S1).
+
+Internal:
+- `vinex_set`'s `write` was held back until task 4.
+- Tasks 1 and 3 touched 6 files each. Task 3 added `root.rs` and `files.rs` for the
+  walk-based `Dest`.
+- On Unix the CLI's write engine works from a directory fd: `openat`, `renameat` and
+  `unlinkat` in the file's held directory.
+- D7 compares by streaming (a 64 KB `BufReader`, stopping at the first difference). It
+  never reads past the original plus 64 KB, so it needs no `limits::afford`.
+- The test pause hook runs inside the save lock (the plan put it before), so the exit's
+  lock can be tested. The recheck and D7 follow it, inside the lock.
+- Cases left `PENDING` at different times than planned: 20b, 25 and 15 earlier (task 3),
+  17a and 24 later (task 4).
+- Case 18's bound is relative, not the plan's 2 s: under 1 s more than the same call
+  out of time at once. The ping case keeps the fastest of three, plus an ordering check.
+  These are CI's load (see CI above).
+- Case 17a's model starts at row 1, because row 0 never changes.
+- Case 25 retries up to 3 times when vinex read the file only after the other write. So
+  does the CLI helper `write_during_the_pause`, because a new binary's first launch is
+  slow on macOS.
+- `tests/common`'s id map keeps a request until its response arrives.
+- A FIFO is refused by §14.6 at once ("vinex reads .vx and Markdown files; refusing
+  `fifo.vx`"). The fifo case accepts that.
