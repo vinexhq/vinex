@@ -330,3 +330,105 @@ rule), where it was served.
 
 CI on `556b491`: [49082103741](https://github.com/vinexhq/vinex/actions/runs/49082103741)
 is green, Windows included. B1 and B2 await a scoped re-review of `80d4115`.
+
+## Re-review (fixes)
+
+- **Reviewer:** Claude Opus 5.5 (the same reviewer agent, a scoped re-review of
+  `e4de50c..556b491`, mainly `80d4115`)
+- **Date:** 2026-12-13
+- **Built:** `abcd603` (debug), which differs from `556b491` only in docs. No gates or
+  long timings were re-run; the author's Handover records them.
+
+### B1 and B2: closed
+- **B1:** every row of B1's table, the absolute `~/.ssh/../../…` pair, and the `/etc/…`
+  pair now give the same answer: `` `…` is outside the root `…` ``, existing and
+  missing alike. The links out (`in/link.vx`, `dirlink/…`, `outdir/../…`) and the loop
+  through an outside link (`ping.vx`, which used to give "too many levels") all give
+  `resolves outside`. The first-review containment script gives the same results as
+  before, apart from S1's rows.
+- **B2:** the `root/sub` ↔ `alt` (link out) `RENAME_SWAP` race was run twice, 5,000
+  calls each:
+  - run 1: `SERVED 1` 2,885, `resolves outside` 2,113, `Invalid argument` 2;
+  - run 2: `SERVED 1` 2,943, `resolves outside` 2,056, `Invalid argument` 1.
+
+  The outside value `999` was never served. On `e4de50c` it was served 605 times in
+  5,000 calls.
+- **S1:** `pricing.vx/../pricing.vx` and `pricing.vx/x` now give
+  ``cannot read …: Not a directory (os error 20)``, as the CLI does.
+- **S2, S3, N1–N4:** read in the diff and the Resolution. I accept them. S3's
+  200,000-row scenario was not re-run; the Handover records it.
+
+### Regressions looked for, none found
+- **fd leaks:** 21,000 calls in a loop of the first-review files (deep, missing,
+  outside, link out, loop, no-search directory, through a file). The server held 7
+  descriptors (`lsof`) before and after.
+- **`O_SEARCH` and permissions** (macOS):
+  - a directory of mode `0300` (no read) is served;
+  - one of mode `0100` (search only) is served;
+  - one of mode `0600` (no search) gives ``cannot read `nosearch/pricing.vx`: Permission
+    denied (os error 13)``, byte-equal to the CLI's message.
+- **TOCTOU in the final open:** `RequestPath::open` takes `fstatat(AT_SYMLINK_NOFOLLOW)`
+  and then `openat(O_NOFOLLOW | O_NONBLOCK)`, both on the held directory. It then
+  compares the handle's identity with the walk's:
+  - a link swapped in gives `ELOOP`, so `Changed`;
+  - another file gives a different identity, so `Changed`;
+  - a FIFO gives `NotRegular`, and never blocks.
+
+  Nothing is resolved by path. Only `within(…)` in `check_opened` resolves by path, and
+  it is a second check, never the only one.
+- **The two speed shortcuts:**
+  - `open_dir` is tried first on names that aren't last. It uses `O_NOFOLLOW` relative
+    to the held directory, so a link fails and falls through to `entry`.
+  - `x/..` with `x` a directory stays where the walk is. That needs only `fstatat` on
+    the held directory.
+
+  Neither looks up a name by path, so neither reopens the race. This matches the race
+  results above.
+- **Absolute link targets under another spelling of the root:** with the root
+  resolved as `/private/tmp/rv3/s/root`:
+  - `tmplink.vx` → `/tmp/rv3/s/root/pricing.vx` gives `resolves outside`;
+  - `privlink.vx` → `/private/…` is served;
+  - `/tmp/rv3/s/root/pricing.vx` given directly is `is outside`;
+  - `in/backin.vx` → `../../root/pricing.vx` (out and back in) gives `resolves outside`.
+
+  This is acceptable: anything else would need a lookup outside the root, which is B1.
+  It is documented: SPEC §15.5 names the `/tmp` and `/private/tmp` spellings and
+  "an absolute one only when it starts with the root". The design and the phase file
+  list it as a user-visible deviation.
+- **The Windows handle path** (read, not run):
+  - directories are held without `FILE_SHARE_DELETE` and opened with
+    `FILE_FLAG_OPEN_REPARSE_POINT`;
+  - a junction counts as a symlink in std's `is_symlink` (a name surrogate);
+  - lookups by `\\?\` path under held directories can't be renamed or removed, and
+    they don't map `CON` or `NUL.vx` to devices;
+  - `Walk::fold` refuses `up >= dirs.len()`.
+
+  Only `a_file_opened_elsewhere_is_refused` and the E2E cases exercise the walk on
+  Windows. The swap and link unit tests are `#[cfg(unix)]`. I found no Windows
+  scenario that fails, so this is not a finding.
+
+### Findings still open or new
+- **N5 (nit, open as agreed):** the debug-build `debug_assert!` at `src/value.rs:380`
+  is already on `main`. It is deferred to a `fix/` branch.
+- **N6 (nit, new):** a swap during the walk can give a raw
+  ``cannot read `sub/a.vx`: Invalid argument (os error 22)``. It did 3 times in the
+  10,000 race calls above. The open after the walk maps EINVAL, through
+  `files::read_error`, to ``changed while vinex was reading it``. The walk's errors
+  (`PathRefusal::Unreadable`, `tools::resolve` → `FileError::Io`) skip that mapping. The
+  same event therefore gets two wordings, and "Invalid argument" suggests the agent's
+  argument was wrong. **Fix:** route the walk's I/O errors through the same EINVAL
+  mapping, or count an EINVAL from `fstatat` or `openat` as a retry, as `open_dir`
+  failures are.
+
+**APPROVE** for the fixes: no blockers or should-fix items open; 2 nits (N5 deferred, N6
+new).
+
+### Resolution (re-review)
+- **N6** (`9a25719`): `tools::resolve` sends the walk's I/O errors through
+  `files::read_error`, the same mapping the open after the walk uses. An `EINVAL` there
+  now reads ``changed while vinex was reading it``. The race gives it about 3 times in
+  10,000 calls, too rarely for a reliable end-to-end test. Instead, the unit test
+  `walk_errors_read_as_the_open_does` checks the mapping: `EINVAL` becomes the
+  `changed` path error, and `NotFound` stays an I/O error. It failed before the fix.
+- **N5**: deferred to a `fix/` branch, as agreed.
+

@@ -1089,3 +1089,16 @@ every commit signed off:
   is green. That covers `gates` on Ubuntu, macOS and Windows, fuzz, dco and package, so
   `swap-race` ran on Linux too. Release (49082103833), npm alpha.1 (49082103732) and
   Dependencies (49082103809) are green. No new CI check was added.
+
+**Re-review** (scoped, of `e4de50c..556b491`): approved. B1, B2 and S1 are closed with
+no regressions; one new nit, N6.
+- `9a25719` fix(mcp): a swap during the walk reads as the file changing (N6). The gate
+  passed on this commit, 854 tests. The unit test `walk_errors_read_as_the_open_does`
+  failed before the fix.
+  - The first gate run on it failed once, in `calc_keeps_acls_and_extended_attributes`
+    (`tests/cli.rs`), which this change doesn't touch. `ls -le` showed the ACL entry
+    calc had kept as a raw UUID, not `user:nobody`: macOS's user-name lookup failed
+    under the suite's load. The test passed 5 times out of 5 on its own, and the rerun
+    of the full gate passed. This is a flaky test already on the branch, noted here and
+    not fixed.
+
