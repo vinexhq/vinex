@@ -7,17 +7,18 @@
 #   sh update.sh commit <formula> <version>
 #
 # fetch: refuses a version older than the tap's Formula/vinex.rb, then
-#   downloads the release's vinex.rb and sha256.sum into <out-dir>,
-#   verifies both were made by vinex's release.yml on main (their
-#   attestations), then checks vinex.rb agrees with the release.
+#   downloads the release's vinex.rb and sha256.sum into <out-dir> (both
+#   must exist), verifies both were made by vinex's release.yml on main
+#   (their attestations), then checks vinex.rb agrees with the release.
 # test: puts <formula> in a local tap (vinexhq-update/tap, never this one),
 #   installs it (from the release's URLs), runs its test block and
 #   `brew audit --strict`; stops at the first failure. Then uninstalls it
 #   and removes the local tap, whatever happened.
-# commit: refuses a version older than the tap's formula (again: the tap
-#   may have changed since fetch), copies <formula> to Formula/vinex.rb,
-#   commits it as github-actions[bot] ("vinex <version>") and pushes to
-#   main; an unchanged formula (a re-run) is left as it is.
+# commit: refuses a checkout other than the tap's main, and a version
+#   older than the tap's formula (again: the tap may have changed since
+#   fetch); copies <formula> to Formula/vinex.rb, commits it as
+#   github-actions[bot] ("vinex <version>") and pushes to main; an
+#   unchanged formula (a re-run) is left as it is.
 #
 # Exits 1 when a step fails, 2 on a usage error. Needs gh (GH_TOKEN) for
 # fetch, brew for test, git (with push access) for commit.
@@ -193,6 +194,11 @@ fetch)
     not_older "$version"
     gh release download "v$version" --repo "$repo" --pattern vinex.rb --pattern sha256.sum \
         --dir "$out" || fail "cannot download vinex.rb and sha256.sum of release v$version"
+    # gh downloads what matches: a release made before vinex.rb existed
+    # gives sha256.sum alone.
+    for f in vinex.rb sha256.sum; do
+        [ -f "$out/$f" ] || fail "release v$version has no $f"
+    done
     for f in vinex.rb sha256.sum; do
         gh attestation verify "$out/$f" --repo "$repo" \
             --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main ||
@@ -226,6 +232,12 @@ commit)
     formula=$1
     version=$2
     check_version "$version"
+    # Dispatched from another branch, the checkout is that branch: pushing
+    # it would put its commits on main with the formula.
+    head=$(git rev-parse --verify -q HEAD) &&
+        main=$(git rev-parse --verify -q refs/remotes/origin/main) &&
+        [ "$head" = "$main" ] ||
+        fail "HEAD is not the tap's main: dispatch update.yml from main"
     not_older "$version"
     if ! mkdir -p Formula || ! cp "$formula" Formula/vinex.rb; then
         fail "cannot copy $formula to Formula/vinex.rb"

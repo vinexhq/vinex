@@ -4678,6 +4678,23 @@ fn tap_update_fetch_refuses_a_formula_whose_attestation_fails() {
     assert_eq!(out, "");
 }
 
+/// M5 phase 6 review N3: a release made before `vinex.rb` existed (alpha.1)
+/// is reported as having none, not as a failed attestation.
+#[test]
+fn tap_update_fetch_reports_a_release_without_the_formula() {
+    for missing in ["vinex.rb", "sha256.sum"] {
+        let fixture = TapFixture::new(&format!("fetch-no-{missing}"));
+        std::fs::remove_file(fixture.dir.join("release").join(missing)).unwrap();
+        let (code, out, err) = fixture.run(&["fetch", "0.1.0-alpha.2", "out"], &[]);
+        assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(
+            err,
+            format!("update: release v0.1.0-alpha.2 has no {missing}\n")
+        );
+        assert_eq!(fixture.calls("gh").len(), 1, "{:?}", fixture.calls("gh"));
+    }
+}
+
 /// M5 phase 6 (brew-4): a formula of another release (alpha.1's URLs and
 /// `version`, digests equal to this release's `sha256.sum`), and one whose
 /// only fault is its `version` line, are refused, naming each fault.
@@ -5034,6 +5051,32 @@ fn tap_update_commit_refuses_an_older_version() {
     );
     assert_eq!(fixture.origin_log(), before);
     assert_eq!(fixture.git(&tap, &["status", "--porcelain"]), "");
+}
+
+/// M5 phase 6 review N1: dispatched from another branch, `commit` would
+/// push that branch's unreviewed commits to `main` with the formula; it
+/// refuses unless HEAD is `origin/main`.
+#[test]
+fn tap_update_commit_refuses_a_head_other_than_main() {
+    let fixture = TapFixture::new("commit-branch");
+    let tap = fixture.tap_repo();
+    fixture.git(&tap, &["switch", "-q", "-c", "wip"]);
+    std::fs::write(tap.join("evil.txt"), "unreviewed\n").unwrap();
+    fixture.git(&tap, &["add", "evil.txt"]);
+    fixture.git(&tap, &["commit", "-q", "-m", "unreviewed"]);
+    let before = fixture.origin_log();
+    let (code, out, err) = fixture.run_in(
+        &tap,
+        &["commit", "{dir}/release/vinex.rb", "0.1.0-alpha.2"],
+        &[],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "update: HEAD is not the tap's main: dispatch update.yml from main\n"
+    );
+    assert_eq!(fixture.origin_log(), before);
+    assert!(!tap.join("Formula").exists());
 }
 
 /// M5 phase 6 (brew-4): a push that fails (origin gone) fails `commit`; a
