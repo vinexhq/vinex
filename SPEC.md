@@ -1950,9 +1950,9 @@ the command line they are the JSON report's only error; `--help`, and
 |--------|------|
 | `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
 | `limit` | A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
-| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)). Nothing from the file is printed. |
+| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)). Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
-| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
+| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)), or the size of an MCP result (`--max-output`): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
 Warnings don't change the exit code:
 
@@ -2728,6 +2728,11 @@ the file are not reported by `get` (only `check` sees the whole file).
   frames: every frame of up to 20, else the 10 nearest `names[0]` and the 10
   nearest the origin, with `cause_omitted` counting those left out between
   them (`0` otherwise). An error value inside `values` has no `cause`.
+- `errors_omitted`, `warnings_omitted` (in the envelope), `names_omitted`
+  (in a diagnostic) and `changes_omitted` (in a file entry) are optional
+  integers, each after the list it counts: the items left out after a long
+  list's first 1,000. They appear only in `vinex mcp` results, and only when
+  above 0 ([§15.4](#154-results)); the command line never cuts a list.
 
 **Value**: every value has `type` and `display`:
 
@@ -2787,7 +2792,7 @@ tests validate every output against a closed version of the schema.
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names`, and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
@@ -2854,7 +2859,8 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   access is limited to resolving `import` inside the **project root**: the
   directory of the file given on the command line, or the current directory
   when reading from stdin (`-`). For `vinex mcp`, the project root is its
-  `--root` ([§15.1](#151-starting-the-server)).
+  `--root` ([§15.1](#151-starting-the-server)), and paths outside it are
+  refused ([§15.5](#155-files)).
 - **Structural limits** are part of what a file means: they are fixed, measured
   on the input, and the same on every machine. Exceeding one gives a `limit`
   error:
@@ -2883,6 +2889,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   | Evaluation steps, per file (per call for `vinex mcp`) | 10,000,000,000 | `--max-steps N` |
   | Memory in use | 2G | `--max-memory SIZE` (`512M`, `4G`, `64K`, or bytes) |
   | Wall-clock time, for the whole command (for `vinex mcp`, per call) | none (`vinex mcp`: `30s`) | `--timeout DURATION` (`30s`, `500ms`, `2m`) |
+  | Size of an MCP result's JSON | `4M` | `--max-output SIZE` (`vinex mcp` only) |
 
   A step is a node of an expression evaluated, a cell a column, range or table
   operator reads, or a value given to a built-in (`SUM` over 1,000 values
@@ -3005,6 +3012,7 @@ with `--json` ([§14.3](#143-json-output)).
 
 ```
 vinex mcp --root <dir> [--max-steps N] [--max-memory SIZE] [--timeout DURATION]
+          [--max-output SIZE]
 ```
 
 `--root` names the **root**: the one directory whose files the tools may read
@@ -3096,11 +3104,14 @@ has `io.modelcontextprotocol/protocolVersion`):
 
 A message without an `id` is a notification. Only the two above have an
 effect; any other, `tools/call` included, is ignored: never run, never
-answered. Ids are a text or an integer (written without a fraction or an
+answered. A message without `method` that has `result` or `error` (a
+response) is ignored. Ids are a text or an integer (written without a fraction or an
 exponent: `1.0` and `-0` are not ids) and are compared with their type:
 `"1"` is not `1`. **Protocol errors** are JSON-RPC errors; a notification
 never gets a response. When the request's `id` can't be read or isn't a text
-or an integer, the error has no `id`. Everything about a call's content,
+or an integer, the error has no `id`; in a session that negotiated
+`2025-06-18`, whose errors must have one, such a line gets no response.
+Everything about a call's content,
 including arguments that don't match a tool's schema, is a tool result
 ([§15.4](#154-results)).
 
@@ -3118,8 +3129,12 @@ including arguments that don't match a tool's schema, is a tool result
 | Tool | Runs | Writes |
 |------|------|--------|
 | `vinex_eval` | `vinex eval <expr> [-f <file>]` | never |
+| `vinex_get` | `vinex get <file> <name>…` | never |
+| `vinex_check` | `vinex check <file> [--overrides]` | never |
+| `vinex_inputs` | `vinex inputs <file>` | never |
 
-Annotations: `vinex_eval` is `readOnlyHint: true`; every tool is
+Annotations: `vinex_eval`, `vinex_get`, `vinex_check` and `vinex_inputs` are
+`readOnlyHint: true`; every tool is
 `openWorldHint: false`. Each tool's `outputSchema` is the report envelope
 (`schema`, `ok`, `errors`, `warnings`).
 
@@ -3129,14 +3144,52 @@ value passes through binary floating point.
 ### 15.4 Results
 
 - `structuredContent` is the command's JSON report ([§14.3](#143-json-output)),
-  the same as `vinex <command> … --json` prints for the same arguments.
+  the same as `vinex <command> … --json` prints for the same arguments, apart
+  from long lists (below) and hints that name the MCP way to act:
+  `call vinex_calc with {"file": "pricing.vx"}`, `restart vinex mcp with a
+  higher --timeout`. `file` is the path as given.
 - `content` is one `text` item holding the same JSON.
 - `isError` is `true` exactly when `ok` is `false`: an error in a value asked
   for (exit 1 on the command line), or a request-level error (exit 2):
   `usage`, `path`, `limit`, `resource` or `internal` ([§12.1](#121-codes)).
 - Arguments that don't match the schema (a missing, unknown or mistyped
-  argument) are a `usage` error, `file` `null`, checked before anything is
-  read.
+  argument, an empty `names`) are a `usage` error, `file` `null`, checked
+  before any file is read.
+- A report list longer than 1,000 items (`changes`, `errors`, `warnings`, a
+  diagnostic's `names`) keeps its first 1,000, and the object holding it gets
+  `<list>_omitted`, the number left out, only when that is above 0. What a
+  call asks for is never cut (values, `vinex_inputs`' `inputs`,
+  `vinex_check`'s `overrides`): one too large for `--max-output` is
+  `error[resource]`.
+
+### 15.5 Files
+
+- `file` is a path under the root, relative to it or absolute. Refused with
+  `error[path]`: `-` (stdin carries the protocol); on Windows, UNC and device
+  paths (`\\server\…`, `\\.\…`, `\\?\…`), `C:x.vx`, `\x.vx`, and any other
+  `:`.
+- The path is resolved fully, through symlinks and `..`, and the file it
+  resolves to must be inside the root, compared by identity (device and file
+  number), not by spelling: `` `../x.vx` is outside the root `…` ``;
+  `` `link.vx` resolves outside the root `…` `` (a link's target is not
+  named). A path outside the root gets that answer whether it exists or not,
+  and whether it can be read or not: only a path inside the root is reported
+  as missing or unreadable. The file is checked again once opened. Then
+  [§14.6](#146-limits-and-safety) applies as to a file argument.
+- A hard link is the file itself ([§14.6](#146-limits-and-safety)): one inside
+  the root to a file outside it is read.
+- `file` in the report is the path as given.
+- If the root was moved or replaced while the server runs, a call fails with
+  `path`.
+- Results carry text from the file (descriptions, sections, quoted source
+  lines). vinex escapes control characters
+  ([§14.6](#146-limits-and-safety)) but doesn't judge prose: a client treats
+  results as data.
+
+### 15.6 Calls, cancellation and limits
+
+- `--max-output SIZE` (default `4M`) bounds a result's JSON; running out is
+  `error[resource]`.
 
 ### 15.7 Agent instructions
 
