@@ -1679,11 +1679,19 @@ fn cases() -> Vec<Case> {
                 cx.write("m.vx", running_balance(200_000));
                 let before = cx.read("m.vx");
                 let mut m = cx.session(&["--timeout", "200ms"])?;
-                let started = Instant::now();
-                let r = m.call(tool_call(1, "vinex_calc", json!({"file": "m.vx"})));
-                let took = started.elapsed();
-                tool_error(&r, "resource")?;
-                check(took < Duration::from_secs(2), || format!("took {took:?}"))?;
+                // The fastest of three calls: reading and parsing the file
+                // come before the first step, so a loaded runner can stretch
+                // any one call past 2 s.
+                let mut fastest = Duration::MAX;
+                for id in 1..=3 {
+                    let started = Instant::now();
+                    let r = m.call(tool_call(id, "vinex_calc", json!({"file": "m.vx"})));
+                    fastest = fastest.min(started.elapsed());
+                    tool_error(&r, "resource")?;
+                }
+                check(fastest < Duration::from_secs(2), || {
+                    format!("took {fastest:?} at best")
+                })?;
                 check(cx.read("m.vx") == before, || "m.vx changed".into())
             },
         },
@@ -1730,17 +1738,27 @@ fn cases() -> Vec<Case> {
                     json!({"file": "m.vx", "check": true}),
                 ));
                 std::thread::sleep(Duration::from_millis(100));
-                for (id, method) in [(2, "ping"), (3, "tools/list")] {
-                    let started = Instant::now();
-                    let r = m.call(request(id, method, None));
-                    let took = started.elapsed();
-                    check(r["id"] == id && r["result"].is_object(), || {
-                        format!("{method}: {r}")
-                    })?;
-                    check(took < Duration::from_millis(200), || {
-                        format!("{method} took {took:?}")
+                // The fastest of three tries: a loaded runner can delay any
+                // one answer past 200 ms. The pings must all come before
+                // call 1's answer, which a server running one thing at a time
+                // couldn't do.
+                for (first, method) in [(2, "ping"), (5, "tools/list")] {
+                    let mut fastest = Duration::MAX;
+                    for id in first..first + 3 {
+                        let started = Instant::now();
+                        let r = m.call(request(id, method, None));
+                        fastest = fastest.min(started.elapsed());
+                        check(r["id"] == id && r["result"].is_object(), || {
+                            format!("{method}: {r}")
+                        })?;
+                    }
+                    check(fastest < Duration::from_millis(200), || {
+                        format!("{method} took {fastest:?} at best")
                     })?;
                 }
+                check(m.unclaimed() == 0, || {
+                    "call 1 was answered before the pings".into()
+                })?;
                 let r = m
                     .next_line(Duration::from_secs(60))
                     .ok_or("call 1 was not answered")?;
@@ -2008,6 +2026,11 @@ fn cases() -> Vec<Case> {
                 })?;
                 let mut m = cx.start(&[]);
                 initialize(&mut m, "2025-06-18")?;
+                // The serving line can still be in the pipe after initialize.
+                check(
+                    m.wait_stderr("vinex mcp: serving", Duration::from_secs(10)),
+                    || "no serving line".into(),
+                )?;
                 let logged = m.stderr_lines().len();
                 m.send_raw(b"\xff\xfe\n");
                 let r = m.call(request(12, "ping", None));

@@ -646,6 +646,11 @@ impl Mcp {
         line.map(|(j, _)| j)
     }
 
+    /// How many lines arrived and wait to be claimed.
+    pub fn unclaimed(&self) -> usize {
+        self.unclaimed.len()
+    }
+
     /// Asserts that no stdout line arrives within `ms` milliseconds.
     pub fn silent_for(&mut self, ms: u64) {
         assert!(
