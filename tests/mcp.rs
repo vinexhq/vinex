@@ -568,6 +568,121 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "4a-write",
+            run: |cx| {
+                // A write received before the end of the input runs, and is
+                // answered, though the client has gone.
+                let mut m = cx.start(&[]);
+                let both = format!(
+                    "{}\n{}\n",
+                    initialize_request(1, "2025-11-25"),
+                    tool_call(
+                        2,
+                        "vinex_set",
+                        json!({"file": "pricing.vx", "assignments": {"churn": "3%/month"},
+                               "write": true})
+                    )
+                );
+                m.send_raw(both.as_bytes());
+                let out = cx.close(m);
+                out.exit(0)?;
+                let lines = out.lines()?;
+                check(lines.len() == 2 && lines[1]["id"] == 2, || {
+                    format!("two responses: {}", out.describe())
+                })?;
+                let (s, _) = tool_result(&lines[1])?;
+                check(s["written"] == true, || format!("set: {s}"))?;
+                let text = String::from_utf8(cx.read("pricing.vx")).unwrap_or_default();
+                check(text.contains("churn   = 3%/month"), || {
+                    format!("not written: {text}")
+                })
+            },
+        },
+        Case {
+            id: "4b-call-running",
+            run: |cx| {
+                // stdout closed while a call runs: the server exits when it
+                // can't write, cleanly.
+                cx.write("m.vx", running_balance(100_000));
+                let root = cx.root();
+                let mut m = Mcp::start_unread(&cx.dir, &["--root", root.to_str().unwrap()], &[]);
+                check(
+                    m.wait_stderr("vinex mcp: serving", Duration::from_secs(5)),
+                    || format!("no serving line: {:?}", m.stderr_lines()),
+                )?;
+                m.close_stdout();
+                let init = format!("{}\n", initialize_request(1, "2025-11-25"));
+                m.send_raw(init.as_bytes());
+                let call = tool_call(2, "vinex_calc", json!({"file": "m.vx", "check": true}));
+                m.send_raw(format!("{call}\n").as_bytes());
+                let mut exited = false;
+                for id in 3..=200 {
+                    let ping = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}\n");
+                    m.send_raw(ping.as_bytes());
+                    if m.exited_within(Duration::from_millis(100)) {
+                        exited = true;
+                        break;
+                    }
+                }
+                let out = cx.close(m);
+                check(exited, || format!("still running: {}", out.describe()))?;
+                out.exit(0)?.stderr_is(&serving(&cx.root()))?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "exit-waits-for-a-write",
+            run: |cx| {
+                // The input ends while a call writes; the server's one
+                // --timeout runs out during the write: it exits only once
+                // the write is complete.
+                cx.write("pricing.vx", stale_pricing());
+                let pause = [("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", OsStr::new("2000"))];
+                let mut m = cx.start_env(&["--timeout", "1s"], &pause);
+                initialize(&mut m, "2025-11-25")?;
+                m.notify(tool_call(1, "vinex_calc", json!({"file": "pricing.vx"})));
+                let out = cx.close(m);
+                out.exit(0)?;
+                check(out.elapsed >= Duration::from_millis(1500), || {
+                    format!("exited after {:?}, before the write", out.elapsed)
+                })?;
+                cx.vinex(&["calc", "--check", "pricing.vx"]).exit(0)?;
+                Ok(())
+            },
+        },
+        Case {
+            id: "fifo",
+            run: |cx| {
+                if !cfg!(unix) {
+                    return Ok(());
+                }
+                // A FIFO no one writes to is refused, not waited on: the
+                // server answers and exits promptly at the end of the input.
+                let made = std::process::Command::new("mkfifo")
+                    .arg(cx.path("fifo.vx"))
+                    .status()
+                    .map_err(|e| format!("mkfifo: {e}"))?;
+                check(made.success(), || "mkfifo failed".into())?;
+                let mut m = cx.session(&["--timeout", "1s"])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_get",
+                    json!({"file": "fifo.vx", "names": ["x"]}),
+                ));
+                let e = tool_error(&r, "path")?;
+                // Not a regular file (SPEC §14.6).
+                check(
+                    e["message"] == "vinex reads .vx and Markdown files; refusing `fifo.vx`",
+                    || format!("fifo: {r}"),
+                )?;
+                let out = cx.close(m);
+                out.exit(0)?;
+                check(out.elapsed < Duration::from_millis(2500), || {
+                    format!("took {:?}", out.elapsed)
+                })
+            },
+        },
+        Case {
             id: "5a",
             run: |cx| {
                 let mut m = cx.start(&[]);

@@ -206,6 +206,11 @@ pub fn tools_list_json() -> Json {
 #[cfg(test)]
 pub(crate) const PANIC_EXPR: &str = "1 + 1 # panic";
 
+/// An expression `vinex_eval` blocks on forever, in unit tests: a call
+/// stuck reading a file that never comes.
+#[cfg(test)]
+pub(crate) const BLOCK_EXPR: &str = "1 + 1 # block";
+
 #[cfg(test)]
 thread_local! {
     /// Makes the next [`call`] panic, for the server's backstop's test.
@@ -235,6 +240,12 @@ pub fn call(
     #[cfg(test)]
     if PANIC_NEXT_CALL.take() || args.get("expr").and_then(Json::as_str) == Some(PANIC_EXPR) {
         panic!("a test panic");
+    }
+    #[cfg(test)]
+    if args.get("expr").and_then(Json::as_str) == Some(BLOCK_EXPR) {
+        loop {
+            std::thread::park();
+        }
     }
     let mut out = Output::buffer(out_limit);
     match check_arguments(t, args) {

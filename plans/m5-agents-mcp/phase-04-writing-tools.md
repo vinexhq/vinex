@@ -641,11 +641,11 @@ worker blocked on a read that never returns (a test-only stub behind `#[cfg(test
 a FIFO with no writer as the `file` on Unix): exit within `--timeout` + 1 s.
 
 **Acceptance criteria:**
-- [ ] case 20b: exit 0 within 6 s, at most one response, file byte-identical or fully rewritten
-- [ ] case 4a with a `vinex_set` `write: true` before end of input: both responses and the file written (the "may write after the client is gone" rule, observed)
-- [ ] Unix: `vinex_get` `{"file":"fifo.vx"}` on a FIFO with no writer, server `--timeout 1s`, then close stdin → exit 0 within 2.5 s (refused as not a regular file by §14.6 is also a pass; record which)
-- [ ] case 4b (stdout closed) passes with a call running: exit 0, no panic on stderr
-- [ ] 20b leaves `PENDING`; `PENDING` is now 5c, 6c, 27
+- [x] case 20b: exit 0 within 6 s, at most one response, file byte-identical or fully rewritten
+- [x] case 4a with a `vinex_set` `write: true` before end of input: both responses and the file written (the "may write after the client is gone" rule, observed)
+- [x] Unix: `vinex_get` `{"file":"fifo.vx"}` on a FIFO with no writer, server `--timeout 1s`, then close stdin → exit 0 within 2.5 s (refused as not a regular file by §14.6 is also a pass; record which)
+- [x] case 4b (stdout closed) passes with a call running: exit 0, no panic on stderr
+- [x] 20b leaves `PENDING`; `PENDING` is now 5c, 6c, 27
 
 ### Task 8: `publish-npm` and `verify-npm` (logic in scripts, tested offline)
 

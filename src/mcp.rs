@@ -1026,30 +1026,64 @@ pub fn serve(
         }
         !shared.closed()
     });
-    // The calls received are answered.
+    // The calls received are answered, for at most one `--timeout` in
+    // total; then the one running is cancelled and the rest dropped. A
+    // worker blocked reading a file isn't waited for.
+    let deadline =
+        (shared.config.limits.timeout).and_then(|t| std::time::Instant::now().checked_add(t));
     let mut calls = shared.calls();
     calls.input_done = true;
     shared.changed.notify_all();
     while !shared.closed() && (calls.busy || !calls.waiting.is_empty()) {
+        let Some(deadline) = deadline else {
+            calls = shared
+                .changed
+                .wait(calls)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            continue;
+        };
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            if let Some((_, cancel)) = &calls.running {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            let dropped: Vec<Job> = calls.waiting.drain(..).collect();
+            for job in dropped {
+                calls.in_flight.remove(&job.key());
+            }
+            break;
+        }
         calls = shared
             .changed
-            .wait(calls)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .wait_timeout(calls, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
     }
     Ok(())
 }
 
+/// Ends the process once no file is being written, and none will be: the
+/// lock on writes is taken (a write in progress completes) and kept.
+fn exit_between_writes() -> ! {
+    let saving = crate::commands::SAVING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::forget(saving);
+    std::process::exit(0)
+}
+
 /// `vinex mcp`: serves stdin and stdout, logs to stderr; the exit code.
 pub fn serve_stdio(server: Server) -> u8 {
+    // stdout closed: the client is gone, nothing more runs.
     let served = serve(
         server,
         std::io::stdin().lock(),
         Box::new(std::io::stdout()),
         std::io::stderr(),
-        Box::new(|| {}),
+        Box::new(|| exit_between_writes()),
     );
     match served {
-        Ok(()) => 0,
+        Ok(()) => exit_between_writes(),
         Err(e) => {
             eprintln!("vinex mcp: cannot start the thread that runs calls: {e}");
             2
@@ -1497,6 +1531,42 @@ mod tests {
             "{}",
             r[1]
         );
+    }
+
+    #[test]
+    fn at_the_end_of_the_input_a_blocked_call_is_waited_for_one_timeout_at_most() {
+        let limits = crate::limits::Limits {
+            timeout: Some(std::time::Duration::from_millis(500)),
+            ..Default::default()
+        };
+        let TestServer { server, dir } = server_with(limits);
+        let call = |id, expr: &str| {
+            let args = json!({"_meta": meta(json!(MODERN)), "name": "vinex_eval",
+                              "arguments": {"expr": expr}});
+            format!("{}\n", request(id, "tools/call", Some(args)))
+        };
+        // Blocked, then one waiting behind it.
+        let input = call(1, crate::tools::BLOCK_EXPR) + &call(2, "1 + 1");
+        let out = Shared::default();
+        let (done, served) = std::sync::mpsc::channel();
+        let output = out.clone();
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            let _dir = dir;
+            let r = serve(
+                server,
+                input.as_bytes(),
+                Box::new(output),
+                Vec::new(),
+                Box::new(|| {}),
+            );
+            let _ = done.send(r.is_ok());
+        });
+        let returned = served.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(returned, Ok(true), "still serving after 5 s");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // Neither call is answered.
+        assert!(out.0.lock().unwrap().is_empty());
     }
 
     #[test]

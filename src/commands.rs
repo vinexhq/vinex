@@ -225,7 +225,9 @@ pub static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// if the file changed since (D7, SPEC §14.6) or, for MCP, if its path no
 /// longer leads to it (SPEC §15.5).
 pub fn save(arg: FileArg, dest: &Dest, file: &File, text: &str) -> Result<(), FileError> {
-    // Tests widen the window between reading and writing a file.
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    // Tests widen the window between reading a file and writing it, the
+    // write already under way (the lock held).
     #[cfg(debug_assertions)]
     if let Some(ms) = std::env::var("VINEX_TEST_PAUSE_BEFORE_SAVE_MS")
         .ok()
@@ -233,7 +235,6 @@ pub fn save(arg: FileArg, dest: &Dest, file: &File, text: &str) -> Result<(), Fi
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
-    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     if let FileArg::Request(r) = arg {
         r.recheck()?;
     }
