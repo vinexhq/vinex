@@ -1926,3 +1926,450 @@ printf x | awk '{ n++ } END { exit !n }'
 "#;
     assert_eq!(lines(text), Vec::<usize>::new(), "{text}");
 }
+
+/// The six release archives' targets, their archive kinds and npm keys.
+const NPM_TARGETS: [(&str, &str, &str); 6] = [
+    ("aarch64-apple-darwin", "tar.gz", "darwin-arm64"),
+    ("x86_64-apple-darwin", "tar.gz", "darwin-x64"),
+    ("x86_64-unknown-linux-musl", "tar.gz", "linux-x64"),
+    ("aarch64-unknown-linux-musl", "tar.gz", "linux-arm64"),
+    ("x86_64-pc-windows-msvc", "zip", "win32-x64"),
+    ("aarch64-pc-windows-msvc", "zip", "win32-arm64"),
+];
+
+/// The seven npm tarballs' release asset names.
+const NPM_ASSETS: [&str; 7] = [
+    "npm-vinex-darwin-arm64.tgz",
+    "npm-vinex-darwin-x64.tgz",
+    "npm-vinex-linux-arm64.tgz",
+    "npm-vinex-linux-x64.tgz",
+    "npm-vinex-win32-arm64.tgz",
+    "npm-vinex-win32-x64.tgz",
+    "npm-vinex.tgz",
+];
+
+/// A stand-in for `npm`, first on `PATH` in the npm script tests. It logs
+/// each call (`<cwd>: <args>`) to `$NPM_STUB_LOG`. `pack --pack-destination
+/// <dir>` makes `<dir>/<name>-<version>.tgz` of the working directory under
+/// `package/`, as npm does. `view <pkg>@<v> dist.integrity` prints the
+/// integrity stored for that version in `$NPM_STUB_STORE`, or plays
+/// `NPM_STUB_VIEW` (`e404`: the package doesn't exist; `empty`: that version
+/// doesn't; `error`: a network failure); unset, `e404` when nothing of the
+/// package is stored, `empty` otherwise. `publish <tgz> --tag <t> --access
+/// public` stores the tarball's integrity under its name and version.
+/// `NPM_STUB_WITHHOLD=<pkg>` publishes that package but never shows it;
+/// `NPM_STUB_LAG=<n>` hides each published package from its next `n` views.
+const NPM_STUB: &str = r#"#!/bin/sh
+printf '%s: %s\n' "$(pwd)" "$*" >>"$NPM_STUB_LOG"
+store=${NPM_STUB_STORE:-/nonexistent}
+field() {
+    sed -n "s/^  \"$1\": \"\(.*\)\",*$/\1/p" "$2"
+}
+integrity() {
+    python3 -I -c 'import base64, hashlib, sys; print("sha512-" + base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' "$1"
+}
+case "$1" in
+pack)
+    dest=.
+    if [ "${2:-}" = --pack-destination ]; then dest=$3; fi
+    name=$(field name package.json)
+    version=$(field version package.json)
+    file="$(printf '%s' "$name" | tr -d @ | tr / -)-$version.tgz"
+    tmp=$(mktemp -d)
+    cp -R . "$tmp/package"
+    tar czf "$dest/$file" -C "$tmp" package
+    rm -rf "$tmp"
+    echo "$file"
+    ;;
+view)
+    spec=$2
+    pkg=${spec%@*}
+    version=${spec##*@}
+    key=$(printf '%s' "$pkg" | tr / _)
+    if [ "${NPM_STUB_VIEW:-}" = error ]; then
+        echo "npm error code ETIMEDOUT" >&2
+        exit 1
+    fi
+    if [ "$pkg" = "${NPM_STUB_WITHHOLD:-}" ]; then
+        echo "npm error code E404" >&2
+        exit 1
+    fi
+    if [ -f "$store/$key@$version" ]; then
+        lag=0
+        if [ -f "$store/$key@$version.lag" ]; then lag=$(cat "$store/$key@$version.lag"); fi
+        if [ "$lag" -gt 0 ]; then
+            echo $((lag - 1)) >"$store/$key@$version.lag"
+        else
+            cat "$store/$key@$version"
+            exit 0
+        fi
+    fi
+    mode=${NPM_STUB_VIEW:-}
+    if [ -z "$mode" ]; then
+        if ls "$store" 2>/dev/null | grep -q "^$key@"; then mode=empty; else mode=e404; fi
+    fi
+    if [ "$mode" = e404 ]; then
+        echo "npm error code E404" >&2
+        echo "npm error 404 Not Found - GET http://127.0.0.1:4873/$pkg - no such package available" >&2
+        exit 1
+    fi
+    ;;
+publish)
+    tgz=$2
+    tmp=$(mktemp -d)
+    tar xzf "$tgz" -C "$tmp" package/package.json
+    name=$(field name "$tmp/package/package.json")
+    version=$(field version "$tmp/package/package.json")
+    rm -rf "$tmp"
+    key=$(printf '%s' "$name" | tr / _)
+    mkdir -p "$store"
+    integrity "$tgz" >"$store/$key@$version"
+    echo "${NPM_STUB_LAG:-0}" >"$store/$key@$version.lag"
+    echo "+ $name@$version"
+    ;;
+*)
+    echo "npm stub: unexpected call: $*" >&2
+    exit 3
+    ;;
+esac
+"#;
+
+/// An npm script test's scratch directory: `distrib/` (the six release
+/// archives, each `vinex` holding its target's name), `bin/npm` (the stub),
+/// its log and store, and `out/`.
+struct NpmFixture {
+    dir: std::path::PathBuf,
+}
+
+impl NpmFixture {
+    fn new(name: &str) -> NpmFixture {
+        let fixture = NpmFixture {
+            dir: scratch(&format!("npm-{name}")),
+        };
+        let distrib = fixture.distrib();
+        std::fs::create_dir(&distrib).unwrap();
+        for (target, kind, _) in NPM_TARGETS {
+            let exe = if kind == "zip" { "vinex.exe" } else { "vinex" };
+            let top = fixture.dir.join("src").join(target);
+            let files = if kind == "zip" {
+                top.clone()
+            } else {
+                top.join(format!("vinex-{target}"))
+            };
+            std::fs::create_dir_all(&files).unwrap();
+            for f in [
+                "CHANGELOG.md",
+                "LICENSE-APACHE",
+                "LICENSE-MIT",
+                "README.md",
+                "THIRD-PARTY-NOTICES.txt",
+            ] {
+                std::fs::write(files.join(f), format!("{f} of {target}\n")).unwrap();
+            }
+            std::fs::write(files.join(exe), format!("binary of {target}\n")).unwrap();
+            let archive = distrib.join(format!("vinex-{target}.{kind}"));
+            let status = if kind == "zip" {
+                Command::new("zip")
+                    .arg("-qr")
+                    .arg(&archive)
+                    .arg(".")
+                    .current_dir(&files)
+                    .status()
+            } else {
+                Command::new("tar")
+                    .arg("czf")
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(&top)
+                    .arg(format!("vinex-{target}"))
+                    .env("COPYFILE_DISABLE", "1")
+                    .status()
+            };
+            assert!(status.expect("tar/zip runs").success());
+        }
+        let bin = fixture.dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("npm"), NPM_STUB).unwrap();
+        let chmod = Command::new("chmod")
+            .arg("+x")
+            .arg(bin.join("npm"))
+            .status()
+            .expect("chmod runs");
+        assert!(chmod.success());
+        std::fs::write(fixture.dir.join("npm.log"), "").unwrap();
+        fixture
+    }
+
+    fn distrib(&self) -> std::path::PathBuf {
+        self.dir.join("distrib")
+    }
+
+    fn out(&self) -> std::path::PathBuf {
+        self.dir.join("out")
+    }
+
+    /// `sh scripts/<script> <args>`, the stubs first on `PATH`, a scratch
+    /// `HOME`, and `env` set: its exit code, stdout and stderr.
+    fn script(
+        &self,
+        script: &str,
+        args: &[&std::ffi::OsStr],
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String, String) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let home = self.dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut command = Command::new("sh");
+        command
+            .arg(root.join("scripts").join(script))
+            .args(args)
+            .current_dir(&self.dir)
+            .env("PATH", path)
+            .env("HOME", &home)
+            .env("NPM_STUB_LOG", self.dir.join("npm.log"))
+            .env("NPM_STUB_STORE", self.dir.join("store"))
+            .env("GH_STUB_LOG", self.dir.join("gh.log"))
+            .env("GH_STUB_STORE", self.dir.join("gh-store"));
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let out = command.output().expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// `sh scripts/npm-packages.sh <distrib> 0.1.0-alpha.1 <out>`.
+    fn packages(&self) -> (Option<i32>, String, String) {
+        let (distrib, out) = (self.distrib(), self.out());
+        self.script(
+            "npm-packages.sh",
+            &[distrib.as_os_str(), ALPHA.as_ref(), out.as_os_str()],
+            &[],
+        )
+    }
+
+    /// The stub `npm`'s calls, one line each.
+    fn npm_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("npm.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The staged package `key` (`vinex` or a platform key).
+    fn staged(&self, key: &str) -> std::path::PathBuf {
+        self.out().join("staging").join(key)
+    }
+}
+
+impl Drop for NpmFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The files under `dir`, relative, sorted.
+fn files_under(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, found);
+            } else {
+                let rel = path.strip_prefix(base).unwrap();
+                found.push(rel.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, dir, &mut found);
+    found.sort();
+    found
+}
+
+/// M5 phase 2: npm-packages.sh stages seven packages from the six archives,
+/// each platform package holding its archive's binary, byte for byte.
+#[test]
+fn npm_packages_builds_seven_packages() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = NpmFixture::new("builds");
+    let (code, out, err) = fixture.packages();
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let mut listed: Vec<String> = std::fs::read_dir(fixture.out())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "staging")
+        .collect();
+    listed.sort();
+    let mut expected: Vec<String> = NPM_ASSETS.iter().map(|a| a.to_string()).collect();
+    expected.push("integrities.txt".into());
+    expected.sort();
+    assert_eq!(listed, expected);
+    for (target, kind, key) in NPM_TARGETS {
+        let exe = if kind == "zip" {
+            "bin/vinex.exe"
+        } else {
+            "bin/vinex"
+        };
+        let staged = fixture.staged(key);
+        let mut want = vec![
+            "LICENSE-APACHE",
+            "LICENSE-MIT",
+            "README.md",
+            "THIRD-PARTY-NOTICES.txt",
+            exe,
+            "package.json",
+        ];
+        want.sort();
+        assert_eq!(files_under(&staged), want, "{key}");
+        let binary = std::fs::read_to_string(staged.join(exe)).unwrap();
+        assert_eq!(binary, format!("binary of {target}\n"));
+        let notices = std::fs::read_to_string(staged.join("THIRD-PARTY-NOTICES.txt")).unwrap();
+        assert_eq!(notices, format!("THIRD-PARTY-NOTICES.txt of {target}\n"));
+        let mode = std::fs::metadata(staged.join(exe))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755, "{key}");
+    }
+}
+
+/// M5 phase 2: the seven `package.json` files say what npm and its
+/// provenance check need, and no package has a script.
+#[test]
+fn npm_packages_writes_the_package_fields() {
+    let fixture = NpmFixture::new("fields");
+    let (code, out, err) = fixture.packages();
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let read = |key: &str| -> serde_json::Value {
+        let text = std::fs::read_to_string(fixture.staged(key).join("package.json")).unwrap();
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{key}: {e}\n{text}"))
+    };
+    let vinex = read("vinex");
+    assert_eq!(vinex["name"], "vinex");
+    assert_eq!(vinex["version"], ALPHA);
+    assert_eq!(vinex["bin"], serde_json::json!({"vinex": "bin/vinex.js"}));
+    assert_eq!(vinex["engines"]["node"], ">=18");
+    let mut optional = serde_json::Map::new();
+    for (_, _, key) in NPM_TARGETS {
+        optional.insert(format!("@vinexhq/vinex-{key}"), ALPHA.into());
+    }
+    assert_eq!(
+        vinex["optionalDependencies"],
+        serde_json::Value::Object(optional)
+    );
+    let mut all = vec![("vinex", vinex)];
+    for (_, _, key) in NPM_TARGETS {
+        let p = read(key);
+        let (os, cpu) = key.split_once('-').unwrap();
+        assert_eq!(p["name"], format!("@vinexhq/vinex-{key}"));
+        assert_eq!(p["version"], ALPHA);
+        assert_eq!(p["os"], serde_json::json!([os]), "{key}");
+        assert_eq!(p["cpu"], serde_json::json!([cpu]), "{key}");
+        assert_eq!(p["preferUnplugged"], true, "{key}");
+        assert!(p.get("bin").is_none(), "{key}");
+        all.push((key, p));
+    }
+    for (key, p) in all {
+        assert_eq!(p["license"], "MIT OR Apache-2.0", "{key}");
+        assert_eq!(p["homepage"], "https://github.com/vinexhq/vinex", "{key}");
+        assert_eq!(
+            p["repository"],
+            serde_json::json!({"type": "git", "url": "git+https://github.com/vinexhq/vinex.git"}),
+            "{key}"
+        );
+        assert!(p.get("scripts").is_none(), "{key}");
+    }
+}
+
+/// M5 phase 2: the staged launcher knows its version.
+#[test]
+fn npm_packages_bakes_the_version_into_the_launcher() {
+    let fixture = NpmFixture::new("launcher");
+    let (code, out, err) = fixture.packages();
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let launcher = std::fs::read_to_string(fixture.staged("vinex").join("bin/vinex.js")).unwrap();
+    assert!(
+        launcher.contains(&format!("const VERSION = \"{ALPHA}\";")),
+        "{launcher}"
+    );
+    assert!(!launcher.contains("__VINEX_VERSION__"), "{launcher}");
+    assert!(launcher.starts_with("#!/usr/bin/env node\n"));
+}
+
+/// npm's `dist.integrity` of a file: `sha512-` and the base64 of its
+/// SHA-512, computed here from `shasum`'s hex.
+fn npm_integrity(file: &Path) -> String {
+    let out = Command::new("shasum")
+        .args(["-a", "512"])
+        .arg(file)
+        .output()
+        .expect("shasum runs");
+    assert!(out.status.success());
+    let hex = String::from_utf8_lossy(&out.stdout);
+    let hex = hex.split_whitespace().next().unwrap();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |n, &b| n << 8 | u32::from(b)) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                b64.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                b64.push('=');
+            }
+        }
+    }
+    format!("sha512-{b64}")
+}
+
+/// M5 phase 2: integrities.txt lists each tarball's npm integrity, sorted.
+#[test]
+fn npm_packages_lists_integrities() {
+    let fixture = NpmFixture::new("integrities");
+    let (code, out, err) = fixture.packages();
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let listed = std::fs::read_to_string(fixture.out().join("integrities.txt")).unwrap();
+    let expected: String = NPM_ASSETS
+        .iter()
+        .map(|a| format!("{a} {}\n", npm_integrity(&fixture.out().join(a))))
+        .collect();
+    assert_eq!(listed, expected);
+}
+
+/// M5 phase 2: a missing archive is named, and nothing is packed.
+#[test]
+fn npm_packages_names_a_missing_archive() {
+    let fixture = NpmFixture::new("missing");
+    std::fs::remove_file(fixture.distrib().join("vinex-aarch64-pc-windows-msvc.zip")).unwrap();
+    let (code, out, err) = fixture.packages();
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("vinex-aarch64-pc-windows-msvc.zip"), "{err}");
+    assert!(!fixture.out().exists());
+    assert!(fixture.npm_calls().is_empty());
+}
+
+/// M5 phase 2: a wrong command line is a usage error.
+#[test]
+fn npm_packages_exits_2_on_a_usage_error() {
+    let fixture = NpmFixture::new("usage");
+    for args in [&[][..], &["only-one"][..], &["d", "1.0 beta", "o"][..]] {
+        let args: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_ref()).collect();
+        let (code, _, err) = fixture.script("npm-packages.sh", &args, &[]);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.starts_with("usage: sh "), "{err}");
+    }
+}
