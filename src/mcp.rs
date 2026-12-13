@@ -40,6 +40,9 @@ pub fn call_limits(
     }
 }
 
+/// `--max-output`'s default: the most bytes of a tool result's report.
+pub const DEFAULT_MAX_OUTPUT: usize = 4 << 20;
+
 /// What the server was started with.
 pub struct Config {
     pub root: Root,

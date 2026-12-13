@@ -102,6 +102,9 @@ enum Cmd {
         /// The directory whose files the tools may read and write
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
+        /// Most bytes in a tool's result, e.g. 64K or 4M [default: 4M]
+        #[arg(long, value_name = "SIZE", value_parser = vinex::limits::parse_size)]
+        max_output: Option<usize>,
     },
 }
 
@@ -154,13 +157,14 @@ fn run() -> u8 {
         Ok(cli) => cli,
         Err(e) => return clap_error(&e, json),
     };
-    if let Cmd::Mcp { root } = &cli.cmd {
+    if let Cmd::Mcp { root, max_output } = &cli.cmd {
         if cli.markdown {
             let msg = "--markdown applies to stdin (`-`) only; vinex mcp reads no file from stdin";
             return commands::usage_error(&mut Output::cli(), msg, None, false);
         }
         let limits = vinex::mcp::call_limits(cli.max_steps, cli.max_memory, cli.timeout);
-        return cmd_mcp(root.as_deref(), limits);
+        let max_output = max_output.unwrap_or(vinex::mcp::DEFAULT_MAX_OUTPUT);
+        return cmd_mcp(root.as_deref(), limits, max_output);
     }
     if cli.markdown {
         let paths: Vec<&PathBuf> = match &cli.cmd {
@@ -281,7 +285,7 @@ fn clap_error(e: &clap::Error, json: bool) -> u8 {
 
 /// `vinex mcp --root <dir>`: refuses a root SPEC §15.1 refuses (text on
 /// stderr, exit 2), else serves stdin and stdout until stdin closes.
-fn cmd_mcp(root: Option<&Path>, limits: Limits) -> u8 {
+fn cmd_mcp(root: Option<&Path>, limits: Limits, max_output: usize) -> u8 {
     let root = match vinex::root::open_root(root) {
         Ok(r) => r,
         Err(r) => {
@@ -304,7 +308,7 @@ fn cmd_mcp(root: Option<&Path>, limits: Limits) -> u8 {
     let config = vinex::mcp::Config {
         root,
         limits,
-        max_output: usize::MAX,
+        max_output,
     };
     vinex::mcp::serve_stdio(vinex::mcp::Server::new(config))
 }

@@ -184,6 +184,17 @@ pub fn call(
         }
         Ok(()) => (t.run)(&mut out, root, args),
     }
+    if out.overflowed() {
+        // The partial report is dropped; this one is short, so unbounded.
+        let msg = format!(
+            "the result is larger than {}; ask for less (one value, a filtered table) or \
+             restart vinex mcp with a higher --max-output",
+            crate::limits::show_size(out_limit)
+        );
+        let file = args.get("file").and_then(Json::as_str);
+        out = Output::buffer(usize::MAX);
+        commands::print_envelope(&mut out, &[commands::resource_json(&msg, file)], &[], &[]);
+    }
     Some(report(out))
 }
 

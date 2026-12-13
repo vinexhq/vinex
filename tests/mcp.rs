@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
 const PENDING: &[&str] = &[
-    "5b", "5c", "6b", "6c", "9", "14", "15", "17", "17a", "18", "19", "20", "20b", "20c", "23a",
-    "23b", "24", "25", "26", "27",
+    "5b", "5c", "6b", "6c", "9", "14", "15", "17a", "18", "19", "20", "20b", "20c", "23a", "23b",
+    "24", "25", "26", "27",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -1087,15 +1087,165 @@ fn cases() -> Vec<Case> {
         Case {
             id: "17",
             run: |cx| {
+                // Not vacuous: the CLI's report is larger than the limit.
+                let cli = cx.vinex(&["get", "pricing.vx", "big", "--json"]);
+                check(cli.stdout.trim_end().len() > 1024, || {
+                    format!("the CLI's report fits in 1K: {}", cli.stdout)
+                })?;
                 let mut m = cx.session(&["--max-output", "1K"])?;
                 let r = m.call(tool_call(
                     1,
                     "vinex_get",
                     json!({"file": "pricing.vx", "names": ["big"]}),
                 ));
-                let e = tool_error(&r, "resource")?;
-                let expected = "the result is larger than 1K; ask for less (one value, a filtered table) or restart vinex mcp with a higher --max-output";
-                check(e["message"] == expected, || format!("message: {r}"))
+                let (s, is_error) = tool_result(&r)?;
+                let too_large = "the result is larger than 1K; ask for less (one value, a filtered table) or restart vinex mcp with a higher --max-output";
+                let expected = request_error("resource", Some("pricing.vx"), too_large, None);
+                check(is_error && s == expected, || {
+                    format!("expected {expected}: {r}")
+                })?;
+                // Without a file, `file` is null.
+                let r = m.call(tool_call(2, "vinex_eval", json!({"expr": "1 + 1"})));
+                let (s, _) = tool_result(&r)?;
+                check(s["ok"] == true, || format!("a small result: {r}"))?;
+                let long = format!("\"{}\"", "x".repeat(2000));
+                let r = m.call(tool_call(3, "vinex_eval", json!({"expr": long})));
+                let (s, is_error) = tool_result(&r)?;
+                let expected = request_error("resource", None, too_large, None);
+                check(is_error && s == expected, || {
+                    format!("expected {expected}: {r}")
+                })
+            },
+        },
+        Case {
+            id: "max-output-usage",
+            run: |cx| {
+                let root = cx.root();
+                let root = root.to_str().unwrap();
+                for size in ["0", "1Q"] {
+                    let out = cx.vinex(&["mcp", "--root", root, "--max-output", size]);
+                    out.exit(2)?.stdout_empty()?;
+                    let want =
+                        format!("error[usage]: invalid value '{size}' for '--max-output <SIZE>'");
+                    check(out.stderr.starts_with(&want), || {
+                        format!("expected {want:?}: {}", out.describe())
+                    })?;
+                }
+                // `vinex mcp`'s alone.
+                let out = cx.vinex(&["get", "--max-output", "1K", "pricing.vx", "ltv"]);
+                out.exit(2)?.stdout_empty()?;
+                let want = "error[usage]: unexpected argument '--max-output' found";
+                check(out.stderr.starts_with(want), || {
+                    format!("expected {want:?}: {}", out.describe())
+                })
+            },
+        },
+        Case {
+            id: "caps",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                // N errors: the first 1,000 kept, the CLI's, then the count.
+                let mut f = vx("");
+                for i in 0..100_000 {
+                    f.push_str(&format!("x{i} = 1 / 0\n"));
+                }
+                cx.write("errors.vx", f);
+                let (s, raw) = capped(&mut m, cx, "errors.vx")?;
+                check(s["errors_omitted"] == 99_000, || "errors_omitted".into())?;
+                check(
+                    raw.contains(r#"],"errors_omitted":99000,"warnings":"#),
+                    || "errors_omitted follows errors".into(),
+                )?;
+                // One error for N cells: its names capped.
+                let mut f = vx("table t\n| v | e = v / 0 |\n| - | - |\n");
+                for i in 0..100_000 {
+                    f.push_str(&format!("| {i} |  |\n"));
+                }
+                cx.write("names.vx", f);
+                let (s, raw) = capped(&mut m, cx, "names.vx")?;
+                let e = &s["errors"][0];
+                check(
+                    s["errors"].as_array().map(Vec::len) == Some(1)
+                        && e["names"].as_array().map(Vec::len) == Some(1000)
+                        && e["names_omitted"] == 99_000,
+                    || format!("names: {}", common::truncate(&raw)),
+                )?;
+                check(
+                    raw.contains(r#""],"names_omitted":99000,"severity":"#),
+                    || "names_omitted follows names".into(),
+                )?;
+                // N stale annotations: N warnings and N changes, capped.
+                let mut f = vx("table t\n| v | w = v * 2 |\n| - | - |\n");
+                for i in 0..100_000 {
+                    f.push_str(&format!("| {i} | {} |\n", 2 * i + 1));
+                }
+                cx.write("stale.vx", f);
+                let (s, raw) = capped(&mut m, cx, "stale.vx")?;
+                let changes = &s["files"][0]["changes"];
+                check(
+                    s["ok"] == true
+                        && s["warnings"].as_array().map(Vec::len) == Some(1000)
+                        && s["warnings_omitted"] == 99_000
+                        && changes.as_array().map(Vec::len) == Some(1000)
+                        && s["files"][0]["changes_omitted"] == 99_000,
+                    || format!("stale: {}", common::truncate(&raw)),
+                )?;
+                check(
+                    raw.contains(r#"],"warnings_omitted":99000,"files":"#),
+                    || "warnings_omitted follows warnings".into(),
+                )?;
+                check(
+                    raw.contains(r#"}],"changes_omitted":99000,"file":"#),
+                    || "changes_omitted follows changes".into(),
+                )?;
+                // A file that runs out reports that one error: its own
+                // errors, kept or counted, are dropped.
+                let mut f = vx("");
+                for i in 0..2000 {
+                    f.push_str(&format!("x{i} = nosuch + 1\ny{i} = {i} * 2\n"));
+                }
+                cx.write("out.vx", f);
+                let mut m = cx.session(&["--max-steps", "100"])?;
+                let r = m.call(tool_call(1, "vinex_check", json!({"file": "out.vx"})));
+                let (s, _) = tool_result(&r)?;
+                let codes: Vec<&Json> = s["errors"].as_array().into_iter().flatten().collect();
+                check(
+                    codes.len() == 1
+                        && codes[0]["code"] == "resource"
+                        && s.get("errors_omitted").is_none(),
+                    || format!("out of steps: {}", common::truncate(&r.to_string())),
+                )
+            },
+        },
+        Case {
+            id: "inputs-are-never-capped",
+            run: |cx| {
+                let inputs = |n: usize| {
+                    let mut f = vx("");
+                    for i in 0..n {
+                        f.push_str(&format!("a{i} = {i} USD\n"));
+                    }
+                    f
+                };
+                cx.write("in.vx", inputs(1500));
+                let mut m = cx.session(&[])?;
+                let (r, raw) = m.call_raw(tool_call(1, "vinex_inputs", json!({"file": "in.vx"})));
+                tool_result(&r)?;
+                same_report(&raw, &cx.vinex(&["inputs", "in.vx", "--json"]))?;
+                // Too large for 4M: refused whole, never cut.
+                cx.write("big.vx", inputs(20_000));
+                let cli = cx.vinex(&["inputs", "big.vx", "--json"]);
+                check(cli.stdout.trim_end().len() > 4 << 20, || {
+                    format!("the CLI's report fits in 4M: {} bytes", cli.stdout.len())
+                })?;
+                let call = tool_call(2, "vinex_inputs", json!({"file": "big.vx"}));
+                let (r, _) = m.call_raw_within(call, Duration::from_secs(120));
+                let (s, is_error) = tool_result(&r)?;
+                let too_large = "the result is larger than 4M; ask for less (one value, a filtered table) or restart vinex mcp with a higher --max-output";
+                let expected = request_error("resource", Some("big.vx"), too_large, None);
+                check(is_error && s == expected, || {
+                    format!("expected {expected}: {r}")
+                })
             },
         },
         Case {
@@ -1946,10 +2096,58 @@ fn read_tools(list: &Json) -> Outcome {
 
 /// The report of a `path` refusal of `file` (SPEC §15.5).
 fn path_refusal(file: &str, message: &str) -> Json {
+    let hint = "give a path under the root, relative to it or absolute";
+    request_error("path", Some(file), message, Some(hint))
+}
+
+/// A report whose one error is a request-level error (SPEC §14.3).
+fn request_error(code: &str, file: Option<&str>, message: &str, hint: Option<&str>) -> Json {
     json!({"schema": 1, "ok": false, "errors": [{"cause": [], "cause_omitted": 0,
-        "code": "path", "col": null, "file": file,
-        "hint": "give a path under the root, relative to it or absolute", "line": null,
+        "code": code, "col": null, "file": file, "hint": hint, "line": null,
         "message": message, "names": [], "severity": "error"}], "warnings": []})
+}
+
+/// `vinex_check` on a generated file over MCP: a response under 1 MB
+/// whose capped lists keep the CLI's first 1,000 items, the same bytes.
+fn capped(m: &mut Mcp, cx: &Cx, file: &str) -> Result<(Json, String), String> {
+    let call = tool_call(1, "vinex_check", json!({"file": file}));
+    let (r, raw) = m.call_raw_within(call, Duration::from_secs(120));
+    let (s, _) = tool_result(&r)?;
+    check(raw.len() < 1_000_000, || {
+        format!("{} bytes: {}", raw.len(), common::truncate(&raw))
+    })?;
+    let cli = cx.vinex(&["check", file, "--json"]);
+    let j: Json = serde_json::from_str(&cli.stdout).map_err(|e| e.to_string())?;
+    // A list's first 1,000 items, each with its own `names` capped.
+    let first = |l: &Json| {
+        let all = l.as_array().map_or(&[][..], Vec::as_slice);
+        let mut kept = all[..all.len().min(1000)].to_vec();
+        for d in &mut kept {
+            let names = d.get_mut("names").and_then(Json::as_array_mut);
+            if let Some(n) = names.filter(|n| n.len() > 1000) {
+                let left = n.len() - 1000;
+                n.truncate(1000);
+                d["names_omitted"] = json!(left);
+            }
+        }
+        Json::from(kept)
+    };
+    // The MCP wording: a stale annotation's hint names the tool.
+    let mcp_hint = format!("call vinex_calc with {{\"file\": {}}}", json!(file));
+    for list in ["errors", "warnings"] {
+        let mut cli = first(&j[list]);
+        for d in cli.as_array_mut().into_iter().flatten() {
+            if d["code"] == "stale-annotation" {
+                d["hint"] = json!(mcp_hint);
+            }
+        }
+        check(s[list] == cli, || format!("{list} differ from the CLI's"))?;
+    }
+    check(
+        s["files"][0]["changes"] == first(&j["files"][0]["changes"]),
+        || "changes differ from the CLI's".into(),
+    )?;
+    Ok((s, raw))
 }
 
 /// A response's `structuredContent` is, byte for byte, the report a CLI

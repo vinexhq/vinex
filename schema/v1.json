@@ -10,7 +10,17 @@
         "schema": { "$ref": "#/$defs/SchemaVersion" },
         "ok": { "$ref": "#/$defs/Ok" },
         "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "value": { "$ref": "#/$defs/Value" }
       },
       "required": ["schema", "ok", "errors", "warnings", "value"]
@@ -22,7 +32,17 @@
         "schema": { "$ref": "#/$defs/SchemaVersion" },
         "ok": { "$ref": "#/$defs/Ok" },
         "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "values": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/Value" }
@@ -37,7 +57,17 @@
         "schema": { "$ref": "#/$defs/SchemaVersion" },
         "ok": { "$ref": "#/$defs/Ok" },
         "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "values": {
           "type": "object",
           "additionalProperties": {
@@ -71,7 +101,17 @@
         "schema": { "$ref": "#/$defs/SchemaVersion" },
         "ok": { "$ref": "#/$defs/Ok" },
         "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "files": { "type": "array", "items": { "$ref": "#/$defs/FileReport" } },
         "overrides": {
           "description": "check --overrides: every per-row override, in file order",
@@ -92,7 +132,17 @@
         "schema": { "$ref": "#/$defs/SchemaVersion" },
         "ok": { "$ref": "#/$defs/Ok" },
         "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/Input" } }
       },
       "required": ["schema", "ok", "errors", "warnings", "inputs"]
@@ -123,7 +173,17 @@
             }
           }
         },
-        "warnings": { "$ref": "#/$defs/Diagnostics" }
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        }
       },
       "required": ["schema", "ok", "errors", "warnings"]
     },
@@ -157,6 +217,11 @@
           "description": "what the diagnostic is reported for: declarations, cells (`t[2].b`), list items (`x[2]`), or a command-line expression as written",
           "type": "array",
           "items": { "type": "string" }
+        },
+        "names_omitted": {
+          "description": "names left out of `names` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
         },
         "cause": {
           "description": "how the error reached names[0], nearest first: every frame of up to 20, else the 10 nearest names[0] and the 10 nearest the origin",
@@ -397,6 +462,11 @@
         "ok": { "description": "no error in this file", "type": "boolean" },
         "written": { "type": "boolean" },
         "changes": { "type": "array", "items": { "$ref": "#/$defs/Change" } },
+        "changes_omitted": {
+          "description": "changes left out of `changes` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
         "content": {
           "description": "calc -: the updated document (not escaped)",
           "type": "string"

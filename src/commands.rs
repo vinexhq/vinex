@@ -51,6 +51,11 @@ impl Output {
         }
     }
 
+    /// Whether long report lists are capped (SPEC §15.4): only for MCP.
+    pub fn caps(&self) -> bool {
+        matches!(self, Output::Buffer { .. })
+    }
+
     /// Whether the report was larger than the buffer's limit.
     pub fn overflowed(&self) -> bool {
         matches!(
@@ -267,30 +272,67 @@ pub fn list_text(items: &[impl JsonItem]) -> String {
     out
 }
 
+/// The most items an MCP result keeps of a long report list (SPEC §15.4).
+pub const LIST_CAP: usize = 1000;
+
+/// How many of `n` items a list shows, and how many it leaves out.
+pub fn cap(n: usize, caps: bool) -> (usize, usize) {
+    let shown = if caps { n.min(LIST_CAP) } else { n };
+    (shown, n - shown)
+}
+
+/// `,"<list>_omitted":n` when `n` is above 0, else nothing.
+fn omitted(list: &str, n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!(",\"{list}_omitted\":{n}")
+    }
+}
+
 /// Prints the JSON envelope (§14.3): `schema`, `ok` (no errors), `errors`,
 /// `warnings`, then each field, its JSON text in parts. Written part by
 /// part as [`JsonOut`] writes text: nothing is copied first, so
 /// the memory checked while the parts were built is what printing needs.
+/// For MCP, `errors` and `warnings` keep their first [`LIST_CAP`] items;
+/// the rest are counted, never written.
 pub fn print_envelope(
     out: &mut Output,
     errors: &[impl JsonItem],
     warnings: &[Json],
     fields: &[(&str, Vec<&str>)],
 ) {
+    print_report(out, (errors, 0), (warnings, 0), fields);
+}
+
+/// [`print_envelope`] for lists a command capped as it built them: each
+/// with the number of items it left out already.
+pub fn print_report(
+    out: &mut Output,
+    (errors, errors_left): (&[impl JsonItem], usize),
+    (warnings, warnings_left): (&[Json], usize),
+    fields: &[(&str, Vec<&str>)],
+) {
+    let caps = out.caps();
     let mut out = JsonOut::new(out);
     out.part(&format!(
         "{{\"schema\":1,\"ok\":{},\"errors\":[",
         errors.is_empty()
     ));
     let mut item = String::new();
-    for (i, e) in errors.iter().enumerate() {
+    let (shown, left) = cap(errors.len(), caps);
+    for (i, e) in errors[..shown].iter().enumerate() {
         if i > 0 {
             out.part(",");
         }
         e.write_part(&mut out, &mut item);
     }
-    out.part("],\"warnings\":");
-    out.part(&list_text(warnings));
+    out.part("]");
+    out.part(&omitted("errors", left + errors_left));
+    out.part(",\"warnings\":");
+    let (shown, left) = cap(warnings.len(), caps);
+    out.part(&list_text(&warnings[..shown]));
+    out.part(&omitted("warnings", left + warnings_left));
     for (k, parts) in fields {
         out.part(&format!(",{}:", Json::from(*k)));
         for p in parts {
@@ -1184,6 +1226,8 @@ pub fn check(
     calc: Option<bool>,
     list_overrides: bool,
 ) -> u8 {
+    // MCP caps long lists (§15.4).
+    let caps = out.caps();
     let mut code = 0u8;
     // `check --overrides`: every file's overrides, as JSON.
     let mut all_overrides: Vec<Json> = Vec::new();
@@ -1191,6 +1235,8 @@ pub fn check(
     // Every file's diagnostics, each with its `file` (§14.3).
     let mut all_errors: Vec<Json> = Vec::new();
     let mut all_warnings: Vec<Json> = Vec::new();
+    // For MCP: the errors and warnings past the cap, counted, not built.
+    let (mut errors_left, mut warnings_left) = (0usize, 0usize);
     // A file that failed before its work was done: its entry, unwritten.
     let failed_entry =
         |file: &str| json!({"file": file, "ok": false, "written": false, "changes": []});
@@ -1232,8 +1278,12 @@ pub fn check(
         let mut edits = Vec::new();
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
-        // The changes as JSON (only for --json), how many, and how many stale.
+        // The changes as JSON (only for --json; for MCP, the first
+        // `LIST_CAP`, the rest counted), how many, and how many stale.
         let mut changes = Vec::new();
+        let mut changes_omitted = 0usize;
+        // This file's errors and warnings past the cap (MCP), counted.
+        let (mut file_errors_left, mut file_warnings_left) = (0usize, 0usize);
         let (mut n_changes, mut stale) = (0, 0);
         let mut text_out = String::new();
         let mut n_errors = 0;
@@ -1244,13 +1294,21 @@ pub fn check(
         for d in &file.diags {
             let line = file.lines.get(d.line).map_or("", String::as_str);
             let col = report::char_col(line, d.col);
-            let j = report::diag_json_on(d, &file.display, col);
+            let j = || report::diag_json_on(d, &file.display, col, caps);
             if d.sev == Sev::Error {
                 n_errors += 1;
-                errors.push(j);
+                if caps && all_errors.len() + errors.len() >= LIST_CAP {
+                    file_errors_left += 1;
+                } else {
+                    errors.push(j());
+                }
             } else {
                 n_warnings += 1;
-                warnings.push(j);
+                if caps && all_warnings.len() + warnings.len() >= LIST_CAP {
+                    file_warnings_left += 1;
+                } else {
+                    warnings.push(j());
+                }
             }
             text_out.push_str(&report::render_on(d, &file.display, line, col));
         }
@@ -1267,13 +1325,21 @@ pub fn check(
                 if calc == Some(false) && d.code == "pragma" {
                     continue;
                 }
-                let j = report::diag_json(d, &file.display, &doc);
+                let j = || report::diag_json(d, &file.display, &doc, caps);
                 if d.sev == Sev::Error {
                     n_errors += 1;
-                    errors.push(j);
+                    if caps && all_errors.len() + errors.len() >= LIST_CAP {
+                        file_errors_left += 1;
+                    } else {
+                        errors.push(j());
+                    }
                 } else {
                     n_warnings += 1;
-                    warnings.push(j);
+                    if caps && all_warnings.len() + warnings.len() >= LIST_CAP {
+                        file_warnings_left += 1;
+                    } else {
+                        warnings.push(j());
+                    }
                 }
                 text_out.push_str(&report::render(d, &file.display, &doc));
             }
@@ -1288,15 +1354,24 @@ pub fn check(
                 n_changes += 1;
                 stale += usize::from(old.is_some());
                 if json {
-                    let old = old.as_deref().map(esc);
-                    let mut change = json!({"line": line + 1, "old": old, "new": esc(new)});
-                    if c.removed.is_some() {
-                        change["removed"] = json!(true);
+                    if caps && changes.len() == LIST_CAP {
+                        changes_omitted += 1;
+                    } else {
+                        let old = old.as_deref().map(esc);
+                        let mut change = json!({"line": line + 1, "old": old, "new": esc(new)});
+                        if c.removed.is_some() {
+                            change["removed"] = json!(true);
+                        }
+                        changes.push(change);
                     }
-                    changes.push(change);
                     // Stale annotations are warnings, unless calc fixes them.
                     if c.old.is_some() && calc != Some(false) {
-                        warnings.extend(stale_json(surface, std::slice::from_ref(c), &doc, &file));
+                        if caps && all_warnings.len() + warnings.len() >= LIST_CAP {
+                            file_warnings_left += 1;
+                        } else {
+                            let one = std::slice::from_ref(c);
+                            warnings.extend(stale_json(surface, one, &doc, &file));
+                        }
                     }
                 }
                 if calc.is_none() && old.is_some() {
@@ -1409,12 +1484,17 @@ pub fn check(
         if json {
             let mut report = json!({
                 "file": file.display,
-                "ok": errors.is_empty(),
+                "ok": n_errors == 0 && errors.is_empty(),
                 "written": wrote,
                 "changes": changes,
             });
+            if changes_omitted > 0 {
+                report["changes_omitted"] = json!(changes_omitted);
+            }
             all_errors.append(&mut errors);
             all_warnings.append(&mut warnings);
+            errors_left += file_errors_left;
+            warnings_left += file_warnings_left;
             all_overrides.append(&mut overrides);
             if let Some(d) = document {
                 report["content"] = json!(d);
@@ -1470,13 +1550,19 @@ pub fn check(
         if list_overrides {
             fields.push(("overrides", vec![overrides.as_str()]));
         }
-        print_envelope(out, &all_errors, &all_warnings, &fields);
+        print_report(
+            out,
+            (&all_errors, errors_left),
+            (&all_warnings, warnings_left),
+            &fields,
+        );
     }
     code
 }
 
 /// `vinex inputs <file>`; returns the exit code (0–2, §14.4).
 pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u8 {
+    let caps = out.caps();
     let file = match load(out, arg, json) {
         Ok(f) => f,
         Err(c) => return c,
@@ -1498,7 +1584,11 @@ pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u
     let mut items = Vec::new();
     let mut errors: Vec<std::rc::Rc<str>> = statics
         .iter()
-        .map(|d| report::diag_json(d, &file.display, &doc).to_string().into())
+        .map(|d| {
+            report::diag_json(d, &file.display, &doc, caps)
+                .to_string()
+                .into()
+        })
         .collect();
     // Reported once per code and place, in linear time.
     let place =
@@ -1506,7 +1596,7 @@ pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u
     let mut seen: std::collections::HashSet<_> = statics
         .iter()
         .map(|d| {
-            let j = report::diag_json(d, &file.display, &doc);
+            let j = report::diag_json(d, &file.display, &doc, caps);
             place(d.code.as_str(), &j["line"], &j["col"])
         })
         .collect();

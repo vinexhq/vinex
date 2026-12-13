@@ -3832,3 +3832,28 @@ fn shown_numbers_read_back_as_the_same_display_at_the_scientific_boundaries() {
         assert_eq!(back, shown, "{expr} → {shown}");
     }
 }
+
+#[test]
+fn the_cli_never_caps_a_report() {
+    // 100,000 errors, and as many missing annotations: capped only by
+    // vinex mcp (SPEC §15.4).
+    let mut src = String::from("# vinex 0.1\n");
+    for i in 0..100_000 {
+        src.push_str(&format!("x{i} = 1 / 0\n"));
+    }
+    let p = temp_copy("errors100k.vx", &src);
+    let f = p.to_str().unwrap();
+    for args in [
+        &["get", f, "x0", "--json"][..],
+        &["check", f, "--json"],
+        &["inputs", f, "--json"],
+    ] {
+        let (_, out, err) = vinex(args);
+        assert!(out.starts_with("{\"schema\":1,"), "{args:?}: {err}");
+        let omitted = out.matches("_omitted\":").count() - out.matches("cause_omitted\":").count();
+        assert_eq!(omitted, 0, "{args:?}");
+        if args[0] == "check" {
+            assert_eq!(out.matches("\"code\":\"div-zero\"").count(), 100_000);
+        }
+    }
+}
