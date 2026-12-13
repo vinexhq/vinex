@@ -879,7 +879,7 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
 - [x] Every timing criterion above is met and recorded in the Handover.
 - [x] The gate is green on every commit (`git rebase --exec '<gate>' <phase base>`);
       every commit is signed off.
-- [ ] The draft PR's CI run after the push is green on all three OS gates jobs and the
+- [x] The draft PR's CI run after the push is green on all three OS gates jobs and the
       fuzz job. Run URL in the Handover. No new CI check was added.
 - [ ] The adversarial review is in `reviews/m5-agents-mcp/phase-03-reading-tools.md`,
       with every blocker and should-fix item resolved.
@@ -969,7 +969,11 @@ after task 1 and again after task 3.
   skips that row (folded into `3ff02e5`, which was `1791a18`; the later commits were
   replayed and re-gated with `rebase --exec`). Its other jobs were green, fuzz included.
 - No new CI check was added.
-- The run after the push: see below.
+- The run after the push, on `c49cd8d`: CI
+  [49075913159](https://github.com/vinexhq/vinex/actions/runs/49075913159) is green.
+  That covers `gates` on Ubuntu, macOS and Windows, fuzz, dco and package. Release
+  (49075913220), npm alpha.1 (49075913171) and Dependencies (49075913152) are green
+  too. The commit after it touches only this file.
 
 **Deviations from this plan.** Marked **(user-visible)** where a user or agent sees them.
 - **(user-visible)** On Windows, `a:b.vx` (one letter, then `:`) is drive-relative, so
