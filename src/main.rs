@@ -4,16 +4,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use vinex::ast::{Expr, Node};
 use vinex::commands::{
-    self, diagnostic, errors_json, errors_text, esc, esc_lines, esc_path, eval_text, file_error,
-    relabel, request_warnings, resource_json, show_value, shown_errors, stale_json, stale_warnings,
-    value_json, value_json_text, Locator, Output, Surface,
+    self, diagnostic, errors_json, errors_text, esc, esc_lines, eval_text, relabel,
+    request_warnings, shown_errors, stale_warnings, value_json, Locator, Output, Surface,
 };
-use vinex::doc::{self, parse_doc, CellContent, Doc, Sev, Source};
+use vinex::doc::{self, CellContent, Doc, Sev, Source};
 use vinex::eval::{Evaluator, WarnScope};
 use vinex::files::{self, Edit, FileError};
 use vinex::limits::Limits;
 use vinex::parser::{parse_expression, parse_in_row};
-use vinex::report::{self, analyze};
+use vinex::report;
 use vinex::value::{display, display_cell, Value};
 
 type Json = serde_json::Value;
@@ -123,21 +122,6 @@ fn subcommand(args: &[std::ffi::OsString]) -> Option<&str> {
     None
 }
 
-/// Exit codes (§14.4). Precedence: 2, then 1, then 3.
-fn combine(a: u8, b: u8) -> u8 {
-    let rank = |c: u8| match c {
-        2 => 3,
-        1 => 2,
-        3 => 1,
-        _ => 0,
-    };
-    if rank(b) > rank(a) {
-        b
-    } else {
-        a
-    }
-}
-
 // Memory in use is counted for --max-memory (§14.6). musl's own allocator is
 // slow under heavy allocation, so the musl builds (the Linux release archives)
 // use mimalloc; every other target uses the system allocator.
@@ -211,7 +195,9 @@ fn run() -> u8 {
             file.as_deref(),
             json,
         ),
-        Cmd::Get { file, names } => cmd_get(&file, &names, json),
+        Cmd::Get { file, names } => {
+            commands::get(&mut Output::cli(), Surface::Cli, &file, &names, json)
+        }
         Cmd::Set {
             file,
             assignments,
@@ -220,9 +206,23 @@ fn run() -> u8 {
             write,
             force,
         } => cmd_set(&file, &assignments, &get, &rates, write, force, json),
-        Cmd::Check { files, overrides } => cmd_check(&files, json, None, overrides),
-        Cmd::Calc { files, check } => cmd_check(&files, json, Some(check), false),
-        Cmd::Inputs { file } => cmd_inputs(&file, json),
+        Cmd::Check { files, overrides } => commands::check(
+            &mut Output::cli(),
+            Surface::Cli,
+            &files,
+            json,
+            None,
+            overrides,
+        ),
+        Cmd::Calc { files, check } => commands::check(
+            &mut Output::cli(),
+            Surface::Cli,
+            &files,
+            json,
+            Some(check),
+            false,
+        ),
+        Cmd::Inputs { file } => commands::inputs(&mut Output::cli(), Surface::Cli, &file, json),
         Cmd::Mcp { .. } => 2,
     };
     code
@@ -301,123 +301,6 @@ fn cmd_mcp(root: Option<&Path>, limits: Limits) -> u8 {
         max_output: usize::MAX,
     };
     vinex::mcp::serve_stdio(vinex::mcp::Server::new(config))
-}
-
-fn cmd_get(path: &Path, names: &[String], json: bool) -> u8 {
-    let file = match commands::load(&mut Output::cli(), path, json) {
-        Ok(f) => f,
-        Err(c) => return c,
-    };
-    let doc = match commands::main_doc(&mut Output::cli(), &file, json) {
-        Ok(d) => d,
-        Err(c) => return c,
-    };
-    let mut ev = Evaluator::new(&doc);
-    let mut code = 0;
-    // Each value's JSON text, by name (sorted, as serde_json's maps are).
-    let mut values = std::collections::BTreeMap::new();
-    let mut errors = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    // For text: every request's errors, its expressions' labels and sources.
-    let mut text_errors = Vec::new();
-    let mut labels = Vec::new();
-    let mut own = Vec::new();
-    // What is printed, in order: (to stdout, text).
-    let mut printed: Vec<(bool, String)> = Vec::new();
-    for (n, name) in names.iter().enumerate() {
-        // A name is shown as its NFKC form (§4.3); an expression as typed.
-        let normal = vinex::text::ident(name).map(|n| n.into_owned());
-        let name = normal.as_ref().unwrap_or(name);
-        // JSON has one entry per request: a repeated one is reported once.
-        if json && values.contains_key(name) {
-            continue;
-        }
-        let (v, src, read) = match ev.value_by_name(name) {
-            Some(v) => (v, None, None),
-            None => {
-                let (v, s, read) = eval_text(&mut ev, name);
-                (v, Some(s), read)
-            }
-        };
-        let shown = shown_errors(name, &v, &ev);
-        if !shown.is_empty() {
-            code = 1;
-        }
-        if json {
-            // Once per place and name, however many requests reach it.
-            for e in errors_json(&shown, &ev, Some(&file.display)) {
-                if seen.insert(e.clone()) {
-                    errors.push(e);
-                }
-            }
-            values.insert(name.clone(), value_json_text(&ev, &v, Some(&file.display)));
-        } else {
-            if !v.is_error() {
-                let label = (names.len() > 1).then_some(name.as_str());
-                printed.push((true, show_value(&v, &ev, label)));
-            }
-            // A command-line expression is `<expr>`, or `<expr N>` among
-            // several requests (§12.3).
-            match src {
-                Some(src) => {
-                    let label = if names.len() > 1 {
-                        format!("<expr {}>", n + 1)
-                    } else {
-                        "<expr>".into()
-                    };
-                    text_errors.extend(relabel(&shown, name, read.as_ref().unwrap_or(&label)));
-                    labels.push((src, label));
-                    own.push(src);
-                }
-                None => text_errors.extend(shown),
-            }
-        }
-    }
-    // The request's warnings: those raised before the stale check (§12.1).
-    let raised = ev.warning_count();
-    let mut at = Locator::new(&ev, Some(&file.display));
-    for (src, label) in labels {
-        at = at.labelled(src, label);
-    }
-    let (mut warnings, raised) = request_warnings(&ev, raised, &at);
-    if !json {
-        printed.push((false, errors_text(&text_errors, &at, &own)));
-        printed.push((false, raised));
-    }
-    if let Some(code) = commands::ran_out(&mut Output::cli(), Some(&file.display), json) {
-        return code;
-    }
-    // Checking the file's annotations evaluates all of it: if that runs out
-    // of a resource, the values asked for are still right; say what wasn't
-    // checked instead.
-    let (stale, warning) = stale_warnings(&file, &doc, &ev);
-    warnings.extend(stale);
-    if json {
-        let keys: Vec<String> = values
-            .keys()
-            .enumerate()
-            .map(|(i, name)| format!("{}{}:", if i > 0 { "," } else { "{" }, json!(name)))
-            .collect();
-        let mut parts: Vec<&str> = Vec::with_capacity(2 * values.len() + 1);
-        for (k, v) in keys.iter().zip(values.values()) {
-            parts.extend([k.as_str(), v.as_str()]);
-        }
-        if values.is_empty() {
-            parts.push("{");
-        }
-        parts.push("}");
-        commands::print_envelope(&mut Output::cli(), &errors, &warnings, &[("values", parts)]);
-        return code;
-    }
-    for (to_stdout, text) in printed {
-        if to_stdout {
-            print!("{text}");
-        } else {
-            eprint!("{text}");
-        }
-    }
-    eprint!("{warning}");
-    code
 }
 
 /// Where `s` is split as an assignment (§14.1): its first `=` outside
@@ -1227,395 +1110,10 @@ fn display_err(v: &Value) -> String {
     }
 }
 
-fn cmd_check(paths: &[PathBuf], json: bool, calc: Option<bool>, list_overrides: bool) -> u8 {
-    let mut code = 0u8;
-    // `check --overrides`: every file's overrides, as JSON.
-    let mut all_overrides: Vec<Json> = Vec::new();
-    let mut reports = Vec::new();
-    // Every file's diagnostics, each with its `file` (§14.3).
-    let mut all_errors: Vec<Json> = Vec::new();
-    let mut all_warnings: Vec<Json> = Vec::new();
-    // A file that failed before its work was done: its entry, unwritten.
-    let failed_entry =
-        |file: &str| json!({"file": file, "ok": false, "written": false, "changes": []});
-    for path in paths {
-        // A file that can't be read (or, for `calc`, written) gets an entry
-        // and that one error; the other files are still processed.
-        let refused = |e: FileError, reports: &mut Vec<Json>, errors: &mut Vec<Json>| -> u8 {
-            let (exit, j, text) = file_error(path, e);
-            if json {
-                reports.push(failed_entry(&path.display().to_string()));
-                errors.push(j);
-            } else {
-                eprintln!("{text}");
-                if exit == 1 {
-                    eprintln!("{}: failed, 1 error(s)", esc_path(path));
-                }
-            }
-            exit
-        };
-        vinex::limits::start_file();
-        let file = match files::load(path, commands::stdin_markdown()) {
-            Ok(f) => f,
-            Err(e) => {
-                code = combine(code, refused(e, &mut reports, &mut all_errors));
-                continue;
-            }
-        };
-        if calc == Some(false) && path.as_os_str() != "-" {
-            if let Err(e) = files::check_writable(path) {
-                code = combine(code, refused(e, &mut reports, &mut all_errors));
-                continue;
-            }
-        }
-        let mut edits = Vec::new();
-        let mut errors = Vec::new();
-        let mut warnings = Vec::new();
-        // The changes as JSON (only for --json), how many, and how many stale.
-        let mut changes = Vec::new();
-        let (mut n_changes, mut stale) = (0, 0);
-        let mut text_out = String::new();
-        let mut n_errors = 0;
-        let mut n_warnings = 0;
-        let mut n_overrides = 0;
-        let mut overrides = Vec::new();
-        let mut overrides_text = String::new();
-        for d in &file.diags {
-            let line = file.lines.get(d.line).map_or("", String::as_str);
-            let col = report::char_col(line, d.col);
-            let j = report::diag_json_on(d, &file.display, col);
-            if d.sev == Sev::Error {
-                n_errors += 1;
-                errors.push(j);
-            } else {
-                n_warnings += 1;
-                warnings.push(j);
-            }
-            text_out.push_str(&report::render_on(d, &file.display, line, col));
-        }
-        let unmapped = |line: usize| file.places.get(line) == Some(&files::Place::Unmapped);
-        for unit in &file.units {
-            let doc = parse_doc(&unit.lines);
-            let ev = Evaluator::new(&doc);
-            let a = analyze(&doc, &ev, file.markdown);
-            for d in &a.diags {
-                // `calc` adds the missing version line rather than warn about it.
-                if calc == Some(false) && d.code == "pragma" {
-                    continue;
-                }
-                let j = report::diag_json(d, &file.display, &doc);
-                if d.sev == Sev::Error {
-                    n_errors += 1;
-                    errors.push(j);
-                } else {
-                    n_warnings += 1;
-                    warnings.push(j);
-                }
-                text_out.push_str(&report::render(d, &file.display, &doc));
-            }
-            // `calc` doesn't write into a block it can't map back (its
-            // warning says so); `check` and `calc --check` still report it.
-            let shown = a
-                .changes
-                .iter()
-                .filter(|c| calc != Some(false) || !unmapped(c.line));
-            for c in shown {
-                let (line, old, new) = (c.line, &c.old, &c.new);
-                n_changes += 1;
-                stale += usize::from(old.is_some());
-                if json {
-                    let old = old.as_deref().map(esc);
-                    let mut change = json!({"line": line + 1, "old": old, "new": esc(new)});
-                    if c.removed.is_some() {
-                        change["removed"] = json!(true);
-                    }
-                    changes.push(change);
-                    // Stale annotations are warnings, unless calc fixes them.
-                    if c.old.is_some() && calc != Some(false) {
-                        warnings.extend(stale_json(std::slice::from_ref(c), &doc, &file));
-                    }
-                }
-                if calc.is_none() && old.is_some() {
-                    if !json {
-                        let hint = report::stale_hint(&file.display, file.markdown);
-                        text_out.push_str(&report::render_stale(c, &file.display, &doc, &hint));
-                    }
-                    n_warnings += 1;
-                } else if calc == Some(true) {
-                    let what = match old {
-                        Some(o) if c.removed.is_some() => format!("`{}` → removed", esc(o)),
-                        Some(o) => format!("`{}` → `{}`", esc(o), esc(new)),
-                        None => format!("missing → `{}`", esc(new)),
-                    };
-                    text_out.push_str(&format!(
-                        "{}:{}: would change: {what}\n",
-                        esc(&file.display),
-                        line + 1
-                    ));
-                }
-            }
-            edits.extend(a.edits.into_iter().filter(|e| !unmapped(e.line)));
-            if list_overrides {
-                let at = Locator::new(&ev, Some(&file.display));
-                for o in report::overrides(&doc, &ev) {
-                    n_overrides += 1;
-                    let col = doc.file_col(o.line, o.col);
-                    if json {
-                        let value = |v: &Value| {
-                            ev.load_cells(v);
-                            vinex::value::to_json_at(v, &ev.reg, &|x| at.at(x))
-                        };
-                        overrides.push(json!({
-                            "name": esc(&o.name), "file": file.display, "line": o.line + 1,
-                            "col": col, "formula": esc(&o.formula), "value": value(&o.value),
-                            "column_value": value(&o.column_value),
-                        }));
-                    } else {
-                        overrides_text.push_str(&format!(
-                            "{}:{}:{col}: override: {} = {} (the column formula gives {})\n",
-                            esc(&file.display),
-                            o.line + 1,
-                            esc(&o.name),
-                            esc(&o.formula),
-                            esc(&display(&o.column_value, &ev.reg)),
-                        ));
-                    }
-                }
-            }
-        }
-        // Out of a resource: the file fails with that one error, unwritten.
-        // Memory and time are checked once more for work that took no step.
-        vinex::limits::check();
-        if let Some(x) = vinex::limits::exceeded() {
-            let msg = x.message(&format!("`{}`", file.display));
-            if json {
-                reports.push(failed_entry(&file.display));
-                all_errors.push(resource_json(&msg, Some(&file.display)));
-            } else {
-                eprintln!("error[resource]: {}", esc(&msg));
-            }
-            code = combine(code, 2);
-            continue;
-        }
-        let mut file_code = if n_errors > 0 { 1 } else { 0 };
-        // `written`: saved to disk; `changed`: the document changed (on disk
-        // or on stdout).
-        let mut wrote = false;
-        let mut changed = false;
-        // `calc -` writes the document to stdout instead of a file.
-        let mut document = None;
-        match calc {
-            Some(true) if n_changes > 0 || edits.iter().any(|e| e.insert) => {
-                file_code = combine(file_code, 3)
-            }
-            Some(false) if file.path.as_os_str() == "-" => match files::apply(&file, &edits) {
-                Ok(d) => {
-                    document = Some(d);
-                    changed = !edits.is_empty();
-                }
-                Err(m) => {
-                    let (exit, j, text) = file_error(&file.path, FileError::Internal(m));
-                    file_code = exit;
-                    errors.push(j);
-                    text_out.push_str(&text);
-                    text_out.push('\n');
-                }
-            },
-            Some(false) if !edits.is_empty() => {
-                let saved = files::apply(&file, &edits)
-                    .map_err(FileError::Internal)
-                    .and_then(|text| files::save(&file.path, &text));
-                match saved {
-                    Ok(()) => {
-                        wrote = true;
-                        changed = true;
-                    }
-                    Err(e) => {
-                        let (exit, j, text) = file_error(&file.path, e);
-                        file_code = exit;
-                        errors.push(j);
-                        text_out.push_str(&text);
-                        text_out.push('\n');
-                    }
-                }
-            }
-            _ => {}
-        }
-        code = combine(code, file_code);
-        if json {
-            let mut report = json!({
-                "file": file.display,
-                "ok": errors.is_empty(),
-                "written": wrote,
-                "changes": changes,
-            });
-            all_errors.append(&mut errors);
-            all_warnings.append(&mut warnings);
-            all_overrides.append(&mut overrides);
-            if let Some(d) = document {
-                report["content"] = json!(d);
-                report["stdout"] = json!(true);
-            }
-            reports.push(report);
-        } else {
-            if let Some(d) = document {
-                print!("{d}");
-            }
-            eprint!("{text_out}{overrides_text}");
-            let mut summary = vec![];
-            if n_errors > 0 {
-                summary.push(format!("{n_errors} error(s)"));
-            }
-            if n_warnings > 0 {
-                summary.push(format!("{n_warnings} warning(s)"));
-            }
-            match calc {
-                Some(false) if changed => {
-                    if n_changes > 0 {
-                        summary.push(format!("updated {n_changes} result(s)"));
-                    }
-                    if edits.iter().any(|e| e.insert) {
-                        summary.push("added the version line".into());
-                    }
-                }
-                Some(true) if n_changes > 0 => {
-                    summary.push(format!("{n_changes} result(s) out of date"))
-                }
-                None if stale > 0 => {}
-                _ => {}
-            }
-            if list_overrides {
-                summary.push(format!("{n_overrides} override(s)"));
-            }
-            let mark = if file_code == 0 { "ok" } else { "failed" };
-            if summary.is_empty() {
-                eprintln!("{}: {mark}", esc(&file.display));
-            } else {
-                eprintln!("{}: {mark}, {}", esc(&file.display), summary.join(", "));
-            }
-        }
-    }
-    if json {
-        let files = Json::from(reports).to_string();
-        let overrides = Json::from(all_overrides).to_string();
-        let mut fields = vec![("files", vec![files.as_str()])];
-        if list_overrides {
-            fields.push(("overrides", vec![overrides.as_str()]));
-        }
-        commands::print_envelope(&mut Output::cli(), &all_errors, &all_warnings, &fields);
-    }
-    code
-}
-
-fn cmd_inputs(path: &Path, json: bool) -> u8 {
-    let file = match commands::load(&mut Output::cli(), path, json) {
-        Ok(f) => f,
-        Err(c) => return c,
-    };
-    let doc = match commands::main_doc(&mut Output::cli(), &file, json) {
-        Ok(d) => d,
-        Err(c) => return c,
-    };
-    let ev = Evaluator::new(&doc);
-    // Every static error `check` finds (it reports on the whole file), then
-    // each input whose value is an error that started elsewhere.
-    let statics = report::static_errors(&doc, &ev);
-    let mut err: String = statics
-        .iter()
-        .map(|d| report::render(d, &file.display, &doc))
-        .collect();
-    // The inputs' errors not reported yet, for text.
-    let mut new_errors = Vec::new();
-    let mut items = Vec::new();
-    let mut errors: Vec<std::rc::Rc<str>> = statics
-        .iter()
-        .map(|d| report::diag_json(d, &file.display, &doc).to_string().into())
-        .collect();
-    // Reported once per code and place, in linear time.
-    let place =
-        |code: &str, line: &Json, col: &Json| (code.to_string(), line.as_u64(), col.as_u64());
-    let mut seen: std::collections::HashSet<_> = statics
-        .iter()
-        .map(|d| {
-            let j = report::diag_json(d, &file.display, &doc);
-            place(d.code.as_str(), &j["line"], &j["col"])
-        })
-        .collect();
-    let locator = Locator::new(&ev, Some(&file.display));
-    // Exit 1 on any error, as `check` would (§14.4).
-    let mut failed = !statics.is_empty();
-    let mut out = String::new();
-    let mut section: Option<&String> = None;
-    for (i, d) in doc.values.iter().enumerate() {
-        // A declaration that doesn't parse is listed too, as its error.
-        if !d.is_input() && d.expr.is_ok() {
-            continue;
-        }
-        let v = ev.value(i);
-        let shown = shown_errors(&d.name, &v, &ev);
-        failed |= !shown.is_empty();
-        let at = Some(file.display.as_str());
-        for (e, error) in errors_json(&shown, &ev, at).into_iter().zip(shown) {
-            let Value::Error(x) = &error.1 else { continue };
-            let (_, line, col) = locator.at(&x.origin);
-            if seen.insert(place(x.code, &line, &col)) {
-                errors.push(e);
-                new_errors.push(error);
-            }
-        }
-        if json {
-            items.push(json!({
-                "name": d.name,
-                "file": file.display,
-                "line": d.line + 1,
-                "col": doc.file_col(d.line, 0),
-                "section": d.section.as_deref().map(esc),
-                "description": if d.desc.is_empty() { Json::Null } else { json!(esc(&d.desc.join(" "))) },
-                "value": value_json(&ev, &v, at),
-            }));
-            continue;
-        }
-        if d.section.as_ref() != section {
-            if let Some(s) = &d.section {
-                out.push_str(&format!("## {}\n", esc(s)));
-            }
-            section = d.section.as_ref();
-        }
-        let desc = if d.desc.is_empty() {
-            String::new()
-        } else {
-            format!("  # {}", esc(&d.desc.join(" ")))
-        };
-        out.push_str(&format!("{} = {}{desc}\n", d.name, display(&v, &ev.reg)));
-    }
-    if let Some(code) = commands::ran_out(&mut Output::cli(), Some(&file.display), json) {
-        return code;
-    }
-    let (warnings, warning) = stale_warnings(&file, &doc, &ev);
-    if json {
-        let inputs = Json::from(items).to_string();
-        commands::print_envelope(
-            &mut Output::cli(),
-            &errors,
-            &warnings,
-            &[("inputs", vec![&inputs])],
-        );
-    } else {
-        err.push_str(&errors_text(
-            &new_errors,
-            &Locator::new(&ev, Some(&file.display)),
-            &[],
-        ));
-        err.push_str(&warning);
-        print!("{out}");
-        eprint!("{err}");
-    }
-    u8::from(failed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vinex::doc::parse_doc;
 
     fn doc_of(src: &str) -> Doc {
         let lines: Vec<doc::SrcLine> = src
