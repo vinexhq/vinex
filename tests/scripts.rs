@@ -4141,3 +4141,349 @@ fn verify_assets_fails_when_npm_tarballs_are_swapped() {
          npm-vinex-win32-x64.tgz: cannot read package/package.json\n"
     );
 }
+
+/// A stand-in for `brew`, first on `PATH` in the brew-check and tap tests.
+/// It logs each call's arguments to `$BREW_STUB_LOG` and plays a Homebrew
+/// whose taps and Cellar are under `$BREW_STUB_ROOT`. `tap-new --no-git
+/// <user>/<repo>` makes the tap's `Formula/`; `--repository <user>/<repo>`
+/// prints the tap's directory; `install --formula <tap>/vinex` fills the
+/// prefix with the files the formula installs, but leaves out
+/// `$BREW_STUB_OMIT` (one file name); `--prefix <tap>/vinex` prints the
+/// prefix.
+/// `BREW_STUB_FAIL=<subcommand>` makes that subcommand fail.
+const BREW_STUB: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >>"$BREW_STUB_LOG"
+root=$BREW_STUB_ROOT
+prefix=$root/Cellar/vinex/0.1.0-alpha.2
+if [ "$1" = "${BREW_STUB_FAIL:-}" ]; then
+    echo "Error: $1 failed (stub)" >&2
+    exit 1
+fi
+case "$1" in
+tap-new)
+    user=${3%%/*}
+    mkdir -p "$root/Library/Taps/$user/homebrew-${3#*/}/Formula"
+    ;;
+--repository)
+    user=${2%%/*}
+    echo "$root/Library/Taps/$user/homebrew-${2#*/}"
+    ;;
+install)
+    mkdir -p "$prefix/bin"
+    for f in vinex LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt; do
+        [ "$f" = "${BREW_STUB_OMIT:-}" ] && continue
+        if [ "$f" = vinex ]; then echo vinex >"$prefix/bin/vinex"; else echo "$f" >"$prefix/$f"; fi
+    done
+    ;;
+--prefix)
+    echo "$prefix"
+    ;;
+uninstall)
+    rm -rf "$root/Cellar/vinex"
+    ;;
+untap)
+    user=${2%%/*}
+    rm -rf "$root/Library/Taps/$user/homebrew-${2#*/}"
+    ;;
+test | audit) ;;
+*)
+    echo "brew stub: unexpected call: $*" >&2
+    exit 3
+    ;;
+esac
+"#;
+
+/// A brew-check test's scratch directory: `dist/` (a fixture `sha256.sum`
+/// and the release `vinex.rb` the generator writes from it), `bin/brew`
+/// (the stub), its log and root, and a scratch `HOME` and `TMPDIR`.
+struct BrewFixture {
+    dir: std::path::PathBuf,
+}
+
+/// The local server's base URL in the brew-check tests.
+const LOCAL_BASE: &str = "http://127.0.0.1:8000";
+
+impl BrewFixture {
+    fn new(name: &str) -> BrewFixture {
+        let fixture = BrewFixture {
+            dir: scratch(&format!("brew-check-{name}")),
+        };
+        let dist = fixture.dist();
+        for sub in ["dist", "bin", "home", "tmp", "root"] {
+            std::fs::create_dir_all(fixture.dir.join(sub)).unwrap();
+        }
+        std::fs::write(dist.join("sha256.sum"), brew_sums(&BREW_SUMMED)).unwrap();
+        std::fs::write(
+            dist.join("vinex.rb"),
+            brew_formula("0.1.0-alpha.2", &github_base("0.1.0-alpha.2")),
+        )
+        .unwrap();
+        std::fs::write(fixture.dir.join("bin/brew"), BREW_STUB).unwrap();
+        let chmod = Command::new("chmod")
+            .arg("+x")
+            .arg(fixture.dir.join("bin/brew"))
+            .status()
+            .expect("chmod runs");
+        assert!(chmod.success());
+        std::fs::write(fixture.dir.join("brew.log"), "").unwrap();
+        fixture
+    }
+
+    fn dist(&self) -> std::path::PathBuf {
+        self.dir.join("dist")
+    }
+
+    /// The stub's tap directory for `vinexhq-check/tap`.
+    fn tap(&self) -> std::path::PathBuf {
+        self.dir
+            .join("root/Library/Taps/vinexhq-check/homebrew-tap")
+    }
+
+    /// `sh scripts/brew-check.sh <args>` with the stub first on `PATH`;
+    /// `{dist}` in an argument is `dist/`'s path.
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let dist = self.dist().display().to_string();
+        let mut command = isolated("sh");
+        command
+            .arg(root.join("scripts/brew-check.sh"))
+            .args(args.iter().map(|a| a.replace("{dist}", &dist)))
+            .current_dir(root)
+            .env("PATH", path)
+            .env("HOME", self.dir.join("home"))
+            .env("TMPDIR", self.dir.join("tmp"))
+            .env("BREW_STUB_LOG", self.dir.join("brew.log"))
+            .env("BREW_STUB_ROOT", self.dir.join("root"));
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let out = command.output().expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// The stub's calls, one line each.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("brew.log"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl Drop for BrewFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// brew-check's arguments for `equivalence` and `install`.
+const BREW_LOCAL: [&str; 6] = [
+    "--dist",
+    "{dist}",
+    "--version",
+    "0.1.0-alpha.2",
+    "--base",
+    LOCAL_BASE,
+];
+
+/// `[<subcommand>, --dist …, --version …, --base …]`.
+fn brew_args(subcommand: &str) -> Vec<&str> {
+    let mut args = vec![subcommand];
+    args.extend(BREW_LOCAL);
+    args
+}
+
+/// M5 phase 6 (S14): the formula generated for the local server, with the
+/// GitHub base put back, is the run's `vinex.rb` byte for byte.
+#[test]
+fn brew_check_equivalence_passes_the_same_formula() {
+    let fixture = BrewFixture::new("equivalent");
+    let (code, out, err) = fixture.run(&brew_args("equivalence"), &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
+
+/// M5 phase 6 (S14): any difference but the URL prefix (here a line added
+/// to the run's `vinex.rb`) fails, with the unified diff on stdout naming
+/// the line.
+#[test]
+fn brew_check_equivalence_fails_on_any_other_difference() {
+    let fixture = BrewFixture::new("not-equivalent");
+    let formula = fixture.dist().join("vinex.rb");
+    let text = std::fs::read_to_string(&formula).unwrap();
+    std::fs::write(
+        &formula,
+        text.replace("  def install\n", "  depends_on \"jq\"\n\n  def install\n"),
+    )
+    .unwrap();
+    let (code, out, err) = fixture.run(&brew_args("equivalence"), &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.starts_with("--- "), "{out}");
+    assert!(out.lines().any(|l| l == "-  depends_on \"jq\""), "{out}");
+    assert_eq!(
+        out.lines()
+            .filter(|l| (l.starts_with('-') || l.starts_with('+'))
+                && !l.starts_with("---")
+                && !l.starts_with("+++"))
+            .count(),
+        2,
+        "{out}"
+    );
+}
+
+/// M5 phase 6: `install` makes a local tap without git, writes the formula
+/// for the local server in it, installs from it and finds the licences and
+/// notices in the prefix.
+#[test]
+fn brew_check_install_uses_a_local_tap() {
+    let fixture = BrewFixture::new("install");
+    let (code, out, err) = fixture.run(&brew_args("install"), &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        fixture.calls(),
+        [
+            "tap-new --no-git vinexhq-check/tap",
+            "--repository vinexhq-check/tap",
+            "install --formula vinexhq-check/tap/vinex",
+            "--prefix vinexhq-check/tap/vinex",
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.tap().join("Formula/vinex.rb")).unwrap(),
+        brew_formula("0.1.0-alpha.2", LOCAL_BASE)
+    );
+}
+
+/// M5 phase 6: a prefix without the notices (a formula whose `install`
+/// forgot them) fails `install`, naming the file.
+#[test]
+fn brew_check_install_fails_without_the_notices_in_the_prefix() {
+    let fixture = BrewFixture::new("install-notices");
+    let (code, out, err) = fixture.run(
+        &brew_args("install"),
+        &[("BREW_STUB_OMIT", "THIRD-PARTY-NOTICES.txt")],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    let prefix = fixture.dir.join("root/Cellar/vinex/0.1.0-alpha.2");
+    assert_eq!(
+        err,
+        format!(
+            "brew-check: {}/THIRD-PARTY-NOTICES.txt is missing\n",
+            prefix.display()
+        )
+    );
+}
+
+/// M5 phase 6: `test` runs the formula's test block from the local tap; a
+/// failing `brew test` fails it.
+#[test]
+fn brew_check_fails_when_brew_fails() {
+    let fixture = BrewFixture::new("test");
+    let (code, out, err) = fixture.run(&["test"], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(fixture.calls(), ["test vinexhq-check/tap/vinex"]);
+
+    let fixture = BrewFixture::new("test-fails");
+    let (code, out, err) = fixture.run(&["test"], &[("BREW_STUB_FAIL", "test")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+}
+
+/// M5 phase 6: `audit` puts the run's `vinex.rb` (the GitHub URLs, the
+/// bytes users get) in the local tap, then audits it strictly, offline.
+#[test]
+fn brew_check_audits_the_release_formula() {
+    let fixture = BrewFixture::new("audit");
+    let (code, out, err) = fixture.run(&brew_args("install"), &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let (code, out, err) = fixture.run(&["audit", "--dist", "{dist}"], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.tap().join("Formula/vinex.rb")).unwrap(),
+        std::fs::read_to_string(fixture.dist().join("vinex.rb")).unwrap()
+    );
+    let calls = fixture.calls();
+    assert_eq!(
+        calls[calls.len() - 2..],
+        [
+            "--repository vinexhq-check/tap",
+            "audit --strict --formula vinexhq-check/tap/vinex"
+        ]
+    );
+
+    let (code, out, err) = fixture.run(
+        &["audit", "--dist", "{dist}"],
+        &[("BREW_STUB_FAIL", "audit")],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+}
+
+/// M5 phase 6: `cleanup` uninstalls vinex and removes the local tap; with
+/// nothing installed or tapped (an earlier step failed) it still exits 0,
+/// and a tap it can't remove fails it.
+#[test]
+fn brew_check_cleanup_uninstalls_and_untaps() {
+    let fixture = BrewFixture::new("cleanup");
+    let (code, out, err) = fixture.run(&brew_args("install"), &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    std::fs::write(fixture.dir.join("brew.log"), "").unwrap();
+    let (code, out, err) = fixture.run(&["cleanup"], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        fixture.calls(),
+        [
+            "uninstall --formula vinexhq-check/tap/vinex",
+            "--repository vinexhq-check/tap",
+            "untap vinexhq-check/tap",
+        ]
+    );
+    assert!(!fixture.tap().exists());
+
+    let fixture = BrewFixture::new("cleanup-nothing");
+    let (code, out, err) = fixture.run(&["cleanup"], &[("BREW_STUB_FAIL", "uninstall")]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        fixture.calls(),
+        [
+            "uninstall --formula vinexhq-check/tap/vinex",
+            "--repository vinexhq-check/tap",
+        ]
+    );
+
+    let fixture = BrewFixture::new("cleanup-untap");
+    let (code, out, err) = fixture.run(&brew_args("install"), &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let (code, out, err) = fixture.run(&["cleanup"], &[("BREW_STUB_FAIL", "untap")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+}
+
+/// M5 phase 6: an unknown subcommand, a missing option and an option the
+/// subcommand doesn't take are usage errors; `brew` isn't called.
+#[test]
+fn brew_check_exits_2_on_a_usage_error() {
+    let fixture = BrewFixture::new("usage");
+    for args in [
+        &[][..],
+        &["upgrade"],
+        &["install", "--dist", "{dist}", "--version", "0.1.0-alpha.2"],
+        &["equivalence", "--dist", "{dist}"],
+        &["audit"],
+        &["test", "--dist", "{dist}"],
+        &["cleanup", "--base", LOCAL_BASE],
+        &["install", "--dist"],
+    ] {
+        let (code, out, err) = fixture.run(args, &[]);
+        assert_eq!(code, Some(2), "{args:?}: stdout:\n{out}\nstderr:\n{err}");
+        assert!(err.starts_with("usage: "), "{args:?}: {err}");
+    }
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+}
