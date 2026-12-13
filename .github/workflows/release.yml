@@ -256,6 +256,26 @@ jobs:
           sh scripts/npm-packages.sh target/distrib "$version" "$RUNNER_TEMP/npm"
           mv "$RUNNER_TEMP"/npm/npm-*.tgz target/distrib/
           ls -l target/distrib
+      # The Homebrew formula (M5 design D10, D11), from sha256.sum: the
+      # release asset vinex.rb, which the tap's update.yml publishes. Then
+      # the run's files are exactly the release's 26 (verify-assets.sh's
+      # list): the evidence on every pull request, where no release runs.
+      - name: Write the Homebrew formula and check the release's files
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["releases"][0]["app_version"])' target/distrib/dist-manifest.json)
+          sh scripts/homebrew-formula.sh "$version" target/distrib/sha256.sum > target/distrib/vinex.rb
+          sh scripts/verify-assets.sh --list | LC_ALL=C sort > "$RUNNER_TEMP/expected"
+          (cd target/distrib && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort) > "$RUNNER_TEMP/found"
+          status=0
+          LC_ALL=C comm -23 "$RUNNER_TEMP/expected" "$RUNNER_TEMP/found" | sed 's/^/missing asset /' | tee "$RUNNER_TEMP/missing"
+          LC_ALL=C comm -13 "$RUNNER_TEMP/expected" "$RUNNER_TEMP/found" | sed 's/^/unexpected asset /' | tee "$RUNNER_TEMP/unexpected"
+          if [ -s "$RUNNER_TEMP/missing" ] || [ -s "$RUNNER_TEMP/unexpected" ]; then status=1; fi
+          echo "target/distrib/ holds $(grep -c . "$RUNNER_TEMP/found") files:"
+          ls -l target/distrib
+          cat target/distrib/vinex.rb
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -508,7 +528,7 @@ jobs:
       - name: cargo deny check advisories
         run: cargo deny --locked check advisories
 
-  # On a release run only (design D3): a draft release of the 25 files this
+  # On a release run only (design D3): a draft release of the 26 files this
   # run built and checked, attested here, then downloaded back and verified
   # by scripts/draft-release.sh, which prints the draft's URL and digests in
   # the run summary. The human publishes that draft (CONTRIBUTING.md,
@@ -560,6 +580,7 @@ jobs:
             ${{ runner.temp }}/dist/npm-vinex-linux-arm64.tgz
             ${{ runner.temp }}/dist/npm-vinex-win32-x64.tgz
             ${{ runner.temp }}/dist/npm-vinex-win32-arm64.tgz
+            ${{ runner.temp }}/dist/vinex.rb
       - name: Draft the release and check it
         env:
           GH_TOKEN: ${{ github.token }}

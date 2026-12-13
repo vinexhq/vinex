@@ -799,8 +799,9 @@ fn release_check_exits_2_when_the_remote_cannot_be_read() {
     );
 }
 
-/// The 25 files of a release (design §1.3; the npm tarballs, M5 §1.5).
-const RELEASE_FILES: [&str; 25] = [
+/// The 26 files of a release (design §1.3; the npm tarballs, M5 §1.5; the
+/// Homebrew formula, M5 D10).
+const RELEASE_FILES: [&str; 26] = [
     "dist-manifest.json",
     "sha256.sum",
     "source.tar.gz",
@@ -826,6 +827,7 @@ const RELEASE_FILES: [&str; 25] = [
     "npm-vinex-linux-arm64.tgz",
     "npm-vinex-win32-x64.tgz",
     "npm-vinex-win32-arm64.tgz",
+    "vinex.rb",
 ];
 
 /// A stand-in for `gh`, first on `PATH` in the draft-release tests: it logs
@@ -895,8 +897,9 @@ case "$1 $2" in
 esac
 "#;
 
-/// A draft-release test's scratch directory: `dist/` (the run's 25 files,
-/// each holding its own name, and a manifest), `bin/gh` (the stub), its log,
+/// A draft-release test's scratch directory: `dist/` (the run's 26 files,
+/// each holding its own name, a manifest and a `vinex.rb` that agrees with
+/// `sha256.sum`), `bin/gh` (the stub), its log,
 /// its store and the run summary.
 struct DraftFixture {
     dir: std::path::PathBuf,
@@ -917,6 +920,9 @@ impl DraftFixture {
         for file in RELEASE_FILES {
             std::fs::write(dist.join(file), file).unwrap();
         }
+        for asset in NPM_ASSETS {
+            fixture.write_npm_tarball(asset, &npm_package(asset), ALPHA);
+        }
         // The checksums as dist 0.34 writes them: `<digest> *<name>` lines,
         // each file ending in an empty line.
         let mut sums = String::new();
@@ -928,6 +934,7 @@ impl DraftFixture {
             }
         }
         std::fs::write(dist.join("sha256.sum"), format!("{sums}\n")).unwrap();
+        fixture.write_formula(ALPHA);
         let manifest = serde_json::json!({
             "announcement_tag": "v0.1.0-alpha.1",
             "announcement_title": "0.1.0-alpha.1 - 2026-12-12",
@@ -951,6 +958,48 @@ impl DraftFixture {
 
     fn dist(&self) -> std::path::PathBuf {
         self.dir.join("dist")
+    }
+
+    /// `dist/<asset>`: an npm tarball whose `package/package.json` names
+    /// `name` at `version`.
+    fn write_npm_tarball(&self, asset: &str, name: &str, version: &str) {
+        let staging = self.dir.join("npm-staging");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(staging.join("package")).unwrap();
+        let manifest = serde_json::json!({ "name": name, "version": version });
+        std::fs::write(
+            staging.join("package/package.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let tar = Command::new("tar")
+            .arg("czf")
+            .arg(self.dist().join(asset))
+            .arg("-C")
+            .arg(&staging)
+            .arg("package")
+            .status()
+            .expect("tar runs");
+        assert!(tar.success());
+        std::fs::remove_dir_all(&staging).unwrap();
+    }
+
+    /// `dist/vinex.rb`, written by `homebrew-formula.sh` from `dist/sha256.sum`
+    /// with the GitHub release of `version` as its base.
+    fn write_formula(&self, version: &str) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out = Command::new("sh")
+            .arg(root.join("scripts/homebrew-formula.sh"))
+            .arg(version)
+            .arg(self.dist().join("sha256.sum"))
+            .output()
+            .expect("sh runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::write(self.dist().join("vinex.rb"), out.stdout).unwrap();
     }
 
     /// `sh scripts/draft-release.sh` on this fixture.
@@ -1049,8 +1098,8 @@ const ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
     --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main \
     --source-digest 0123456789abcdef0123456789abcdef01234567";
 
-/// draft-release: the draft is created from the run's 25 files, downloaded
-/// back and verified, in that order; the summary has its URL and the 25
+/// draft-release: the draft is created from the run's 26 files, downloaded
+/// back and verified, in that order; the summary has its URL and the 26
 /// digests.
 #[test]
 fn draft_release_creates_checks_and_summarises_the_draft() {
@@ -1111,7 +1160,7 @@ fn draft_release_creates_checks_and_summarises_the_draft() {
     }
 }
 
-/// draft-release: the run's directory must hold exactly the 25 files; a
+/// draft-release: the run's directory must hold exactly the 26 files; a
 /// missing or an extra one stops the script before it calls GitHub.
 #[test]
 fn draft_release_refuses_a_missing_or_unexpected_asset_before_calling_github() {
@@ -1337,7 +1386,7 @@ fn attested(calls: &[String]) -> Vec<String> {
     files
 }
 
-/// verify-assets (M4 case 27): a published release whose 25 assets agree
+/// verify-assets (M4 case 27): a published release whose 26 assets agree
 /// with their checksums, were each attested by release.yml from the tag's
 /// commit, and whose manifest names the version.
 #[test]
@@ -1418,6 +1467,10 @@ fn verify_assets_fails_on_an_attestation_or_the_manifest_version() {
     assert_eq!(fixture.calls().len(), RELEASE_FILES.len());
 
     let fixture = DraftFixture::new("verify-version", true);
+    fixture.write_formula("0.1.0-alpha.2");
+    for asset in NPM_ASSETS {
+        fixture.write_npm_tarball(asset, &npm_package(asset), "0.1.0-alpha.2");
+    }
     let (code, out, err) = fixture.script("verify-assets.sh", &["--version", "0.1.0-alpha.2"], &[]);
     assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(
@@ -1426,7 +1479,7 @@ fn verify_assets_fails_on_an_attestation_or_the_manifest_version() {
     );
 }
 
-/// verify-assets: the release holds exactly the 25 files; a missing one and
+/// verify-assets: the release holds exactly the 26 files; a missing one and
 /// one the release run didn't make are each named.
 #[test]
 fn verify_assets_fails_on_a_missing_or_unexpected_asset() {
@@ -2534,6 +2587,15 @@ impl NpmFixture {
             format!("{integrity}\n"),
         )
         .unwrap();
+    }
+}
+
+/// The package of the npm tarball named `asset` (the inverse of
+/// `npm_asset`).
+fn npm_package(asset: &str) -> String {
+    match asset.strip_prefix("npm-vinex-") {
+        Some(key) => format!("@vinexhq/vinex-{}", key.strip_suffix(".tgz").unwrap()),
+        None => "vinex".into(),
     }
 }
 
@@ -3937,4 +3999,145 @@ fn homebrew_formula_exits_2_on_a_bad_version_or_usage() {
         assert!(err.starts_with("usage: "), "{args:?}: {err}");
         assert_eq!(out, "", "{args:?}");
     }
+}
+
+/// The names between `files="` and the closing `"` in a script.
+fn script_files(script: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(script);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let start = text
+        .find("\nfiles=\"")
+        .unwrap_or_else(|| panic!("{script}"))
+        + 8;
+    let end = start + text[start..].find('"').unwrap();
+    text[start..end].lines().map(str::to_owned).collect()
+}
+
+/// M5 phase 6 (brew-3): release.yml attests, draft-release.sh drafts and
+/// verify-assets.sh checks the same 26 files, `vinex.rb` among them, each
+/// once; `verify-assets.sh --list` prints its list (global's check reads it).
+#[test]
+fn release_file_lists_agree() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+    let attested: Vec<String> = workflow
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("${{ runner.temp }}/dist/"))
+        .map(str::to_owned)
+        .collect();
+    let drafted = script_files("scripts/draft-release.sh");
+    let out = isolated("sh")
+        .args(["scripts/verify-assets.sh", "--list"])
+        .current_dir(root)
+        .output()
+        .expect("sh runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut expected: Vec<String> = RELEASE_FILES.iter().map(|f| f.to_string()).collect();
+    expected.sort();
+    assert_eq!(expected.len(), 26);
+    assert!(expected.iter().any(|f| f == "vinex.rb"));
+    for (what, mut list) in [
+        ("release.yml's subject-path", attested),
+        ("draft-release.sh's files", drafted),
+        ("verify-assets.sh --list", listed),
+    ] {
+        list.sort();
+        assert_eq!(list, expected, "{what}");
+    }
+}
+
+/// M5 phase 6: `vinex.rb` is a release asset; a release without it fails.
+#[test]
+fn verify_assets_fails_when_vinex_rb_is_missing() {
+    let fixture = DraftFixture::new("verify-no-formula", true);
+    std::fs::remove_file(fixture.dist().join("vinex.rb")).unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(err, "missing asset vinex.rb\n");
+}
+
+/// M5 phase 6: `vinex.rb`'s digests are `sha256.sum`'s for the four Unix
+/// archives (an attestation binds bytes, not meaning: an attested
+/// `vinex.rb` from another run passes it).
+#[test]
+fn verify_assets_fails_when_vinex_rb_disagrees_with_sha256_sum() {
+    let fixture = DraftFixture::new("verify-formula-digest", true);
+    let formula = fixture.dist().join("vinex.rb");
+    let digest = sha256(&fixture.dist().join("vinex-aarch64-apple-darwin.tar.gz"));
+    let text = std::fs::read_to_string(&formula).unwrap();
+    assert_eq!(text.matches(&digest).count(), 1);
+    std::fs::write(&formula, text.replace(&digest, &"0".repeat(64))).unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "vinex.rb: sha256 for vinex-aarch64-apple-darwin.tar.gz is not sha256.sum's\n"
+    );
+}
+
+/// M5 phase 6: a `vinex.rb` for another release (its URLs and `version`
+/// name `v0.1.0-alpha.1`) in a `0.1.0-alpha.2` release fails, naming each
+/// URL and the version.
+#[test]
+fn verify_assets_fails_when_vinex_rb_names_another_version() {
+    let fixture = DraftFixture::new("verify-formula-version", true);
+    let manifest = fixture.dist().join("dist-manifest.json");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("0.1.0-alpha.1", "0.1.0-alpha.2")).unwrap();
+    for asset in NPM_ASSETS {
+        fixture.write_npm_tarball(asset, &npm_package(asset), "0.1.0-alpha.2");
+    }
+    let (code, out, err) = fixture.script("verify-assets.sh", &["--version", "0.1.0-alpha.2"], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    let mut expected = String::new();
+    for archive in &BREW_SUMMED[..4] {
+        expected.push_str(&format!(
+            "vinex.rb: url https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/{archive} is not in release v0.1.0-alpha.2\n"
+        ));
+    }
+    expected.push_str("vinex.rb: version 0.1.0-alpha.1, not 0.1.0-alpha.2\n");
+    assert_eq!(err, expected);
+}
+
+/// M5 phase 6 (phase 2 review N4): an attestation binds no name, and the
+/// npm tarballs aren't in `sha256.sum`; each tarball must hold its own
+/// package at the release's version. Two swapped tarballs are each named.
+#[test]
+fn verify_assets_fails_when_npm_tarballs_are_swapped() {
+    let fixture = DraftFixture::new("verify-npm-swap", true);
+    let dist = fixture.dist();
+    std::fs::rename(dist.join("npm-vinex-linux-x64.tgz"), dist.join("swap")).unwrap();
+    std::fs::rename(
+        dist.join("npm-vinex-linux-arm64.tgz"),
+        dist.join("npm-vinex-linux-x64.tgz"),
+    )
+    .unwrap();
+    std::fs::rename(dist.join("swap"), dist.join("npm-vinex-linux-arm64.tgz")).unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "npm-vinex-linux-x64.tgz is @vinexhq/vinex-linux-arm64, not @vinexhq/vinex-linux-x64\n\
+         npm-vinex-linux-arm64.tgz is @vinexhq/vinex-linux-x64, not @vinexhq/vinex-linux-arm64\n"
+    );
+
+    // The right package at another version, and a file that isn't a tarball.
+    let fixture = DraftFixture::new("verify-npm-version", true);
+    fixture.write_npm_tarball("npm-vinex.tgz", "vinex", "0.1.0-alpha.0");
+    std::fs::write(fixture.dist().join("npm-vinex-win32-x64.tgz"), "x").unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "npm-vinex.tgz is version 0.1.0-alpha.0, not 0.1.0-alpha.1\n\
+         npm-vinex-win32-x64.tgz: cannot read package/package.json\n"
+    );
 }
