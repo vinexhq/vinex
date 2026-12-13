@@ -2373,3 +2373,304 @@ fn npm_packages_exits_2_on_a_usage_error() {
         assert!(err.starts_with("usage: sh "), "{err}");
     }
 }
+
+impl NpmFixture {
+    /// The seven tarballs in `out/`, made by npm-packages.sh with the stub;
+    /// the stub's log is emptied after.
+    fn tarballs(name: &str) -> NpmFixture {
+        let fixture = NpmFixture::new(name);
+        let (code, out, err) = fixture.packages();
+        assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+        std::fs::write(fixture.dir.join("npm.log"), "").unwrap();
+        fixture
+    }
+
+    /// `sh scripts/npm-publish.sh <args> out 0.1.0-alpha.1 alpha`.
+    fn publish(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let out = self.out();
+        let mut all: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_ref()).collect();
+        all.extend([out.as_os_str(), ALPHA.as_ref(), "alpha".as_ref()]);
+        let mut env = env.to_vec();
+        if !env.iter().any(|(k, _)| *k == "NPM_PUBLISH_INTERVAL_S") {
+            env.push(("NPM_PUBLISH_INTERVAL_S", "0"));
+        }
+        self.script("npm-publish.sh", &all, &env)
+    }
+
+    /// The packages the stub was asked to publish, in order.
+    fn published(&self) -> Vec<String> {
+        self.npm_calls()
+            .iter()
+            .filter_map(|c| c.split_once(": publish ").map(|(_, rest)| rest.to_owned()))
+            .collect()
+    }
+
+    /// Stores `pkg@0.1.0-alpha.1` in the stub registry with `integrity`.
+    fn store(&self, pkg: &str, integrity: &str) {
+        let store = self.dir.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let key = pkg.replace('/', "_");
+        std::fs::write(
+            store.join(format!("{key}@{ALPHA}")),
+            format!("{integrity}\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// The asset name of package `pkg`.
+fn npm_asset(pkg: &str) -> String {
+    match pkg.strip_prefix("@vinexhq/vinex-") {
+        Some(key) => format!("npm-vinex-{key}.tgz"),
+        None => "npm-vinex.tgz".into(),
+    }
+}
+
+/// The six platform packages, in the table's order.
+const NPM_PLATFORMS: [&str; 6] = [
+    "@vinexhq/vinex-darwin-arm64",
+    "@vinexhq/vinex-darwin-x64",
+    "@vinexhq/vinex-linux-x64",
+    "@vinexhq/vinex-linux-arm64",
+    "@vinexhq/vinex-win32-x64",
+    "@vinexhq/vinex-win32-arm64",
+];
+
+/// M5 phase 2: an empty registry gets the six platform packages, then
+/// `vinex`, each with the dist-tag.
+#[test]
+fn npm_publish_publishes_platforms_then_vinex() {
+    let fixture = NpmFixture::tarballs("publish-order");
+    let (code, out, err) = fixture.publish(&[], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let published = fixture.published();
+    let mut expected: Vec<String> = NPM_PLATFORMS
+        .iter()
+        .map(|p| {
+            format!(
+                "{} --tag alpha --access public",
+                fixture.out().join(npm_asset(p)).display()
+            )
+        })
+        .collect();
+    expected.push(format!(
+        "{} --tag alpha --access public",
+        fixture.out().join("npm-vinex.tgz").display()
+    ));
+    assert_eq!(published, expected);
+    for pkg in NPM_PLATFORMS.iter().chain(&["vinex"]) {
+        assert!(
+            out.lines().any(|l| l == format!("published {pkg}@{ALPHA}")),
+            "{pkg}:\n{out}"
+        );
+    }
+}
+
+/// M5 phase 2: a package already published with the same tarball is
+/// skipped (a re-run), and a second run publishes nothing.
+#[test]
+fn npm_publish_skips_an_equal_integrity() {
+    let fixture = NpmFixture::tarballs("publish-skip");
+    let linux = "@vinexhq/vinex-linux-x64";
+    fixture.store(linux, &npm_integrity(&fixture.out().join(npm_asset(linux))));
+    let (code, out, err) = fixture.publish(&[], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.lines().any(|l| l == format!("skip {linux}@{ALPHA}")),
+        "{out}"
+    );
+    let published = fixture.published();
+    assert_eq!(published.len(), 6, "{published:#?}");
+    assert!(!published
+        .iter()
+        .any(|p| p.contains("npm-vinex-linux-x64.tgz")));
+    std::fs::write(fixture.dir.join("npm.log"), "").unwrap();
+    let (code, out, err) = fixture.publish(&[], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(fixture.published().is_empty(), "{out}");
+    assert_eq!(
+        out.lines().filter(|l| l.starts_with("skip ")).count(),
+        7,
+        "{out}"
+    );
+}
+
+/// M5 phase 2: a version published with another tarball is burnt: the
+/// script fails, and `vinex` is never published.
+#[test]
+fn npm_publish_fails_on_another_integrity() {
+    let fixture = NpmFixture::tarballs("publish-other");
+    let linux = "@vinexhq/vinex-linux-x64";
+    fixture.store(linux, "sha512-AAAA");
+    let (code, out, err) = fixture.publish(&[], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains(linux) && err.contains("sha512-AAAA"), "{err}");
+    // It stops there: the two packages before linux-x64 were published, no
+    // other one (and never `vinex`).
+    let published = fixture.published();
+    assert_eq!(published.len(), 2, "{published:#?}");
+    assert!(
+        published.iter().all(|p| p.contains("npm-vinex-darwin-")),
+        "{published:#?}"
+    );
+}
+
+/// M5 phase 2: `npm view` printing nothing (the package exists, the version
+/// doesn't) means "not published".
+#[test]
+fn npm_publish_treats_an_empty_view_as_not_published() {
+    let fixture = NpmFixture::tarballs("publish-empty");
+    let (code, out, err) = fixture.publish(&[], &[("NPM_STUB_VIEW", "empty")]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(fixture.published().len(), 7, "{out}");
+}
+
+/// M5 phase 2: E404 (the package doesn't exist) means "not published".
+#[test]
+fn npm_publish_treats_an_e404_as_not_published() {
+    let fixture = NpmFixture::tarballs("publish-e404");
+    // The stub answers E404 for anything it hasn't stored.
+    let (code, out, err) = fixture.publish(&[], &[("NPM_STUB_VIEW", "e404")]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(fixture.published().len(), 7, "{out}");
+}
+
+/// M5 phase 2: any other failure of `npm view` stops the script before it
+/// publishes anything.
+#[test]
+fn npm_publish_fails_on_any_other_error() {
+    let fixture = NpmFixture::tarballs("publish-error");
+    let (code, out, err) = fixture.publish(&[], &[("NPM_STUB_VIEW", "error")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("ETIMEDOUT"), "{err}");
+    assert!(fixture.published().is_empty());
+}
+
+/// M5 phase 2: packages that take a while to show are waited for.
+#[test]
+fn npm_publish_waits_for_a_lagging_package() {
+    let fixture = NpmFixture::tarballs("publish-lag");
+    let env = [("NPM_STUB_LAG", "2"), ("NPM_PUBLISH_TRIES", "5")];
+    let (code, out, err) = fixture.publish(&[], &env);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let calls = fixture.npm_calls();
+    let vinex = calls
+        .iter()
+        .position(|c| c.contains("publish ") && c.contains("npm-vinex.tgz"))
+        .expect("vinex published");
+    // Before vinex's publish, each platform package was seen with its
+    // integrity: its last view came after its lag ran out.
+    for pkg in NPM_PLATFORMS {
+        let views = calls[..vinex]
+            .iter()
+            .filter(|c| c.ends_with(&format!("view {pkg}@{ALPHA} dist.integrity")))
+            .count();
+        assert!(views >= 4, "{pkg}: {views} views\n{calls:#?}");
+    }
+}
+
+/// M5 phase 2: a platform package that never shows stops the script before
+/// `vinex`, quickly.
+#[test]
+fn npm_publish_gives_up_without_publishing_vinex() {
+    let fixture = NpmFixture::tarballs("publish-withhold");
+    let env = [
+        ("NPM_STUB_WITHHOLD", "@vinexhq/vinex-win32-arm64"),
+        ("NPM_PUBLISH_TRIES", "3"),
+    ];
+    let start = std::time::Instant::now();
+    let (code, out, err) = fixture.publish(&[], &env);
+    let took = start.elapsed();
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("@vinexhq/vinex-win32-arm64"), "{err}");
+    assert!(
+        !fixture
+            .published()
+            .iter()
+            .any(|p| p.contains("npm-vinex.tgz")),
+        "{:#?}",
+        fixture.published()
+    );
+    // NPM_PUBLISH_INTERVAL_S=0 is honoured: the default (10 s) would take
+    // 20 s. Not 1 s: under the whole suite's load the run took 1.02 s once.
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}
+
+/// M5 phase 2: `--expect` refuses any set of tarballs other than the listed
+/// one, before any npm call.
+#[test]
+fn npm_publish_expect_refuses_another_tarball() {
+    let fixture = NpmFixture::tarballs("publish-expect");
+    let listed = std::fs::read_to_string(fixture.out().join("integrities.txt")).unwrap();
+    let expect = fixture.dir.join("expect.txt");
+    let run = |text: &str| {
+        std::fs::write(&expect, text).unwrap();
+        std::fs::write(fixture.dir.join("npm.log"), "").unwrap();
+        let (code, out, err) = fixture.publish(&["--expect", expect.to_str().unwrap()], &[]);
+        assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+        assert!(fixture.npm_calls().is_empty(), "{:#?}", fixture.npm_calls());
+        err
+    };
+    // One integrity altered.
+    let altered = listed.replacen(
+        "npm-vinex-linux-x64.tgz sha512-",
+        "npm-vinex-linux-x64.tgz sha512-X",
+        1,
+    );
+    let err = run(&altered);
+    assert!(err.contains("npm-vinex-linux-x64.tgz"), "{err}");
+    // A tarball missing from the file.
+    let without: String = listed
+        .lines()
+        .filter(|l| !l.starts_with("npm-vinex-darwin-x64.tgz "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let err = run(&without);
+    assert!(err.contains("npm-vinex-darwin-x64.tgz is not in"), "{err}");
+    // A listed name missing from the directory.
+    let extra = format!("{listed}npm-vinex-freebsd-x64.tgz sha512-AAAA\n");
+    let err = run(&extra);
+    assert!(
+        err.contains("npm-vinex-freebsd-x64.tgz, listed in"),
+        "{err}"
+    );
+    // The file as made: published.
+    std::fs::write(&expect, &listed).unwrap();
+    let (code, out, err) = fixture.publish(&["--expect", expect.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+}
+
+/// M5 phase 2: a tarball of another version stops the script before any
+/// publish.
+#[test]
+fn npm_publish_refuses_a_version_mismatch() {
+    let fixture = NpmFixture::tarballs("publish-version");
+    let out = fixture.out();
+    let (code, stdout, err) = fixture.script(
+        "npm-publish.sh",
+        &[out.as_os_str(), "0.1.0-alpha.2".as_ref(), "alpha".as_ref()],
+        &[("NPM_PUBLISH_TRIES", "2"), ("NPM_PUBLISH_INTERVAL_S", "0")],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{err}");
+    assert!(err.contains("not 0.1.0-alpha.2"), "{err}");
+    assert!(fixture.published().is_empty());
+}
+
+/// M5 phase 2: a wrong command line is a usage error.
+#[test]
+fn npm_publish_exits_2_on_a_usage_error() {
+    let fixture = NpmFixture::new("publish-usage");
+    for args in [
+        &[][..],
+        &["dir", ALPHA][..],
+        &["--expect"][..],
+        &["dir", ALPHA, "--tag"][..],
+        &["dir", "1 0", "alpha"][..],
+    ] {
+        let args: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_ref()).collect();
+        let (code, _, err) = fixture.script("npm-publish.sh", &args, &[]);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.starts_with("usage: sh "), "{err}");
+    }
+    assert!(fixture.npm_calls().is_empty());
+}

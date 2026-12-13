@@ -110,6 +110,7 @@ while read -r target kind key os cpu shown exe; do
   "files": ["bin/$exe", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt", "README.md"]
 }
 EOF
+    # shellcheck disable=SC2016 # the backticks are Markdown
     printf '# @vinexhq/vinex-%s\n\nThe vinex binary for %s %s. Install `vinex` instead: https://github.com/vinexhq/vinex\n' \
         "$key" "$shown" "$cpu" >"$stage/README.md"
 done <<EOF
