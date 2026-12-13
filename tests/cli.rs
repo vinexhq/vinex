@@ -3958,3 +3958,59 @@ fn set_write_refuses_to_write_a_file_changed_since_it_was_read() {
     );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "x = 1\n");
 }
+
+/// The snippet of SPEC §15.7, held here as a literal: a change to
+/// `tools::INSTRUCTIONS` fails these tests.
+const AGENT_INSTRUCTIONS: &str = "## Calculations
+Never do arithmetic in your head. For any calculation, unit or currency
+conversion, percentage or date maths, use vinex: the `vinex_*` MCP tools when
+you have them, otherwise the `vinex` command.
+- One-off: `vinex_eval` with {\"expr\": \"1200 USD * 1.07^3\"}
+  (`vinex eval \"1200 USD * 1.07^3\"`).
+- Models and data live in `.vx` files: read results with `vinex_get`
+  (`vinex get`), try scenarios with `vinex_set` and its `get` list
+  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
+  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
+  (`vinex calc`) after editing a file.
+- Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
+- A month is 1/12 of a year (30.436875 days); for calendar months use
+  `EDATE(date, n)`.
+- Don't trust `# =>` values you read in a file: they may be stale. Ask vinex.
+- Quote results verbatim (the `display` field). When a result has `\"ok\": false`,
+  read each error's `message` and `hint`: the hint holds corrected code.";
+
+#[test]
+fn agent_instructions_prints_the_snippet() {
+    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 17);
+    let (code, out, err) = vinex(&["agent-instructions"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, format!("{AGENT_INSTRUCTIONS}\n"));
+}
+
+#[test]
+fn agent_instructions_json_holds_the_snippet() {
+    // Validated against `$defs/agent-instructions` by tests/common.
+    let (code, out, err) = vinex(&["agent-instructions", "--json"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j,
+        serde_json::json!({"schema": 1, "ok": true, "errors": [], "warnings": [],
+                           "instructions": AGENT_INSTRUCTIONS})
+    );
+    assert_eq!(vinex(&["--json", "agent-instructions"]), (code, out, err));
+}
+
+#[test]
+fn agent_instructions_takes_no_argument() {
+    let (code, out, err) = vinex(&["agent-instructions", "extra"]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(
+        err.starts_with("error[usage]: unexpected argument 'extra'"),
+        "{err}"
+    );
+    let (code, out, _) = vinex(&["agent-instructions", "extra", "--json"]);
+    assert_eq!(code, 2);
+    assert!(out.contains("\"code\":\"usage\""), "{out}");
+}

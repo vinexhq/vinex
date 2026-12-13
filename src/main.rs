@@ -93,6 +93,8 @@ enum Cmd {
         #[arg(long, value_name = "SIZE", value_parser = vinex::limits::parse_size)]
         max_output: Option<usize>,
     },
+    /// Print the instructions for agents (for CLAUDE.md or AGENTS.md)
+    AgentInstructions,
 }
 
 /// The options before the subcommand that take a value (`--max-steps 1`).
@@ -155,7 +157,7 @@ fn run() -> u8 {
     }
     if cli.markdown {
         let paths: Vec<&PathBuf> = match &cli.cmd {
-            Cmd::Mcp { .. } => Vec::new(),
+            Cmd::Mcp { .. } | Cmd::AgentInstructions => Vec::new(),
             Cmd::Eval { file, .. } => file.iter().collect(),
             Cmd::Get { file, .. } | Cmd::Set { file, .. } | Cmd::Inputs { file, .. } => {
                 vec![file]
@@ -237,9 +239,29 @@ fn run() -> u8 {
         Cmd::Inputs { file } => {
             commands::inputs(&mut Output::cli(), Surface::Cli, FileArg::Path(&file), json)
         }
+        Cmd::AgentInstructions => agent_instructions(json),
         Cmd::Mcp { .. } => 2,
     };
     code
+}
+
+/// `vinex agent-instructions`: the snippet of SPEC §15.7, as text or as
+/// the report's `instructions`.
+fn agent_instructions(json: bool) -> u8 {
+    let text = vinex::tools::INSTRUCTIONS;
+    if json {
+        let field = serde_json::Value::from(text).to_string();
+        let none: &[serde_json::Value] = &[];
+        commands::print_envelope(
+            &mut Output::cli(),
+            none,
+            &[],
+            &[("instructions", vec![&field])],
+        );
+    } else {
+        println!("{text}");
+    }
+    0
 }
 
 /// Clap's own errors are `usage` errors (§12.1), followed by its tip and

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vinex JSON output, schema 1",
-  "description": "What every vinex command prints with --json (SPEC §14.3). The schema is open: clients must ignore properties they don't know, treat a value of unknown `type` as display-only (show `display`), and an unknown `code` by its diagnostic's `severity`. Validate a command's output against its definition in $defs (`eval`, `get`, `set`, `check`, `calc`, `inputs`), or `request-error` when a request-level error stopped the command.",
+  "description": "What every vinex command prints with --json (SPEC §14.3). The schema is open: clients must ignore properties they don't know, treat a value of unknown `type` as display-only (show `display`), and an unknown `code` by its diagnostic's `severity`. Validate a command's output against its definition in $defs (`eval`, `get`, `set`, `check`, `calc`, `inputs`, `agent-instructions`), or `request-error` when a request-level error stopped the command.",
   "$defs": {
     "eval": {
       "description": "vinex eval <expr> --json",
@@ -146,6 +146,21 @@
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/Input" } }
       },
       "required": ["schema", "ok", "errors", "warnings", "inputs"]
+    },
+    "agent-instructions": {
+      "description": "vinex agent-instructions --json",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "instructions": {
+          "description": "The instructions for agents (SPEC §15.7), without a final newline",
+          "type": "string"
+        }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "instructions"]
     },
     "request-error": {
       "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",

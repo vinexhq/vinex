@@ -253,7 +253,15 @@ fn vm_hwm_kb(status: &str) -> Option<u64> {
 
 /// The commands whose `--json` output is validated (all of them once
 /// converted to schema v1).
-pub const VALIDATED: &[&str] = &["eval", "get", "set", "check", "calc", "inputs"];
+pub const VALIDATED: &[&str] = &[
+    "eval",
+    "get",
+    "set",
+    "check",
+    "calc",
+    "inputs",
+    "agent-instructions",
+];
 
 /// The options before the subcommand that take a value (`--max-steps 1`).
 const GLOBAL_VALUES: &[&str] = &["--max-steps", "--max-memory", "--timeout"];

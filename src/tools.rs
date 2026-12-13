@@ -6,8 +6,9 @@ use crate::files::FileError;
 use crate::root::{PathRefusal, RequestPath, Root};
 use serde_json::{json, Map, Value as Json};
 
-/// The agent instructions: `instructions` of `initialize` and
-/// `server/discover` (SPEC §15.7).
+/// The agent instructions (SPEC §15.7), without a final newline: what
+/// `vinex agent-instructions` prints, and `instructions` of `initialize`
+/// and `server/discover`.
 pub const INSTRUCTIONS: &str = "## Calculations
 Never do arithmetic in your head. For any calculation, unit or currency
 conversion, percentage or date maths, use vinex: the `vinex_*` MCP tools when
@@ -24,8 +25,7 @@ you have them, otherwise the `vinex` command.
   `EDATE(date, n)`.
 - Don't trust `# =>` values you read in a file: they may be stale. Ask vinex.
 - Quote results verbatim (the `display` field). When a result has `\"ok\": false`,
-  read each error's `message` and `hint`: the hint holds corrected code.
-";
+  read each error's `message` and `hint`: the hint holds corrected code.";
 
 /// A tool: what `tools/list` says of it, the command it runs, and how.
 pub struct Tool {
