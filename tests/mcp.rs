@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
-const PENDING: &[&str] = &["5c", "6c", "20", "20c", "27"];
+const PENDING: &[&str] = &["5c", "6c", "27"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(120);
@@ -1662,6 +1662,58 @@ fn cases() -> Vec<Case> {
                     format!("the cancelled call was answered: {}", out.describe())
                 })?;
                 check(cx.read("m.vx") == before, || "m.vx changed".into())
+            },
+        },
+        Case {
+            id: "cancel-a-waiting-call",
+            run: |cx| {
+                // Two slow calls; the second, still waiting, is cancelled:
+                // only the first is answered.
+                cx.write("m.vx", running_balance(100_000));
+                let mut m = cx.session(&["--timeout", "60s"])?;
+                let slow = |id| tool_call(id, "vinex_calc", json!({"file": "m.vx", "check": true}));
+                m.notify(slow(1));
+                m.notify(slow(2));
+                m.notify(
+                    json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                           "params": {"requestId": 2}}),
+                );
+                let r = m
+                    .next_line(Duration::from_secs(60))
+                    .ok_or("call 1 was not answered")?;
+                check(r["id"] == 1, || format!("first: {r}"))?;
+                let r = m.call(request(3, "ping", None));
+                check(r["id"] == 3, || format!("then the ping, not call 2: {r}"))?;
+                // Call 2 is gone, not merely late: the server exits at once
+                // when the input ends, without answering it.
+                let out = cx.close(m);
+                out.exit(0)?;
+                check(!out.stdout.lines().any(|l| l.contains("\"id\":2")), || {
+                    format!("the cancelled call was answered: {}", out.describe())
+                })
+            },
+        },
+        Case {
+            id: "cancel-names-the-id-with-its-type",
+            run: |cx| {
+                // `"1"` is not `1`: the call is answered.
+                cx.write("m.vx", running_balance(50_000));
+                let mut m = cx.session(&["--timeout", "60s"])?;
+                m.notify(tool_call(
+                    1,
+                    "vinex_calc",
+                    json!({"file": "m.vx", "check": true}),
+                ));
+                std::thread::sleep(Duration::from_millis(100));
+                m.notify(
+                    json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                           "params": {"requestId": "1"}}),
+                );
+                let r = m
+                    .next_line(Duration::from_secs(60))
+                    .ok_or("call 1 was not answered")?;
+                check(r["id"] == 1, || format!("call 1: {r}"))?;
+                tool_result(&r).map(|_| ())
             },
         },
         Case {

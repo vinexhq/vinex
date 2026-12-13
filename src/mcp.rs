@@ -7,6 +7,7 @@ use crate::commands::Output;
 use crate::root::Root;
 use serde_json::{json, Map, Value as Json};
 use std::io::{BufRead, Write};
+use std::sync::atomic::AtomicBool;
 
 /// A line is read up to this many bytes (without its `\n`); a longer one is
 /// discarded as it streams in.
@@ -352,6 +353,18 @@ struct Call {
     order: crate::tools::Order,
 }
 
+/// The key of the call a `notifications/cancelled` names, if it is one.
+fn cancellation(message: &Map<String, Json>) -> Option<String> {
+    if message.get("method").and_then(Json::as_str) != Some("notifications/cancelled") {
+        return None;
+    }
+    match message.get("params")?.get("requestId")? {
+        id @ Json::String(_) => Some(id.to_string()),
+        id @ Json::Number(n) if n.is_i64() || n.is_u64() => Some(id.to_string()),
+        _ => None,
+    }
+}
+
 /// A `tools/call` to run, with its `id`.
 pub struct Job {
     id: Json,
@@ -364,6 +377,8 @@ pub enum Step {
     Answer(String),
     /// A tool call to run; its response comes when it is done.
     Run(Job),
+    /// `notifications/cancelled` for the call with this key ([`Job::key`]).
+    Cancel(String),
 }
 
 impl Job {
@@ -375,8 +390,8 @@ impl Job {
 
     /// Runs the tool: its response line. The result is escaped already:
     /// the report is, by `JsonOut`, and so is its encoding as a JSON
-    /// string.
-    pub fn run(&self, config: &Config) -> String {
+    /// string. Setting `cancel` stops it at its next evaluation step.
+    pub fn run(&self, config: &Config, cancel: Option<std::sync::Arc<AtomicBool>>) -> String {
         let Call {
             era,
             name,
@@ -384,6 +399,7 @@ impl Job {
             order,
         } = &self.call;
         crate::limits::set(config.limits);
+        crate::limits::set_cancel(cancel);
         let max = config.max_output;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::tools::call(name, args, order, &config.root, max)
@@ -474,7 +490,8 @@ impl Server {
         match self.step(line) {
             None => Vec::new(),
             Some(Step::Answer(l)) => vec![l],
-            Some(Step::Run(job)) => vec![job.run(&self.config)],
+            Some(Step::Run(job)) => vec![job.run(&self.config, None)],
+            Some(Step::Cancel(_)) => Vec::new(),
         }
     }
 
@@ -488,7 +505,7 @@ impl Server {
         self.without_id(fail(-32600, "the line is longer than 1 MiB"))
             .and_then(|s| match s {
                 Step::Answer(l) => Some(l),
-                Step::Run(_) => None,
+                Step::Run(_) | Step::Cancel(_) => None,
             })
             .into_iter()
             .collect()
@@ -542,8 +559,11 @@ impl Server {
             let m = "the key `id` appears twice in one object";
             return self.without_id(fail(-32600, m));
         }
-        // A notification is never answered; none has an effect yet.
-        let id = message.get("id")?;
+        // A notification is never answered; only a cancellation has an
+        // effect (SPEC §15.6).
+        let Some(id) = message.get("id") else {
+            return cancellation(&message).map(Step::Cancel);
+        };
         let valid = match id {
             Json::String(_) => true,
             Json::Number(n) => n.is_i64() || n.is_u64(),
@@ -766,6 +786,8 @@ struct Calls {
     in_flight: std::collections::HashSet<String>,
     /// The worker has a call: running it, or writing its response.
     busy: bool,
+    /// The call running, by key, and the flag that cancels it.
+    running: Option<(String, std::sync::Arc<AtomicBool>)>,
     /// No more calls will come.
     input_done: bool,
 }
@@ -826,15 +848,17 @@ impl Shared {
 /// each response.
 fn work(shared: std::sync::Arc<Shared>) {
     loop {
-        let job = {
+        let (job, cancel) = {
             let mut calls = shared.calls();
             loop {
                 if shared.closed() {
                     return;
                 }
                 if let Some(job) = calls.waiting.pop_front() {
+                    let cancel = std::sync::Arc::new(AtomicBool::new(false));
                     calls.busy = true;
-                    break job;
+                    calls.running = Some((job.key(), cancel.clone()));
+                    break (job, cancel);
                 }
                 if calls.input_done {
                     return;
@@ -845,11 +869,20 @@ fn work(shared: std::sync::Arc<Shared>) {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let line = job.run(&shared.config);
+        let line = job.run(&shared.config, Some(cancel.clone()));
         // Out of progress before its response is out: a call the client
-        // sends once it has the response may reuse the id.
-        shared.calls().in_flight.remove(&job.key());
-        shared.write(line);
+        // sends once it has the response may reuse the id. A cancellation
+        // read before this is honoured: no response, even if the call
+        // completed.
+        let cancelled = {
+            let mut calls = shared.calls();
+            calls.running = None;
+            calls.in_flight.remove(&job.key());
+            cancel.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        if !cancelled {
+            shared.write(line);
+        }
         shared.calls().busy = false;
         shared.changed.notify_all();
     }
@@ -950,6 +983,22 @@ pub fn serve(
             None => {}
             Some(Step::Answer(l)) => {
                 shared.write(l);
+            }
+            Some(Step::Cancel(key)) => {
+                let mut calls = shared.calls();
+                match &calls.running {
+                    Some((k, cancel)) if *k == key => {
+                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    _ => {
+                        if let Some(i) = calls.waiting.iter().position(|j| j.key() == key) {
+                            calls.waiting.remove(i);
+                            calls.in_flight.remove(&key);
+                            drop(calls);
+                            shared.changed.notify_all();
+                        }
+                    }
+                }
             }
             Some(Step::Run(job)) => {
                 let key = job.key();

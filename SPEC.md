@@ -3108,7 +3108,8 @@ has `io.modelcontextprotocol/protocolVersion`):
 
 A message without an `id` is a notification. Only the two above have an
 effect; any other, `tools/call` included, is ignored: never run, never
-answered. A message without `method` that has `result` or `error` (a
+answered. A `tools/call` reusing the `id` of a call waiting or running is
+ignored too, with a line on stderr; the earlier call is unaffected. A message without `method` that has `result` or `error` (a
 response) is ignored. Ids are a text or an integer (written without a fraction or an
 exponent: `1.0` and `-0` are not ids) and are compared with their type:
 `"1"` is not `1`. **Protocol errors** are JSON-RPC errors; a notification
@@ -3126,7 +3127,7 @@ including arguments that don't match a tool's schema, is a tool result
 | `-32601` | A method not in the table above, or not in the request's revision. |
 | `-32602` | `params` not an object; `tools/call` without a text `name`, with a name that isn't a vinex tool, or with `arguments` that aren't an object (absent means `{}`); the revision rows above. |
 | `-32022` | Modern `_meta` names a revision other than `2026-07-28`; `data` is `{"supported": ["2026-07-28"], "requested": …}`: the earlier revisions have no per-request version and are reached through `initialize`. |
-| `-32603` | An internal error outside a tool. |
+| `-32603` | 16 calls are already waiting, or an internal error outside a tool. |
 
 ### 15.3 Tools
 
@@ -3221,10 +3222,30 @@ read: `nothing to set: give assignments or rates`.
 
 ### 15.6 Calls, cancellation and limits
 
-- `--max-output SIZE` (default `4M`) bounds a result's JSON; running out is
-  `error[resource]`, found as the result is made, before it takes the memory
-  the rest would need. A call's own `usage` or `path` error, or a file that
-  can't be read, is never cut.
+- Calls run one at a time, in the order received; at most 16 wait.
+  `initialize`, `ping`, `server/discover` and `tools/list` are answered while
+  a call runs.
+- The limits of [§14.6](#146-limits-and-safety) apply to each call: its steps
+  and its time (`--timeout` defaults to `30s` for `vinex mcp`); memory is the
+  server's in use. `--max-output SIZE` (default `4M`) bounds a result's JSON,
+  found as the result is made, before it takes the memory the rest would
+  need. Running out of one is `error[resource]` and nothing is written: a
+  call that writes builds its result before writing. A call's own `usage` or
+  `path` error, or a file that can't be read, is never cut. Only server flags
+  set the limits; a request can't change them.
+- `notifications/cancelled` for a waiting call removes it; for the running
+  call, stops it at its next evaluation step. No response is sent for a
+  cancelled call. It writes nothing, unless it had started writing: then the
+  write completes, still without a response, so a client that cancelled a
+  writing call reads the file to know whether it was written.
+- `--timeout` and cancellation act between evaluation steps: a call blocked
+  reading a file (a network share, a cloud file being downloaded) isn't
+  interrupted.
+- When stdin closes, the calls received are answered for at most one
+  `--timeout` in total; then the server cancels the rest and exits 0, without
+  waiting for a call blocked reading a file. A call received before stdin
+  closed may therefore write after the client is gone; when stdout is
+  closed, nothing more runs.
 
 ### 15.7 Agent instructions
 

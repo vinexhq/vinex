@@ -532,7 +532,7 @@ list the command already built.
 - [x] case 14 (with task 1's `set`, `write: true` if available; otherwise the file is made stale by the test writing `churn = 3%/month` itself, and task 4 re-runs case 14 as written)
 - [x] case 15: the `check` result and the symlink refusal, file byte-identical
 - [x] case 17a: 1,000 changes, `changes_omitted` `99000`, response < 64 KB, `calc --check` exit 0 afterwards
-- [ ] case 18: `resource` within 2 s with the MCP-worded `--timeout` message, file unchanged
+- [x] case 18: `resource` within 2 s with the MCP-worded `--timeout` message, file unchanged
 - [x] case 24 all six rows (including `vinex_calc` `"check":"yes"`)
 - [x] case 26 for case 14's `calc` (byte-equal to `vinex calc pricing.vx --json` on an identical copy)
 - [x] `PENDING`: 5b, 6b, 15, 17a, 18, 24 leave it (14 and 26 when fully as written)
@@ -615,13 +615,13 @@ only if the flag is clear. `limits` unit tests: `step` and `check` return `false
 `scripts/perf.py`'s cases unchanged within their limits (record the run).
 
 **Acceptance criteria:**
-- [ ] case 20: no response for id 7 within 5 s; `ping` answered; file byte-identical
-- [ ] case 20c: no response for id 3; the file written (`calc --check` exit 0)
-- [ ] cancelling a **waiting** call: two slow calls, cancel the second while the first runs → only the first is answered
-- [ ] `notifications/cancelled` with `{"requestId":"7"}` for call `7` (integer) changes nothing: call 7 is answered
-- [ ] `limits` unit tests for `Exceeded::Cancelled`, seen failing first
-- [ ] SPEC §15.6 as above; `calc --check SPEC.md` passes
-- [ ] 20 and 20c leave `PENDING`
+- [x] case 20: no response for id 7 within 5 s; `ping` answered; file byte-identical
+- [x] case 20c: no response for id 3; the file written (`calc --check` exit 0)
+- [x] cancelling a **waiting** call: two slow calls, cancel the second while the first runs → only the first is answered
+- [x] `notifications/cancelled` with `{"requestId":"7"}` for call `7` (integer) changes nothing: call 7 is answered
+- [x] `limits` unit tests for `Exceeded::Cancelled`, seen failing first
+- [x] SPEC §15.6 as above; `calc --check SPEC.md` passes
+- [x] 20 and 20c leave `PENDING`
 
 ### Task 7: End of input with a worker, the save lock, `EPIPE` (case 20b)
 

@@ -8,7 +8,8 @@
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Evaluation steps allowed per file by default: about 15 minutes of work.
@@ -43,6 +44,8 @@ pub enum Exceeded {
     Steps(u64),
     Memory(usize),
     Time(Duration),
+    /// The MCP client cancelled the call (SPEC §15.6).
+    Cancelled,
 }
 
 impl Exceeded {
@@ -65,6 +68,8 @@ impl Exceeded {
                 format!("{what} took longer than {}", show_duration(t)),
                 "--timeout",
             ),
+            // Never sent: a cancelled call gets no response.
+            Exceeded::Cancelled => return format!("{what} was cancelled"),
         };
         match surface {
             crate::commands::Surface::Cli => format!("{ran_out}; raise the limit with {flag}"),
@@ -82,6 +87,8 @@ struct Budget {
     deadline: Cell<Option<Instant>>,
     /// Checks until the clock is read again.
     tick: Cell<u32>,
+    /// Set when the work is cancelled (an MCP call's).
+    cancel: std::cell::RefCell<Option<Arc<AtomicBool>>>,
 }
 
 thread_local! {
@@ -96,6 +103,7 @@ thread_local! {
             exceeded: Cell::new(None),
             deadline: Cell::new(None),
             tick: Cell::new(0),
+            cancel: std::cell::RefCell::new(None),
         }
     };
 }
@@ -115,16 +123,39 @@ pub fn set(limits: Limits) {
     start_file();
 }
 
+/// The flag that cancels this thread's work from now on (`None`: it can't
+/// be cancelled).
+pub fn set_cancel(flag: Option<Arc<AtomicBool>>) {
+    BUDGET.with(|b| *b.cancel.borrow_mut() = flag);
+}
+
 /// Starts the work on a file: its steps start from zero. Time is for the
-/// whole command: once it is up, every file fails.
+/// whole command, and a cancellation for all of it: once either is up,
+/// every file fails.
 pub fn start_file() {
     BUDGET.with(|b| {
         b.steps.set(0);
-        if !matches!(b.exceeded.get(), Some(Exceeded::Time(_))) {
+        if !matches!(
+            b.exceeded.get(),
+            Some(Exceeded::Time(_) | Exceeded::Cancelled)
+        ) {
             b.exceeded.set(None);
         }
         clock(b);
     });
+}
+
+/// Whether the work was cancelled; if so, that is the limit exceeded.
+fn cancelled(b: &Budget) -> bool {
+    let set = b
+        .cancel
+        .borrow()
+        .as_ref()
+        .is_some_and(|f| f.load(Ordering::Relaxed));
+    if set {
+        b.exceeded.set(Some(Exceeded::Cancelled));
+    }
+    set
 }
 
 /// The limit that stopped the work on the current file, if any.
@@ -142,7 +173,7 @@ pub fn forgive() -> Option<Exceeded> {
 /// limit is exceeded.
 pub fn step(n: u64) -> bool {
     BUDGET.with(|b| {
-        if b.exceeded.get().is_some() {
+        if b.exceeded.get().is_some() || cancelled(b) {
             return false;
         }
         let steps = b.steps.get().saturating_add(n);
@@ -160,7 +191,7 @@ pub fn step(n: u64) -> bool {
 /// isn't evaluation, every so often: reading, parsing, building output);
 /// `false` once a limit is exceeded.
 pub fn check() -> bool {
-    BUDGET.with(|b| b.exceeded.get().is_none() && within(b) && clock(b))
+    BUDGET.with(|b| b.exceeded.get().is_none() && !cancelled(b) && within(b) && clock(b))
 }
 
 /// Reads the clock: `false`, with the time limit exceeded, past the
@@ -316,6 +347,31 @@ pub fn parse_size(s: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_call_stops_at_its_next_step_or_check() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        set(Limits::default());
+        set_cancel(Some(flag.clone()));
+        assert!(step(1) && check());
+        flag.store(true, Ordering::Relaxed);
+        assert!(!step(1));
+        assert_eq!(exceeded(), Some(Exceeded::Cancelled));
+        set(Limits::default());
+        set_cancel(Some(flag.clone()));
+        assert!(!check());
+        assert_eq!(exceeded(), Some(Exceeded::Cancelled));
+        // A new file doesn't undo it; a new call (a new flag) does.
+        start_file();
+        assert!(!step(1));
+        set(Limits::default());
+        set_cancel(None);
+        assert!(step(1) && check());
+        assert_eq!(
+            Exceeded::Cancelled.message("`m.vx`", crate::commands::Surface::Mcp),
+            "`m.vx` was cancelled"
+        );
+    }
 
     #[test]
     fn sizes_are_bytes_or_binary_kilo_mega_and_gigabytes() {
