@@ -903,9 +903,14 @@ The gate is the full one: nextest, clippy, fmt, `calc --check SPEC.md`, the orac
 clippy for `x86_64-pc-windows-msvc`. `PENDING` now holds 5b, 5c, 6b, 6c, 9, 14, 15,
 17a, 18, 19, 20, 20b, 20c, 23b, 24, 25, 26, 27.
 
-**Byte comparison (task 1):** 294 captures (`get`, `check`, `check --overrides`,
-`inputs`, with and without `--json`, on every file in `examples/`). `diff -r` was empty
-after task 1 and again after task 3.
+**Byte comparison (task 1):** 98 CLI invocations, each captured as stdout, stderr and
+exit code (294 files; `/private/tmp/m5p3/capture.sh`). That is 7 command lines (`get`
+with one, several and unknown names, `check`, `check --overrides`, `check` of two files,
+`inputs`), each in text and `--json`, on 7 fixtures: `pricing.vx`, a stale copy, a file
+with errors, one without a pragma, copies of `SPEC.md` and `README.md`, and a missing
+file. `examples/` holds only `pricing.vx`; the earlier "every file in `examples/`" was
+wrong. `diff -r` was empty after task 1 and again after task 3. (The reviewer's own
+322-invocation comparison, base against tip, found no difference either.)
 
 **Timings** (debug build, macOS, best of 3 unless said):
 
@@ -991,11 +996,17 @@ after task 1 and again after task 3.
   sorted key order (arguments are a JSON object).
 - **(user-visible)** A list item of the wrong type reads
   `` `names` must be a list of text, not a list holding a number ``.
-  A `true`/`false` given where text is wanted is named by its value.
+  A `true`/`false` given where text is wanted is named as code: `` not `true` ``
+  (review N2).
 - **(user-visible)** `vinex_get`'s `unknown-name` error has `file` `null`, as the CLI's
   does (byte-equality), not the file.
 - **(user-visible)** A request path longer than the OS's `realpath` takes is resolved
   name by name and served when the walk completes. Before, macOS refused a 2.5 KB path.
+- **(user-visible, review N3)** A call's own `usage` or `path` error, or a file that
+  can't be read, is never cut by `--max-output` (SPEC §15.6).
+- **(user-visible, review S3)** `--max-output` is found out as the result is made, in
+  `vinex_get`, `vinex_eval` and `vinex_inputs`: a value too large to send answers "ask
+  for less" without first taking the memory the rest would need.
 - Internal:
   - `FileArg` and `files::load_as` arrived in task 2.
   - The `check`/`inputs` `FileArg` change touched more than 5 files: a type change that
@@ -1011,3 +1022,70 @@ after task 1 and again after task 3.
     case fails on any stderr line but `serving` and `ignored`).
   - Task 5's caps apply while `check` builds a list, not only while it writes.
   - SPEC §15.6 takes the design's title, "Calls, cancellation and limits".
+
+**Review fixes** (`reviews/m5-agents-mcp/phase-03-reading-tools.md`), base `e4de50c`,
+every commit signed off:
+
+| Commit | Findings | Gate (`git rebase --exec /private/tmp/m5p3/gate.sh e4de50c`) | Tests |
+|---|---|---|---|
+| `80d4115` fix(mcp): walk request paths from the root, each directory held open | B1, B2, S1, S2 | PASS | 851 |
+| `73ddb3c` fix(mcp): stop building a value's JSON once --max-output is passed | S3 | PASS | 851 |
+| `556b491` fix(mcp): request errors are never cut, and booleans are named as code | N1, N2, N3 | PASS | 853 |
+
+- **The race test** (`swap-race`, macOS and Linux) makes 5,000 `vinex_get` calls of
+  `sub/a.vx`, while a thread swaps `root/sub` with `root/alt`, a link to an outside
+  directory, using `renamex_np(RENAME_SWAP)` or `renameat2(RENAME_EXCHANGE)`. Responses
+  are not schema-checked in the loop; one call before the loop is.
+  - Before (the new test on `e4de50c`'s code, in a scratch worktree, since removed):
+    the outside file was read on the 3rd call (`999`, after 1 served and 1 refused).
+  - After: no leak in 5,000 calls, three runs: 1,074, 1,118 and 959 served, the rest
+    refused. The case takes 2.4 s.
+- **Seen failing:**
+  - `no-existence-oracle` failed on `e4de50c`: `../secretdir/../root/pricing.vx` was
+    served (`725 USD`).
+  - Its `pricing.vx/` row failed before the trailing-`/` rule.
+  - `a_link_on_the_way_out_is_refused` and case 11 and `swap-race` failed with
+    `O_NOFOLLOW` taken off the directory opens.
+  - `a_file_opened_elsewhere_is_refused` failed with `check_opened` made to always
+    accept (S2).
+  - `a_swap_after_the_walk_never_reads_outside` failed with `open`'s identity checks
+    taken out.
+  - `a_directory_that_cant_be_listed_is_walked` failed with directories opened for
+    reading (`EACCES`). They are now opened for search only: `O_SEARCH` on macOS,
+    `O_PATH` on Linux.
+  - `max-output-before-memory` failed before S3's fix, for `vinex_get` and for
+    `vinex_inputs`: the answer was "needs more than 64M" and "needs more than 40M".
+  - `request_errors_are_never_capped` failed with `resource` in place of `path`.
+  - The N2 tests failed on the old wording.
+  - Case 23a's new `vinex_eval` notification failed with the server made to answer
+    that tool's notifications.
+- **Timings** (debug build, macOS; the drive script makes sequential calls):
+
+  | Shape | Before | After | Target |
+  |---|---|---|---|
+  | 1,000 `vinex_get` of `pricing.vx` | 1.50 s | 1.49 s | |
+  | 1,000 calls 64 levels deep | 1.84 s (1.23×) | 1.80 s (1.21×) | ≤ 1.5× |
+  | 1,000 calls, `"sub/" + "x/../" × 500 + "pricing.vx"` | 2.25 s | 2.17 s | < 3 s |
+  | `vinex_get` of a 1,000,000-row column, `--max-output 4M` → `resource` | 23.45 s | 8.1 s | ≤ 26.0 s |
+  | `vinex_get` `t`, 200,000 rows, `--max-output 1K --max-memory 256M` | "needs more than 256M" | "ask for less", 2.73 s | |
+
+  - The walk's first version took 2.67 s deep (1.77×) and 6.6 s for the long path. Two
+    changes fixed that. A name with more names after it is opened as a directory first,
+    and looked at only if that fails. A directory followed by `..` is not entered.
+  - For the 50,000-row table in `max-output-before-memory`, evaluating needs 56M (vinex's
+    own count, bisected). Listing `t` under `--max-output 1K` needed 80M before S3's fix
+    and 60M after.
+- **N5** (already on `main`; not fixed here, for a separate `fix/` branch):
+  - `big.vx` is a 200,000-row table `| v | w = v * 2 |`.
+  - `vinex get big.vx t --json --max-memory 128M` panics in a debug build at
+    `src/value.rs:380`, "table cells used before reading", exit 2. It does at `10388e4`
+    too.
+  - Over MCP, the same call gives ``internal error: table cells used before reading;
+    nothing was written (please report this)``.
+  - Release builds skip the `debug_assert!`.
+  - It shows whenever memory runs out while the table's cells load. The 50,000-row file
+    under `--max-memory 56M` gives it over MCP too.
+- **CI** on `556b491`: [49082103741](https://github.com/vinexhq/vinex/actions/runs/49082103741)
+  is green. That covers `gates` on Ubuntu, macOS and Windows, fuzz, dco and package, so
+  `swap-race` ran on Linux too. Release (49082103833), npm alpha.1 (49082103732) and
+  Dependencies (49082103809) are green. No new CI check was added.
