@@ -68,8 +68,8 @@ for f in $files; do
     fi
 done
 for entry in $(cd "$dir" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort); do
-    # One of the lines of $files, matched without a pipe: under pipefail
-    # `printf | grep -q` fails when grep stops before printf is done.
+    # One of the lines of $files, matched in the shell. No pipe into
+    # `grep -q` (tests/scripts.rs), safe should this script ever use pipefail.
     case "
 $files
 " in

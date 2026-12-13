@@ -50,8 +50,8 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
-          # The whole value, newlines included, matched without a pipe (under
-          # pipefail, `printf | grep -q` fails when grep stops first).
+          # The whole value, newlines included, matched without a pipe: under
+          # pipefail, a writer still writing when `grep -q` stops fails it.
           tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
           if ! [[ $TAG =~ $tag_re ]]; then
             echo "::error::not a release tag: $TAG"
