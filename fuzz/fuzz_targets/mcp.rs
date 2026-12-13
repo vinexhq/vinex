@@ -65,9 +65,11 @@ impl World {
         self.dir.join("root")
     }
 
-    /// Made once per process, fresh: `create_dir` fails if it exists.
+    /// Made once per process, fresh. A directory already there with this
+    /// process's id is an earlier process's (ids are reused), so it goes.
     fn create() -> World {
         let dir = std::env::temp_dir().join(format!("vinex-fuzz-mcp-{}", std::process::id()));
+        remove(&dir);
         std::fs::create_dir(&dir).expect("create the fuzz world");
         let dir = dir.canonicalize().expect("resolve the fuzz world");
         std::fs::write(dir.join("outside.vx"), OUTSIDE).unwrap();

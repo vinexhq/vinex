@@ -40,4 +40,6 @@ It drives `vinex::mcp::Server::handle_line` (calls run inline) on the input's li
 a budget of 16 calls (`Server::set_call_budget`; past it a call gets the full-queue
 `-32603`) and per call 100,000 steps, 256 MB and 200 ms. Its world, made once per process
 in the temporary directory as `vinex-fuzz-mcp-<pid>/`, is restored by content after every
-input and is not removed at exit.
+input and is not removed at exit; a process whose id was used before replaces the
+directory left with it. Remove the leftovers with `rm -rf "$TMPDIR"/vinex-fuzz-mcp-*`
+when no fuzzing runs.
