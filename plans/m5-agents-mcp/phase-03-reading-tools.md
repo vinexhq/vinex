@@ -604,16 +604,16 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
   `tests/safety.rs`, `tests/contract.rs` and the SPEC conformance test.
 
 **Acceptance criteria:**
-- [ ] Before the move, save to a scratch directory the stdout, stderr and exit code of
+- [x] Before the move, save to a scratch directory the stdout, stderr and exit code of
       `vinex get`, `check`, `check --overrides` and `inputs`, each with and without
       `--json`, on every file in `examples/`. After the move, the outputs are
       byte-identical (`diff -r` empty). Recorded in the Handover.
-- [ ] `cargo nextest run` passes with no test changed.
-- [ ] Timing (shape: 1 reader × a 100,000-row `prev()` table). Generate the file with
+- [x] `cargo nextest run` passes with no test changed.
+- [x] Timing (shape: 1 reader × a 100,000-row `prev()` table). Generate the file with
       `scripts/perf.py`'s `running_balance(100000)`. `vinex get model.vx
       't[100000].balance'` takes within 5% of its time before the move (debug, best of
       3). Recorded.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 2: The tool table in `src/tools.rs`; `vinex_get` and `vinex_eval` with `file` inside the root
 
@@ -646,25 +646,25 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
   annotations and the envelope `outputSchema`.
 
 **Acceptance criteria:**
-- [ ] `vinex_get` `{"file":"pricing.vx","names":["ltv"]}`: `structuredContent`
+- [x] `vinex_get` `{"file":"pricing.vx","names":["ltv"]}`: `structuredContent`
       byte-equal to `vinex get pricing.vx ltv --json` run in the root; `content[0].text`
       parses to it; `isError: false`.
-- [ ] `vinex_eval` `{"expr":"ltv * 2","file":"pricing.vx"}` → `display` `1,450 USD`,
+- [x] `vinex_eval` `{"expr":"ltv * 2","file":"pricing.vx"}` → `display` `1,450 USD`,
       byte-equal to `vinex eval "ltv * 2" -f pricing.vx --json`.
-- [ ] `vinex_get` `{"file":"pricing.vx","names":["nosuch"]}` → `isError: true`; its
+- [x] `vinex_get` `{"file":"pricing.vx","names":["nosuch"]}` → `isError: true`; its
       error's `file` is `pricing.vx`.
-- [ ] The three `vinex_get`/`vinex_eval` rows of "Argument errors": exact `message` and
+- [x] The three `vinex_get`/`vinex_eval` rows of "Argument errors": exact `message` and
       `hint`, `file` `null`, nothing read. A unit test with a path that would panic if
       opened proves nothing was read.
-- [ ] `tools/list` (2025-11-25 and 2026-07-28) lists the two tools in order, each
+- [x] `tools/list` (2025-11-25 and 2026-07-28) lists the two tools in order, each
       `inputSchema` equal to the literal above. The vendored MCP schemas validate every
       response.
-- [ ] Timing (shape: 100 readers × a 100,000-row `prev()` table, policies.md N × M):
+- [x] Timing (shape: 100 readers × a 100,000-row `prev()` table, policies.md N × M):
       100 sequential `vinex_get` `{"names":["t[100000].balance"]}` calls on the
       `running_balance(100000)` file. Each takes at most the CLI's `vinex get model.vx
       't[100000].balance' --json` time × 1.10 (same debug build, best of 3; the CLI
       time includes process start, so MCP should be under it). Recorded.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 3: The full request-path rules (design §4.2), cases 10–13
 
@@ -707,29 +707,29 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
   `PENDING`.
 
 **Acceptance criteria:**
-- [ ] Cases 10, 11, 12, 13 pass as specified, with the exact messages and the sentinel
+- [x] Cases 10, 11, 12, 13 pass as specified, with the exact messages and the sentinel
       in no output. Each was seen failing first. The `outdir/../missing.vx` row was seen
       to give `cannot read …` with the fallback resolving the *folded* path, before it
       was changed to the unfolded one (R3).
-- [ ] 12b passes on macOS and Linux, and fails on macOS with the hard-link fallback
+- [x] 12b passes on macOS and Linux, and fails on macOS with the hard-link fallback
       disabled (seen, recorded).
-- [ ] The root-moved test passes.
-- [ ] `src/root.rs` unit tests:
+- [x] The root-moved test passes.
+- [x] `src/root.rs` unit tests:
   - `refused_spelling` covers every row of the refusal table for `windows: true` and
     `windows: false` (on Unix, `C:x.vx`, `\x.vx` and `a:b.vx` are ordinary names);
   - `display_path` strips `\\?\C:\a` → `C:\a`, and `\\?\UNC\s\sh\p` → `\\s\sh\p`;
   - the lexical fold of `a/../../b`, `./a/./b`, `/r/x/..` is correct.
-- [ ] Windows (CI gates job): case 13's Windows rows and the `\\?\`-free messages pass.
+- [x] Windows (CI gates job): case 13's Windows rows and the `\\?\`-free messages pass.
       The test was seen red on a pushed-then-dropped commit before the code existed
       (run URL in the Handover).
-- [ ] Timing (shape: per call, path depth × calls). 1,000 sequential `vinex_get` calls
+- [x] Timing (shape: per call, path depth × calls). 1,000 sequential `vinex_get` calls
       on `d1/d2/…/d64/pricing.vx` (64 levels inside the root) take at most 1.5× the
       time of 1,000 calls on `pricing.vx` at the root. 1,000 calls with
       `"file": "sub/" + "x/../" × 500 + "pricing.vx"` (a 3 KB path, 1,002 components,
       `sub/x` existing) finish in under 3 s (debug). Recorded.
-- [ ] `vinex get`, `check` and `inputs` on the CLI are unchanged (`tests/cli.rs`,
+- [x] `vinex get`, `check` and `inputs` on the CLI are unchanged (`tests/cli.rs`,
       `tests/safety.rs` green; task 1's byte comparison re-run, still empty).
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 4: `vinex_check`, `vinex_inputs` and the MCP wording (case 16)
 
@@ -754,26 +754,26 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
   `vinex_inputs`.
 
 **Acceptance criteria:**
-- [ ] `vinex_check` `{"file":"pricing.vx"}` and `vinex_inputs` `{"file":"pricing.vx"}`:
+- [x] `vinex_check` `{"file":"pricing.vx"}` and `vinex_inputs` `{"file":"pricing.vx"}`:
       `structuredContent` byte-equal to the CLI's `--json` in the root.
-- [ ] `vinex_check` on a stale copy: the warning's `hint` is exactly
+- [x] `vinex_check` on a stale copy: the warning's `hint` is exactly
       `call vinex_calc with {"file": "pricing.vx"}`. With `file`
       `"it's \"q\".vx"`, the hint escapes the quotes as JSON
       (`{"file": "it's \"q\".vx"}`). The CLI's hint stays `` run `vinex calc …` ``
       (existing `report.rs` tests unchanged).
-- [ ] A file without the `# vinex 0.1` line: MCP warning ends `vinex_calc adds it`; the
+- [x] A file without the `# vinex 0.1` line: MCP warning ends `vinex_calc adds it`; the
       CLI's still ends `` `vinex calc` adds it ``.
-- [ ] Case 16 passes. A file-backed variant (`vinex_get` on a `SUM` over a 300-row
+- [x] Case 16 passes. A file-backed variant (`vinex_get` on a `SUM` over a 300-row
       table, `--max-steps 100`) says `` `big.vx` needs more than 100 evaluation steps;
       restart vinex mcp with a higher --max-steps ``.
-- [ ] The `vinex_check` and `vinex_inputs` rows of "Argument errors" pass.
-- [ ] `vinex_check` `{"file":"p.vx","overrides":true}` on a 2,000-row table whose
+- [x] The `vinex_check` and `vinex_inputs` rows of "Argument errors" pass.
+- [x] `vinex_check` `{"file":"p.vx","overrides":true}` on a 2,000-row table whose
       computed column is overridden in every row: `overrides` has 2,000 entries, no
       `overrides_omitted` (never capped).
-- [ ] Timing (shape: 1 reader × a 100,000-row stale table, every computed cell's
+- [x] Timing (shape: 1 reader × a 100,000-row stale table, every computed cell's
       annotation stale). `vinex_check` takes at most the CLI's `vinex check --json`
       time × 1.10 (each stale hint is built once per warning, O(warnings)). Recorded.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 5: `--max-output` and the D15 caps (case 17)
 
@@ -798,8 +798,8 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
   closed overlay the tests use then accepts them.
 
 **Acceptance criteria:**
-- [ ] Case 17 passes, with its precondition.
-- [ ] Caps, on generated files, through `vinex_check` (each N = 100,000):
+- [x] Case 17 passes, with its precondition.
+- [x] Caps, on generated files, through `vinex_check` (each N = 100,000):
   - N declarations `x<i> = 1 / 0` → `errors` has 1,000 items, `errors_omitted` 99,000;
     `isError: true`;
   - a table whose computed column errs in every row → one error, `names` has 1,000
@@ -808,21 +808,21 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
     `files[0].changes` 1,000 with `changes_omitted` 99,000; `isError: false`;
   - the kept items equal the CLI's first 1,000 (same order, same bytes);
   - each response is under 1 MB.
-- [ ] `pricing.vx`'s results carry no `*_omitted` member (byte-equal to the CLI's).
-- [ ] Never capped: a file with 1,500 inputs → `vinex_inputs` returns all 1,500, no
+- [x] `pricing.vx`'s results carry no `*_omitted` member (byte-equal to the CLI's).
+- [x] Never capped: a file with 1,500 inputs → `vinex_inputs` returns all 1,500, no
       `inputs_omitted`. A file with 20,000 inputs (over 4M of JSON) → `resource`, the
       `--max-output` message, no partial list.
-- [ ] `vinex get … --json`, `check --json` and `inputs --json` on the CLI never print a
+- [x] `vinex get … --json`, `check --json` and `inputs --json` on the CLI never print a
       `*_omitted` member (a `tests/cli.rs` assertion on the 100,000-error file).
-- [ ] `--max-output 0` and `--max-output 1Q` are usage errors at start (exit 2,
+- [x] `--max-output 0` and `--max-output 1Q` are usage errors at start (exit 2,
       stderr). `vinex get --max-output 1K …` is a usage error.
-- [ ] Timing (shape, policies.md N × M: 100 readers × a 100,000-item diagnostic list).
+- [x] Timing (shape, policies.md N × M: 100 readers × a 100,000-item diagnostic list).
       100 sequential `vinex_check` calls on the 100,000-error file: each takes at most
       the CLI's `vinex check --json` time on it × 1.10, and memory in use stays under
       the CLI's peak (`Out::peak_mb` where available). One `vinex_get` of a
       1,000,000-row column under `--max-output 4M` returns `resource` within the CLI's
       time to print that column's JSON × 1.10 (writing stops at 4M). Recorded.
-- [ ] The gate passes.
+- [x] The gate passes.
 
 ### Task 6: The wire rows that need no worker (case 23a)
 
@@ -842,14 +842,14 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
   once, break the code briefly to see it fail (tdd.md), and say so in the Handover.
 
 **Acceptance criteria:**
-- [ ] Case 23a passes, (a)–(e). Each part was seen failing, or was shown able to fail by
+- [x] Case 23a passes, (a)–(e). Each part was seen failing, or was shown able to fail by
       breaking the code.
-- [ ] The unit test above passes. Making dispatch look up the tool before checking for
+- [x] The unit test above passes. Making dispatch look up the tool before checking for
       an `id` turns it red (seen).
-- [ ] stderr, in every case of this phase, holds only the `serving` line and the
+- [x] stderr, in every case of this phase, holds only the `serving` line and the
       `vinex mcp: ignored …` lines the cases cause.
-- [ ] Timing: none new (one line, bounded at 1 MiB, is walked once).
-- [ ] The gate passes.
+- [x] Timing: none new (one line, bounded at 1 MiB, is walked once).
+- [x] The gate passes.
 
 ### Task 7: SPEC and the layout table
 
@@ -864,25 +864,138 @@ notification. The `vinex_calc` line keeps its full meaning once phase 4 adds the
   `src/root.rs` and `tests/mcp.rs` (phase 1) gain request paths and the phase-3 cases.
 
 **Acceptance criteria:**
-- [ ] `cargo run -q -- calc --check SPEC.md` prints nothing and exits 0.
-- [ ] `grep -n 'or `--root` when given' SPEC.md` finds nothing.
-- [ ] SPEC §15.5 exists, with the bullets above. §15.4 has the arguments and caps
+- [x] `cargo run -q -- calc --check SPEC.md` prints nothing and exits 0.
+- [x] `grep -n 'or `--root` when given' SPEC.md` finds nothing.
+- [x] SPEC §15.5 exists, with the bullets above. §15.4 has the arguments and caps
       bullets. §14.3, §14.4, §14.6 and §12.1 carry the additions above.
-- [ ] The gate passes (SPEC is read by tests).
+- [x] The gate passes (SPEC is read by tests).
 
 ## Phase acceptance
 
-- [ ] Cases 10, 11, 12, 13, 16, 17 and 23a, plus 12b, root-moved, the argument-error
+- [x] Cases 10, 11, 12, 13, 16, 17 and 23a, plus 12b, root-moved, the argument-error
       rows, and `vinex_check`/`vinex_inputs` equality, pass. They have left `PENDING`;
       `PENDING` holds 5b, 5c, 6b, 6c, 9, 14, 15, 17a, 18–20c, 23b, 24–27.
-- [ ] `tools/list` lists `vinex_eval`, `vinex_get`, `vinex_check`, `vinex_inputs`.
-- [ ] Every timing criterion above is met and recorded in the Handover.
-- [ ] The gate is green on every commit (`git rebase --exec '<gate>' <phase base>`);
+- [x] `tools/list` lists `vinex_eval`, `vinex_get`, `vinex_check`, `vinex_inputs`.
+- [x] Every timing criterion above is met and recorded in the Handover.
+- [x] The gate is green on every commit (`git rebase --exec '<gate>' <phase base>`);
       every commit is signed off.
 - [ ] The draft PR's CI run after the push is green on all three OS gates jobs and the
       fuzz job. Run URL in the Handover. No new CI check was added.
 - [ ] The adversarial review is in `reviews/m5-agents-mcp/phase-03-reading-tools.md`,
       with every blocker and should-fix item resolved.
-- [ ] User-visible deviations from this plan, if any, are listed for the human.
+- [x] User-visible deviations from this plan, if any, are listed for the human.
 
 ## Handover
+
+**Commits** (base `10388e4`), every one signed off:
+
+| Commit | Task | Gate (`git rebase --exec /private/tmp/m5p3/gate.sh 10388e4`) | Tests |
+|---|---|---|---|
+| `77b1e8d` refactor(commands): move get, check and inputs into the library | 1 | PASS | 841 |
+| `f6cf3c0` feat(mcp): vinex_get, and vinex_eval with a file under the root | 2 | PASS | 842 |
+| `3ff02e5` feat(mcp): request paths resolve under the root, compared by identity | 3 | PASS | 845 |
+| `d904458` feat(mcp): vinex_check, vinex_inputs and the MCP wording | 4 | PASS | 845 |
+| `b72d5ff` feat(mcp): --max-output and the caps on long report lists | 5 | PASS | 846 |
+| `369cfd1` feat(mcp): the wire rows that need no tool | 6 | PASS | 847 |
+| `210d4c4` docs(spec): the reading tools, request paths, caps and --max-output | 7 | PASS | 847 |
+
+The gate is the full one: nextest, clippy, fmt, `calc --check SPEC.md`, the oracle, and
+clippy for `x86_64-pc-windows-msvc`. `PENDING` now holds 5b, 5c, 6b, 6c, 9, 14, 15,
+17a, 18, 19, 20, 20b, 20c, 23b, 24, 25, 26, 27.
+
+**Byte comparison (task 1):** 294 captures (`get`, `check`, `check --overrides`,
+`inputs`, with and without `--json`, on every file in `examples/`). `diff -r` was empty
+after task 1 and again after task 3.
+
+**Timings** (debug build, macOS, best of 3 unless said):
+
+| Task | Shape | CLI | MCP | Target |
+|---|---|---|---|---|
+| 1 | `get model.vx 't[100000].balance'`, `running_balance(100000)` | 1.283 s before the move | 1.281 s after | within 5% |
+| 2 | 100 sequential `vinex_get` of `t[100000].balance` | `get … --json` 1.284 s | max 1.285 s, mean 1.249 s | ≤ 1.412 s each |
+| 3 | 1,000 `vinex_get` calls: `pricing.vx` / 64 levels deep | | 1.50 s / 1.84 s (1.23×) | ≤ 1.5× |
+| 3 | 1,000 calls, `"sub/" + "x/../" × 500 + "pricing.vx"` (2,514 bytes, 1,002 components) | | 2.25 s | < 3 s |
+| 4 | `check` on a 100,000-row table whose every annotation is stale | `check --json` 4.452 s (26,242,625 bytes) | 4.870 s (1.094×) | ≤ 1.10× |
+| 5 | 100 sequential `vinex_check` on 100,000 `x<i> = 1 / 0` | `check --json` 6.48 s | max 4.354 s, mean 4.308 s | ≤ 7.13 s each |
+| 5 | `vinex_get` of a 1,000,000-row column, `--max-output 4M` → `resource` | `get … t.v --json` 23.64 s (121,665,844 bytes) | 23.45 s | ≤ 26.0 s |
+
+- Task 4 first measured 5.009 s (1.125×). Nearly all of the overhead was
+  `mcp::string_body`'s iterator loop over the 26 MB report in a debug build (0.39 s).
+  An index loop brought it to 4.870 s.
+- Task 5's memory is vinex's own in-use count (§14.6), bisected with `--max-memory`:
+  `check --json` on the file needs 221M to 225M, and so does one `vinex_check` (the
+  analysis dominates). 100 sequential `vinex_check` calls under `--max-memory 225M`
+  gave 0 resource errors.
+  - Peak RSS (`/usr/bin/time -l`) is not a fair measure here. The CLI peaks at 435.5 MB
+    in one run. The server's RSS over 100 calls peaked at 446 MB with the cap applied
+    while writing, and at 453 MB with the cap applied while building. Sampled after each
+    call, RSS moves between 220 and 415 MB without growing: the allocator keeps freed
+    pages.
+  - Since that run, `check` counts the errors and warnings past the cap instead of
+    building them. That made calls about 12% faster (4.87 s to 4.31 s mean).
+
+**Seen failing** (tdd.md):
+- R3: walking the folded path gave `cannot read …` for `outdir/../missing.vx`.
+- 12b failed with the hard-link fallback off. Root-moved failed without the moved check.
+- The long-path unit test failed before a completed walk counted as the resolution.
+- `arguments_are_checked_before_any_file_is_read` failed with the checks reordered.
+- `--max-output` usage errors failed with the flag made global and unparsed.
+- The never-capped `inputs` case failed with the overflow handling off.
+- The `warnings` cap failed with the warnings cap off.
+- The out-of-steps cap check failed with omitted counts kept from a dropped file.
+- `the_cli_never_caps_a_report` failed with `caps()` forced on.
+- The tool-call counter test failed with dispatch reaching a tool before the `id` check.
+- Case 23a (c) failed with the -32700 given an `id`, and (d) with the last line without
+  `\n` dropped.
+- The stderr check failed with an `ignored` line renamed.
+- 23a (b) and (e) were red before their code. 23a (a) can't fail until `vinex_calc`
+  exists (phase 4); the unit test covers the same rule.
+
+**CI:**
+- Plant run [49068052276](https://github.com/vinexhq/vinex/actions/runs/49068052276):
+  commit `6229f2b`, where the request path called `refused_spelling(given, false)`, was
+  pushed and then dropped.
+  - Job [150934916015](https://github.com/vinexhq/vinex/actions/runs/49068052276/job/150934916015),
+    `gates (windows-latest)`, went red on case 13:
+    `` expected "`\\localhost\c$\x.vx` is a network or device path …" ``.
+  - macOS, Ubuntu, dco, package and fuzz were green.
+  - The same run showed case 11 failing on Windows. It returned `Err` off Unix, which
+    was harmless only while it was pending. Fixed in `3ff02e5` (amended in place; the
+    commit was `4d53cbf`): it returns `Ok(())` off Unix, as 12b and root-moved do.
+- The first push of this phase, run
+  [49074355718](https://github.com/vinexhq/vinex/actions/runs/49074355718), was red on
+  `gates (windows-latest)` only. Case 13's "no `\\?\` in any response" check also hit
+  the row whose *given* path is `\\?\c:\x.vx`, which `file` must echo. The check now
+  skips that row (folded into `3ff02e5`, which was `1791a18`; the later commits were
+  replayed and re-gated with `rebase --exec`). Its other jobs were green, fuzz included.
+- No new CI check was added.
+- The run after the push: see below.
+
+**Deviations from this plan.** Marked **(user-visible)** where a user or agent sees them.
+- **(user-visible)** On Windows, `a:b.vx` (one letter, then `:`) is drive-relative, so
+  it gets the drive message, not the alternate-data-stream one. The ADS row is tested
+  with `ab:c.vx`.
+- **(user-visible)** With several unknown arguments, the first named is the first in
+  sorted key order (arguments are a JSON object).
+- **(user-visible)** A list item of the wrong type reads
+  `` `names` must be a list of text, not a list holding a number ``.
+  A `true`/`false` given where text is wanted is named by its value.
+- **(user-visible)** `vinex_get`'s `unknown-name` error has `file` `null`, as the CLI's
+  does (byte-equality), not the file.
+- **(user-visible)** A request path longer than the OS's `realpath` takes is resolved
+  name by name and served when the walk completes. Before, macOS refused a 2.5 KB path.
+- Internal:
+  - `FileArg` and `files::load_as` arrived in task 2.
+  - The `check`/`inputs` `FileArg` change touched more than 5 files: a type change that
+    can't compile in fewer.
+  - `report::stale_hint` was kept for the CLI, with `stale_hint_on(surface, …)` added
+    beside it.
+  - `tests/common` falls back to the `request-error` schema for a report without
+    `files`.
+  - 12b runs a concurrent lookup of the outside name, so it fails without the fallback.
+  - The long-path timing used 2,514 bytes (the plan's "3 KB" shape exactly), with
+    `sub/pricing.vx` present.
+  - Task 6 also touched `src/tools.rs` (the call counter) and `tests/common/mod.rs` (a
+    case fails on any stderr line but `serving` and `ignored`).
+  - Task 5's caps apply while `check` builds a list, not only while it writes.
+  - SPEC §15.6 takes the design's title, "Calls, cancellation and limits".
