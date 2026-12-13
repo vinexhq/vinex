@@ -3055,7 +3055,8 @@ protocol messages. `--markdown` is a usage error. Once started, the server
 writes one line to stderr, `vinex mcp: serving <root> (vinex <version>)`.
 Windows paths are shown without the `\\?\` prefix.
 
-When stdin closes, the server answers the calls it has received and exits 0:
+When stdin closes, the server answers the calls it has received, for at most one
+`--timeout` ([§15.6](#156-calls-cancellation-and-limits)), and exits 0:
 
 ```console
 $ printf '%s\n' '<initialize request>' '<tools/call request>' | vinex mcp --root .
@@ -3245,7 +3246,8 @@ read: `nothing to set: give assignments or rates`.
   `--timeout` in total; then the server cancels the rest and exits 0, without
   waiting for a call blocked reading a file. A call received before stdin
   closed may therefore write after the client is gone; when stdout is
-  closed, nothing more runs.
+  closed, nothing more runs. A response the client hasn't read when the
+  server exits may be cut short: a client reads stdout until it closes.
 
 ### 15.7 Agent instructions
 
