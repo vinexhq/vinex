@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
-const PENDING: &[&str] = &["27"];
+const PENDING: &[&str] = &[];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(120);
@@ -2386,43 +2386,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             id: "27",
-            run: |_| {
-                let readme = std::fs::read_to_string(manifest().join("README.md"))
-                    .map_err(|e| format!("README.md: {e}"))?;
-                let blocks = fenced_blocks(&readme);
-                let servers: Vec<&(String, String)> = blocks
-                    .iter()
-                    .filter(|(_, b)| b.contains("mcpServers"))
-                    .collect();
-                check(!servers.is_empty(), || {
-                    "no mcpServers block in README.md".into()
-                })?;
-                for (_, b) in &servers {
-                    check(b.contains("--root"), || {
-                        format!("an mcpServers block without --root:\n{b}")
-                    })?;
-                }
-                for line in readme.lines().filter(|l| l.contains("claude mcp add")) {
-                    check(line.contains("--root"), || {
-                        format!("without --root: {line}")
-                    })?;
-                }
-                for (k, _) in readme.match_indices("vinex@") {
-                    let v: String = readme[k + 6..]
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
-                        .collect();
-                    check(v == VERSION, || format!("vinex@{v} isn't vinex@{VERSION}"))?;
-                }
-                for (before, b) in &servers {
-                    if before.to_lowercase().contains("commit") {
-                        check(!b.contains("\"/") && !b.contains(":\\\\"), || {
-                            format!("an absolute path in a block to commit:\n{b}")
-                        })?;
-                    }
-                }
-                Ok(())
-            },
+            run: |_| readme_configurations(),
         },
         // Phase 4's further tests (plans/m5-agents-mcp/phase-04-writing-tools.md).
         Case {
@@ -2911,31 +2875,123 @@ fn same_report(raw: &str, cli: &Out) -> Outcome {
     )
 }
 
-/// The fenced code blocks of a Markdown text, each with the paragraph
-/// before it.
-fn fenced_blocks(text: &str) -> Vec<(String, String)> {
+/// A fenced block of README.md: the closest non-blank line before its
+/// fence, its info string (`json`) and its contents.
+struct Fenced {
+    before: String,
+    info: String,
+    body: String,
+}
+
+/// The fenced code blocks of a Markdown text (indented ones included).
+fn fenced_blocks(text: &str) -> Vec<Fenced> {
     let mut out = Vec::new();
     let mut before = String::new();
-    let mut block: Option<String> = None;
+    let mut block: Option<Fenced> = None;
     for line in text.lines() {
-        match &mut block {
-            Some(b) if line.trim_start().starts_with("```") => {
-                out.push((before.clone(), std::mem::take(b)));
-                block = None;
-                before.clear();
+        let fence = line.trim_start().strip_prefix("```");
+        match (&mut block, fence) {
+            (Some(_), Some(_)) => out.extend(block.take()),
+            (Some(b), None) => {
+                b.body.push_str(line);
+                b.body.push('\n');
             }
-            Some(b) => {
-                b.push_str(line);
-                b.push('\n');
+            (None, Some(info)) => {
+                block = Some(Fenced {
+                    before: before.clone(),
+                    info: info.trim().to_string(),
+                    body: String::new(),
+                })
             }
-            None if line.trim_start().starts_with("```") => block = Some(String::new()),
-            None if line.trim().is_empty() => {}
-            None => {
-                before = line.to_string();
-            }
+            (None, None) if line.trim().is_empty() => {}
+            (None, None) => before = line.to_string(),
         }
     }
     out
+}
+
+/// The texts in backticks on a line.
+fn backticked(line: &str) -> Vec<&str> {
+    line.split('`').skip(1).step_by(2).collect()
+}
+
+/// Every string in a JSON value, keys included.
+fn strings(j: &Json, out: &mut Vec<String>) {
+    match j {
+        Json::String(s) => out.push(s.clone()),
+        Json::Array(a) => a.iter().for_each(|v| strings(v, out)),
+        Json::Object(o) => o.iter().for_each(|(k, v)| {
+            out.push(k.clone());
+            strings(v, out)
+        }),
+        _ => {}
+    }
+}
+
+/// An absolute path: `/…`, `~…` or `C:\…`.
+fn absolute(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.starts_with('/')
+        || s.starts_with('~')
+        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+}
+
+/// Drift test 5 (case 27): README.md's client configurations pin the
+/// crate's version and name a root; a file committed to a project (its
+/// name, in backticks on the line before the block, starts with `.`)
+/// holds no absolute path.
+fn readme_configurations() -> Outcome {
+    let readme = std::fs::read_to_string(manifest().join("README.md"))
+        .map_err(|e| format!("README.md: {e}"))?;
+    for (k, _) in readme.match_indices("vinex@") {
+        let v: String = readme[k + 6..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+            .collect();
+        let v = v.trim_end_matches('.');
+        check(v == VERSION, || format!("vinex@{v} isn't vinex@{VERSION}"))?;
+    }
+    for line in readme.lines().filter(|l| l.contains("claude mcp add")) {
+        check(line.contains("--root"), || {
+            format!("without --root: {line}")
+        })?;
+    }
+    let mut servers = 0;
+    for b in fenced_blocks(&readme).iter().filter(|b| b.info == "json") {
+        let j: Json = serde_json::from_str(&b.body)
+            .map_err(|e| format!("a README json block doesn't parse ({e}):\n{}", b.body))?;
+        // Claude's and Cursor's `mcpServers`, VS Code's `servers`.
+        for (key, all) in ["mcpServers", "servers"]
+            .iter()
+            .filter_map(|k| j[*k].as_object().map(|a| (k, a)))
+        {
+            for (name, server) in all {
+                servers += 1;
+                let args = server["args"].as_array().cloned().unwrap_or_default();
+                check(args.contains(&json!("--root")), || {
+                    format!("{key}.{name} has no --root in its args:\n{}", b.body)
+                })?;
+            }
+        }
+        if backticked(&b.before).iter().any(|p| p.starts_with('.')) {
+            let mut all = Vec::new();
+            strings(&j, &mut all);
+            let found: Vec<&String> = all.iter().filter(|s| absolute(s)).collect();
+            check(found.is_empty(), || {
+                format!(
+                    "an absolute path {found:?} in a project file ({}):\n{}",
+                    b.before, b.body
+                )
+            })?;
+        }
+    }
+    check(servers > 0, || "no mcpServers block in README.md".into())
+}
+
+/// Drift test 5, on its own (case 27 runs it in the acceptance table).
+#[test]
+fn drift_5_readme_configurations() {
+    readme_configurations().unwrap();
 }
 
 /// SPEC §15.3's `inputSchema` blocks, in order: each the ```json block

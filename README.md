@@ -198,6 +198,116 @@ blocks are read and written (`isolated` and `skip` attributes are supported).
 `vinex calc --check SPEC.md` recomputes every example in the spec and is part
 of the test suite.
 
+## Agents (MCP)
+
+`vinex mcp --root <dir>` serves vinex to agents over the
+[Model Context Protocol](https://modelcontextprotocol.io) (stdio), as six tools:
+`vinex_eval`, `vinex_get`, `vinex_set`, `vinex_check`, `vinex_calc` and
+`vinex_inputs`. Each runs its command and returns the JSON that command prints
+with `--json`. `--root` is required and names one project directory: every file
+a tool reads or writes must be inside it ([SPEC §15](SPEC.md#15-mcp-server-and-agent-integration)).
+
+`vinex agent-instructions` prints a short block telling an agent to compute with
+vinex instead of in its head; paste it into `CLAUDE.md` or `AGENTS.md`. The
+server also gives it to clients as its instructions.
+
+Install for agents with npm (`npx -y vinex@0.1.0-alpha.2 …`, no install script),
+with the installer above, or with `cargo install`. Every configuration below pins
+the version and passes `--root`.
+
+### Claude Code
+
+Claude Code is started from a terminal and inherits its `PATH`. The project's
+`.mcp.json`, committed with the project:
+
+```json
+{
+  "mcpServers": {
+    "vinex": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "${CLAUDE_PROJECT_DIR:-.}"]
+    }
+  }
+}
+```
+
+or, to write that file, `claude mcp add --scope project vinex -- npx -y vinex@0.1.0-alpha.2 mcp --root '${CLAUDE_PROJECT_DIR:-.}'`.
+Claude Code asks you to approve a project's server the first time.
+
+The root is the directory Claude Code was started in: Claude Code 2.1.339 doesn't
+set `CLAUDE_PROJECT_DIR` for MCP servers, so `${CLAUDE_PROJECT_DIR:-.}` is `.`,
+the server's working directory. Start Claude Code at the project's top
+directory. Started in a subdirectory, vinex serves only that subdirectory;
+started in `~/src`, every repository under it. `/` and the home directory are
+refused.
+
+### Claude Desktop
+
+Claude Desktop is a GUI app. Started from the Dock, it gets launchd's `PATH`
+(`/usr/bin:/bin:/usr/sbin:/sbin`), where `npx` and `node` usually aren't, so give
+the vinex binary and the root as absolute paths. Its configuration is per user:
+`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS,
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows. Run `command -v vinex`
+and paste what it prints (the installer puts vinex in `~/.local/bin`); add the
+`vinex` entry to the `mcpServers` you already have:
+
+```json
+{
+  "mcpServers": {
+    "vinex": {
+      "command": "/Users/alice/.local/bin/vinex",
+      "args": ["mcp", "--root", "/Users/alice/projects/pricing"]
+    }
+  }
+}
+```
+
+- With npm, give `npx` by absolute path and a `PATH` that holds `node`:
+
+  ```json
+  {
+    "mcpServers": {
+      "vinex": {
+        "command": "/opt/homebrew/bin/npx",
+        "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "/Users/alice/projects/pricing"],
+        "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin" }
+      }
+    }
+  }
+  ```
+
+- On Windows: `"command": "C:\\Users\\alice\\.local\\bin\\vinex.exe"`,
+  `"args": ["mcp", "--root", "C:\\Users\\alice\\projects\\pricing"]`.
+
+Quit Claude Desktop and start it again after editing the file. Not yet checked by
+hand with 0.1.0-alpha.2.
+
+### Cursor and VS Code
+
+Not yet checked by hand. Cursor reads `~/.cursor/mcp.json`, the same
+`mcpServers` object as Claude Desktop's, with the absolute binary path and an
+absolute `--root`. In VS Code, run **MCP: Open User Configuration**; that file
+names its servers under `servers`:
+
+```json
+{
+  "servers": {
+    "vinex": {
+      "type": "stdio",
+      "command": "/Users/alice/.local/bin/vinex",
+      "args": ["mcp", "--root", "/Users/alice/projects/pricing"]
+    }
+  }
+}
+```
+
+Keep absolute paths in these per-user files, never in a file committed to a
+project. VS Code also reads a workspace-root `.mcp.json` (offered by
+**MCP: Add Server** with the experimental setting
+`chat.mcp.workspaceRootConfig.enabled`): it is Claude Code's project file above,
+so one committed file can serve both.
+
 ## Prototype status
 
 The second alpha, **0.1.0-alpha.2**, is installable (above). It is a prototype: the
