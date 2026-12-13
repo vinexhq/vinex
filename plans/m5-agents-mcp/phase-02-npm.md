@@ -426,32 +426,32 @@ does), each `vinex` file holding its target's name.
 `| packaging/ | npm launcher (packaging/npm/) and the pinned Verdaccio for npm-check (packaging/verdaccio/); the Homebrew tap's files arrive in M5 phase 6 |`.
 
 **Acceptance criteria:**
-- [ ] `npm_packages_builds_seven_packages`: on the fixture, exit 0; `<out>` holds exactly
+- [x] `npm_packages_builds_seven_packages`: on the fixture, exit 0; `<out>` holds exactly
       the seven `npm-*.tgz` and `integrities.txt`; each staged platform package holds
       exactly `package.json`, `README.md`, `LICENSE-MIT`, `LICENSE-APACHE`,
       `THIRD-PARTY-NOTICES.txt` and `bin/vinex` (`bin/vinex.exe` for `win32-*`) whose
       bytes equal the fixture archive's binary; `bin/vinex` has mode 755.
-- [ ] `npm_packages_writes_the_package_fields`: every `package.json` parses; `vinex`'s
+- [x] `npm_packages_writes_the_package_fields`: every `package.json` parses; `vinex`'s
       `bin` is `{"vinex":"bin/vinex.js"}`, `engines.node` `>=18`, `optionalDependencies`
       exactly the six names at exactly `<version>`; each platform package has the `os`
       and `cpu` of the table, `preferUnplugged: true` and no `bin`; **all seven** have
       `license` `MIT OR Apache-2.0`, `homepage` `https://github.com/vinexhq/vinex` and
       `repository` `{"type":"git","url":"git+https://github.com/vinexhq/vinex.git"}`; none
       has `scripts`.
-- [ ] `npm_packages_bakes_the_version_into_the_launcher`: the staged `bin/vinex.js`
+- [x] `npm_packages_bakes_the_version_into_the_launcher`: the staged `bin/vinex.js`
       contains `<version>` and no placeholder.
-- [ ] `npm_packages_lists_integrities`: `integrities.txt` has seven lines, sorted, each
+- [x] `npm_packages_lists_integrities`: `integrities.txt` has seven lines, sorted, each
       `<asset> sha512-<base64>` equal to the tarball's SHA-512 (the test computes it
       itself).
-- [ ] `npm_packages_names_a_missing_archive`: with `vinex-aarch64-pc-windows-msvc.zip`
+- [x] `npm_packages_names_a_missing_archive`: with `vinex-aarch64-pc-windows-msvc.zip`
       removed, exit 1, stderr names it, `<out>` has no tarball.
-- [ ] `npm_packages_exits_2_on_a_usage_error`: no arguments → exit 2 with the usage
+- [x] `npm_packages_exits_2_on_a_usage_error`: no arguments → exit 2 with the usage
       line.
-- [ ] The launcher, run with `node` against a staged layout on the author's machine
+- [x] The launcher, run with `node` against a staged layout on the author's machine
       (not a test: Node isn't a development requirement): `node bin/vinex.js --version`
       prints `vinex <v>`; with the platform package's directory renamed, the exact two
       lines on stderr, exit 2, stdout empty. Recorded in the Handover with the command.
-- [ ] Timing: the whole `npm_packages_*` group runs in under 5 s (seven packages, six
+- [x] Timing: the whole `npm_packages_*` group runs in under 5 s (seven packages, six
       archives: no walk grows with input).
 
 ### Task 2: `npm-publish.sh`, tested against a stub registry
@@ -471,32 +471,32 @@ published package from the next `n` views. Fixture tarballs come from Task 1's
 `npm-packages.sh` with its stub, or are made directly with `tar`.
 
 **Acceptance criteria:**
-- [ ] `npm_publish_publishes_platforms_then_vinex`: empty store → seven `npm publish`
+- [x] `npm_publish_publishes_platforms_then_vinex`: empty store → seven `npm publish`
       calls, the six platform packages first and `vinex` last, each with `--tag alpha
       --access public`; exit 0.
-- [ ] `npm_publish_skips_an_equal_integrity`: the store already holds `linux-x64` with
+- [x] `npm_publish_skips_an_equal_integrity`: the store already holds `linux-x64` with
       the same integrity → it is not republished, the line says `skip`; the others
       publish; exit 0. A second run publishes nothing.
-- [ ] `npm_publish_fails_on_another_integrity`: the store holds `linux-x64@<v>` with a
+- [x] `npm_publish_fails_on_another_integrity`: the store holds `linux-x64@<v>` with a
       different integrity → exit 1 naming it; `vinex` is **never** published.
-- [ ] `npm_publish_treats_an_empty_view_as_not_published` (`NPM_STUB_VIEW=empty`) and
+- [x] `npm_publish_treats_an_empty_view_as_not_published` (`NPM_STUB_VIEW=empty`) and
       `…_an_e404_as_not_published` (`e404`) → publishes.
-- [ ] `npm_publish_fails_on_any_other_error` (`NPM_STUB_VIEW=error`: exit 1, stderr
+- [x] `npm_publish_fails_on_any_other_error` (`NPM_STUB_VIEW=error`: exit 1, stderr
       `ETIMEDOUT`) → exit 1, no `npm publish` call at all.
-- [ ] `npm_publish_waits_for_a_lagging_package`: `NPM_STUB_LAG=2`,
+- [x] `npm_publish_waits_for_a_lagging_package`: `NPM_STUB_LAG=2`,
       `NPM_PUBLISH_TRIES=5`, `NPM_PUBLISH_INTERVAL_S=0` → exit 0, `vinex` published
       after the platforms are visible.
-- [ ] `npm_publish_gives_up_without_publishing_vinex`: `NPM_STUB_WITHHOLD=@vinexhq/vinex-win32-arm64`,
+- [x] `npm_publish_gives_up_without_publishing_vinex`: `NPM_STUB_WITHHOLD=@vinexhq/vinex-win32-arm64`,
       `NPM_PUBLISH_TRIES=3`, `NPM_PUBLISH_INTERVAL_S=0` → exit 1 naming
       `@vinexhq/vinex-win32-arm64`; the log has no `publish` of `vinex`; **the test
       finishes in under 1 s** (asserted with `Instant`).
-- [ ] `npm_publish_expect_refuses_another_tarball`: `--expect` with one integrity
+- [x] `npm_publish_expect_refuses_another_tarball`: `--expect` with one integrity
       altered → exit 1 naming that tarball; the stub log is **empty** (no `npm` call).
       Same for a tarball missing from the file and a listed name missing from the
       directory.
-- [ ] `npm_publish_refuses_a_version_mismatch`: a tarball whose `package.json` version
+- [x] `npm_publish_refuses_a_version_mismatch`: a tarball whose `package.json` version
       isn't `<version>` → exit 1 before any publish.
-- [ ] `npm_publish_exits_2_on_a_usage_error`.
+- [x] `npm_publish_exits_2_on_a_usage_error`.
 
 ### Task 3: `scripts/mcp-smoke.py`
 
@@ -512,17 +512,17 @@ published package from the next `n` views. Fixture tarballs come from Task 1's
 cases are small Python files written into the test's scratch directory.
 
 **Acceptance criteria:**
-- [ ] `mcp_smoke_passes_against_the_binary`: `mcp-smoke.py <binary> mcp --root
+- [x] `mcp_smoke_passes_against_the_binary`: `mcp-smoke.py <binary> mcp --root
       <scratch>` → exit 0, stdout `mcp-smoke: ok (1 tools)` (phase 4 makes it 6; the test
       checks the `ok` prefix only).
-- [ ] `mcp_smoke_fails_without_vinex_eval`: a fake server whose `tools/list` returns
+- [x] `mcp_smoke_fails_without_vinex_eval`: a fake server whose `tools/list` returns
       `[]` → exit 1, stdout names `vinex_eval`.
-- [ ] `mcp_smoke_fails_on_a_non_json_line`: a fake that prints `hello` first → exit 1.
-- [ ] `mcp_smoke_fails_when_the_server_does_not_exit`: a fake that ignores end of input
+- [x] `mcp_smoke_fails_on_a_non_json_line`: a fake that prints `hello` first → exit 1.
+- [x] `mcp_smoke_fails_when_the_server_does_not_exit`: a fake that ignores end of input
       → exit 1 after 5 s, and the fake is killed (no process left).
-- [ ] `mcp_smoke_waits_before_closing`: a fake that answers `tools/call` only after
+- [x] `mcp_smoke_waits_before_closing`: a fake that answers `tools/call` only after
       500 ms and exits at once on end of input → exit 0 (the script waited).
-- [ ] Timing: the passing case completes in under 3 s in a debug build.
+- [x] Timing: the passing case completes in under 3 s in a debug build.
 
 ### Task 4: The tarballs as release assets (18 → 25)
 
@@ -544,14 +544,14 @@ release"); `RELEASE_FILES` becomes `[&str; 25]`, and every assertion counting 18
 extra files must not disturb it (check its listing logic and say so in the Handover).
 
 **Acceptance criteria:**
-- [ ] `draft_release_*` and `verify_assets_*` tests pass with the 25 files.
-- [ ] `verify_assets_names_a_missing_npm_tarball` (new): the fixture without
+- [x] `draft_release_*` and `verify_assets_*` tests pass with the 25 files.
+- [x] `verify_assets_names_a_missing_npm_tarball` (new): the fixture without
       `npm-vinex-win32-arm64.tgz` → exit 1, stderr `missing asset
       npm-vinex-win32-arm64.tgz`. Seen failing first (before the list gained it, the
       script reports `unexpected asset` for the others instead).
-- [ ] `draft_release_refuses_a_missing_npm_tarball` (new): likewise, before calling
+- [x] `draft_release_refuses_a_missing_npm_tarball` (new): likewise, before calling
       GitHub (the stub log is empty).
-- [ ] On the pushed run (Task 6): `global` is green, its log shows seven `npm pack`
+- [x] On the pushed run (Task 6): `global` is green, its log shows seven `npm pack`
       outputs and `integrities.txt`; the `dist` artifact lists the seven tarballs;
       `install-check` stays green on every row.
 
@@ -615,15 +615,15 @@ to `omit-optional` against them, then `stop`. Record the commands and results; i
 local run is skipped, say so.
 
 **Acceptance criteria:**
-- [ ] `npm-check` green on the six runners on the draft pull request's run (Task 6);
+- [x] `npm-check` green on the six runners on the draft pull request's run (Task 6);
       the Handover links the run.
-- [ ] The `omit-optional` step's log shows the exact two launcher lines, with the
+- [x] The `omit-optional` step's log shows the exact two launcher lines, with the
       runner's key (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`,
       `win32-x64`, `win32-arm64`).
-- [ ] The `eval` step's check is byte-exact (`2\n`, nothing else on stdout).
-- [ ] Timing: each `npm-check` job finishes in under 10 min; the `smoke` step's server
+- [x] The `eval` step's check is byte-exact (`2\n`, nothing else on stdout).
+- [x] Timing: each `npm-check` job finishes in under 10 min; the `smoke` step's server
       exits within 5 s of stdin closing. Record the six job durations.
-- [ ] Nothing listens on 127.0.0.1:4873 after the local run; its scratch storage is
+- [x] Nothing listens on 127.0.0.1:4873 after the local run; its scratch storage is
       deleted.
 
 ### Task 6: alpha.1's tarballs, built once (`npm-packages.sh --release`, `npm-alpha1.yml`)
@@ -653,16 +653,16 @@ The workflow exists until H2 is done. Phase 6's last commit deletes it if H2 has
 happened; otherwise it stays, and the PR description says so.
 
 **Acceptance criteria:**
-- [ ] `npm_packages_release_verifies_before_staging`: the stub's calls are `gh release
+- [x] `npm_packages_release_verifies_before_staging`: the stub's calls are `gh release
       download v0.1.0-alpha.1 --repo vinexhq/vinex …` then one `gh attestation verify
       <archive> --repo vinexhq/vinex --signer-workflow
       vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main` per
       archive (six), then six `npm pack`; packages are versioned `0.1.0-alpha.1`.
-- [ ] `npm_packages_release_stops_on_a_failed_attestation`: one archive's verification
+- [x] `npm_packages_release_stops_on_a_failed_attestation`: one archive's verification
       fails → exit 1 naming it, no `npm pack` call.
-- [ ] `npm_packages_release_stops_on_a_checksum_mismatch`: an archive altered after
+- [x] `npm_packages_release_stops_on_a_checksum_mismatch`: an archive altered after
       `sha256.sum` → exit 1, no `npm pack`.
-- [ ] On the pushed run: `npm-pack-alpha1` green, artifact `npm-v0.1.0-alpha.1` present
+- [x] On the pushed run: `npm-pack-alpha1` green, artifact `npm-v0.1.0-alpha.1` present
       with eight files; `npm-check-alpha1` green on the six runners. The Handover records
       **the run's URL and ID** and **`integrities.txt` verbatim**.
 
@@ -700,29 +700,29 @@ happened; otherwise it stays, and the PR description says so.
 | `verify-assets.sh` with tarballs | runs only in `publish.yml`, at a human gate, so it can't be pushed red: its red is `verify_assets_names_a_missing_npm_tarball` seen failing in Task 4 (design-and-planning.md: logic of a gate-only job is tested offline) |
 
 **Acceptance criteria:**
-- [ ] The draft pull request exists; its number and URL are in the Handover.
-- [ ] One red run linked per pushed row (eleven plants: five `npm-check` steps,
+- [x] The draft pull request exists; its number and URL are in the Handover.
+- [x] One red run linked per pushed row (eleven plants: five `npm-check` steps,
       Verdaccio missing, `npm-pack-alpha1`, four `npm-check-alpha1` steps), each with the
       failing step's name and the log line that names the plant. The Verdaccio plant
       breaks `start`, which both workflows run; its run must show both `npm-check` and
       `npm-check-alpha1` red at `start`.
-- [ ] After the last drop, the branch tip's run is green and the branch holds none of
+- [x] After the last drop, the branch tip's run is green and the branch holds none of
       the plant commits (`git log origin/main..` shows only real commits).
 
 ## Phase acceptance
 
-- [ ] Tasks 1–7 ticked.
-- [ ] The gate passed on every commit of the phase (`git rebase --exec`), test count
+- [x] Tasks 1–7 ticked.
+- [x] The gate passed on every commit of the phase (`git rebase --exec`), test count
       recorded.
-- [ ] The draft pull request's run is green: `npm-check` ×6, `npm-pack-alpha1`,
+- [x] The draft pull request's run is green: `npm-check` ×6, `npm-pack-alpha1`,
       `npm-check-alpha1` ×6, and every existing job (`global`, `install-check`, `perf`,
       `gates`, `dco`, `package`, `fuzz`).
-- [ ] The Handover holds: the run URL and ID with the `npm-v0.1.0-alpha.1` artifact,
+- [x] The Handover holds: the run URL and ID with the `npm-v0.1.0-alpha.1` artifact,
       `integrities.txt` verbatim, the red runs, the six `npm-check` durations, the
       setup-node SHA and Verdaccio version.
 - [ ] Adversarial review in `reviews/m5-agents-mcp/phase-02-npm.md`, blockers and
       should-fix resolved; fixes pushed and their run recorded.
-- [ ] User-visible deviations from this plan listed for the human.
+- [x] User-visible deviations from this plan listed for the human.
 
 ## HUMAN GATE H2 — the first npm publish (after this phase; agents stop at it)
 
@@ -763,3 +763,173 @@ has no provenance (published by hand); provenance starts with alpha.2, published
 alpha.2.
 
 ## Handover
+
+### Commits
+
+`12e0109..2737a3a` on `feat/mcp-server` (base `12e0109`, phase 1's review resolution):
+
+| Commit | Task |
+|---|---|
+| `74060af` feat(npm): the launcher and npm-packages.sh | 1 |
+| `18a55bf` feat(npm): npm-publish.sh | 2 |
+| `fff0437` feat(npm): mcp-smoke.py | 3 |
+| `776f176` feat(release): the npm tarballs as release assets | 4 |
+| `5ce2dea` ci(npm): npm-check with a pinned Verdaccio | 5 |
+| `8773ff5` ci(npm): alpha.1's tarballs, built once and checked | 6 |
+| `76bfcda` fix(mcp): the home-refusal test on Windows | first CI run (phase 1's test) |
+| `2737a3a` test(mcp): the 50,000-key reader test allows 1 s | first CI run (phase 1's test) |
+
+The last two fix phase 1 unit tests that the first Windows run of `gates` found
+(phase 1 had compiled its Windows code with the Windows clippy only): the home-refusal
+test expected the `\\?\` path that `display_path` strips; the 50,000-key reader test
+took 209 ms on `windows-latest` against its 200 ms bound (now 1 s, which still catches a
+quadratic reader; the 200 ms target is met locally, about 100 ms).
+
+### Gate (per commit)
+
+The gate script is phase 1's (`set -euo pipefail`; nextest, clippy, fmt, `calc --check
+SPEC.md`, the oracle, the Windows clippy, chained with `&&`, logged per commit). Seen
+exiting 1 with its first step made to fail and with its third (a stub `cargo` failing
+`fmt`) before it was relied on.
+
+`git rebase --exec <gate> 74060af` over `18a55bf..8773ff5`, after `74060af`'s own: PASS on
+all six (811, 822, 827, 829, 829, 833 tests). `76bfcda` and `2737a3a` gated at commit
+(`<gate> && git commit`): PASS, 833 tests each. A first `rebase --exec` stopped at the
+tip on `npm_publish_gives_up_without_publishing_vinex` (1.02 s against its 1 s bound
+under the whole suite's load); the bound became 5 s in Task 2's commit (fixup, branch
+not yet pushed) and the range was re-gated.
+
+**Tests at the tip: 833** (phase 1 ended at 811).
+
+### Offline evidence
+
+Every new script test was seen failing first, or, where the script came first, under a
+mutation of the script (one per test; the mutants and their red results are in the
+session log): publish's skip, other-integrity, empty, E404, other error, lag, give-up
+(also with the interval ignored: 21.6 s), each `--expect` case, version and usage;
+`mcp-smoke.py`'s five cases (the no-exit case also with the process-group kill removed:
+the fake's child survived); `--release`'s attestation, checksum and tag checks.
+`shellcheck` is clean on the four new shell scripts; `actionlint` on both workflows.
+
+Timings: `npm_packages_*` about 1.4 s each (the group runs in parallel, < 5 s);
+`npm_publish_*` 1–3 s each (the give-up run itself < 5 s, see deviations);
+`mcp_smoke_passes_against_the_binary` 0.5 s (< 3 s); the no-exit case 5.1 s.
+
+### Local run (Task 5)
+
+On the author's machine (macOS arm64, Node 25.8.1, npm 11.5.2), scratch `HOME`, npm
+config and caches, `RUNNER_TEMP=/private/tmp/m5local/runner`: the six alpha.1 archives
+downloaded (`shasum -c sha256.sum`: OK), the darwin-arm64 one rebuilt in the same layout
+with the branch's debug binary (`dist` isn't installed here, so not `dist build
+--artifacts=local`), `npm-packages.sh` → seven tarballs, then `npm-check.sh` `start`
+(12 s), `version`, `eval`, `smoke` (`mcp-smoke: ok (1 tools)`), `install-global`,
+`omit-optional` (exit 2, the exact two lines with `darwin-arm64`), `stop`: all exit 0.
+After `stop`, nothing listens on 127.0.0.1:4873 (`lsof`) and the state directory is gone.
+The first local run found that `stop` left Verdaccio running: here `node` is a Volta
+shim whose child is the real node; `stop` now stops the whole process tree (`pgrep -P`)
+and waits for the port to close. A `version` run with no registry exits 1 with its
+message.
+
+`npm-packages.sh --release v0.1.0-alpha.1` run locally against the real release (read
+only: download and `gh attestation verify`): exit 0, the same seven integrities as CI's
+below. A real `gh attestation verify` of a tampered archive exits 1.
+
+### CI
+
+Draft pull request **#10**, https://github.com/vinexhq/vinex/pull/10 ("M5: agents (MCP)").
+
+Pins: `actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0` (Node 24);
+Verdaccio **7.2.0** (the latest 7.x on 2026-12-12), its lock 251 packages, all from
+registry.npmjs.org. Verdaccio's user API worked as the plan says (`PUT
+/-/user/org.couchdb.user:ci` → a token).
+
+Green run of `2737a3a` before the plants: Release
+[49052102091](https://github.com/vinexhq/vinex/actions/runs/49052102091), npm alpha.1
+[49052102083](https://github.com/vinexhq/vinex/actions/runs/49052102083), CI 49052102106,
+Dependencies 49052102085. `global` packs seven tarballs (seven `npm notice filename`
+lines) and prints `integrities.txt`; the `dist` artifact holds the 25 files;
+`install-check` green on all nine rows.
+
+`npm-check` job durations (run 49052102091): ubuntu-22.04 31 s, ubuntu-22.04-arm 21 s,
+macos-15 48 s, macos-15-intel 89 s, windows-2022 64 s, windows-11-arm 88 s (< 10 min
+each). On windows-11-arm, `omit-optional` logged
+`error[path]: the package @vinexhq/vinex-win32-arm64@0.1.0-alpha.1 is missing; …` and the
+hint line, exactly; `eval`'s stdout was exactly `2\n`; `smoke` `mcp-smoke: ok (1 tools)`.
+
+After the last drop, the tip `2737a3a` ran again, green: Release
+[49057854608](https://github.com/vinexhq/vinex/actions/runs/49057854608), npm alpha.1
+[49057854561](https://github.com/vinexhq/vinex/actions/runs/49057854561), CI
+[49057854597](https://github.com/vinexhq/vinex/actions/runs/49057854597) (with `fuzz`),
+Dependencies 49057854545: 42 checks pass, `draft-release` and `release-check` skipped
+(dispatch only). `git log origin/main..` holds no plant commit.
+
+### For H2: the artifact
+
+**Run ID 49052102083** (npm alpha.1, commit `2737a3a`, before any plant), artifact
+**`npm-v0.1.0-alpha.1`** (id 16649796888, eight files, expires 2027-03-13):
+`gh run download 49052102083 -n npm-v0.1.0-alpha.1 -D out/`. `npm-check-alpha1` ran
+these files green on the six runners in that run. Downloaded and checked here: the
+integrities match the files, and `npm-vinex.tgz`'s launcher carries no plant.
+`integrities.txt`, verbatim:
+
+```
+npm-vinex-darwin-arm64.tgz sha512-uzcgYlPbTf9aK0uuet6o9s118WkM8pt5pgVWB0l6dzNgs1XAwUWMLqHDJ1PiansdPylDsHQj6swQt/yCwnmYbQ==
+npm-vinex-darwin-x64.tgz sha512-k7FADcDqp0Qq6pMtFFA9B8KvwlOqSAdgkN5eTDT1rZdPWmsoMqXnv86p23LQO5eUs2DHbJk3OH/WDT0X9yi7Xw==
+npm-vinex-linux-arm64.tgz sha512-P046NGWcWuVxcOr9JRVDpckXLL5DqFsMdp4InwyAJbUL82V2CjYUSzyjH+3hj+Z5B1FiyZai3EsdaJcMCzDo2g==
+npm-vinex-linux-x64.tgz sha512-1/GeQIRf3c8GV+3B43UeAboLSF9ZpcpGsWVPSmTDPAT3kE3cP7o2VavZWIhRStoQsTWwLcMbgfe1HsxWzx7wdA==
+npm-vinex-win32-arm64.tgz sha512-EhNco1Hv69jKh+HqvB8qd8l8B5uH/7oJNsJ9Qd8oalOs0xlTP1P+CVb7B59vBIM6jQztWhvMPv1eYWGM/mZ5dQ==
+npm-vinex-win32-x64.tgz sha512-6wd1DfmNYr/pHgtCgh/BB3jFCa9pwUQr/jdPDSGd6g1kqeDnv2CSOnHFzP7nXKjPoTNkv4s1xHRKVy0qgqBYDA==
+npm-vinex.tgz sha512-bUnKjKigsAp+rUpbXpz3prFYSWeRNylZA9hEW0t9GUBkijWxtqBZ86apVTENk+FUwsv1kZ8uMEqikNkOrmlneQ==
+```
+
+Runs 49049967851 and 49054495655 (whose plant didn't touch the packages) listed the
+same integrities, as did a local `--release` build: `npm pack` was reproducible. Other
+plant runs built theirs from a planted launcher or script: use run 49052102083's
+artifact, never a plant run's.
+
+### Red runs (Task 7)
+
+Each plant was pushed alone as `test(ci): plant — …, to be dropped`, its runs read, then
+dropped (`git reset --hard HEAD~1`, `git push --force-with-lease`). The launcher and
+script plants reach `npm-check-alpha1` too (its tarballs are rebuilt with the branch's
+launcher and scripts), so one push shows both workflows' rows: eleven plants in seven
+pushes.
+
+| # | Check made red | Plant | Runs | Seen |
+|---|---|---|---|---|
+| 1 | npm-check / npm-check-alpha1 `npx --version` | launcher prints `vinex 0.0.0` under npx | Release 49053413277, npm alpha.1 49053413306 | 12 jobs red at `npx --version` only; log `vinex 0.0.0` then `npm-check: npx vinex@0.1.0-alpha.1 --version: expected exactly "vinex 0.1.0-alpha.1", exit 0` |
+| 2 | npm-check / npm-check-alpha1 `npx eval` | launcher writes a space to stdout before running `eval` | Release 49053906061, npm alpha.1 49053906128 | 12 jobs red at `npx eval` only; log ` 2` then `npm-check: npx vinex@0.1.0-alpha.1 eval "1 + 1": expected exactly "2", an empty stderr, exit 0` |
+| 3 | npm-check MCP smoke | `mcp-smoke.py` expects a tool named `vinex_nosuch` | Release 49054495676 (npm alpha.1 49054495655 green: no smoke step there) | 6 jobs red at `MCP smoke through npx` only; log `mcp-smoke: tools/list: no tool named vinex_eval (tools: ['vinex_eval'])` (the plant changed the condition, not the message), then `npm-check: the MCP smoke check failed` |
+| 4 | npm-check / npm-check-alpha1 `npm install -g` | `vinex`'s `bin` renamed `vinex-plant` (removing it would also break every npx step: npx runs a package's only bin, whatever its name) | Release 49055351575, npm alpha.1 49055351713 | 12 jobs red at `npm install -g` only; log `…/global/bin/vinex: not found` (exit 127), then `npm-check: the installed vinex --version: expected exactly "vinex 0.1.0-alpha.1", exit 0` |
+| 5 | npm-check / npm-check-alpha1 `npm install --omit=optional` | the expected hint changed by a word (`its cache` → `the cache`) | Release 49055941256, npm alpha.1 49055941257 | 12 jobs red at `npm install --omit=optional` only; the launcher's real lines in the log, then `npm-check: npx vinex --version without @vinexhq/vinex-<key>: expected exit 2, an empty stdout and exactly the launcher's two lines on stderr` |
+| 6 | Verdaccio missing (`start`, both workflows) | `npm ci` of `packaging/verdaccio` skipped | Release 49056578708, npm alpha.1 49056578624 | 12 jobs red at `Start the registry…` (both workflows); the later steps skipped; log `Error: Cannot find module '…/verdaccio/node_modules/verdaccio/bin/verdaccio'`, then `npm-check: Verdaccio is not answering on http://127.0.0.1:4873/ after 30 s` |
+| 7 | npm-pack-alpha1 | `gh attestation verify` given `--signer-workflow vinexhq/vinex/.github/workflows/plant.yml` | npm alpha.1 49057233809 (Release 49057233764 green: the first form doesn't attest) | `npm-pack-alpha1` red at `Build alpha.1's packages from its release`, `npm-check-alpha1` skipped; log `Error: verifying with issuer "sigstore.dev"` / `npm-packages: the attestation of vinex-aarch64-apple-darwin.tar.gz does not verify`, one pair per archive |
+
+`verify-assets.sh` with the tarballs runs only in `publish.yml` at a human gate: its red
+is `verify_assets_names_a_missing_npm_tarball`, seen failing in Task 4 (`unexpected
+asset` for the other six before the list gained them).
+
+### Deviations from this plan
+
+- **PR title** "M5: agents (MCP)", as the coordinator asked (the plan: "feat: M5 —
+  agents (MCP)").
+- `npm_publish_gives_up_without_publishing_vinex` times the publish run (not the fixture
+  build, about 1 s of `npm-packages.sh`) and allows 5 s, not 1 s: 1 s flaked at 1.02 s
+  under the whole suite. 5 s still fails a script that ignores
+  `NPM_PUBLISH_INTERVAL_S` (20 s).
+- `npm_publish_treats_an_e404_as_not_published` expects all seven published, exit 0
+  (the stub answers E404 only for what it hasn't stored).
+- Plants: the `--version` plant fires only under npx (`npm_command=exec`), so `install
+  -g`'s own `vinex --version` stays green; the `install -g` plant renames the `bin`
+  (`vinex-plant`) instead of removing it, since npx needs a bin and every npx step would
+  go red too.
+- In both workflows each check step runs when `start` passed (`if: !cancelled() &&
+  steps.start.outcome == 'success'`), so one failing step doesn't hide the next.
+- `draft-release` also `needs: npm-check`: a release run drafts nothing whose npm
+  tarballs failed their checks.
+- `npm-pack-alpha1` has `attestations: read` (as `publish.yml`'s `verify-attestations`).
+- `npm-publish.sh` reads the seven tarballs once with Python's `tarfile` (integrity,
+  name, version), not `tar` per call: it needs npm and python3 only.
+- The local run used a hand-built host archive (no `dist` here), as described above.
+- User-visible, from the phase 1 fixes (already reported): a `HOME` (or `USERPROFILE`)
+  that isn't a directory is refused with a message.
