@@ -119,12 +119,15 @@ info() {
     awk -v f="$1" -v c="$2" '$1 == f { print $c }' "$scratch/tarballs"
 }
 
-# Every tarball is there and says this version, before anything else.
+# Every tarball is there and is its package at this version, before
+# anything else.
 for key in $keys vinex; do
     file=$(asset "$key")
+    if [ "$key" = vinex ]; then pkg=vinex; else pkg="@vinexhq/vinex-$key"; fi
     [ -n "$(info "$file" 2)" ] || fail "missing tarball $file in $dir"
     got=$(info "$file" 4)
     [ "$got" != - ] || fail "cannot read $file's package.json"
+    [ "$(info "$file" 3)" = "$pkg" ] || fail "$file is not $pkg"
     [ "$got" = "$version" ] || fail "$file is version $got, not $version"
 done
 
@@ -244,12 +247,10 @@ platforms=""
 for key in $keys; do
     pkg="@vinexhq/vinex-$key"
     file=$(asset "$key")
-    [ "$(info "$file" 3)" = "$pkg" ] || fail "$file is not $pkg"
     publish "$pkg" "$file"
     platforms="$platforms $pkg=$file"
 done
 # shellcheck disable=SC2086 # one word per package
 wait_for $platforms
-[ "$(info npm-vinex.tgz 3)" = vinex ] || fail "npm-vinex.tgz is not vinex"
 publish vinex npm-vinex.tgz
 wait_for vinex=npm-vinex.tgz

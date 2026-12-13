@@ -3242,3 +3242,25 @@ fn npm_publish_goes_on_when_vinex_is_ours() {
         "{out}"
     );
 }
+
+/// M5 phase 2 (review N2): a tarball under another package's name stops the
+/// script before any npm call, not after the packages before it.
+#[test]
+fn npm_publish_refuses_a_misnamed_tarball_before_any_publish() {
+    let fixture = NpmFixture::tarballs("publish-swapped");
+    let out = fixture.out();
+    let (x64, arm64) = (
+        out.join("npm-vinex-linux-x64.tgz"),
+        out.join("npm-vinex-linux-arm64.tgz"),
+    );
+    std::fs::rename(&x64, out.join("swap")).unwrap();
+    std::fs::rename(&arm64, &x64).unwrap();
+    std::fs::rename(out.join("swap"), &arm64).unwrap();
+    let (code, stdout, err) = fixture.publish(&[], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "npm-publish: npm-vinex-linux-x64.tgz is not @vinexhq/vinex-linux-x64\n"
+    );
+    assert!(fixture.npm_calls().is_empty(), "{:#?}", fixture.npm_calls());
+}
