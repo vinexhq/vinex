@@ -379,6 +379,10 @@ pub enum Step {
     Run(Job),
     /// `notifications/cancelled` for the call with this key ([`Job::key`]).
     Cancel(String),
+    /// An error for a `tools/call` with this key: written now, unless a
+    /// call with the same `id` is waiting or running, which the line then
+    /// only duplicates (SPEC §15.2).
+    Refused { key: String, line: String },
 }
 
 impl Job {
@@ -489,7 +493,7 @@ impl Server {
     pub fn handle_line(&mut self, line: &[u8]) -> Vec<String> {
         match self.step(line) {
             None => Vec::new(),
-            Some(Step::Answer(l)) => vec![l],
+            Some(Step::Answer(l) | Step::Refused { line: l, .. }) => vec![l],
             Some(Step::Run(job)) => vec![job.run(&self.config, None)],
             Some(Step::Cancel(_)) => Vec::new(),
         }
@@ -505,7 +509,7 @@ impl Server {
         self.without_id(fail(-32600, "the line is longer than 1 MiB"))
             .and_then(|s| match s {
                 Step::Answer(l) => Some(l),
-                Step::Run(_) | Step::Cancel(_) => None,
+                Step::Run(_) | Step::Cancel(_) | Step::Refused { .. } => None,
             })
             .into_iter()
             .collect()
@@ -580,6 +584,10 @@ impl Server {
                 id: id.clone(),
                 call,
             }),
+            Err(f) if message.get("method") == Some(&json!("tools/call")) => Step::Refused {
+                key: id.to_string(),
+                line: error_line(Some(id), f),
+            },
             Err(f) => Step::Answer(error_line(Some(id), f)),
         })
     }
@@ -984,6 +992,13 @@ pub fn serve(
             Some(Step::Answer(l)) => {
                 shared.write(l);
             }
+            Some(Step::Refused { key, line }) => {
+                if shared.calls().in_flight.contains(&key) {
+                    ignored_duplicate(&mut log, &key);
+                } else {
+                    shared.write(line);
+                }
+            }
             Some(Step::Cancel(key)) => {
                 let mut calls = shared.calls();
                 match &calls.running {
@@ -1005,11 +1020,7 @@ pub fn serve(
                 let mut calls = shared.calls();
                 if calls.in_flight.contains(&key) {
                     drop(calls);
-                    let _ = writeln!(
-                        log,
-                        "vinex mcp: ignored a tools/call reusing the id {} of a call in progress",
-                        crate::commands::esc(&key)
-                    );
+                    ignored_duplicate(&mut log, &key);
                 } else if calls.waiting.len() >= MAX_WAITING {
                     drop(calls);
                     let m = format!(
@@ -1060,6 +1071,15 @@ pub fn serve(
             .0;
     }
     Ok(())
+}
+
+/// The log line for a `tools/call` reusing the `id` of a call in progress.
+fn ignored_duplicate(log: &mut impl Write, key: &str) {
+    let _ = writeln!(
+        log,
+        "vinex mcp: ignored a tools/call reusing the id {} of a call in progress",
+        crate::commands::esc(key)
+    );
 }
 
 /// Ends the process once no file is being written, and none will be: the

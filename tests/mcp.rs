@@ -2058,6 +2058,12 @@ fn cases() -> Vec<Case> {
                 );
                 let logged = m.stderr_lines().len();
                 m.notify(tool_call(1, "vinex_eval", json!({"expr": "1 + 1"})));
+                // A duplicate that fails a check is ignored all the same: an
+                // error with id 1 would read as the calculation's answer.
+                m.notify(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "nope"}}));
+                m.notify(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "vinex_eval", "arguments": [1]}}));
                 // The first response with id 1 must be the calculation's.
                 let first = loop {
                     let r = m
@@ -2073,8 +2079,8 @@ fn cases() -> Vec<Case> {
                 })?;
                 // And no other.
                 m.silent_for(1000);
-                check(m.stderr_lines().len() == logged + 1, || {
-                    format!("one stderr line for the duplicate: {:?}", m.stderr_lines())
+                check(m.stderr_lines().len() == logged + 3, || {
+                    format!("one stderr line per duplicate: {:?}", m.stderr_lines())
                 })
             },
         },
