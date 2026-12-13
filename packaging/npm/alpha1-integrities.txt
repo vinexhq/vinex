@@ -1,0 +1,7 @@
+npm-vinex-darwin-arm64.tgz sha512-uzcgYlPbTf9aK0uuet6o9s118WkM8pt5pgVWB0l6dzNgs1XAwUWMLqHDJ1PiansdPylDsHQj6swQt/yCwnmYbQ==
+npm-vinex-darwin-x64.tgz sha512-k7FADcDqp0Qq6pMtFFA9B8KvwlOqSAdgkN5eTDT1rZdPWmsoMqXnv86p23LQO5eUs2DHbJk3OH/WDT0X9yi7Xw==
+npm-vinex-linux-arm64.tgz sha512-P046NGWcWuVxcOr9JRVDpckXLL5DqFsMdp4InwyAJbUL82V2CjYUSzyjH+3hj+Z5B1FiyZai3EsdaJcMCzDo2g==
+npm-vinex-linux-x64.tgz sha512-1/GeQIRf3c8GV+3B43UeAboLSF9ZpcpGsWVPSmTDPAT3kE3cP7o2VavZWIhRStoQsTWwLcMbgfe1HsxWzx7wdA==
+npm-vinex-win32-arm64.tgz sha512-EhNco1Hv69jKh+HqvB8qd8l8B5uH/7oJNsJ9Qd8oalOs0xlTP1P+CVb7B59vBIM6jQztWhvMPv1eYWGM/mZ5dQ==
+npm-vinex-win32-x64.tgz sha512-6wd1DfmNYr/pHgtCgh/BB3jFCa9pwUQr/jdPDSGd6g1kqeDnv2CSOnHFzP7nXKjPoTNkv4s1xHRKVy0qgqBYDA==
+npm-vinex.tgz sha512-wiK6MspzWkv/9v0IRHHgNoRNllu1NtDMo57o0x8TiEh/riFNNn/1bxNjjtAIzuagafVyfqz4AkxHWD/CVqiRXg==
