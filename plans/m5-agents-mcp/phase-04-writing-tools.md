@@ -467,12 +467,12 @@ mapping linear, the call within the CLI's time for the same 1,000 `name=value`
 arguments + 10%.
 
 **Acceptance criteria:**
-- [ ] case 9 passes; `pricing.vx` byte-identical afterwards
-- [ ] case 24's `vinex_set` rows (`wrte`, a number, nothing to set) pass
-- [ ] case 26 for case 9: byte-equal to `vinex set pricing.vx churn=3%/month --get ltv --json`
-- [ ] `vinex_set` `{"file":"pricing.vx","assignments":{"ltv":"1"}}` → `isError: true`, message `` `ltv` is a formula, not an input; set "force": true to override it ``
-- [ ] every existing `set` test in `tests/cli.rs` passes unchanged
-- [ ] 9 and the passing part of 24 leave `PENDING` (24 leaves in task 3)
+- [x] case 9 passes; `pricing.vx` byte-identical afterwards
+- [x] case 24's `vinex_set` rows (`wrte`, a number, nothing to set) pass
+- [x] case 26 for case 9: byte-equal to `vinex set pricing.vx churn=3%/month --get ltv --json`
+- [x] `vinex_set` `{"file":"pricing.vx","assignments":{"ltv":"1"}}` → `isError: true`, message `` `ltv` is a formula, not an input; set "force": true to override it ``
+- [x] every existing `set` test in `tests/cli.rs` passes unchanged
+- [x] 9 and the passing part of 24 leave `PENDING` (24 leaves in task 3)
 
 ### Task 2: D7 — refuse a write when the file changed since it was read (CLI; case 25's CLI half)
 
@@ -501,11 +501,11 @@ round-trip unit tests (BOM, CRLF, lone `\r` last line, no final newline, Markdow
 And `set --write` on `pricing.vx` 1,000 times in a loop: within +5%.
 
 **Acceptance criteria:**
-- [ ] case 25, CLI half: exit 2, `` error[path]: `pricing.vx` changed since vinex read it; nothing was written ``, hint `run the command again`; the file is the other writer's `x = 1\n`
-- [ ] the same for `vinex set pricing.vx churn=3%/month --write` with the pause
-- [ ] without the env var, every existing write test passes unchanged; a release build (`cargo build --release`, checked once, recorded) contains no `VINEX_TEST_PAUSE_BEFORE_SAVE_MS` string (`strings`/`grep -c` = 0)
-- [ ] `original_bytes` unit tests, each seen failing first (break one ending)
-- [ ] `calc --check SPEC.md` passes with the new §14.6 sentence
+- [x] case 25, CLI half: exit 2, `` error[path]: `pricing.vx` changed since vinex read it; nothing was written ``, hint `run the command again`; the file is the other writer's `x = 1\n`
+- [x] the same for `vinex set pricing.vx churn=3%/month --write` with the pause
+- [x] without the env var, every existing write test passes unchanged; a release build (`cargo build --release`, checked once, recorded) contains no `VINEX_TEST_PAUSE_BEFORE_SAVE_MS` string (`strings`/`grep -c` = 0)
+- [x] `original_bytes` unit tests, each seen failing first (break one ending)
+- [x] `calc --check SPEC.md` passes with the new §14.6 sentence
 
 ### Task 3: `vinex_calc`, the `changes` cap, six tools (cases 5b, 6b, 14, 15, 17a, 18, 24, 26)
 

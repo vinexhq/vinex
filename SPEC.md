@@ -1950,7 +1950,7 @@ the command line they are the JSON report's only error; `--help`, and
 |--------|------|
 | `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
 | `limit` | A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
-| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)). Nothing from the file is printed. |
+| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)); or a file changed since it was read ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
 | `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)), or the size of an MCP result (`--max-output`): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
@@ -2955,6 +2955,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   created in the directory. An in-place write is not atomic: a crash or a full
   disk during it can leave the file incomplete. Either way, a file swapped for
   a symlink or another file while vinex works is refused and not written.
+  So is a file whose content changed since vinex read it, checked just before
+  writing (another program saved it): `` `model.vx` changed since vinex read
+  it; nothing was written ``, exit 2. An edit saved in the instant between
+  that check and the write is still lost.
 
   A write changes only the lines it edits: every other line keeps its bytes
   and its own line ending (LF or CRLF, even when the file mixes them), and a

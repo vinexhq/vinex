@@ -3857,3 +3857,73 @@ fn the_cli_never_caps_a_report() {
         }
     }
 }
+
+/// Runs `vinex <args>` in the directory of `file`, the save paused for a
+/// second (a debug build's test hook), while another program writes
+/// `x = 1\n` to `file` during the pause.
+/// Runs vinex on `file` (holding `original`) with a pause before it writes,
+/// during which another program writes `x = 1` to the file. A launch can be
+/// slow (the system checks a new binary): if vinex read the file only after
+/// the other write, it never saw `original` and the run says nothing, so it
+/// runs again, up to 3 times, until vinex reports the change.
+fn write_during_the_pause(file: &Path, original: &str, args: &[&str]) -> common::Out {
+    let mut last = None;
+    for _ in 0..3 {
+        std::fs::write(file, original).unwrap();
+        let other = {
+            let file = file.to_path_buf();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                std::fs::write(file, "x = 1\n").unwrap();
+            })
+        };
+        let out = common::vinex(args)
+            .dir(file.parent().unwrap())
+            .env("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", "1000")
+            .run();
+        other.join().unwrap();
+        if out.stderr.contains("changed since vinex read it") {
+            return out;
+        }
+        last = Some(out.describe());
+    }
+    panic!(
+        "vinex never reported the change; the last run:\n{}",
+        last.unwrap()
+    );
+}
+
+#[test]
+fn calc_refuses_to_write_a_file_changed_since_it_was_read() {
+    let original = "# vinex 0.1\nx = 1 + 1  # => 3\n";
+    let p = temp_copy("d7-calc.vx", original);
+    let out = write_during_the_pause(&p, original, &["calc", "d7-calc.vx"]);
+    assert_eq!(out.code, Some(2), "{}", out.describe());
+    assert!(
+        out.stderr.starts_with(
+            "error[path]: `d7-calc.vx` changed since vinex read it; nothing was written\n  hint: run the command again\n"
+        ),
+        "{}",
+        out.describe()
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x = 1\n");
+}
+
+#[test]
+fn set_write_refuses_to_write_a_file_changed_since_it_was_read() {
+    let original = std::fs::read_to_string(root().join("examples/pricing.vx")).unwrap();
+    let p = temp_copy("pricing.vx", &original);
+    let out = write_during_the_pause(
+        &p,
+        &original,
+        &["set", "pricing.vx", "churn=3%/month", "--write"],
+    );
+    assert_eq!(out.code, Some(2), "{}", out.describe());
+    assert_eq!(
+        out.stderr,
+        "error[path]: `pricing.vx` changed since vinex read it; nothing was written\n  hint: run the command again\n",
+        "{}",
+        out.describe()
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x = 1\n");
+}

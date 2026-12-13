@@ -382,11 +382,11 @@ struct Dir {
 /// How a directory is opened to walk through it: for searching only, so
 /// one that can't be listed is walked, as the OS's own lookups do.
 #[cfg(target_os = "macos")]
-const SEARCH: libc::c_int = libc::O_SEARCH;
+pub(crate) const SEARCH: libc::c_int = libc::O_SEARCH;
 #[cfg(target_os = "linux")]
-const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+pub(crate) const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-const SEARCH: libc::c_int = libc::O_DIRECTORY;
+pub(crate) const SEARCH: libc::c_int = libc::O_DIRECTORY;
 
 #[cfg(unix)]
 fn c_name(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {

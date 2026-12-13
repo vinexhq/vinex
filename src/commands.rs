@@ -6,7 +6,7 @@
 use crate::ast::{Expr, Node};
 use crate::doc::{parse_doc, CellContent, Doc, Sev, Source};
 use crate::eval::{Ctx, Evaluator, Key, PlaceAt, WarnScope};
-use crate::files::{self, File, FileError, Mode};
+use crate::files::{self, Dest, File, FileError, Mode};
 use crate::parser::{parse_expression, parse_in_row, ParseError};
 use crate::report::{self, analyze};
 use crate::value::{display, display_cell, escape_controls, table_markdown, Origin, Value};
@@ -169,6 +169,16 @@ impl FileArg<'_> {
         }
     }
 
+    /// Where writing it goes; checked writable (§14.6).
+    pub fn writable(&self) -> Result<Dest, FileError> {
+        let dest = match self {
+            FileArg::Path(p) => Dest::path(p)?,
+            FileArg::Request(r) => Dest::path(&r.resolved)?,
+        };
+        files::check_writable(&dest)?;
+        Ok(dest)
+    }
+
     /// Loads it, named as given.
     pub fn load(&self) -> Result<File, FileError> {
         match self {
@@ -176,6 +186,25 @@ impl FileArg<'_> {
             FileArg::Request(r) => files::load_request(r),
         }
     }
+}
+
+/// Held while a file is written, so the process never exits (or another
+/// call writes) in the middle of a write.
+pub static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Writes `text` over `dest`, which `file` was read from: refused if the
+/// file changed since (D7, SPEC §14.6).
+pub fn save(dest: &Dest, file: &File, text: &str) -> Result<(), FileError> {
+    // Tests widen the window between reading and writing a file.
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("VINEX_TEST_PAUSE_BEFORE_SAVE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    files::save(dest, file, text)
 }
 
 pub fn load(out: &mut Output, arg: FileArg, json: bool) -> Result<File, u8> {
@@ -202,6 +231,10 @@ pub fn file_error(file: &str, e: FileError) -> (u8, serde_json::Value, String) {
         }
         FileError::Io(e) => ("path", 2, format!("cannot read `{file}`: {e}"), None),
         FileError::Write(e) => ("path", 2, format!("cannot write `{file}`: {e}"), None),
+        FileError::Changed(msg) => {
+            hint = Some("run the command again");
+            ("path", 2, msg, None)
+        }
         FileError::Internal(m) => (
             "internal",
             2,
@@ -1315,10 +1348,14 @@ pub fn check(
                 continue;
             }
         };
+        let mut dest = None;
         if calc == Some(false) && path.as_os_str() != "-" {
-            if let Err(e) = files::check_writable(path) {
-                code = combine(code, refused(out, e, &mut reports, &mut all_errors));
-                continue;
+            match arg.writable() {
+                Ok(d) => dest = Some(d),
+                Err(e) => {
+                    code = combine(code, refused(out, e, &mut reports, &mut all_errors));
+                    continue;
+                }
             }
         }
         let mut edits = Vec::new();
@@ -1509,7 +1546,10 @@ pub fn check(
             Some(false) if !edits.is_empty() => {
                 let saved = files::apply(&file, &edits)
                     .map_err(FileError::Internal)
-                    .and_then(|text| files::save(&file.path, &text));
+                    .and_then(|text| match &dest {
+                        Some(dest) => save(dest, &file, &text),
+                        None => Err(FileError::Internal("no file to write".into())),
+                    });
                 match saved {
                     Ok(()) => {
                         wrote = true;
@@ -1846,9 +1886,11 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         Err(c) => return c,
     };
     let stdin = arg.path().as_os_str() == "-";
+    let mut dest = None;
     if a.write && !stdin {
-        if let Err(e) = files::check_writable(arg.path()) {
-            return load_failed(out, &arg.display(), e, json);
+        match arg.writable() {
+            Ok(d) => dest = Some(d),
+            Err(e) => return load_failed(out, &arg.display(), e, json),
         }
     }
     let doc = match main_doc(out, &file, json) {
@@ -2528,8 +2570,8 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         } else {
             out.print(text);
         }
-    } else if let (true, Some(text)) = (!edits.is_empty(), &new_text) {
-        if let Err(e) = files::save(&file.path, text) {
+    } else if let (true, Some(text), Some(dest)) = (!edits.is_empty(), &new_text, &dest) {
+        if let Err(e) = save(dest, &file, text) {
             return load_failed(out, &file.display, e, json);
         }
         if surface == Surface::Cli && !json {
