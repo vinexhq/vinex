@@ -1695,6 +1695,29 @@ fn cases() -> Vec<Case> {
                 check(cx.read("m.vx") == before, || "m.vx changed".into())
             },
         },
+        // Review S2: a set out of time is `resource`, never a usage error
+        // about its target (the file was read in part).
+        Case {
+            id: "set-out-of-time",
+            run: |cx| {
+                cx.write("m.vx", running_balance(50_000));
+                let before = cx.read("m.vx");
+                let mut m = cx.session(&["--timeout", "1ms"])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_set",
+                    json!({"file": "m.vx", "assignments": {"t[1].value": "5"}, "write": true}),
+                ));
+                let e = tool_error(&r, "resource")?;
+                check(
+                    e["file"] == "m.vx"
+                        && e["message"]
+                            == "`m.vx` took longer than 1ms; restart vinex mcp with a higher --timeout",
+                    || format!("the error: {e}"),
+                )?;
+                check(cx.read("m.vx") == before, || "m.vx changed".into())
+            },
+        },
         Case {
             id: "19",
             run: |cx| {

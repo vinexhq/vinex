@@ -1982,7 +1982,12 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         }
         2u8
     };
+    // Out of time or memory, the file was read in part (§14.6): what looks
+    // like a wrong target (`no table t`) is that, reported as such.
     let fail = |out: &mut Output, msg: String| {
+        if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+            return code;
+        }
         out.unbounded();
         fail_with(out, "usage", msg)
     };

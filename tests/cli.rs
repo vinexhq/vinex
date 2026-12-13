@@ -1788,6 +1788,27 @@ fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
     assert!(err.contains("needs more than 64M of memory"), "{err}");
 }
 
+/// Review S2 (M5 phase 4): `set` out of time while it selects a row is a
+/// `resource` error, not a usage error about its target.
+#[test]
+fn set_out_of_time_selecting_a_row_is_a_resource_error() {
+    let mut text =
+        "# vinex 0.1\ntable t\n| value | balance = (prev(balance) ?? 0) + value |\n| - | - |\n"
+            .to_string();
+    for i in 0..50_000 {
+        text.push_str(&format!("| {} |  |\n", i % 97 + 1));
+    }
+    let f = temp_copy("set_timeout.vx", &text);
+    let p = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", p, "t[1].value=5", "--write", "--timeout", "1ms"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert_eq!(
+        err,
+        format!("error[resource]: `{p}` took longer than 1ms; raise the limit with --timeout\n")
+    );
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+}
+
 #[test]
 fn a_table_whose_cells_run_out_of_a_resource_while_shown_is_a_resource_error() {
     // The limit runs out while the table's cells are read for display, after
