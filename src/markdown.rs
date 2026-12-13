@@ -32,9 +32,13 @@ pub struct Line {
 }
 
 /// The `vinex` blocks of `src`, whose lines are `lines` (without endings)
-/// ending with `endings`, as `files::from_text` split them.
+/// ending with `endings`, as `files::from_text` split them. A leading byte
+/// order mark is skipped (§14.5), as `from_text` skips it from `lines`.
 pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
     use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+    // CommonMark renderers skip the mark; pulldown-cmark reads it as text,
+    // which turns a fence on the first line into a paragraph.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut starts = Vec::with_capacity(lines.len());
     let mut at = 0;
     for (l, e) in lines.iter().zip(endings) {
@@ -59,7 +63,6 @@ pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
     // Open tags around the current event: a fence is at the top level when
     // there are none.
     let mut depth = 0usize;
-    // A leading byte order mark is already gone (`files::from_text`).
     for (event, range) in Parser::new(src).into_offset_iter() {
         let outer = depth;
         match &event {
@@ -292,6 +295,18 @@ mod tests {
         }
         let b = of("~~~vinex\tisolated\nx\n~~~\n");
         assert_eq!(b[0].attr, "isolated");
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_skipped() {
+        // Fuzz finding: with the mark read as text, the first fence was a
+        // paragraph and `<!f` an HTML block, which calc's `# => !x` (its `>`)
+        // then closed, so a later fence became a block.
+        let plain = "```vinex\nx = 1\n<!f\ny\n";
+        let bom = format!("\u{feff}{plain}");
+        let f = crate::files::from_text(std::path::Path::new("d.md"), &bom, false);
+        assert_eq!(blocks(&bom, &f.lines, &f.endings), of(plain));
+        assert_eq!(of(plain)[0].lines.len(), 3);
     }
 
     #[test]

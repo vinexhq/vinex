@@ -3,6 +3,10 @@
 //! vinex blocks: every other byte of the file is unchanged, no line is added
 //! or removed, the document's blocks are read the same way afterwards, and
 //! a second calc changes nothing.
+//!
+//! The input goes to `from_text` as the CLI's reader would pass it, except
+//! that text the reader refuses (a NUL byte) is fuzzed too: these invariants
+//! don't rely on that refusal.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
