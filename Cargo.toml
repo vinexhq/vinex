@@ -1,6 +1,6 @@
 [package]
 name = "vinex"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2021"
 description = "Plain-text reactive calculations that humans and LLMs can read, write and trust"
 license = "MIT OR Apache-2.0"

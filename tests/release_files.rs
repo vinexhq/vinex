@@ -111,3 +111,32 @@ fn the_readme_installs_the_crates_version() {
         );
     }
 }
+
+#[test]
+fn the_changelog_has_a_dated_section_for_the_crates_version() {
+    let changelog = read("CHANGELOG.md");
+    let v = env!("CARGO_PKG_VERSION");
+    let heading = format!("## [{v}] - ");
+    let lines: Vec<&str> = changelog.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(&heading))
+        .unwrap_or_else(|| panic!("CHANGELOG.md has no line starting {heading:?}"));
+    let date = lines[at].strip_prefix(&heading).unwrap().as_bytes();
+    let digit = |i: usize| date.get(i).is_some_and(u8::is_ascii_digit);
+    assert!(
+        date.len() == 10
+            && [0, 1, 2, 3, 5, 6, 8, 9].into_iter().all(digit)
+            && date[4] == b'-'
+            && date[7] == b'-',
+        "not a YYYY-MM-DD date: {}",
+        lines[at]
+    );
+    let unreleased: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i] == "## [Unreleased]")
+        .collect();
+    assert!(
+        unreleased.len() == 1 && unreleased[0] < at,
+        "CHANGELOG.md needs exactly one `## [Unreleased]`, above {heading}"
+    );
+}

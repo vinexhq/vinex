@@ -26,7 +26,7 @@ The language is defined in [SPEC.md](SPEC.md). This repository holds the
 
 ## Install
 
-vinex 0.1.0-alpha.1 is an alpha. Alphas are GitHub *prereleases*, which
+vinex 0.1.0-alpha.2 is an alpha. Alphas are GitHub *prereleases*, which
 `releases/latest` never serves, so every command below names its tag.
 
 ### macOS and Linux
@@ -34,11 +34,11 @@ vinex 0.1.0-alpha.1 is an alpha. Alphas are GitHub *prereleases*, which
 Download the installer, then run it (it fails loudly if the download does):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh
 ```
 
 ```console
-downloading vinex 0.1.0-alpha.1 aarch64-apple-darwin
+downloading vinex 0.1.0-alpha.2 aarch64-apple-darwin
 installing to /Users/alice/.local/bin
   vinex
 everything's installed!
@@ -47,7 +47,7 @@ everything's installed!
 Or pipe it to `sh`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh | sh
 ```
 
 Careful in scripts: when the tag doesn't exist (a mistyped version), `curl` fails, `sh`
@@ -61,7 +61,7 @@ The Linux binaries are static (musl): no glibc version is needed.
 In PowerShell or `cmd`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.ps1 | iex"
 ```
 
 This is the way to install on Windows. It puts `vinex.exe` in `.local\bin` under
@@ -76,7 +76,7 @@ the sh installer would run there, but untested, and without adding vinex to the 
 `PATH` or shell file edits.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh -o vinex-installer.sh && VINEX_UNMANAGED_INSTALL="$HOME/bin" sh vinex-installer.sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh -o vinex-installer.sh && VINEX_UNMANAGED_INSTALL="$HOME/bin" sh vinex-installer.sh
 ```
 
 `<dir>` is created if needed, and isn't added to `PATH`: in GitHub Actions, append it
@@ -154,7 +154,7 @@ one-liners don't set it. What the installers and releases guarantee is in
 With a Rust toolchain (1.100 or newer); `--version` is needed for a prerelease:
 
 ```sh
-cargo install vinex --version 0.1.0-alpha.1 --locked
+cargo install vinex --version 0.1.0-alpha.2 --locked
 ```
 
 ## Build
@@ -200,7 +200,7 @@ of the test suite.
 
 ## Prototype status
 
-The first alpha, **0.1.0-alpha.1**, is installable (above). It is a prototype: the
+The second alpha, **0.1.0-alpha.2**, is installable (above). It is a prototype: the
 format and the CLI may still change before 0.1.0.
 
 Implemented from the spec:
@@ -255,11 +255,14 @@ Implemented from the spec:
   `FLOOR` and `CEILING` (`s·⌊x/s⌋`, `s·⌈x/s⌉`: `FLOOR(-2.5, 2)` is `-4`), the
   `DATE` year rule, text ordering, and Excel mode's coercions (`TRUE`/`FALSE`,
   dates as serials on Excel's calendar, the reference rule)
+- agents (milestone M5): `vinex mcp --root <dir>` serves `eval`, `get`, `set`,
+  `check`, `calc` and `inputs` as MCP tools, confined to one directory;
+  `vinex agent-instructions`; npm packages
 
 Not built yet:
 
 - `import` between files, `vinex fmt`, `explain`, `add`, `delete`, `query`
-  (use `get` with a table expression), `fx update`, the MCP server
+  (use `get` with a table expression), `fx update`
 - Excel and CSV import/export
 - `OFFSET`, `INDIRECT`, `INDEX`, `MATCH`, `VLOOKUP`, `HLOOKUP`, the
   conditional aggregates (`SUMIFS`, …), most statistics,
