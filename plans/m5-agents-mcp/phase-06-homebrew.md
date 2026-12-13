@@ -459,23 +459,23 @@ at a time, each seen failing first. Build the fixture `sha256.sum` inside the te
 line.
 
 **Acceptance criteria:**
-- [ ] `homebrew_formula_writes_the_release_formula`: stdout equals the expected text
+- [x] `homebrew_formula_writes_the_release_formula`: stdout equals the expected text
       byte for byte, with the base
       `https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2`; exit 0;
       stderr empty.
-- [ ] `homebrew_formula_with_a_base_url_changes_only_the_url_prefix`: with
+- [x] `homebrew_formula_with_a_base_url_changes_only_the_url_prefix`: with
       `http://127.0.0.1:8000`, the output equals the release formula once that prefix is
       replaced; exactly four lines differ.
-- [ ] `homebrew_formula_names_an_archive_missing_from_sha256_sum`: a fixture without
+- [x] `homebrew_formula_names_an_archive_missing_from_sha256_sum`: a fixture without
       `vinex-x86_64-apple-darwin.tar.gz` → exit 1, stderr
       `sha256.sum: no line for vinex-x86_64-apple-darwin.tar.gz`, stdout empty.
-- [ ] `homebrew_formula_refuses_a_duplicated_or_malformed_line`: a repeated archive line,
+- [x] `homebrew_formula_refuses_a_duplicated_or_malformed_line`: a repeated archive line,
       and a 63-digit digest → exit 1, each named.
-- [ ] `homebrew_formula_exits_2_on_a_bad_version_or_usage`: `0.1`, `v0.1.0`, a missing
+- [x] `homebrew_formula_exits_2_on_a_bad_version_or_usage`: `0.1`, `v0.1.0`, a missing
       argument, a base ending in `/` → exit 2 with a `usage:` line.
-- [ ] Timing: `cargo nextest run homebrew_formula` < 5 s; one run of the script < 100 ms
+- [x] Timing: `cargo nextest run homebrew_formula` < 5 s; one run of the script < 100 ms
       (`time`, recorded).
-- [ ] `shellcheck scripts/homebrew-formula.sh` clean; on macOS `brew style` isn't needed
+- [x] `shellcheck scripts/homebrew-formula.sh` clean; on macOS `brew style` isn't needed
       (`brew-check` audits).
 
 ### Task 2: `vinex.rb`, the 26th attested release asset (brew-3)
@@ -505,24 +505,24 @@ line.
   approval.
 
 **Acceptance criteria:**
-- [ ] `release_file_lists_agree`: the 26 names in `release.yml`'s `subject-path`,
+- [x] `release_file_lists_agree`: the 26 names in `release.yml`'s `subject-path`,
       `draft-release.sh`'s `files` and `verify-assets.sh --list` are the same set, with
       no duplicates. Seen failing with one list lacking `vinex.rb`.
-- [ ] The existing `draft_release_*` and `verify_assets_*` tests pass with 26 files.
-- [ ] `verify_assets_fails_when_npm_tarballs_are_swapped`: the fixture's
+- [x] The existing `draft_release_*` and `verify_assets_*` tests pass with 26 files.
+- [x] `verify_assets_fails_when_npm_tarballs_are_swapped`: the fixture's
       `npm-vinex-linux-x64.tgz` and `npm-vinex-linux-arm64.tgz` swapped → exit 1, stderr
       `npm-vinex-linux-arm64.tgz is @vinexhq/vinex-linux-x64, not @vinexhq/vinex-linux-arm64`.
-- [ ] `verify_assets_fails_when_vinex_rb_is_missing`: stderr `missing asset vinex.rb`,
+- [x] `verify_assets_fails_when_vinex_rb_is_missing`: stderr `missing asset vinex.rb`,
       exit 1.
-- [ ] `verify_assets_fails_when_vinex_rb_disagrees_with_sha256_sum`: one digest changed
+- [x] `verify_assets_fails_when_vinex_rb_disagrees_with_sha256_sum`: one digest changed
       in `vinex.rb` → exit 1, stderr
       `vinex.rb: sha256 for vinex-aarch64-apple-darwin.tar.gz is not sha256.sum's`.
-- [ ] `verify_assets_fails_when_vinex_rb_names_another_version`: URLs for `v0.1.0-alpha.1`
+- [x] `verify_assets_fails_when_vinex_rb_names_another_version`: URLs for `v0.1.0-alpha.1`
       in a `0.1.0-alpha.2` release → exit 1, naming the URL.
-- [ ] On the pushed branch, `global`'s log lists 26 files, and the `dist` artifact holds
+- [x] On the pushed branch, `global`'s log lists 26 files, and the `dist` artifact holds
       `vinex.rb`, which equals `homebrew-formula.sh` run locally on the artifact's
       `sha256.sum` (checked by hand, recorded).
-- [ ] Timing: the lists are ≤ 30 names. The new tests run in < 5 s together.
+- [x] Timing: the lists are ≤ 30 names. The new tests run in < 5 s together.
 
 ### Task 3: `brew-check` (brew-2)
 
@@ -537,19 +537,19 @@ calls `brew` and `sh scripts/homebrew-formula.sh`; tests run it against a stub `
 that logs its calls and can be told to fail one subcommand (`BREW_STUB_FAIL=test`).
 
 **Acceptance criteria:**
-- [ ] `brew_check_equivalence_passes_the_same_formula`: a `dist` whose `vinex.rb` the
+- [x] `brew_check_equivalence_passes_the_same_formula`: a `dist` whose `vinex.rb` the
       generator wrote → exit 0.
-- [ ] `brew_check_equivalence_fails_on_any_other_difference`: one added line in
+- [x] `brew_check_equivalence_fails_on_any_other_difference`: one added line in
       `<dist>/vinex.rb` → exit 1, the unified diff on stdout naming the line.
-- [ ] `brew_check_install_uses_a_local_tap`: the stub's log is exactly
+- [x] `brew_check_install_uses_a_local_tap`: the stub's log is exactly
       `tap-new --no-git vinexhq-check/tap`, `--repository vinexhq-check/tap` (to find
       the tap's directory), `install --formula vinexhq-check/tap/vinex`, `--prefix vinex`.
       The tap's `Formula/vinex.rb` is the local-mode formula.
-- [ ] `brew_check_audits_the_release_formula`: after `audit`, the tap's `Formula/vinex.rb`
+- [x] `brew_check_audits_the_release_formula`: after `audit`, the tap's `Formula/vinex.rb`
       equals `<dist>/vinex.rb` (GitHub URLs), and the log ends with
       `audit --strict --formula vinexhq-check/tap/vinex`.
-- [ ] `brew_check_fails_when_brew_fails`: `BREW_STUB_FAIL=test` → `test` exits 1.
-- [ ] **Local run** on this Mac (recorded in the Handover):
+- [x] `brew_check_fails_when_brew_fails`: `BREW_STUB_FAIL=test` → `test` exits 1.
+- [x] **Local run** on this Mac (recorded in the Handover):
   - in a scratch clone at this phase's head, `dist build --artifacts=local` and
     `--artifacts=global`, with the per-target manifest copied as `release.yml` does;
   - `homebrew-formula.sh` into the scratch `target/distrib/`;
@@ -560,10 +560,10 @@ that logs its calls and can be told to fail one subcommand (`BREW_STUB_FAIL=test
   `vinexhq-check/tap`. **Before running, note** that `brew` may install its own gems into
   Homebrew's vendor directory (seen in the design's POC). Nothing else outside the scratch
   directory may change.
-- [ ] CI: `brew-check (macos-15)` and `brew-check (ubuntu-22.04)` green on the PR (or
+- [x] CI: `brew-check (macos-15)` and `brew-check (ubuntu-22.04)` green on the PR (or
       U6's fallback taken and recorded as a deviation).
-- [ ] The five red-once runs of the table above, linked in the Handover.
-- [ ] Timing: offline tests < 5 s; each CI job < 15 min (recorded).
+- [x] The five red-once runs of the table above, linked in the Handover.
+- [x] Timing: offline tests < 5 s; each CI job < 15 min (recorded).
 
 ### Task 4: The tap's files, and `update.sh` tested offline (brew-4)
 
@@ -582,24 +582,24 @@ repository through `isolated()` (no inherited `GIT_*`), with a bare repository a
 `origin`.
 
 **Acceptance criteria:**
-- [ ] `tap_update_fetch_verifies_both_attestations_then_the_digests`: the `gh` log is
+- [x] `tap_update_fetch_verifies_both_attestations_then_the_digests`: the `gh` log is
       `release download v0.1.0-alpha.2 …`, then `attestation verify …/vinex.rb … --signer-workflow
       vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main`, then the
       same for `sha256.sum`; exit 0.
-- [ ] `tap_update_fetch_refuses_a_sha256_that_differs_from_sha256_sum` → exit 1, naming
+- [x] `tap_update_fetch_refuses_a_sha256_that_differs_from_sha256_sum` → exit 1, naming
       the archive.
-- [ ] `tap_update_fetch_refuses_a_formula_whose_attestation_fails` → exit 1, and no
+- [x] `tap_update_fetch_refuses_a_formula_whose_attestation_fails` → exit 1, and no
       digest check is reported as passed.
-- [ ] `tap_update_fetch_refuses_urls_or_a_version_for_another_release` → exit 1.
-- [ ] `tap_update_fetch_exits_2_on_a_bad_version`: `latest`, `v0.1.0`,
+- [x] `tap_update_fetch_refuses_urls_or_a_version_for_another_release` → exit 1.
+- [x] `tap_update_fetch_exits_2_on_a_bad_version`: `latest`, `v0.1.0`,
       `0.1.0;rm -rf /` → exit 2, and no `gh` call.
-- [ ] `tap_update_test_stops_at_the_first_failing_brew_step`: `BREW_STUB_FAIL=test` →
+- [x] `tap_update_test_stops_at_the_first_failing_brew_step`: `BREW_STUB_FAIL=test` →
       exit 1, no `audit` call, `untap` still called.
-- [ ] `tap_update_commit_skips_an_unchanged_formula`: exit 0, the message, no new commit,
+- [x] `tap_update_commit_skips_an_unchanged_formula`: exit 0, the message, no new commit,
       nothing pushed.
-- [ ] `tap_update_commit_commits_and_pushes_a_new_formula`: the bare `origin` has one
+- [x] `tap_update_commit_commits_and_pushes_a_new_formula`: the bare `origin` has one
       new commit `vinex 0.1.0-alpha.2` changing only `Formula/vinex.rb`.
-- [ ] `tap_update_yml_commits_only_after_both_tests`: in `update.yml`:
+- [x] `tap_update_yml_commits_only_after_both_tests`: in `update.yml`:
   - `commit`'s `needs` is exactly `[fetch, test]`;
   - only `commit` has `contents: write`;
   - `test`'s matrix is `macos-15` and `ubuntu-22.04`;
@@ -607,9 +607,9 @@ repository through `isolated()` (no inherited `GIT_*`), with a bare repository a
     `env:`).
 
   This is text checks on the file. Seen failing with `needs: fetch`.
-- [ ] `actionlint` on both tap workflows (run with the tap's directory as a fake repository
+- [x] `actionlint` on both tap workflows (run with the tap's directory as a fake repository
       root), and `shellcheck` on `update.sh`: clean.
-- [ ] Timing: the tap tests < 10 s together; `update.sh fetch` reads ≤ 20 lines.
+- [x] Timing: the tap tests < 10 s together; `update.sh fetch` reads ≤ 20 lines.
 
 ### Task 5: CONTRIBUTING, README, CHANGELOG, CLAUDE.md
 
@@ -654,11 +654,11 @@ repository through `isolated()` (no inherited `GIT_*`), with a bare repository a
     (\`verdaccio/\`) |`.
 
 **Acceptance criteria:**
-- [ ] `the_readme_installs_the_crates_version` also requires the line
+- [x] `the_readme_installs_the_crates_version` also requires the line
       `brew install vinexhq/tap/vinex`; seen failing before the README change.
-- [ ] Case 27 (README pins `vinex@0.1.0-alpha.2` and `--root` in every MCP config) still
+- [x] Case 27 (README pins `vinex@0.1.0-alpha.2` and `--root` in every MCP config) still
       green.
-- [ ] CONTRIBUTING names `vinex.rb`, 26 assets, the `npm` approval, `verify-npm`, and
+- [x] CONTRIBUTING names `vinex.rb`, 26 assets, the `npm` approval, `verify-npm`, and
       the tap's `update.yml`. Read through once, as the human will follow it at H6.
 
 ### Task 6 — HUMAN GATE H4: the tap repository (agents stop here until done)
@@ -813,9 +813,9 @@ request.
 
 ## Phase acceptance
 
-- [ ] Tasks 1–5 done: offline tests green, gate `PASS` on every commit
+- [x] Tasks 1–5 done: offline tests green, gate `PASS` on every commit
       (`git rebase --exec`), test count recorded.
-- [ ] `brew-check` green on both runners; `global` lists 26 files; the five red-once runs
+- [x] `brew-check` green on both runners; `global` lists 26 files; the five red-once runs
       linked.
 - [ ] H4 done and checked (task 6).
 - [ ] Task 7 done (jobs removed, or kept with the reason).
@@ -825,3 +825,283 @@ request.
 - [ ] brew-5 and the npm publish pass at H6 (the human's run).
 
 ## Handover
+
+
+**Commits** (base `24dcdd0`, phase 5's last), every one signed off:
+
+| Commit | Task | Gate (`git rebase --exec /private/tmp/m5p6/gate.sh 24dcdd0`) | Tests |
+|---|---|---|---|
+| `0e9ad75` feat(release): homebrew-formula.sh writes the Homebrew formula | 1 | PASS | 897 |
+| `62b8684` feat(release): vinex.rb, the 26th attested release asset | 2 | PASS | 902 |
+| `2d258fc` ci(brew): brew-check installs, tests and audits the run's formula | 3 | PASS | 910 |
+| `b7007be` feat(brew): the Homebrew tap's files, update.sh tested offline | 4 | PASS | 921 |
+| `9f016b1` docs(release): Homebrew in the README; npm and the tap in Releasing | 5 | PASS | 921 |
+
+The gate is the full one (`/private/tmp/m5p6/gate.sh`: nextest, clippy, fmt,
+`calc --check SPEC.md`, the oracle, clippy for `x86_64-pc-windows-msvc`, chained with `&&`
+under `set -euo pipefail`, logged to a file). Before it was relied on it was seen to exit
+101 with a stub `cargo` failing `nextest` (first step) and 1 with one failing `fmt`
+(third step), without `PASS`. Each commit was also gated when made (`<gate> && git commit
+-s`). Once, under a load average of 12 (another worktree building), the gate of `62b8684`
+failed on `running_out_of_a_resource_stops_the_work_at_once` (tests/evaluator.rs: 4.4 s
+with `--max-steps 1000` against 7.5 s without, where it needs under half): it passed alone
+(6.7 s run) and in the re-run gate; the commit doesn't touch that code. Not one of the
+known flakes; recorded here. `calc_keeps_acls_and_extended_attributes` passed throughout.
+**Tests at the tip: 921** (phase 5 ended at 892).
+
+**Seen failing** (tdd.md), each before the code that made it pass, unless marked:
+- Task 1: `homebrew_formula_writes_the_release_formula` (no script);
+  `…_with_a_base_url_changes_only_the_url_prefix` (0 lines differed);
+  `…_names_an_archive_missing_from_sha256_sum` (exit 0); `…_refuses_a_duplicated_or_malformed_line`
+  (exit 0 on the repeated line; also red with the hex check removed);
+  `…_exits_2_on_a_bad_version_or_usage` (exit 0/1).
+- Task 2: `release_file_lists_agree` red without `--list`, then red with only release.yml
+  lacking `vinex.rb`; `verify_assets_fails_when_vinex_rb_disagrees_with_sha256_sum` (exit 0);
+  `verify_assets_fails_when_npm_tarballs_are_swapped` (exit 0). Passed at once, then seen
+  red under a mutant: `verify_assets_fails_when_vinex_rb_is_missing` (`vinex.rb` removed
+  from the script's list), `verify_assets_fails_when_vinex_rb_names_another_version` (the
+  URL check, then the version check, each disabled), the npm version check (disabled).
+  The existing manifest-version test now gives its fixture an alpha.2 `vinex.rb` and npm
+  tarballs, so the manifest stays its only fault.
+- Task 3: `brew_check_install_uses_a_local_tap`, `brew_check_fails_when_brew_fails`,
+  `brew_check_audits_the_release_formula`, `brew_check_cleanup_uninstalls_and_untaps`
+  (each: usage error, the subcommand didn't exist); the qualified `--prefix` (log
+  mismatch). Passed at once, then red under a mutant: `…_equivalence_fails_on_any_other_difference`
+  (diff skipped), `…_install_fails_without_the_notices_in_the_prefix` (status kept 0),
+  `…_exits_2_on_a_usage_error` (`test` accepting options).
+- Task 4: every `tap_update_*` red first (no script, exit 0, or usage), except
+  `…_fetch_refuses_a_formula_whose_attestation_fails`, `…_test_stops_at_the_first_failing_brew_step`
+  and `…_commit_fails_when_git_fails`, written after the code and seen red under a mutant
+  each (attestation failure not fatal; `brew test` failure ignored; push failure ignored).
+  `tap_update_yml_commits_only_after_both_tests` red with `needs: fetch`, then under three
+  mutants (`${{ inputs.version }}` in a `run:`, `contents: write` on `fetch`, a
+  one-runner matrix).
+- Task 5: `the_readme_installs_the_crates_version` red before the README's Homebrew line.
+
+**Timings** (debug, macOS arm64): `homebrew-formula.sh` one run 0.024 s (target 100 ms);
+`cargo nextest run homebrew_formula` 0.44 s wall (5 tests; target 5 s); the four new
+`verify_assets_*` 1.8 s and `release_file_lists_agree` 0.25 s (target 5 s); `brew_check`
+1.6 s (8 tests; target 5 s); `tap_update` 1.7 s (11 tests; target 10 s). The lists are 26
+names; `update.sh fetch` reads `sha256.sum` (8 lines) and `vinex.rb` (40) once.
+
+**Lint:** `shellcheck` clean on `homebrew-formula.sh`, `brew-check.sh`, `verify-assets.sh`,
+`draft-release.sh` and `packaging/homebrew-tap/update.sh`; `actionlint` clean on
+`release.yml`, and on the tap's `update.yml` and `test.yml` with the tap's directory copied
+to a scratch git repository as its root.
+
+**Local run (task 3)**, macOS arm64, Homebrew 5.1.1, in a scratch clone of `62b8684` with
+task 3's files (`/private/tmp/m5p6/clone`, removed): dist 0.34.0 downloaded and checked
+against `.github/dist-sha256.txt` (`cargo-dist-aarch64-apple-darwin.tar.xz: OK`);
+`dist build --artifacts=local --target aarch64-apple-darwin` (14.7 s), the per-target
+manifest copied as `release.yml` does, `dist build --artifacts=global`. This Mac builds only
+its own archive, so the three other Unix archives were stand-in files with their lines
+added to `sha256.sum` (the arm64 macOS formula downloads only its own archive; the audit
+doesn't fetch). `homebrew-formula.sh` wrote `vinex.rb`; `python3 -I -m http.server --bind
+127.0.0.1 8738`; `HOMEBREW_NO_AUTO_UPDATE`, `_ANALYTICS`, `_ENV_HINTS`,
+`_INSTALL_CLEANUP` set, and `HOMEBREW_CACHE`, `HOMEBREW_LOGS`, `HOMEBREW_TEMP` under
+`/private/tmp/m5p6`. `equivalence` exit 0 (0.04 s), `install` exit 0 (6.1 s; the three
+files found under `/opt/homebrew/opt/vinex`), `test` exit 0 (3.9 s), `audit` exit 0 (5.5 s).
+`/opt/homebrew/Cellar/vinex/0.1.0-alpha.2/bin/vinex --version` → `vinex 0.1.0-alpha.2`.
+With a planted `desc` ending in `.`, `audit` exited 1: `line 4, col 86: Description
+shouldn't end with a full stop.` Then `cleanup` exit 0; `brew list vinex` → `No available
+formula with the name "vinex"`, exit 1; `brew tap` doesn't list `vinexhq-check/tap`;
+`/opt/homebrew/bin/vinex`, `/opt/homebrew/Cellar/vinex` and
+`/opt/homebrew/Library/Taps/vinexhq-check` absent. **Changed outside `/private/tmp`:**
+`brew test` and `brew audit` installed three gems into Homebrew's vendor bundle
+(`/opt/homebrew/Library/Homebrew/vendor/bundle`: `drb-2.2.3`, `minitest-6.0.2`,
+`rexml-3.4.4`), as the design's POC foresaw. `brew tap` and `brew list --versions` are
+the same before and after. No `brew upgrade`, no auto-update.
+
+**CI.**
+- `2d258fc`, Release run [49123881018](https://github.com/vinexhq/vinex/actions/runs/49123881018),
+  green: `global` logs `target/distrib/ holds 26 files:` and the formula; `brew-check
+  (ubuntu-22.04)` 82 s and `brew-check (macos-15)` 63 s (target 15 min), Homebrew 7.0.20
+  and 7.0.19 on the runners. Its `dist` artifact (26 files) downloaded to
+  `/private/tmp/m5p6/artifact-49123881018`: `homebrew-formula.sh 0.1.0-alpha.2
+  <artifact>/sha256.sum` is byte-identical to the artifact's `vinex.rb` (`cmp`; sha256
+  `533152ff…51fa3e`). `verify-assets.sh` run on that artifact with a pass-through `gh`
+  (a pull request's run has no attestations): exit 0, so the new `vinex.rb` and npm-name
+  checks pass on real bytes.
+- On ubuntu-22.04, `brew install` also installed Homebrew's `glibc` 2.39 and `gcc` 16.2.0
+  (with binutils, gmp, isl, mpfr, libmpc, lz4, xz, zlib-ng-compat, zstd and
+  linux-headers) as implicit dependencies: Homebrew does so on a Linux older than its own
+  baseline for a formula without bottles, although vinex is a static musl binary. See
+  "For the human".
+- Tip `9f016b1`, all green: Release [49127313229](https://github.com/vinexhq/vinex/actions/runs/49127313229) (build ×6, `global`, `brew-check` ×2, `npm-check` ×6, `install-check` ×9, `perf` ×3, `release-scripts`; `release-check` and `draft-release` skipped, as on any pull request), CI [49127313235](https://github.com/vinexhq/vinex/actions/runs/49127313235) (`gates` ×3, `fuzz`, `dco`, `package`), npm alpha.1 [49127313246](https://github.com/vinexhq/vinex/actions/runs/49127313246), Dependencies [49127313222](https://github.com/vinexhq/vinex/actions/runs/49127313222). No job re-run.
+
+**Red runs** (each plant pushed as `test(ci): plant — …, to be dropped`, its runs read,
+then dropped with `git reset --hard HEAD~1` and `git push --force-with-lease`):
+
+| # | Check made red | Plant | Run | Seen |
+|---|---|---|---|---|
+| 1 | `brew-check` install | `homebrew-formula.sh` flips the last hex digit of **every** `sha256`, only with a `<base-url>` | Release [49125011892](https://github.com/vinexhq/vinex/actions/runs/49125011892) | both jobs red at `brew install from a local tap`: `Formula vinex (0.1.0-alpha.2) reports different checksum: a6364d01…` (ubuntu-22.04), `…: 9bfc59d7…` (macos-15); `URL equivalence` red as well (as the plan expects), `brew test` skipped, `brew audit` green |
+| 2 | `brew-check` test | `test do` expects `vinex 0.0.0` (both modes) | Release [49125738783](https://github.com/vinexhq/vinex/actions/runs/49125738783) | both jobs red at `brew test`: `Minitest::Assertion: Expected: "vinex 0.0.0"` / `Actual: "vinex 0.1.0-alpha.2"`; install green |
+| 3 | `brew-check` audit | `desc` ends in `.` (both modes) | the same run | both jobs red at `brew audit --strict of the published formula`: `line 4, col 86: Description shouldn't end with a full stop.` |
+| 4 | `brew-check` URL equivalence (S14) | a second `version` line, only with a `<base-url>` | the same run | both jobs red at `URL equivalence`: the diff's `+  version "0.1.0-alpha.2"`, then `brew-check: the formula for http://127.0.0.1:8738 differs from vinex.rb in more than its URL prefix` |
+| 5 | `verify-assets.sh` with `vinex.rb` (via `global`'s list check) | `global` doesn't write `vinex.rb` | Release [49126316181](https://github.com/vinexhq/vinex/actions/runs/49126316181) | `global` red at `Write the Homebrew formula and check the release's files`: `missing asset vinex.rb`, then `target/distrib/ holds 25 files:`; no `dist` artifact; both `brew-check` jobs skipped |
+
+Rows 2–4 were one push: they are three steps, each run whatever the one before did (`if:
+!cancelled()`), and each went red with its own message while `brew install` stayed green.
+Row 1 flips all four digests, not the first only: the first is the arm64 macOS archive's,
+so the Linux job would have stayed green. `verify-assets.sh` itself runs only in
+`publish.yml` after a real release: its offline red is
+`verify_assets_fails_when_vinex_rb_is_missing` (above). The CI workflow's `gates` jobs
+were red on the plant commits too (the offline tests catch each plant), as expected.
+
+The tap's `update.yml` and `test.yml` run first in the tap at H6 and can't be seen red
+before: their logic is `update.sh`'s, tested offline (task 4), as design-and-planning.md
+requires for a job that runs only at a human gate.
+
+**Task 7 (the alpha.1 npm jobs): kept.** H2 isn't done: `npm view vinex@0.1.0-alpha.1
+version --registry https://registry.npmjs.org` (scratch `HOME`, no login) →
+`E404 … 'vinex@0.1.0-alpha.1' could not be found`. `npm-pack-alpha1` and
+`npm-check-alpha1` stay in `npm-alpha1.yml`; the PR description says so under "Human gates
+pending". The H2 artifact (run 49062639914, artifact 16654741401) was not touched. Every
+push since phase 2 (phases 3–6) made another `npm-v0.1.0-alpha.1` artifact (21 besides
+16654741401 on 2026-12-13); they are left as phases 3–5 left theirs. H2's steps name the
+run, so they stay unambiguous; the human may delete the others.
+
+**Task 6 (H4):** not done yet (the tap doesn't exist: `gh repo view vinexhq/homebrew-tap`
+→ `Could not resolve to a Repository`). The steps are below; the read-only checks are
+recorded here once the human has done them.
+
+**Deviations from this plan.** None is user-visible in vinex's behaviour; marked
+**(user-visible)** where a user or the maintainer sees the difference.
+- **(user-visible)** README: the Homebrew section has two sentences (the plan's, plus
+  `brew uninstall vinex`), and says Homebrew 6 and later need the trust.
+- **(user-visible, maintainer)** CONTRIBUTING's "Releasing" also lists the 26 assets in
+  its introduction, fixes the stale "18 assets", and says which publish waits for which
+  check (npm doesn't wait for `verify-unknown-version`).
+- **(user-visible, maintainer)** The tap's `update.yml` keeps the formula artifact in
+  `$RUNNER_TEMP/formula/` and `fetch`'s output in `$RUNNER_TEMP/out/`, not `formula/` and
+  `out/` in the checkout: on macOS's case-insensitive file system `formula/` is the
+  checkout's `Formula/`.
+- `brew-check.sh install` reads `brew --prefix vinexhq-check/tap/vinex`, not `--prefix
+  vinex`: the qualified name can't resolve to another tap's or a future core `vinex`, and
+  Homebrew 6+ trusts it (installed by that name).
+- `brew-check.sh cleanup` runs `brew uninstall --formula vinexhq-check/tap/vinex`
+  (tolerated when nothing is installed), then `brew untap` only if the tap exists, and
+  fails only when the tap stays; `brew untap` refuses a tap whose formula is installed.
+  The tap's `update.sh test` does the same at its end; a failed untap fails the step.
+- `update.sh commit` stages `Formula/vinex.rb` and compares the index (`git diff
+  --cached --quiet`): the plan's `git diff --quiet` misses the first release's file,
+  which is untracked.
+- `homebrew-formula.sh` also refuses (exit 2) a `<base-url>` that isn't a plain
+  `http(s)://` URL of `[0-9A-Za-z.:/_~%+-]` (it is written into Ruby strings). Its
+  messages for the plan's other cases: `sha256.sum: more than one line for <archive>`,
+  `sha256.sum: malformed line for <archive>`.
+- `verify-assets.sh`: besides the plan's checks, each npm tarball's `version`
+  (`npm-vinex.tgz is version 0.1.0-alpha.0, not 0.1.0-alpha.1`) and an unreadable one
+  (`<asset>: cannot read package/package.json`); for `vinex.rb`, `url <url> names none of
+  the four Unix archives` and `no url for <archive>`. The URL message is `vinex.rb: url
+  <url> is not in release v<version>`.
+- `draft-release` also `needs: brew-check` (as phase 2 made it need `npm-check`): a
+  release run drafts nothing whose formula failed its checks.
+- `brew-check` serves on port 8738; its clean-up step tolerates every failure (it runs
+  `if: always()`), and the server's log may end in a `BrokenPipeError` (Homebrew's `curl`
+  closing a connection early), which is harmless.
+- Red runs: row 1 flips all four digests; rows 2–4 shared one push (above).
+- Homebrew on the runners is 7.0.x, not 6 as the plan assumed; tap trust behaves as
+  documented for 6 (installing by the qualified name trusts it).
+- No SPEC change: SPEC.md says nothing about distribution channels (the design's §10 has
+  none for Homebrew).
+
+**For the human.**
+- On Linux older than Homebrew's baseline (seen on ubuntu-22.04), `brew install
+  vinexhq/tap/vinex` pulls in Homebrew's `glibc` and `gcc` (hundreds of MB) although vinex
+  needs neither. Homebrew adds them to formulae installed without a bottle. Avoiding it
+  would mean publishing bottles (a non-goal of the design, §14). The README doesn't
+  mention it; say if it should.
+
+### HUMAN GATE H4: the tap repository (the human's steps)
+
+Agents never create the repository or push to it. In a shell:
+
+1. Create the repository, public and empty (no README, licence or `.gitignore`):
+   ```sh
+   gh repo create vinexhq/homebrew-tap --public --description "Homebrew tap for vinex"
+   ```
+   The name must be exactly `homebrew-tap` under `vinexhq`: `brew install
+   vinexhq/tap/vinex` resolves to it.
+2. Push the tap's four files from this branch, as yourself, signed off:
+   ```sh
+   cd <your vinex checkout>
+   git fetch origin && git checkout feat/mcp-server && git pull --ff-only
+   src="$PWD/packaging/homebrew-tap"
+   rev=$(git rev-parse --short HEAD)
+   git clone https://github.com/vinexhq/homebrew-tap.git /tmp/homebrew-tap
+   cd /tmp/homebrew-tap
+   git switch -c main
+   cp "$src/README.md" "$src/update.sh" .
+   mkdir -p .github/workflows
+   cp "$src/.github/workflows/update.yml" "$src/.github/workflows/test.yml" .github/workflows/
+   git add README.md update.sh .github/workflows/update.yml .github/workflows/test.yml
+   git status --short     # exactly four lines, each "A "
+   git commit -s -m "The tap's files, from vinex's packaging/homebrew-tap/ at $rev"
+   git push -u origin main
+   cd - && rm -rf /tmp/homebrew-tap
+   ```
+   There is no `Formula/` yet: `update.yml` writes `Formula/vinex.rb` at the first
+   release (H6), and `test.yml` runs only on changes to `Formula/**`, so this push starts
+   no run.
+3. In `vinexhq/homebrew-tap`, Settings → Actions → General:
+   - **Actions permissions:** allow actions (all, or "Allow actions created by GitHub":
+     the workflows use only `actions/checkout`, `actions/upload-artifact` and
+     `actions/download-artifact`, pinned by SHA).
+   - **Workflow permissions:** the default may stay "Read repository contents and
+     packages permissions": `update.yml`'s `commit` job asks for `contents: write` itself.
+   - No branch protection or ruleset on `main` that requires pull requests or status
+     checks: `commit` pushes `Formula/vinex.rb` to `main` directly as
+     `github-actions[bot]`. (A ruleset is fine if GitHub Actions may bypass it.)
+4. Tell the agent. It then checks, read-only, and records in this Handover:
+   ```sh
+   gh api repos/vinexhq/homebrew-tap --jq .visibility        # public
+   for p in README.md update.sh .github/workflows/update.yml .github/workflows/test.yml; do
+     gh api "repos/vinexhq/homebrew-tap/contents/$p" --jq .content | base64 -d | cmp - "packaging/homebrew-tap/$p"
+   done                                                      # no output, exit 0
+   gh workflow list --repo vinexhq/homebrew-tap              # "Update vinex", "Test the formula"
+   ```
+   It never dispatches them; if a file differs, it says which one and doesn't push.
+
+### HUMAN GATE H5 (after the pull request is ready): required checks, review, merge
+
+1. In `vinexhq/vinex`, Settings → Rules → the `main` ruleset → "Require status checks to
+   pass": add `brew-check (macos-15)`, `brew-check (ubuntu-22.04)` and the six
+   `npm-check (ubuntu-22.04)`, `npm-check (ubuntu-22.04-arm)`, `npm-check (macos-15)`,
+   `npm-check (macos-15-intel)`, `npm-check (windows-2022)`, `npm-check (windows-11-arm)`
+   (the PR description lists them as `gh pr checks` names them). Not
+   `npm-check-alpha1 (…)` or `npm-pack-alpha1`: they go once H2 is done.
+2. Review the pull request.
+3. Squash-merge it.
+
+The agent does nothing until asked.
+
+### HUMAN GATE H6 (after H5): release 0.1.0-alpha.2
+
+Before: **H2** done (alpha.1's npm packages published by hand, trusted publishing set
+for the seven, the `npm` environment; CONTRIBUTING "The first npm versions"), **H4**
+done, **H5** merged. If the release day isn't the CHANGELOG's `2026-12-13`, a pull request
+updates that heading's date first.
+
+1. Actions → `release.yml` → **Run workflow** on `main` (`gh workflow run release.yml
+   --ref main`).
+2. When the run is green, open the draft linked in its summary, check its **26** assets
+   against the summary's digests, and publish it as a **prerelease**.
+3. Watch `publish.yml`: `verify-release`, `verify-attestations` (now also `vinex.rb`'s
+   digests, URLs and version, and each npm tarball's package and version) and
+   `verify-unknown-version`. Then approve **`crates-io`** and watch `verify-crate`; approve
+   **`npm`** and watch `publish-npm` and `verify-npm` (×6).
+4. In `vinexhq/homebrew-tap`: Actions → **Update vinex** → **Run workflow** with
+   `0.1.0-alpha.2` (or `gh workflow run update.yml -R vinexhq/homebrew-tap -f
+   version=0.1.0-alpha.2`). Watch `fetch`, `test (macos-15)`, `test (ubuntu-22.04)` and
+   `commit`; `Formula/vinex.rb` appears on the tap's `main`, committed by
+   `github-actions[bot]` as `vinex 0.1.0-alpha.2`.
+5. Optionally, on a Mac: `brew install vinexhq/tap/vinex && vinex --version` →
+   `vinex 0.1.0-alpha.2`.
+
+Recovery: CONTRIBUTING "Recovery". A red check in a job running for the first time is
+usually a wrong check: re-run it. In the tap, a red `fetch` or `test` committed nothing
+(fix, dispatch again); a red `commit` after green tests can be dispatched again (`commit`
+leaves an unchanged formula as it is). After H6, only if asked, an agent reads the runs
+and records brew-5 and the npm publish in the retrospective (a follow-up docs pull
+request).
