@@ -994,6 +994,51 @@ fn set_finds_a_name_however_it_is_written() {
         .contains("rate EUR = 1.20 USD\n"));
 }
 
+/// The extended ACL entries of `p`, each as its subject's UUID, its rule
+/// and its permissions (`FFFFEEEE-… allow write`). `ls -le` names the
+/// subject, and prints a raw UUID when the name lookup fails (as it does at
+/// times while the suite runs): the UUID is the entry's own.
+#[cfg(target_os = "macos")]
+fn acl_entries(p: &Path) -> Vec<String> {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn acl_get_file(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_to_text(acl: *mut c_void, len: *mut isize) -> *mut c_char;
+        fn acl_free(obj: *mut c_void) -> c_int;
+    }
+    const ACL_TYPE_EXTENDED: c_int = 0x100;
+    let path = CString::new(p.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    let acl = unsafe { acl_get_file(path.as_ptr(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return Vec::new(); // no ACL
+    }
+    // SAFETY: `acl` is a valid ACL from `acl_get_file`; a null length
+    // pointer is allowed.
+    let text = unsafe { acl_to_text(acl, std::ptr::null_mut()) };
+    assert!(!text.is_null(), "acl_to_text failed");
+    // SAFETY: `acl_to_text` returns a NUL-terminated string, read before
+    // it is freed.
+    let entries = unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("!#"))
+        // `user:UUID:name:id:allow:write`: the name and id are looked up.
+        .map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            assert!(f.len() >= 6, "{l}");
+            format!("{} {}", f[1], f[4..].join(" "))
+        })
+        .collect();
+    // SAFETY: both were allocated by the ACL library, and freed once each.
+    unsafe {
+        acl_free(text.cast());
+        acl_free(acl);
+    }
+    entries
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn calc_keeps_acls_and_extended_attributes() {
@@ -1035,11 +1080,18 @@ fn calc_keeps_acls_and_extended_attributes() {
     };
     run("chmod", &["+a", "user:nobody allow write"]);
     run("xattr", &["-w", "com.example.tag", "hello"]);
+    // One entry, for a subject's UUID (36 characters).
+    let acl = acl_entries(&p);
+    assert!(
+        matches!(&acl[..], [e] if e.strip_suffix(" allow write").is_some_and(|u| u.len() == 36)),
+        "{acl:?}\n{}",
+        state()
+    );
     let (code, out, err) = vinex(&["calc", p.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}{err}\n{}", state());
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
-    let acl = run("ls", &["-le"]);
-    assert!(acl.contains("user:nobody allow write"), "{}", state());
+    // The same entry, compared by its subject's UUID, not by name.
+    assert_eq!(acl_entries(&p), acl, "{}", state());
     assert_eq!(
         run("xattr", &["-p", "com.example.tag"]).trim(),
         "hello",
