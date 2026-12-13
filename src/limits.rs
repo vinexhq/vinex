@@ -380,16 +380,18 @@ mod tests {
         // A built-in's work on a long text is charged in one call (one step
         // per 100 bytes): it is not one cheap step of many, so the clock is
         // read then, not only every `TICKS` checks.
+        // 50 ms leaves room for a preempted thread before the first
+        // step; the sleep is twice that.
         set(Limits {
-            timeout: Some(std::time::Duration::from_millis(1)),
+            timeout: Some(std::time::Duration::from_millis(50)),
             ..Limits::default()
         });
         assert!(step(1));
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!step(100_000));
         assert_eq!(
             exceeded(),
-            Some(Exceeded::Time(std::time::Duration::from_millis(1)))
+            Some(Exceeded::Time(std::time::Duration::from_millis(50)))
         );
         set(Limits::default());
     }
