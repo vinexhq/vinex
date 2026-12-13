@@ -36,9 +36,9 @@ and fix the spec first if the spec is what changes.
 | `tests/cli.rs` | end-to-end tests through the binary |
 | `tests/builtins.rs`, `tests/builtins/` | M3b acceptance test; the built-ins' characterisation files, whose `closed-form` references `scripts/oracle.py` recomputes |
 | `tests/safety.rs` | M1a acceptance test: every crash, hang and unsafe-write case, through the binary |
-| `tests/mcp.rs` | M5 acceptance test: the MCP server through the binary (`PENDING` lists the cases not delivered yet): the protocol, the reading tools, request paths, caps and `--max-output`, the wire rows |
+| `tests/mcp.rs` | M5 acceptance test: the MCP server through the binary (`PENDING` lists the cases not delivered yet; empty since M5 phase 5), and the drift tests that keep the tool table, the instructions, SPEC §15 and the README's client configurations in step |
 | `packaging/` | npm launcher (`packaging/npm/`) and the pinned Verdaccio for npm-check (`packaging/verdaccio/`); the Homebrew tap's files arrive in M5 phase 6 |
-| `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown; run in CI), known findings in `fuzz/KNOWN.md` |
+| `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown, eval, mcp; run in CI), committed seeds in `fuzz/seeds/<target>/`, known findings in `fuzz/KNOWN.md` |
 | `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
 | `reviews/` | adversarial reviews for the feature in progress |
 

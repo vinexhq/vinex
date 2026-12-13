@@ -134,7 +134,11 @@ jobs:
             # A target's dictionary, if any, is fuzz/<target>.dict.
             dict=()
             if [ -f "fuzz/$target.dict" ]; then dict=("-dict=$PWD/fuzz/$target.dict"); fi
-            if ! cargo +nightly fuzz run "$target" -- \
+            # Committed seeds, if any, are a second corpus: read, never written.
+            mkdir -p "fuzz/corpus/$target"
+            corpora=("fuzz/corpus/$target")
+            if [ -d "fuzz/seeds/$target" ]; then corpora+=("fuzz/seeds/$target"); fi
+            if ! cargo +nightly fuzz run "$target" "${corpora[@]}" -- \
               -max_total_time=120 -timeout=10 -rss_limit_mb=2048 -max_len=4096 "${dict[@]}"; then
               failed="$failed $target"
             fi

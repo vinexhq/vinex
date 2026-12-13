@@ -1,0 +1,13 @@
+{"jsonrpc":"2.0","id":1,"method":
+{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fuzz","version":"1"}}}
+[{"jsonrpc":"2.0","id":7,"method":"ping"}]
+{"jsonrpc":"1.0","id":3,"method":"ping"}
+{"jsonrpc":"2.0","id":1.5,"method":"ping"}
+{"jsonrpc":"2.0","id":4,"id":5,"method":"ping"}
+{"jsonrpc":"2.0","method":"tools/call","params":{"name":"vinex_calc","arguments":{"file":"a.vx"}}}
+{"jsonrpc":"2.0","id":6,"result":{}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"vinex_get","arguments":{"file":"../outside.vx","names":["x"]}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"vinex_get","arguments":{"file":"link-out.vx","names":["x"]}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"vinex_eval","arguments":{"expr":"\ud800"}}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"vinex_set","arguments":{"file":"a.vx","assignments":{"seats":14}}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"vinex_explain","arguments":{}}}
