@@ -1,7 +1,7 @@
 # Phase 4: Writing tools, limits, cancellation
 
 - **Reviewer:** Claude Opus 5.5 (fresh adversarial reviewer agent)
-- **Commits:** d633c72..7cfee53 (fixes 865ee29..40f3e8f)
+- **Commits:** d633c72..7cfee53 (fixes 865ee29..34b3838)
 - **Date:** 2026-12-13
 
 ## Changes
@@ -107,11 +107,13 @@ Actual: at 0.31 s two responses with `"id":1` (`-32602 unknown tool`, `-32602 ar
 
 ## Resolution
 
-Fix commits `865ee29..40f3e8f`. Each of `865ee29..85d8fa2` was gated (`git rebase --exec /private/tmp/m5p4/gate.sh 7cfee53`, all PASS). `40f3e8f` was gated before it was committed. The head has 880 tests. There were no blockers, so there was no re-review.
+Fix commits `865ee29..34b3838`. Each of `865ee29..85d8fa2` was gated (`git rebase --exec /private/tmp/m5p4/gate.sh 7cfee53`, all PASS). `40f3e8f` and `34b3838` were each gated before they were committed. The head has 880 tests. There were no blockers, so there was no re-review.
 
 - **CI red on `85d8fa2`**, fixed in `40f3e8f`. On Windows:
   - Case 18 took 2.06 s at best of three. Reading and parsing alone take about 2 s there, so the case is now bounded by the same call with `--timeout 1ms`, plus 1 s. It was seen red with the timeout tripping 1.5 s late.
   - `caps` differed from the CLI. The default 30 s limit ran out under load, against a CLI that has no limit, so `caps` now runs with `--timeout 10m`.
+
+  On `62bfa0e`, `max-output-before-memory` timed out on ubuntu and macos. `m5_acceptance` started every case at once, which overloaded the runners. `34b3838` runs the cases on a pool of CPU-count workers, and CI was green on it.
 
   On macOS, a `printf … | grep -q` broken-pipe race in `draft-release.sh` (an existing script) failed one test. It isn't fixed here and is listed in the Handover for the human.
 

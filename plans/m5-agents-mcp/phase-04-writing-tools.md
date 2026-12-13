@@ -785,6 +785,7 @@ Review fixes (`git rebase --exec /private/tmp/m5p4/gate.sh 7cfee53`, over these 
 | `902973d` fix(set): the CLI saves before it prints the values set | N6 | PASS | 880 |
 | `85d8fa2` docs(spec): end of input is bounded in §15.1; a line may be cut at exit | N4, N5 | PASS | 880 |
 | `40f3e8f` test(mcp): case 18 bounded by a call out of time at once; caps unlimited | CI red on `85d8fa2` | PASS (gated before the commit; the only commit after the rebase) | 880 |
+| `34b3838` test(mcp): the acceptance cases run as many at a time as there are CPUs | CI red on `62bfa0e` | PASS (gated before the commit) | 880 |
 
 The gate is the full one: nextest, clippy, fmt, `calc --check SPEC.md`, the oracle, and
 clippy for `x86_64-pc-windows-msvc`. `PENDING` is 5c, 6c, 27.
@@ -892,6 +893,18 @@ before it. The offline stub tests stand in (design-and-planning.md): twelve test
   [49099361947](https://github.com/vinexhq/vinex/actions/runs/49099361947), Dependencies
   [49099361948](https://github.com/vinexhq/vinex/actions/runs/49099361948) and npm alpha.1
   [49099361966](https://github.com/vinexhq/vinex/actions/runs/49099361966).
+- `62bfa0e` (the Handover commit), run
+  [49100657832](https://github.com/vinexhq/vinex/actions/runs/49100657832): `gates` was red
+  on ubuntu and macos. `max-output-before-memory` got no response within 10 s.
+  `m5_acceptance` started every case at once, each with its own vinex, so a 3- or 4-CPU
+  runner ran dozens of servers, and each push failed a different case's time bound.
+- `34b3838` runs the cases on a pool of `available_parallelism()` workers. Locally that
+  takes 32 s (35 s with 3 workers), as before. Its runs were all green: CI
+  [49102297476](https://github.com/vinexhq/vinex/actions/runs/49102297476) (gates on all
+  three OS, fuzz, dco, package), Release
+  [49102297448](https://github.com/vinexhq/vinex/actions/runs/49102297448), Dependencies
+  [49102297441](https://github.com/vinexhq/vinex/actions/runs/49102297441) and npm alpha.1
+  [49102297497](https://github.com/vinexhq/vinex/actions/runs/49102297497).
 - **No new CI check** in this phase, so there was nothing to see red on a dropped commit.
   `publish-npm` and `verify-npm` run only when the human publishes a release (H6): a
   pushed-then-dropped commit can't trigger them, and they can't be seen red before H6. The
