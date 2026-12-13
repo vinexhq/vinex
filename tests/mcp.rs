@@ -2951,6 +2951,17 @@ fn readme_configurations() -> Outcome {
         let v = v.trim_end_matches('.');
         check(v == VERSION, || format!("vinex@{v} isn't vinex@{VERSION}"))?;
     }
+    // The tools it names are the tools, all of them.
+    for name in tool_like_names(&readme) {
+        check(vinex::tools::tool(name).is_some(), || {
+            format!("README.md names `{name}`, which isn't a tool")
+        })?;
+    }
+    for t in vinex::tools::TOOLS {
+        check(readme.contains(&format!("`{}`", t.name)), || {
+            format!("README.md doesn't name `{}`", t.name)
+        })?;
+    }
     for line in readme.lines().filter(|l| l.contains("claude mcp add")) {
         check(line.contains("--root"), || {
             format!("without --root: {line}")
@@ -3063,6 +3074,17 @@ fn drift_2_spec_schemas_are_tools_lists() {
             tool["inputSchema"], schema,
             "{name}: SPEC §15.3 against tools/list"
         );
+    }
+    // The table's "Runs" column is each tool's command.
+    let section = spec_section("### 15.3 Tools").unwrap();
+    for t in vinex::tools::TOOLS {
+        let row = format!("| `{}` | ", t.name);
+        let line = section
+            .lines()
+            .find(|l| l.starts_with(&row))
+            .unwrap_or_else(|| panic!("SPEC §15.3's table has no row for `{}`", t.name));
+        let runs = backticked(&line[row.len()..]).first().copied();
+        assert_eq!(runs, Some(t.cli), "SPEC §15.3's Runs for `{}`", t.name);
     }
 }
 
