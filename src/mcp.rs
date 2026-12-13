@@ -307,10 +307,21 @@ impl Server {
 
     /// The answer to a line over [`MAX_LINE`] the reader discarded.
     pub fn line_too_long(&mut self) -> Vec<String> {
-        vec![error_line(
-            None,
-            fail(-32600, "the line is longer than 1 MiB"),
-        )]
+        self.without_id(fail(-32600, "the line is longer than 1 MiB"))
+            .into_iter()
+            .collect()
+    }
+
+    /// The error for a line whose `id` can't be read: sent without an `id`,
+    /// except in a 2025-06-18 session, whose errors must have one: there,
+    /// no response, and a line for stderr.
+    fn without_id(&mut self, f: Failure) -> Option<String> {
+        if self.negotiated == Some("2025-06-18") {
+            let m = "vinex mcp: ignored an unreadable line (2025-06-18 errors need an id)";
+            self.log.push(m.into());
+            return None;
+        }
+        Some(error_line(None, f))
     }
 
     /// Lines for stderr since the last call.
@@ -320,28 +331,34 @@ impl Server {
 
     fn respond(&mut self, bytes: &[u8]) -> Option<String> {
         let Ok(text) = std::str::from_utf8(bytes) else {
-            return Some(error_line(None, fail(-32700, "the line is not UTF-8")));
+            return self.without_id(fail(-32700, "the line is not UTF-8"));
         };
         let reading = match read_json(text) {
             Ok(r) => r,
-            Err(m) => return Some(error_line(None, fail(-32700, m))),
+            Err(m) => return self.without_id(fail(-32700, m)),
         };
         let message = match reading.value {
             Json::Object(o) => o,
             Json::Array(_) => {
                 let m = "batches are not supported; send one message per line";
-                return Some(error_line(None, fail(-32600, m)));
+                return self.without_id(fail(-32600, m));
             }
-            _ => {
-                return Some(error_line(
-                    None,
-                    fail(-32600, "a message must be a JSON object"),
-                ))
-            }
+            _ => return self.without_id(fail(-32600, "a message must be a JSON object")),
         };
+        // A response from the client: JSON-RPC never answers one.
+        if !message.contains_key("method")
+            && (message.contains_key("result") || message.contains_key("error"))
+        {
+            let id = message.get("id").map_or("none".into(), Json::to_string);
+            self.log.push(format!(
+                "vinex mcp: ignored a response from the client (id {})",
+                crate::commands::esc(&id)
+            ));
+            return None;
+        }
         if reading.id_repeated {
             let m = "the key `id` appears twice in one object";
-            return Some(error_line(None, fail(-32600, m)));
+            return self.without_id(fail(-32600, m));
         }
         // A notification is never answered; none has an effect yet.
         let id = message.get("id")?;
@@ -352,7 +369,7 @@ impl Server {
         };
         if !valid {
             let m = "`id` must be a text or an integer";
-            return Some(error_line(None, fail(-32600, m)));
+            return self.without_id(fail(-32600, m));
         }
         let result = self.request(&reading.repeated, &message);
         Some(match result {
@@ -952,6 +969,27 @@ mod tests {
             );
         }
         assert!(crate::tools::PANIC_NEXT_CALL.take(), "a notification ran");
+    }
+
+    #[test]
+    fn a_tools_call_without_an_id_never_reaches_a_tool() {
+        let mut s = server();
+        let init = json!({"protocolVersion": "2025-11-25"});
+        one(&mut s, &request(1, "initialize", Some(init)));
+        crate::tools::CALLS.set(0);
+        let names = crate::tools::TOOLS.iter().map(|t| t.name).chain(["nosuch"]);
+        for name in names {
+            for with_meta in [None, Some(meta(json!(MODERN)))] {
+                let mut params = json!({"name": name, "arguments": {}});
+                if let Some(m) = with_meta {
+                    params["_meta"] = m;
+                }
+                let line = json!({"jsonrpc": "2.0", "method": "tools/call", "params": params});
+                let out = s.handle_line(line.to_string().as_bytes());
+                assert_eq!(out, Vec::<String>::new(), "{line}");
+            }
+        }
+        assert_eq!(crate::tools::CALLS.get(), 0, "a tool was looked up");
     }
 
     #[test]

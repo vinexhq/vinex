@@ -438,6 +438,15 @@ thread_local! {
     /// Whether a wait of an `Mcp` on this thread ran out of time (a case
     /// runs on a thread of its own).
     static MCP_TIMED_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// stderr lines of an `Mcp` on this thread other than the `serving`
+    /// line and the `ignored` lines (SPEC §15.2).
+    static MCP_STRAY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The stray stderr lines of the `Mcp`s ended on this thread since the
+/// last call.
+pub fn mcp_stray_stderr() -> Vec<String> {
+    MCP_STRAY.with(|s| s.take())
 }
 
 /// Whether an `Mcp` wait on this thread timed out since the last call.
@@ -760,6 +769,8 @@ impl Mcp {
         }
         let stderr: String = self.errs.iter().collect();
         let earlier: String = self.stderr.iter().map(|l| format!("{l}\n")).collect();
+        self.stderr
+            .extend(stderr.lines().map(|l| l.trim_end_matches('\r').to_string()));
         Out {
             code: status.and_then(|s| s.code()),
             stdout,
@@ -775,6 +786,14 @@ impl Drop for Mcp {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let stray: Vec<String> = self
+            .stderr_lines()
+            .into_iter()
+            .filter(|l| {
+                !l.starts_with("vinex mcp: serving ") && !l.starts_with("vinex mcp: ignored ")
+            })
+            .collect();
+        MCP_STRAY.with(|s| s.borrow_mut().extend(stray));
     }
 }
 

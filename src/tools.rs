@@ -161,6 +161,8 @@ pub fn tools_list_json() -> Json {
 thread_local! {
     /// Makes the next [`call`] panic, for the server's backstop's test.
     pub(crate) static PANIC_NEXT_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many times [`call`] was entered, a tool found or not.
+    pub(crate) static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Checks the arguments of the tool `name` and runs it on `root`: the
@@ -172,6 +174,8 @@ pub fn call(
     root: &Root,
     out_limit: usize,
 ) -> Option<(Vec<u8>, bool)> {
+    #[cfg(test)]
+    CALLS.set(CALLS.get() + 1);
     let t = tool(name)?;
     #[cfg(test)]
     if PANIC_NEXT_CALL.take() {

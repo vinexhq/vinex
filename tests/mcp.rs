@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
 const PENDING: &[&str] = &[
-    "5b", "5c", "6b", "6c", "9", "14", "15", "17a", "18", "19", "20", "20b", "20c", "23a", "23b",
-    "24", "25", "26", "27",
+    "5b", "5c", "6b", "6c", "9", "14", "15", "17a", "18", "19", "20", "20b", "20c", "23b", "24",
+    "25", "26", "27",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -2249,6 +2249,12 @@ fn run_case(c: &Case, limit: Duration) -> (Run, bool) {
             Err(format!("panicked: {msg}"))
         });
     let timed_out = cx.timed_out.get() || common::mcp_timed_out();
+    // stderr holds only the `serving` line and the `ignored` lines.
+    let stray = common::mcp_stray_stderr();
+    let outcome = match outcome {
+        Ok(()) if !stray.is_empty() => Err(format!("stray stderr lines: {stray:?}")),
+        o => o,
+    };
     remove_case_dir(&cx.dir);
     let crashes = cx.crashes.take();
     let run = match outcome {
