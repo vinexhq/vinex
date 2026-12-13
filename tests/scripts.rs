@@ -1809,3 +1809,66 @@ fn install_check_unknown_version_fails_when_the_tag_exists() {
     assert!(out.contains("pipefail: exit 0, not 22;"), "{out}");
     assert!(out.contains("sh: installed .local"), "{out}");
 }
+
+/// No script or workflow pipes into a reader that can stop before the
+/// writer is done (`grep -q`, `grep -m`, `head`): under `set -o pipefail`
+/// the writer's SIGPIPE then fails the pipeline, so `printf … | grep -q`
+/// can read a match as none. Such checks match without a pipe (`case`, or
+/// bash's `[[ =~ ]]`).
+#[test]
+fn no_script_pipes_into_a_reader_that_stops_early() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for (dir, ext) in [("scripts", "sh"), (".github/workflows", "yml")] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == ext) {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 5, "{files:?}");
+    let mut found = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        for (no, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            // The command each pipe feeds: what follows a `|` that isn't
+            // part of `||`.
+            let bytes = line.as_bytes();
+            for (i, _) in line.match_indices('|') {
+                if bytes.get(i + 1) == Some(&b'|') || (i > 0 && bytes[i - 1] == b'|') {
+                    continue;
+                }
+                let words: Vec<&str> = line[i + 1..]
+                    .split(['|', ';', '&', ')'])
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect();
+                let stops = match words.first() {
+                    Some(&"head") => true,
+                    Some(&"grep") => words[1..].iter().any(|w| {
+                        matches!(*w, "--quiet" | "--silent" | "--max-count")
+                            || w.starts_with("--max-count=")
+                            || (w.starts_with('-')
+                                && !w.starts_with("--")
+                                && w.contains(['q', 'm']))
+                    }),
+                    _ => false,
+                };
+                if stops {
+                    found.push(format!(
+                        "{}:{}: {}",
+                        path.strip_prefix(root).unwrap().display(),
+                        no + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
