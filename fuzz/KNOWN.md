@@ -26,6 +26,18 @@ and explicit-stack evaluation.)
   (`actions/cache`, restored by prefix), so a cold cache starts from empty inputs. A local
   run seeds its own; to seed the `markdown` target, copy Markdown files (e.g. the blocks of
   `SPEC.md`) into `fuzz/corpus/markdown/`.
+- **Seeds** that must survive a cold cache are committed in `fuzz/seeds/<target>/`; CI
+  passes that directory as a second corpus, which libFuzzer reads but never writes. The
+  `mcp` target's three seeds are one session each: 2025-11-25, 2026-07-28, and errors.
 - **Dictionaries** live next to the targets as `fuzz/<target>.dict` and CI passes them with
   `-dict=`. `markdown.dict` holds fence, container and vinex tokens so a cold corpus reaches
-  vinex blocks quickly.
+  vinex blocks quickly; `mcp.dict` holds the protocol's methods, keys and revisions, the
+  tools and their arguments, and the fuzz world's paths.
+
+## The `mcp` target
+
+It drives `vinex::mcp::Server::handle_line` (calls run inline) on the input's lines, with
+a budget of 16 calls (`Server::set_call_budget`; past it a call gets the full-queue
+`-32603`) and per call 100,000 steps, 256 MB and 200 ms. Its world, made once per process
+in the temporary directory as `vinex-fuzz-mcp-<pid>/`, is restored by content after every
+input and is not removed at exit.

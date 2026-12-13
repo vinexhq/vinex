@@ -1,0 +1,81 @@
+# Tokens for the `mcp` target: JSON-RPC and MCP methods, the tools, their
+# arguments, the protocol revisions and the files of the fuzz world.
+
+# Methods
+"initialize"
+"notifications/initialized"
+"ping"
+"server/discover"
+"tools/list"
+"tools/call"
+"notifications/cancelled"
+"resources/list"
+
+# Tools
+"vinex_eval"
+"vinex_get"
+"vinex_set"
+"vinex_check"
+"vinex_calc"
+"vinex_inputs"
+"vinex_explain"
+
+# Keys
+"\"jsonrpc\":\"2.0\""
+"\"id\":"
+"\"method\":"
+"\"params\":"
+"\"name\":"
+"\"arguments\":"
+"\"requestId\":"
+"\"result\":"
+"\"protocolVersion\":"
+"\"capabilities\":"
+"\"clientInfo\":"
+
+# Arguments
+"\"expr\":"
+"\"file\":"
+"\"names\":"
+"\"assignments\":"
+"\"rates\":"
+"\"get\":"
+"\"write\":true"
+"\"force\":true"
+"\"check\":true"
+"\"overrides\":true"
+
+# _meta
+"\"_meta\":"
+"io.modelcontextprotocol/protocolVersion"
+"io.modelcontextprotocol/clientCapabilities"
+
+# Versions
+"2026-07-28"
+"2025-11-25"
+"2025-06-18"
+"2025-03-26"
+"2024-11-05"
+
+# Paths
+"a.vx"
+"b.md"
+"sub/c.vx"
+"link-in.vx"
+"link-out.vx"
+"../"
+"../outside.vx"
+"outside.vx"
+"-"
+
+# Values (\ud800 is the JSON escape, with its backslash)
+"\\ud800"
+"1.5"
+"null"
+"true"
+"false"
+"[]"
+"{}"
+"\"3%/month\""
+"\"ltv\""
+"\"churn\""

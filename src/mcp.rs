@@ -60,6 +60,8 @@ pub struct Server {
     /// The revision `initialize` negotiated; `None` before any.
     negotiated: Option<&'static str>,
     log: Vec<String>,
+    /// How many more `tools/call` requests it runs; `None`: no bound.
+    budget: Option<usize>,
 }
 
 /// A line read as JSON: its value, and the first key repeated in an
@@ -479,12 +481,26 @@ fn server_info() -> Json {
     json!({"name": "vinex", "version": env!("CARGO_PKG_VERSION")})
 }
 
+/// The `-32603` message for a call refused because the queue is full
+/// (SPEC §15.6), or past a server's call budget.
+pub fn queue_full_message() -> String {
+    format!("{MAX_WAITING} calls are already waiting; send the next one when one is answered")
+}
+
 impl Server {
+    /// Runs at most `n` more `tools/call` requests; past them, a call is
+    /// refused as by a full queue (the fuzz target bounds each input's
+    /// work so). `serve_stdio` sets no budget.
+    pub fn set_call_budget(&mut self, n: usize) {
+        self.budget = Some(n);
+    }
+
     pub fn new(config: Config) -> Server {
         Server {
             config: std::sync::Arc::new(config),
             negotiated: None,
             log: Vec::new(),
+            budget: None,
         }
     }
 
@@ -501,7 +517,17 @@ impl Server {
 
     /// One line (without its `\n`): what to do about it.
     pub fn step(&mut self, line: &[u8]) -> Option<Step> {
-        self.respond(line)
+        match (self.respond(line), &mut self.budget) {
+            (Some(Step::Run(job)), Some(0)) => Some(Step::Answer(error_line(
+                Some(&job.id),
+                fail(-32603, queue_full_message()),
+            ))),
+            (Some(Step::Run(job)), Some(n)) => {
+                *n -= 1;
+                Some(Step::Run(job))
+            }
+            (step, _) => step,
+        }
     }
 
     /// The answer to a line over [`MAX_LINE`] the reader discarded.
@@ -1023,10 +1049,10 @@ pub fn serve(
                     ignored_duplicate(&mut log, &key);
                 } else if calls.waiting.len() >= MAX_WAITING {
                     drop(calls);
-                    let m = format!(
-                        "{MAX_WAITING} calls are already waiting; send the next one when one is answered"
-                    );
-                    shared.write(error_line(Some(&job.id), fail(-32603, m)));
+                    shared.write(error_line(
+                        Some(&job.id),
+                        fail(-32603, queue_full_message()),
+                    ));
                 } else {
                     calls.in_flight.insert(key);
                     calls.waiting.push_back(job);
@@ -1187,6 +1213,31 @@ mod tests {
         r["error"]["code"]
             .as_i64()
             .unwrap_or_else(|| panic!("not an error: {r}"))
+    }
+
+    #[test]
+    fn past_its_call_budget_a_call_is_refused_as_by_a_full_queue() {
+        let mut s = server();
+        s.server.set_call_budget(2);
+        let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+        one(&mut s, init);
+        let call = |id: u32| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"vinex_eval","arguments":{{"expr":"1 + 1"}}}}}}"#
+            )
+        };
+        for id in [1, 2] {
+            let r = one(&mut s, &call(id));
+            assert_eq!(
+                r["result"]["structuredContent"]["value"]["display"], "2",
+                "{r}"
+            );
+        }
+        let r = one(&mut s, &call(3));
+        assert_eq!((code(&r), &r["id"]), (-32603, &json!(3)), "{r}");
+        assert_eq!(r["error"]["message"], queue_full_message(), "{r}");
+        let r = one(&mut s, r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#);
+        assert_eq!(r["result"], json!({}), "{r}");
     }
 
     #[test]
