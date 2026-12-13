@@ -6,16 +6,18 @@
 #   sh update.sh test   <formula>
 #   sh update.sh commit <formula> <version>
 #
-# fetch: downloads the release's vinex.rb and sha256.sum into <out-dir>,
+# fetch: refuses a version older than the tap's Formula/vinex.rb, then
+#   downloads the release's vinex.rb and sha256.sum into <out-dir>,
 #   verifies both were made by vinex's release.yml on main (their
 #   attestations), then checks vinex.rb agrees with the release.
 # test: puts <formula> in a local tap (vinexhq-update/tap, never this one),
 #   installs it (from the release's URLs), runs its test block and
 #   `brew audit --strict`; stops at the first failure. Then uninstalls it
 #   and removes the local tap, whatever happened.
-# commit: copies <formula> to Formula/vinex.rb, commits it as
-#   github-actions[bot] ("vinex <version>") and pushes to main; an
-#   unchanged formula (a re-run) is left as it is.
+# commit: refuses a version older than the tap's formula (again: the tap
+#   may have changed since fetch), copies <formula> to Formula/vinex.rb,
+#   commits it as github-actions[bot] ("vinex <version>") and pushes to
+#   main; an unchanged formula (a re-run) is left as it is.
 #
 # Exits 1 when a step fails, 2 on a usage error. Needs gh (GH_TOKEN) for
 # fetch, brew for test, git (with push access) for commit.
@@ -40,15 +42,78 @@ fail() {
 
 repo=vinexhq/vinex
 
-# check_version <v>: X.Y.Z or X.Y.Z-<pre>, as vinex's release tags are
+# valid_version <v>: X.Y.Z or X.Y.Z-<pre>, as vinex's release tags are
 # (without the v).
-check_version() {
+valid_version() {
     case "$1" in
-    "" | *[!0-9A-Za-z.-]*) usage ;;
+    "" | *[!0-9A-Za-z.-]*) return 1 ;;
     esac
     # Matched in awk, without a pipe into `grep -q`. The version is ARGV[1],
     # read in BEGIN: no file is opened.
-    awk 'BEGIN { exit !(ARGV[1] ~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/) }' "$1" || usage
+    awk 'BEGIN { exit !(ARGV[1] ~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/) }' "$1"
+}
+
+# check_version <v>: a typed version that isn't valid is a usage error.
+check_version() {
+    valid_version "$1" || usage
+}
+
+# older <a> <b>: exits 0 when version <a> comes before <b>, in SemVer's
+# order: X, Y and Z as numbers; a prerelease before its release; then the
+# prerelease's dot-separated identifiers in turn, numbers as numbers and
+# before words, words in ASCII order, and a list before a longer one it
+# begins (alpha < alpha.1 < alpha.2 < alpha.10 < beta < rc.1 < release).
+older() {
+    LC_ALL=C awk -v a="$1" -v b="$2" '
+    # Strings, compared as strings (never as numbers, which lose digits).
+    function str(x, y) {
+        return (x "") < (y "") ? -1 : ((x "") > (y "") ? 1 : 0)
+    }
+    # Digit strings, compared as numbers of any length.
+    function num(x, y) {
+        sub(/^0+/, "", x)
+        sub(/^0+/, "", y)
+        if (length(x) != length(y)) return length(x) < length(y) ? -1 : 1
+        return str(x, y)
+    }
+    function ident(x, y, nx, ny) {
+        nx = x ~ /^[0-9]+$/
+        ny = y ~ /^[0-9]+$/
+        if (nx && ny) return num(x, y)
+        if (nx != ny) return nx ? -1 : 1
+        return str(x, y)
+    }
+    function compare(a, b, i, j, pa, pb, ca, cb, n, m, c, k) {
+        i = index(a, "-")
+        j = index(b, "-")
+        pa = i ? substr(a, i + 1) : ""
+        pb = j ? substr(b, j + 1) : ""
+        split(i ? substr(a, 1, i - 1) : a, ca, ".")
+        split(j ? substr(b, 1, j - 1) : b, cb, ".")
+        for (k = 1; k <= 3; k++)
+            if ((c = num(ca[k], cb[k])) != 0) return c
+        if (pa == "" || pb == "") return pa == pb ? 0 : (pa == "" ? 1 : -1)
+        n = split(pa, ca, ".")
+        m = split(pb, cb, ".")
+        for (k = 1; k <= n && k <= m; k++)
+            if ((c = ident(ca[k], cb[k])) != 0) return c
+        return n == m ? 0 : (n < m ? -1 : 1)
+    }
+    BEGIN { exit compare(a, b) < 0 ? 0 : 1 }'
+}
+
+# not_older <version>: refuses <version> when the tap's Formula/vinex.rb
+# (in the current directory) is a newer vinex. The same version passes (a
+# re-run). A deliberate rollback is made by hand, by reverting the tap's
+# commit (vinex's CONTRIBUTING.md, Recovery).
+not_older() {
+    [ -e Formula/vinex.rb ] || return 0
+    current=$(sed -n 's/^  version "\([^"]*\)" *$/\1/p' Formula/vinex.rb) ||
+        fail "cannot read Formula/vinex.rb"
+    valid_version "$current" || fail "cannot read the version of Formula/vinex.rb"
+    if older "$1" "$current"; then
+        fail "the tap has vinex $current, newer than $1: dispatch the version just released"
+    fi
 }
 
 # agrees <sha256.sum> <vinex.rb> <version>: vinex.rb is release <version>'s
@@ -125,6 +190,7 @@ fetch)
     version=$1
     out=$2
     check_version "$version"
+    not_older "$version"
     gh release download "v$version" --repo "$repo" --pattern vinex.rb --pattern sha256.sum \
         --dir "$out" || fail "cannot download vinex.rb and sha256.sum of release v$version"
     for f in vinex.rb sha256.sum; do
@@ -160,6 +226,7 @@ commit)
     formula=$1
     version=$2
     check_version "$version"
+    not_older "$version"
     if ! mkdir -p Formula || ! cp "$formula" Formula/vinex.rb; then
         fail "cannot copy $formula to Formula/vinex.rb"
     fi

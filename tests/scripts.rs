@@ -4737,6 +4737,114 @@ fn tap_update_fetch_exits_2_on_a_bad_version() {
     assert_eq!(fixture.calls("gh"), Vec::<String>::new());
 }
 
+/// Writes `Formula/vinex.rb` for `version` under `dir`, as the tap holds it.
+fn write_tap_formula(dir: &Path, version: &str) {
+    std::fs::create_dir_all(dir.join("Formula")).unwrap();
+    std::fs::write(
+        dir.join("Formula/vinex.rb"),
+        brew_formula(version, &github_base(version)),
+    )
+    .unwrap();
+}
+
+/// M5 phase 6 review S1: a dispatch for a version older than the tap's
+/// formula (a pasted example, a typo) is refused before anything is
+/// downloaded.
+#[test]
+fn tap_update_fetch_refuses_a_version_older_than_the_taps() {
+    let fixture = TapFixture::new("fetch-older");
+    write_tap_formula(&fixture.dir.join("work"), "0.1.0-alpha.3");
+    let (code, out, err) = fixture.run(&["fetch", "0.1.0-alpha.2", "out"], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "update: the tap has vinex 0.1.0-alpha.3, newer than 0.1.0-alpha.2: \
+         dispatch the version just released\n"
+    );
+    assert_eq!(out, "");
+    assert_eq!(fixture.calls("gh"), Vec::<String>::new());
+}
+
+/// M5 phase 6 review S1: versions are ordered as SemVer orders them (its
+/// §11 example, then numbers that sort wrongly as strings or overflow a
+/// double): each version is refused over the next one, and the next one
+/// (and the same one) passes over it.
+#[test]
+fn tap_update_fetch_orders_versions_as_semver_does() {
+    let ascending = [
+        "0.9.0",
+        "0.10.0-alpha",
+        "0.10.0",
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+        "1.0.1-0",
+        "1.0.1-9",
+        "1.0.1-10",
+        "1.0.1-a",
+        "1.0.1",
+        "1.9.0",
+        "1.10.0",
+        "9.0.0",
+        "10.0.0-alpha.99999999999999999998",
+        "10.0.0-alpha.99999999999999999999",
+        "99999999999999999998.0.0",
+        "99999999999999999999.0.0",
+    ];
+    let fixture = TapFixture::new("fetch-order");
+    let work = fixture.dir.join("work");
+    for pair in ascending.windows(2) {
+        let (lower, higher) = (pair[0], pair[1]);
+        write_tap_formula(&work, higher);
+        let (code, _, err) = fixture.run(&["fetch", lower, "out"], &[]);
+        assert_eq!(code, Some(1), "{lower} over {higher}: {err}");
+        assert!(
+            err.starts_with(&format!(
+                "update: the tap has vinex {higher}, newer than {lower}:"
+            )),
+            "{lower} over {higher}: {err}"
+        );
+        for (current, dispatched) in [(lower, higher), (higher, higher)] {
+            write_tap_formula(&work, current);
+            let (_, _, err) = fixture.run(&["fetch", dispatched, "out"], &[]);
+            assert!(
+                !err.contains("newer than"),
+                "{dispatched} over {current}: {err}"
+            );
+        }
+    }
+}
+
+/// M5 phase 6 review S1: a tap formula whose version can't be read is
+/// reported, not taken as older.
+#[test]
+fn tap_update_fetch_refuses_a_tap_formula_without_a_version() {
+    let fixture = TapFixture::new("fetch-unreadable");
+    let work = fixture.dir.join("work");
+    write_tap_formula(&work, "0.1.0-alpha.2");
+    let formula = work.join("Formula/vinex.rb");
+    let text = std::fs::read_to_string(&formula).unwrap();
+    for broken in [
+        text.replace("  version \"0.1.0-alpha.2\"\n", ""),
+        text.replace(
+            "  version \"0.1.0-alpha.2\"\n",
+            "  version \"0.1.0-alpha.2\"\n  version \"0.1.0\"\n",
+        ),
+        text.replace("  version \"0.1.0-alpha.2\"\n", "  version \"latest\"\n"),
+    ] {
+        std::fs::write(&formula, broken).unwrap();
+        let (code, out, err) = fixture.run(&["fetch", "0.1.0-alpha.3", "out"], &[]);
+        assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(err, "update: cannot read the version of Formula/vinex.rb\n");
+    }
+    assert_eq!(fixture.calls("gh"), Vec::<String>::new());
+}
+
 /// M5 phase 6 (brew-4): `test` puts the formula in a local tap, installs it
 /// (from the public release's URLs), tests and audits it, then uninstalls
 /// it and removes the tap.
@@ -4899,6 +5007,33 @@ fn tap_update_commit_skips_an_unchanged_formula() {
     );
     assert_eq!(fixture.origin_log(), before);
     assert_eq!(fixture.git(&tap, &["rev-parse", "HEAD"]), head);
+}
+
+/// M5 phase 6 review S1: `commit` refuses to replace the tap's formula with
+/// an older vinex (the guard that holds even if `fetch`'s was bypassed);
+/// nothing is committed or pushed.
+#[test]
+fn tap_update_commit_refuses_an_older_version() {
+    let fixture = TapFixture::new("commit-older");
+    let tap = fixture.tap_repo();
+    write_tap_formula(&tap, "0.1.0-alpha.3");
+    fixture.git(&tap, &["add", "Formula/vinex.rb"]);
+    fixture.git(&tap, &["commit", "-q", "-m", "vinex 0.1.0-alpha.3"]);
+    fixture.git(&tap, &["push", "-q", "origin", "HEAD:main"]);
+    let before = fixture.origin_log();
+    let (code, out, err) = fixture.run_in(
+        &tap,
+        &["commit", "{dir}/release/vinex.rb", "0.1.0-alpha.2"],
+        &[],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "update: the tap has vinex 0.1.0-alpha.3, newer than 0.1.0-alpha.2: \
+         dispatch the version just released\n"
+    );
+    assert_eq!(fixture.origin_log(), before);
+    assert_eq!(fixture.git(&tap, &["status", "--porcelain"]), "");
 }
 
 /// M5 phase 6 (brew-4): a push that fails (origin gone) fails `commit`; a
