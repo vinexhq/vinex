@@ -151,10 +151,9 @@ pub fn markdown_name(path: &Path) -> Option<bool> {
     }
 }
 
-fn refuse(path: &Path) -> FileError {
+fn refuse(file: &str) -> FileError {
     FileError::Path(format!(
-        "vinex reads .vx and Markdown files; refusing `{}`",
-        path.display()
+        "vinex reads .vx and Markdown files; refusing `{file}`"
     ))
 }
 
@@ -631,23 +630,20 @@ fn same_file(checked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
     }
 }
 
-fn changed(path: &Path) -> FileError {
-    FileError::Path(format!(
-        "`{}` changed while vinex was reading it",
-        path.display()
-    ))
+fn changed(file: &str) -> FileError {
+    FileError::Path(format!("`{file}` changed while vinex was reading it"))
 }
 
 /// A failed check or open while loading. A file renamed over at that moment
 /// can make the system say "invalid argument" (seen on macOS): that is the
 /// file changing, not an unreadable file.
-fn read_error(path: &Path, e: std::io::Error) -> FileError {
+fn read_error(file: &str, e: std::io::Error) -> FileError {
     #[cfg(unix)]
     if e.raw_os_error() == Some(libc::EINVAL) {
-        return changed(path);
+        return changed(file);
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = file;
     FileError::Io(e)
 }
 
@@ -657,46 +653,71 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
         let s = read_bounded(std::io::stdin().lock())?;
         return Ok(from_text(path, &s, stdin_markdown));
     }
-    markdown_name(path).ok_or_else(|| refuse(path))?;
+    read_file(path, path, &path.display().to_string(), &|_| Ok(()))
+}
+
+/// [`load`] of `resolved` (an MCP request's file, SPEC §15.5), named
+/// `display` (as given) in the file and in every error. `after_open` checks
+/// the opened file before anything is read.
+pub fn load_as(
+    resolved: &Path,
+    display: &str,
+    after_open: &dyn Fn(&std::fs::File) -> Result<(), FileError>,
+) -> Result<File, FileError> {
+    read_file(Path::new(display), resolved, display, after_open)
+}
+
+/// Reads `path` (named `named`, shown as `display`): `named` and the file
+/// it resolves to must both be `.vx` or Markdown (SPEC §14.6).
+fn read_file(
+    named: &Path,
+    path: &Path,
+    display: &str,
+    after_open: &dyn Fn(&std::fs::File) -> Result<(), FileError>,
+) -> Result<File, FileError> {
+    markdown_name(named).ok_or_else(|| refuse(display))?;
     // The type is checked before opening, so a FIFO or device never blocks,
     // and symlinks are resolved: the target decides what is read.
     if !std::fs::metadata(path)
-        .map_err(|e| read_error(path, e))?
+        .map_err(|e| read_error(display, e))?
         .is_file()
     {
-        return Err(refuse(path));
+        return Err(refuse(display));
     }
-    let link = std::fs::symlink_metadata(path).map_err(|e| read_error(path, e))?;
+    let link = std::fs::symlink_metadata(path).map_err(|e| read_error(display, e))?;
     let resolved = if link.file_type().is_symlink() {
-        std::fs::canonicalize(path).map_err(|e| read_error(path, e))?
+        std::fs::canonicalize(path).map_err(|e| read_error(display, e))?
     } else {
         path.to_path_buf()
     };
-    let markdown = markdown_name(&resolved).ok_or_else(|| refuse(path))?;
+    let markdown = markdown_name(&resolved).ok_or_else(|| refuse(display))?;
     // The file may be swapped (for a symlink, a FIFO, another file) between
     // these checks and the open: the open doesn't follow a symlink or block,
     // and what was opened must be the regular file that was checked.
-    let checked = std::fs::symlink_metadata(&resolved).map_err(|e| read_error(path, e))?;
+    let checked = std::fs::symlink_metadata(&resolved).map_err(|e| read_error(display, e))?;
     if !checked.is_file() {
-        return Err(refuse(path));
+        return Err(refuse(display));
     }
     let f = match open_no_follow(&resolved, false) {
         Ok(f) => f,
-        Err(e) if is_symlink_error(&e) => return Err(refuse(path)),
-        Err(e) => return Err(read_error(path, e)),
+        Err(e) if is_symlink_error(&e) => return Err(refuse(display)),
+        Err(e) => return Err(read_error(display, e)),
     };
-    let meta = f.metadata().map_err(|e| read_error(path, e))?;
+    let meta = f.metadata().map_err(|e| read_error(display, e))?;
     if !meta.is_file() {
-        return Err(refuse(path));
+        return Err(refuse(display));
     }
     if !same_file(&checked, &meta) {
-        return Err(changed(path));
+        return Err(changed(display));
     }
+    after_open(&f)?;
     if meta.len() > MAX_INPUT {
         return Err(FileError::TooLarge);
     }
     let text = read_bounded(f)?;
-    Ok(from_text(path, &text, markdown))
+    let mut file = from_text(path, &text, markdown);
+    file.display = display.to_string();
+    Ok(file)
 }
 
 pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
@@ -998,12 +1019,12 @@ mod tests {
     #[test]
     fn a_file_renamed_over_while_checked_says_it_changed() {
         let e = std::io::Error::from_raw_os_error(libc::EINVAL);
-        match read_error(Path::new("x.vx"), e) {
+        match read_error("x.vx", e) {
             FileError::Path(m) => assert_eq!(m, "`x.vx` changed while vinex was reading it"),
             other => panic!("{other:?}"),
         }
         let e = std::io::Error::from_raw_os_error(libc::ENOENT);
-        assert!(matches!(read_error(Path::new("x.vx"), e), FileError::Io(_)));
+        assert!(matches!(read_error("x.vx", e), FileError::Io(_)));
     }
 
     fn edit(line: usize, start: usize, end: usize, text: &str) -> Edit {

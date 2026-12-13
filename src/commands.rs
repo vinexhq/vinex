@@ -143,10 +143,7 @@ impl FileArg<'_> {
     pub fn load(&self) -> Result<File, FileError> {
         match self {
             FileArg::Path(p) => files::load(p, stdin_markdown()),
-            FileArg::Request(r) => files::load(&r.resolved, false).map(|mut f| {
-                f.display = r.display.clone();
-                f
-            }),
+            FileArg::Request(r) => files::load_as(&r.resolved, &r.display, &|f| r.check_opened(f)),
         }
     }
 }

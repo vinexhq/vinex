@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
 const PENDING: &[&str] = &[
-    "5b", "5c", "6b", "6c", "9", "11", "13", "14", "15", "16", "17", "17a", "18", "19", "20",
-    "20b", "20c", "23a", "23b", "24", "25", "26", "27",
+    "5b", "5c", "6b", "6c", "9", "14", "15", "16", "17", "17a", "18", "19", "20", "20b", "20c",
+    "23a", "23b", "24", "25", "26", "27",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -859,8 +859,9 @@ fn cases() -> Vec<Case> {
         Case {
             id: "11",
             run: |cx| {
+                // Symlinks: Unix only, like 12b.
                 if !cfg!(unix) {
-                    return Err("symlinks: Unix only (this case doesn't run here)".into());
+                    return Ok(());
                 }
                 #[cfg(unix)]
                 {
@@ -997,9 +998,11 @@ fn cases() -> Vec<Case> {
                         e["message"] == message.as_str() && e["file"] == file.as_str(),
                         || format!("expected {message:?}: {r}"),
                     )?;
-                    check(!raw.contains(r"\\\\?\\"), || {
-                        format!("a \\\\?\\ path: {raw}")
-                    })?;
+                    // vinex shows no `\\?\` path but one given to it.
+                    check(
+                        file.starts_with(r"\\?\") || !raw.contains(r"\\\\?\\"),
+                        || format!("a \\\\?\\ path: {raw}"),
+                    )?;
                 }
                 Ok(())
             },
@@ -1700,6 +1703,73 @@ fn cases() -> Vec<Case> {
                     })?;
                 }
                 Ok(())
+            },
+        },
+        Case {
+            id: "12b",
+            run: |cx| {
+                if !cfg!(any(target_os = "macos", target_os = "linux")) {
+                    return Ok(());
+                }
+                let out = cx.dir.join("hardout.vx");
+                std::fs::write(&out, vx("secret = 1\n")).unwrap();
+                std::fs::create_dir_all(cx.path("in")).unwrap();
+                std::fs::hard_link(&out, cx.path("in/hard.vx")).unwrap();
+                // macOS's `F_GETPATH` gives the name looked up last: the
+                // outside one is looked up all along, so some calls see it.
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let looker = {
+                    let (stop, out) = (stop.clone(), out.clone());
+                    std::thread::spawn(move || {
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = std::fs::metadata(&out);
+                        }
+                    })
+                };
+                let mut m = cx.session(&[])?;
+                let mut outcome = Ok(());
+                for id in 1..=50 {
+                    let r = m.call(tool_call(
+                        id,
+                        "vinex_get",
+                        json!({"file": "in/hard.vx", "names": ["secret"]}),
+                    ));
+                    let (s, is_error) = tool_result(&r)?;
+                    if is_error || s["values"]["secret"]["display"] != "1" {
+                        outcome = Err(format!("a hard link, call {id}: {r}"));
+                        break;
+                    }
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                looker.join().unwrap();
+                outcome
+            },
+        },
+        Case {
+            id: "root-moved",
+            run: |cx| {
+                if !cfg!(unix) {
+                    return Ok(());
+                }
+                let (r1, r2) = (cx.dir.join("r1"), cx.dir.join("r2"));
+                std::fs::create_dir_all(&r1).unwrap();
+                std::fs::copy(cx.path("pricing.vx"), r1.join("pricing.vx")).unwrap();
+                let shown_r1 = shown(&r1);
+                let mut m = Mcp::start(&cx.dir, &["--root", r1.to_str().unwrap()], &[]);
+                initialize(&mut m, "2025-11-25")?;
+                std::fs::rename(&r1, &r2).unwrap();
+                std::fs::create_dir_all(&r1).unwrap();
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_get",
+                    json!({"file": "pricing.vx", "names": ["ltv"]}),
+                ));
+                let e = tool_error(&r, "path")?;
+                let expected =
+                    format!("the root `{shown_r1}` was moved or replaced; restart vinex mcp");
+                check(e["message"] == expected.as_str(), || {
+                    format!("expected {expected:?}: {r}")
+                })
             },
         },
         Case {

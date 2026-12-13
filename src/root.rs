@@ -29,20 +29,35 @@ pub fn file_id(path: &Path) -> std::io::Result<FileId> {
     Ok(FileId::new(m.dev(), u128::from(m.ino())))
 }
 
+/// The identity of an open file.
+#[cfg(unix)]
+pub fn handle_id(f: &std::fs::File) -> std::io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let m = f.metadata()?;
+    Ok(FileId::new(m.dev(), u128::from(m.ino())))
+}
+
 /// The identity of the file or directory at `path` (symlinks followed).
 #[cfg(windows)]
 pub fn file_id(path: &Path) -> std::io::Result<FileId> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO,
-    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
     // No access is asked for, only the attributes; a directory needs
     // backup semantics to be opened at all.
     let f = std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
+    handle_id(&f)
+}
+
+/// The identity of an open file: its volume serial number and 128-bit id.
+#[cfg(windows)]
+pub fn handle_id(f: &std::fs::File) -> std::io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
     let mut info = FILE_ID_INFO::default();
     // SAFETY: `f` keeps the handle open for the whole call, and `info` is a
     // valid, writable FILE_ID_INFO whose size is the one given.
@@ -67,6 +82,8 @@ pub fn file_id(path: &Path) -> std::io::Result<FileId> {
 #[derive(Debug)]
 pub struct Root {
     path: PathBuf,
+    /// The path `--root` gave, made absolute and folded (not resolved).
+    given: PathBuf,
     id: FileId,
     notes: Vec<String>,
 }
@@ -96,6 +113,7 @@ impl Root {
     pub(crate) fn scratch(dir: &Path) -> Root {
         Root {
             path: dir.to_path_buf(),
+            given: dir.to_path_buf(),
             id: file_id(dir).expect("a scratch root"),
             notes: Vec::new(),
         }
@@ -261,6 +279,87 @@ pub struct RequestPath {
     pub resolved: PathBuf,
     /// The path as given, as reports name it.
     pub display: String,
+    /// The identity of the file `resolved` named when it was resolved.
+    id: FileId,
+    root_id: FileId,
+    root_display: String,
+}
+
+impl RequestPath {
+    /// Step 7 of SPEC §15.5, on the file opened: its own path (as the OS
+    /// tells it) must be in the root, or the file must be the one resolved
+    /// (a hard link's other name). A directory swapped for a symlink after
+    /// resolving gives another file, outside: refused.
+    pub fn check_opened(&self, f: &std::fs::File) -> Result<(), crate::files::FileError> {
+        if opened_path(f).is_some_and(|p| within(self.root_id, &p)) || self.same_file(f) {
+            return Ok(());
+        }
+        Err(crate::files::FileError::Path(format!(
+            "`{}` resolves outside the root `{}`",
+            self.display, self.root_display
+        )))
+    }
+
+    /// Whether `f` is the file resolved (the step-7 fallback).
+    fn same_file(&self, f: &std::fs::File) -> bool {
+        handle_id(f).is_ok_and(|id| id == self.id)
+    }
+}
+
+/// The path of an open file, as the OS tells it: `F_GETPATH` on macOS.
+#[cfg(target_os = "macos")]
+fn opened_path(f: &std::fs::File) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::io::AsRawFd;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: `f` keeps the descriptor open, and `buf` is writable for
+    // PATH_MAX bytes, the most F_GETPATH writes.
+    let r = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if r == -1 {
+        return None;
+    }
+    let len = buf.iter().position(|&b| b == 0)?;
+    buf.truncate(len);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+/// The path of an open file, as the OS tells it: `/proc/self/fd/<n>`.
+#[cfg(target_os = "linux")]
+fn opened_path(f: &std::fs::File) -> Option<PathBuf> {
+    use std::os::unix::io::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).ok()
+}
+
+/// The path of an open file, as the OS tells it:
+/// `GetFinalPathNameByHandleW`.
+#[cfg(windows)]
+fn opened_path(f: &std::fs::File) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, VOLUME_NAME_DOS,
+    };
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: `f` keeps the handle open, and `buf` is writable for the
+    // length given; both outlive the call.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            f.as_raw_handle(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+    } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+}
+
+/// Other systems don't tell: the identity check alone decides.
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn opened_path(_: &std::fs::File) -> Option<PathBuf> {
+    None
 }
 
 /// Why a request's `file` isn't read: a `path` error.
@@ -272,33 +371,199 @@ pub enum PathRefusal {
     Unreadable(std::io::Error),
 }
 
-/// Resolves a request's `file` under `root` (SPEC §15.5): joined to the
-/// root when relative, resolved fully, and inside the root by identity.
+/// Resolves a request's `file` under `root` (SPEC §15.5, steps 1–5): its
+/// spelling checked, joined to the root when relative, resolved fully,
+/// and inside the root by identity. A path outside the root gets the same
+/// answer whether it exists, is missing or can't be read.
 pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal> {
-    let joined = root.path.join(given);
-    let outside = || {
-        PathRefusal::Refused(format!(
-            "`{given}` is outside the root `{}`",
-            root.display()
-        ))
-    };
-    let resolved = std::fs::canonicalize(&joined).map_err(|_| outside())?;
-    if !inside(root, &resolved) {
-        return Err(outside());
+    if let Some(m) = refused_spelling(given, cfg!(windows)) {
+        return Err(PathRefusal::Refused(m));
     }
+    let shown = root.display();
+    if file_id(&root.path).ok() != Some(root.id) {
+        return Err(PathRefusal::Refused(format!(
+            "the root `{shown}` was moved or replaced; restart vinex mcp"
+        )));
+    }
+    // Joined to the root as shown: a Windows `\\?\` path folds nothing.
+    let base = if cfg!(windows) {
+        PathBuf::from(&shown)
+    } else {
+        root.path.clone()
+    };
+    let joined = base.join(given);
+    let folded = fold(&joined);
+    // Which message a refusal gets, never whether it is one.
+    let lexically_inside = folded.starts_with(&root.given) || folded.starts_with(&base);
+    let refused = |inside: bool| {
+        PathRefusal::Refused(if inside {
+            format!("`{given}` resolves outside the root `{shown}`")
+        } else {
+            format!("`{given}` is outside the root `{shown}`")
+        })
+    };
+    let resolved = match std::fs::canonicalize(&joined) {
+        Ok(p) => p,
+        Err(_) if !lexically_inside => return Err(refused(false)),
+        Err(_) => {
+            // Windows folds `..` before resolving; Unix resolves each name.
+            let walked = if cfg!(windows) { &folded } else { &joined };
+            match resolve_prefix(walked) {
+                // Resolved name by name: longer than the OS's `realpath`
+                // takes (1,024 bytes on macOS).
+                (whole, None) => whole,
+                (prefix, Some(e)) if within(root.id, &prefix) => {
+                    return Err(PathRefusal::Unreadable(e))
+                }
+                _ => return Err(refused(true)),
+            }
+        }
+    };
+    if !within(root.id, &resolved) {
+        return Err(refused(lexically_inside));
+    }
+    let id = file_id(&resolved).map_err(PathRefusal::Unreadable)?;
     Ok(RequestPath {
         resolved,
         display: given.to_string(),
+        id,
+        root_id: root.id,
+        root_display: shown,
     })
 }
 
-/// Whether `resolved` (a canonical path) is in the root: one of its
-/// ancestors has the root's identity.
-fn inside(root: &Root, resolved: &Path) -> bool {
-    resolved
-        .ancestors()
-        .skip(1)
-        .any(|a| file_id(a).is_ok_and(|id| id == root.id))
+/// Whether `p` is the directory with identity `root`, or in it: walks
+/// `p`'s ancestors, comparing identities, never spellings.
+fn within(root: FileId, p: &Path) -> bool {
+    p.ancestors().any(|a| file_id(a).is_ok_and(|id| id == root))
+}
+
+/// The most symlinks followed in resolving one path, as Linux allows.
+const MAX_LINKS: usize = 40;
+
+/// The names of `p` after its prefix and root, and those (`/`, `C:\`).
+fn split_head(p: &Path) -> (PathBuf, Vec<std::ffi::OsString>) {
+    use std::path::Component;
+    let mut head = PathBuf::new();
+    let mut names = Vec::new();
+    for c in p.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => head.push(c.as_os_str()),
+            c => names.push(c.as_os_str().to_os_string()),
+        }
+    }
+    (head, names)
+}
+
+/// The longest prefix of `path` (absolute) the OS can resolve, one name at
+/// a time from the left, each symlink followed into its target's names:
+/// the directory reached, and why the next lookup failed. Each name costs
+/// one lookup, so the work is linear in the names and links.
+fn resolve_prefix(path: &Path) -> (PathBuf, Option<std::io::Error>) {
+    let (head, names) = split_head(path);
+    let mut pending: std::collections::VecDeque<_> = names.into();
+    let mut resolved = match std::fs::canonicalize(&head) {
+        Ok(p) => p,
+        Err(e) => return (head, Some(e)),
+    };
+    let mut links = 0;
+    while let Some(name) = pending.pop_front() {
+        if name == "." {
+            continue;
+        }
+        if name == ".." {
+            resolved.pop();
+            continue;
+        }
+        let next = resolved.join(&name);
+        let meta = match std::fs::symlink_metadata(&next) {
+            Ok(m) => m,
+            Err(e) => return (resolved, Some(e)),
+        };
+        if !meta.file_type().is_symlink() {
+            resolved = next;
+            continue;
+        }
+        links += 1;
+        let target = match std::fs::read_link(&next) {
+            Ok(_) if links > MAX_LINKS => {
+                let e = std::io::Error::other("too many levels of symbolic links");
+                return (resolved, Some(e));
+            }
+            Ok(t) => t,
+            Err(e) => return (resolved, Some(e)),
+        };
+        let (head, names) = split_head(&target);
+        for n in names.into_iter().rev() {
+            pending.push_front(n);
+        }
+        if !head.as_os_str().is_empty() {
+            resolved = match std::fs::canonicalize(&head) {
+                Ok(p) => p,
+                Err(e) => return (resolved, Some(e)),
+            };
+        }
+    }
+    (resolved, None)
+}
+
+/// Step 1 of SPEC §15.5: a `file` refused before the file system is
+/// touched, by its spelling alone (`windows`: Windows' rules too). The
+/// message, with `file` as given.
+pub fn refused_spelling(file: &str, windows: bool) -> Option<String> {
+    if file.is_empty() {
+        return Some("`file` is empty".into());
+    }
+    if file == "-" {
+        return Some("`-` is stdin, which carries the protocol; give a file under the root".into());
+    }
+    if file.contains('\0') {
+        return Some(format!("`{file}` contains a NUL character"));
+    }
+    if !windows {
+        return None;
+    }
+    let sep = |c: Option<char>| matches!(c, Some('\\' | '/'));
+    let mut chars = file.chars();
+    let (first, second, third) = (chars.next(), chars.next(), chars.next());
+    if sep(first) && sep(second) {
+        return Some(format!(
+            "`{file}` is a network or device path; vinex mcp reads only files under the root"
+        ));
+    }
+    let drive = first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':');
+    if sep(first) || (drive && !sep(third)) {
+        return Some(format!(
+            "`{file}` is relative to a drive or to its root; give a path relative to the root, or a full path"
+        ));
+    }
+    let rest = if drive { &file[2..] } else { file };
+    if rest.contains(':') {
+        return Some(format!("`{file}` names an alternate data stream (`:`)"));
+    }
+    None
+}
+
+/// `p` with `.` and `..` folded lexically, the file system untouched: a
+/// `..` removes the name before it (a relative path keeps the `..`s it
+/// can't fold; at a root they stay at the root).
+pub fn fold(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out: Vec<Component> = Vec::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.last() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+    out.iter().collect()
 }
 
 /// The file system as it is.
@@ -452,7 +717,18 @@ pub fn open_root_on(given: Option<&Path>, host: &Host) -> Result<Root, Refusal> 
             "a Windows drive, a user profile or one that holds them",
             hint,
         )),
-        None => Ok(Root { path, id, notes }),
+        None => {
+            let given = match std::env::current_dir() {
+                Ok(cwd) => fold(&cwd.join(given)),
+                Err(_) => fold(given),
+            };
+            Ok(Root {
+                path,
+                given,
+                id,
+                notes,
+            })
+        }
     }
 }
 
@@ -797,6 +1073,90 @@ mod tests {
             assert_eq!(fs.why(&set, &project), None);
             assert_eq!(fs.why(&set, "/home/alice"), Some(Why::Home));
         }
+    }
+
+    #[test]
+    fn spellings_refused_before_touching_the_file_system() {
+        let device = |f: &str| {
+            format!("`{f}` is a network or device path; vinex mcp reads only files under the root")
+        };
+        let drive = |f: &str| {
+            format!("`{f}` is relative to a drive or to its root; give a path relative to the root, or a full path")
+        };
+        let stream = |f: &str| format!("`{f}` names an alternate data stream (`:`)");
+        for windows in [false, true] {
+            let refused = |f: &str| refused_spelling(f, windows);
+            assert_eq!(refused("").as_deref(), Some("`file` is empty"));
+            assert_eq!(
+                refused("-").as_deref(),
+                Some("`-` is stdin, which carries the protocol; give a file under the root")
+            );
+            assert_eq!(
+                refused("a\0b.vx").as_deref(),
+                Some("`a\0b.vx` contains a NUL character")
+            );
+            for ok in ["pricing.vx", "sub/../p.vx", "./-", "a-b.vx"] {
+                assert_eq!(refused(ok), None, "{ok}");
+            }
+            if !windows {
+                assert_eq!(refused("/abs/p.vx"), None);
+            }
+            let on_windows = |f: &str, m: String| {
+                let expected = windows.then_some(m);
+                assert_eq!(refused(f), expected, "{f}, windows: {windows}");
+            };
+            for f in [
+                r"\\server\share\x.vx",
+                r"\\.\C:\x.vx",
+                r"\\?\C:\x.vx",
+                "//server/share/x.vx",
+                r"\\?\UNC\s\x.vx",
+            ] {
+                on_windows(f, device(f));
+            }
+            // `a:b.vx` is drive A:'s `b.vx`, as Windows reads it.
+            for f in ["C:x.vx", "c:", "a:b.vx", r"\x.vx", "/x.vx"] {
+                if f == "/x.vx" && !windows {
+                    continue;
+                }
+                on_windows(f, drive(f));
+            }
+            for f in [
+                "ab:c.vx",
+                "pricing.vx:s.vx",
+                r"C:\a\b.vx:s",
+                "C:/a/b.vx:$DATA",
+            ] {
+                on_windows(f, stream(f));
+            }
+            for ok in [r"C:\a\b.vx", "C:/a/b.vx", r"sub\p.vx"] {
+                assert_eq!(refused(ok), None, "{ok}");
+            }
+        }
+    }
+
+    #[test]
+    fn paths_fold_lexically() {
+        let f = |p: &str| fold(Path::new(p));
+        assert_eq!(f("a/../../b"), Path::new("../b"));
+        assert_eq!(f("./a/./b"), Path::new("a/b"));
+        assert_eq!(f("/r/x/.."), Path::new("/r"));
+        assert_eq!(f("/r/../../x"), Path::new("/x"));
+        assert_eq!(f("sub/x/../x/../../p.vx"), Path::new("p.vx"));
+    }
+
+    #[test]
+    fn a_path_longer_than_realpath_takes_is_resolved_name_by_name() {
+        let dir = scratch("long");
+        std::fs::create_dir_all(dir.join("sub").join("x")).unwrap();
+        std::fs::write(dir.join("sub").join("p.vx"), "x = 1\n").unwrap();
+        let root = Root::scratch(&dir);
+        // 2,509 bytes: beyond macOS's PATH_MAX (1,024).
+        let given = format!("sub/{}p.vx", "x/../".repeat(500));
+        let r = request_path(&root, &given).unwrap();
+        assert_eq!(r.resolved, dir.join("sub").join("p.vx"));
+        assert_eq!(r.display, given);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
