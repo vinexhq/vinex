@@ -817,13 +817,13 @@ This is a refactor: the existing suite is the test; one new unit test pins `Buff
 limit.
 
 **Acceptance criteria:**
-- [ ] The whole existing suite passes unchanged (no test edited).
-- [ ] `vinex eval "29 USD + 7%" --json` stdout is byte-identical to before the move
+- [x] The whole existing suite passes unchanged (no test edited).
+- [x] `vinex eval "29 USD + 7%" --json` stdout is byte-identical to before the move
   (captured before, compared after); likewise `vinex eval "1 + 1"` text and a
   `vinex eval x -f examples/pricing.vx` error case.
-- [ ] Unit test: `Output::buffer(10)` given a 25-byte report keeps ≤ 10 bytes and
+- [x] Unit test: `Output::buffer(10)` given a 25-byte report keeps ≤ 10 bytes and
   `overflowed()` is `true`; `Output::buffer(100)` keeps all 25 and `false`.
-- [ ] Timing (N×M: the streamed JSON path, unchanged walk): `vinex get --json` of the
+- [x] Timing (N×M: the streamed JSON path, unchanged walk): `vinex get --json` of the
   100,000-row table used by the perf cases and `vinex eval -f <that model> --json "t"`:
   time and peak memory within 10% of before the move; numbers in the Handover.
 
@@ -847,29 +847,29 @@ R1's codes and messages. Unit tests with a fake `Fs` (ids by a table, children b
 table). Layout row: `| src/root.rs | vinex mcp's root: identity, the refused set (D6), path display; request paths from phase 3 |`.
 
 **Acceptance criteria:**
-- [ ] `parse_mountinfo` reads R2's two example lines: points `/mnt/c` and `/c`, types
+- [x] `parse_mountinfo` reads R2's two example lines: points `/mnt/c` and `/c`, types
   `9p` and `drvfs`, `aname=drvfs` in the first's super-options; `\040` becomes a space.
-- [ ] `mount_point_of("/home/vscode", [/, /workspaces/repo, /proc])` is `/`;
+- [x] `mount_point_of("/home/vscode", [/, /workspaces/repo, /proc])` is `/`;
   `mount_point_of("/tmpx/a", [/, /tmp])` is `/` (component-wise, not string prefix).
-- [ ] `windows_drives` returns `/mnt/c` for a `9p … aname=drvfs` line and `/c` for a
+- [x] `windows_drives` returns `/mnt/c` for a `9p … aname=drvfs` line and `/c` for a
   `drvfs` line, and nothing for a `9p` line without `aname=drvfs`.
-- [ ] `refused_set`, macOS shape (`H` = `/Users/alice`, `M` = `/System/Volumes/Data`,
+- [x] `refused_set`, macOS shape (`H` = `/Users/alice`, `M` = `/System/Volumes/Data`,
   `/System/Volumes/Data/Users` with `/Users`' id): `/System/Volumes/Data`,
   `/System/Volumes`, `/System`, `/Users`, `/Users/alice`, `/` refused;
   `/System/Volumes/Data/Users/alice/p` served.
-- [ ] Devcontainer shape (`H` = `/home/vscode`, `M` = `/`, `/workspaces/repo` its own
+- [x] Devcontainer shape (`H` = `/home/vscode`, `M` = `/`, `/workspaces/repo` its own
   mount): `/workspaces/repo` served; `/home`, `/` refused.
-- [ ] WSL shape (`C:` as `9p aname=drvfs` at `/mnt/c`, `D/Users` children `alice`,
+- [x] WSL shape (`C:` as `9p aname=drvfs` at `/mnt/c`, `D/Users` children `alice`,
   `Public`): `/mnt`, `/mnt/c`, `/mnt/c/Users`, `/mnt/c/Users/alice`,
   `/mnt/c/Users/Public` refused (Windows message); `/mnt/c/Users/alice/p` served. The
   same drive at `/c`: `/c/Users/alice` refused.
-- [ ] `display_path(r"\\?\C:\Users\a")` is `C:\Users\a`; `r"\\?\UNC\srv\sh\p"` is
+- [x] `display_path(r"\\?\C:\Users\a")` is `C:\Users\a`; `r"\\?\UNC\srv\sh\p"` is
   `\\srv\sh\p`; a Unix path is unchanged.
-- [ ] No home known (fake env with neither variable and a failing OS lookup): only the
+- [x] No home known (fake env with neither variable and a failing OS lookup): only the
   no-parent rule applies, and `open_root` reports the stderr note.
-- [ ] Windows code compiles under the gate's Windows clippy; its behaviour first runs in
+- [x] Windows code compiles under the gate's Windows clippy; its behaviour first runs in
   CI at phase 2 (Handover says so).
-- [ ] Timing (N×M: one start × a mount table of M lines, and a `Users` directory of P
+- [x] Timing (N×M: one start × a mount table of M lines, and a `Users` directory of P
   profiles): `parse_mountinfo` + `mount_point_of` on a 10,000-line table < 50 ms debug;
   `refused_set` with 1,000 WSL profiles < 100 ms debug; recorded in the Handover.
 
@@ -894,19 +894,19 @@ write fails. Write the **whole** E2E table of this file into `tests/mcp.rs` with
 4b, 5a, 6a, 7, 7a, 8, 21–23 stay pending until tasks 5–6, plus the 25 ids above).
 
 **Acceptance criteria:**
-- [ ] Case 1: `vinex mcp` in `/` → exit 2, stderr exactly
+- [x] Case 1: `vinex mcp` in `/` → exit 2, stderr exactly
   `error[usage]: vinex mcp needs --root <dir>, the directory whose files its tools may read and write\n  hint: vinex mcp --root /path/to/project\n`, stdout empty.
-- [ ] Case 2 passes on macOS (and compiles for Windows; its Windows rows run in CI from
+- [x] Case 2 passes on macOS (and compiles for Windows; its Windows rows run in CI from
   phase 2).
-- [ ] Case 3: `vinex mcp --json` and `vinex mcp --json --root /` → exit 2, stdout empty,
+- [x] Case 3: `vinex mcp --json` and `vinex mcp --json --root /` → exit 2, stdout empty,
   text refusals on stderr. `vinex mcp --bogus --json` → exit 2, `error[usage]` as text.
-- [ ] Case 4: stderr exactly `vinex mcp: serving <root> (vinex <version>)\n`, exit 0
+- [x] Case 4: stderr exactly `vinex mcp: serving <root> (vinex <version>)\n`, exit 0
   within 5 s of closing stdin.
-- [ ] `tests/contract.rs` case 1a still passes (only `tests/common/mod.rs` names the
+- [x] `tests/contract.rs` case 1a still passes (only `tests/common/mod.rs` names the
   binary).
-- [ ] The E2E test is green with `PENDING` holding exactly the not-yet-delivered ids;
+- [x] The E2E test is green with `PENDING` holding exactly the not-yet-delivered ids;
   removing one pending id from `PENDING` makes it fail (checked once, by hand).
-- [ ] Timing (N×M: one 64 MiB line × the streaming reader): discarded in < 2 s debug with
+- [x] Timing (N×M: one 64 MiB line × the streaming reader): discarded in < 2 s debug with
   the process's peak RSS growing < 8 MiB; recorded.
 
 ### Task 4: The MCP schemas, vendored, and every line validated
@@ -925,12 +925,12 @@ licence in the commit body), and have `Mcp` validate each stdout line as describ
 the line and boon's error.
 
 **Acceptance criteria:**
-- [ ] A test in `tests/mcp.rs` (`mcp_validator_rejects_a_null_id`): the validator
+- [x] A test in `tests/mcp.rs` (`mcp_validator_rejects_a_null_id`): the validator
   rejects `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"x"}}` and
   accepts `{"jsonrpc":"2.0","error":{"code":-32600,"message":"x"}}` under 2025-11-25 and
   2026-07-28; it rejects a 2026-07-28 `DiscoverResult` without `ttlMs`; under
   2025-06-18 it rejects an error without `id`.
-- [ ] The three files are byte-identical to upstream at the recorded commit (SHA-256 of
+- [x] The three files are byte-identical to upstream at the recorded commit (SHA-256 of
   each in the Handover).
 
 ### Task 5: Framing, both eras, and the protocol methods
@@ -954,14 +954,14 @@ the `take_log` lines. Layout rows:
 `| tests/mcp.rs | M5 acceptance test: the MCP server through the binary |`.
 
 **Acceptance criteria:**
-- [ ] Cases 4b, 5a, 7, 21, 22 and 23 pass and leave `PENDING`; case 6a's discover and
+- [x] Cases 4b, 5a, 7, 21, 22 and 23 pass and leave `PENDING`; case 6a's discover and
   list parts and case 7a's non-call rows pass in unit tests of `Server::handle_line`.
-- [ ] Unit tests (in `src/mcp.rs`): `{"a":1,"\u0061":2}` → `-32600`; 129 nested arrays →
+- [x] Unit tests (in `src/mcp.rs`): `{"a":1,"\u0061":2}` → `-32600`; 129 nested arrays →
   `-32700` and 128 → read; `"\ud800"` → `-32700`; ids `"1"` and `1` are echoed with
   their types; `{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}` → error with no `id`
   member; a notification `tools/call` returns no lines.
-- [ ] No response line contains `"id":null` (asserted in the `Mcp` helper for every line).
-- [ ] Timing (N×M: 100 requests × 1 MiB each — a `ping` whose `params` holds a 1 MiB
+- [x] No response line contains `"id":null` (asserted in the `Mcp` helper for every line).
+- [x] Timing (N×M: 100 requests × 1 MiB each — a `ping` whose `params` holds a 1 MiB
   text — through the binary): < 5 s debug; one object of 50,000 distinct keys (≈ 1 MiB):
   < 200 ms debug in a unit test of the reader; 4,000 sibling arrays 128 deep in one
   line: < 500 ms debug. Recorded.
@@ -983,20 +983,20 @@ from `ok`, 2026 framing when the request had modern `_meta`, and `catch_unwind` 
 `internal` result.
 
 **Acceptance criteria:**
-- [ ] Cases 4a, 6a, 7a and 8 pass and leave `PENDING`; `PENDING` now holds exactly the
+- [x] Cases 4a, 6a, 7a and 8 pass and leave `PENDING`; `PENDING` now holds exactly the
   25 ids listed above.
-- [ ] Unit tests (in `src/tools.rs`): R7's five argument rows give those messages and
+- [x] Unit tests (in `src/tools.rs`): R7's five argument rows give those messages and
   hints, `isError: true`, `file` `null`.
-- [ ] `vinex_eval` `{"expr":"1 + 1"}` → `isError: false`, `structuredContent.value.display`
+- [x] `vinex_eval` `{"expr":"1 + 1"}` → `isError: false`, `structuredContent.value.display`
   `"2"`, `content[0].text` parses to `structuredContent`.
-- [ ] A call with `--max-steps 100` and `SUM` of 300 items → `isError: true`,
+- [x] A call with `--max-steps 100` and `SUM` of 300 items → `isError: true`,
   `resource`, message ending `raise the limit with --max-steps` (the CLI's wording; case
   16, still pending, expects phase 3's).
-- [ ] Timing (N×M: 1,000 sequential calls × a trivial expression; 100 calls × a
+- [x] Timing (N×M: 1,000 sequential calls × a trivial expression; 100 calls × a
   100,000-item value): 1,000 `vinex_eval` `"1 + 1"` calls through the binary in < 2 s
   debug; 100 calls of `SEQUENCE(100000)` each within the CLI's
   `vinex eval "SEQUENCE(100000)" --json` time + 10%. Recorded.
-- [ ] **Author's check (U1, not a gate):** in a scratch project,
+- [x] **Author's check (U1, not a gate):** in a scratch project,
   `claude mcp add --scope project vinex -- <abs path to target/debug/vinex> mcp --root .`
   then `claude mcp list` shows `vinex` connected (no model call); record which era Claude
   Code used (from a `VINEX_MCP_TRACE`-free stderr capture: run the server under a wrapper
@@ -1013,21 +1013,21 @@ text), §14 intro, §14.1 row, §14.6 first bullet and resource table, §12.1 `u
 `path` rows.
 
 **Acceptance criteria:**
-- [ ] `cargo run -q -- calc --check SPEC.md` passes; the spec conformance tests pass.
-- [ ] SPEC §15.7's snippet equals `vinex::tools::INSTRUCTIONS` (checked by eye now; phase
+- [x] `cargo run -q -- calc --check SPEC.md` passes; the spec conformance tests pass.
+- [x] SPEC §15.7's snippet equals `vinex::tools::INSTRUCTIONS` (checked by eye now; phase
   5 adds the test).
-- [ ] `grep -n 'vinex_explain\|vinex_query\|vinex_add_row\|vinex_delete_row\|vinex_import' SPEC.md`
+- [x] `grep -n 'vinex_explain\|vinex_query\|vinex_add_row\|vinex_delete_row\|vinex_import' SPEC.md`
   finds nothing in §15.
 
 ## Phase acceptance
 
-- [ ] Every task's criteria ticked; cases 1, 2, 3, 4, 4a, 4b, 5a, 6a, 7, 7a, 8, 21, 22,
+- [x] Every task's criteria ticked; cases 1, 2, 3, 4, 4a, 4b, 5a, 6a, 7, 7a, 8, 21, 22,
   23 pass; `PENDING` holds exactly
   `5b 5c 6b 6c 9 10 11 12 13 14 15 16 17 17a 18 19 20 20b 20c 23a 23b 24 25 26 27`.
-- [ ] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
-- [ ] SPEC updated (task 7); `calc --check SPEC.md` passes.
-- [ ] Timings recorded (tasks 1, 2, 3, 5, 6).
-- [ ] **New CI checks: none.** No push in this phase; the draft pull request opens in
+- [x] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
+- [x] SPEC updated (task 7); `calc --check SPEC.md` passes.
+- [x] Timings recorded (tasks 1, 2, 3, 5, 6).
+- [x] **New CI checks: none.** No push in this phase; the draft pull request opens in
   phase 2, where these tests first run on Linux and Windows.
 - [ ] Adversarial review in `reviews/m5-agents-mcp/phase-01-thin-path.md` (a fresh
   reviewer, given `git diff <first>^..<last>`, this file and SPEC §12.1, §14, §15); all
@@ -1038,14 +1038,120 @@ text), §14 intro, §14.1 row, §14.6 first bullet and resource table, §12.1 `u
 
 ### Commits
 
+`5e84035..911e328` on `feat/mcp-server` (base `5e84035`, the plans):
+
+| Commit | Task |
+|---|---|
+| `9a9daeb` refactor(commands): move eval and the shared helpers into the library | 1 |
+| `ea3f37a` feat(mcp): the root and the refused set | 2 |
+| `014c7ab` feat(mcp): vinex mcp starts, refuses roots and reads lines; the E2E test | 3 |
+| `0987051` test(mcp): validate every server line against MCP's published schemas | 4 |
+| `7e9394d` feat(mcp): framing, both protocol eras and the protocol methods | 5 |
+| `bddaf6c` feat(mcp): vinex_eval over MCP | 6 |
+| `911e328` docs(spec): §15, the MCP server as phase 1 serves it | 7 |
+
+No push (phase 2 opens the draft pull request). New CI checks: none.
+
 ### Gate (per commit)
+
+`git rebase --exec /private/tmp/m5p1/gate.sh 5e84035`: PASS on all 7 commits. The gate:
+`set -euo pipefail`; `cargo nextest run && cargo clippy --all-targets -- -D warnings &&
+cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md && python3 -I
+scripts/oracle.py --check tests/builtins/ && cargo clippy --all-targets --target
+x86_64-pc-windows-msvc -- -D warnings && echo PASS`, logged to a file per commit.
+
+The Windows code (`FILE_ID_INFO` identity, `GetVolumePathNameW`, the
+`SHGetKnownFolderPath` profile fallback, case 2's Windows rows) only compiles here
+(the Windows clippy); it first runs in CI at phase 2.
 
 ### Tests
 
+`cargo nextest run`: 768 at the base, then 768, 776, 778, 779, 791, 800, 800 after each
+commit; all pass. `tests/mcp.rs`: `m5_acceptance` (cases 1, 2, 3, 4, 4a, 4b, 5a, 6a, 7,
+7a, 8, 21, 22, 23 pass; `PENDING` = `5b 5c 6b 6c 9 10 11 12 13 14 15 16 17 17a 18 19 20
+20b 20c 23a 23b 24 25 26 27`, each asserted to still fail), `mcp_validator_rejects_a_null_id`,
+`a_crash_fails_the_test_even_in_a_pending_case`. Putting `4a` back in `PENDING` fails
+the test with `case 4a now passes — remove it from PENDING` (checked by hand).
+The E2E passed 60 runs in a row after case 4b's fix (Deviations).
+
+Vendored schemas (`tests/mcp/`, `schema/<rev>/schema.json` of
+modelcontextprotocol/modelcontextprotocol at `f440e1ea5997b8d47a736435652f99ccb7b5eeed`,
+unchanged), SHA-256:
+- `schema-2025-06-18.json`: `af845e7e5b9d27107d1690f0936022546177a1403e63ffb11470135b296a2e01`
+- `schema-2025-11-25.json`: `268a5f82ba70fd7e4b6dc4aa1e64f116f74b4d0edcb69dc046829c79dd4e97e7`
+- `schema-2026-07-28.json`: `2e3a8972df2154523045cd33e388f8856b3505cbcd7d38d048f3cd3cf6c5d937`
+
 ### Timings
+
+All debug builds, macOS (Apple silicon), wall-clock.
+
+| Task | Shape | Result | Target |
+|---|---|---|---|
+| 1 | `get share.vx t --json`, 100,000-row table, 5 runs | before 7.18–7.25 s, 235–238 MB; after 7.12–7.15 s (one cold 7.83 s), 236 MB | ±10% |
+| 1 | `eval -f share.vx t --json`, 5 runs | before 7.18–7.19 s, 236 MB; after 7.12–7.14 s, 236 MB | ±10% |
+| 1 | `eval "29 USD + 7%" --json`, `eval "1 + 1"`, `eval x -f examples/pricing.vx` | byte-identical stdout and stderr to the base | identical |
+| 2 | `parse_mountinfo` + `mount_point_of`, 10,000-line table | 14–23 ms | < 50 ms |
+| 2 | `refused_set`, 1,000 WSL profiles | 0.5–1.0 ms | < 100 ms |
+| 3 | one 64 MiB line (stdin) | 0.18–0.19 s; peak RSS 6.5 MB vs 5.2 MB for empty stdin (+1.3 MB) | < 2 s, < +8 MiB |
+| 5 | 100 `ping`s, each line exactly 1 MiB, after `initialize` | 0.76–0.77 s (1.90 s cold) | < 5 s |
+| 5 | reader, one object of 50,000 keys (1.0 MB) | 98–101 ms (unit test `a_line_of_50000_keys_is_read_quickly`) | < 200 ms |
+| 5 | reader, 4,000 sibling arrays 128 deep (1.0 MB) | 99–111 ms (unit test `a_line_of_4000_arrays_128_deep_is_read_quickly`) | < 500 ms |
+| 6 | 1,000 `vinex_eval` `"1 + 1"` calls | 0.90 s piped; 0.92 s waiting for each answer | < 2 s |
+| 6 | 100 `vinex_eval` calls of a 100,000-item list (12 MB report each), stdout to `/dev/null` | 234.6 s = 2.35 s a call; CLI `vinex eval <same> --json` 2.14–2.19 s: +8.6% | CLI + 10% |
+
+Task 6's large call, measured: the evaluation and report take what the CLI takes
+(2.07 s); encoding the report as a JSON string took 220 ms with `str::replace` and
+`serde_json` in a debug build, 100 ms with the plain loop now in `string_body`. The
+response line is no longer escaped a second time (the report already is). Peak RSS of
+the 100-call run: 352 MB, against 58 MB for the CLI: a call holds the report, its string
+encoding and the line (about 26 MB) at once, plus the allocator's retention. Phase 3's
+`--max-output` (4M by default) bounds this. Every one of the 100 answers' `content[0].text`
+equalled the CLI's stdout.
 
 ### Author's check (U1)
 
+Claude Code 2.1.339. In a scratch project under `/private/tmp` with a scratch
+`CLAUDE_CONFIG_DIR`: `claude mcp add --scope project vinex -- <wrapper> --root .`, where
+the wrapper runs `target/debug/vinex mcp` and tees its stdin, stdout and stderr to scratch
+files. `claude mcp list` first showed `⏸ Pending approval`; with the scratch project
+trusted and `vinex` enabled in the scratch config (`hasTrustDialogAccepted`,
+`enabledMcpjsonServers`), it showed `vinex: … - ✔ Connected`. No model call (the scratch
+config holds no credentials).
+
+**Era: 2026-07-28.** Claude Code sent `server/discover` (id `"server-discover-probe-1"`)
+with `_meta` `io.modelcontextprotocol/protocolVersion` `"2026-07-28"`,
+`clientInfo` and `clientCapabilities` `{"roots":{"listChanged":true},"elicitation":{…}}`,
+then `tools/list` with the same `_meta` (id `0`); no `initialize`. The server answered
+both in the 2026 framing; stderr held only the serving line. The scratch project and
+config were removed.
+
 ### Deviations
+
+User-visible:
+1. **An `id` the reader can't hold** (`1e400`, out of `f64`'s range) makes the line
+   `-32700` without `id` (serde_json refuses the number), not R6's `-32600`.
+2. **`vinex mcp --markdown`** says ``--markdown applies to stdin (`-`) only; vinex mcp
+   reads no file from stdin`` (a text `error[usage]`, exit 2).
+3. **`--timeout`'s help** reads ``[default: none; for each call of `vinex mcp`: 30s]``.
+
+Internal:
+4. **`SEQUENCE` isn't a built-in**: task 6's large-value timing used a 100,000-item
+   list literal (`[1, 2, …, 100000]`, a 688,895-byte expression) under the same CLI
+   comparison; the `--max-steps 100` check used `SUM` of a 300-item literal (`resource`,
+   `the expression needs more than 100 evaluation steps; raise the limit with --max-steps`).
+5. **Dependencies:** `serde_core` (already in the graph, under serde_json) is a direct
+   dependency for the reader's `Visitor`; serde_json's `unbounded_depth` moved from the
+   dev-dependency to the normal one (the reader counts depth to 128 itself; serde_json's
+   own limit is 127). No new crate; `Cargo.lock` gains only the edge.
+6. **`tools.rs` has a test-only switch** (`#[cfg(test)] PANIC_NEXT_CALL`) so the panic
+   backstop is tested through `handle_line`.
+7. **Case 4b pings until the server exits** (up to 50 pings, 100 ms apart) instead of one
+   ping: about one run in fifteen the first answer was written while the closed pipe's
+   read end was still held (the server, sampled, was back reading stdin with its stdout
+   peerless). Serialising the test's spawns didn't stop it; the cause is not proven. The
+   case still fails when the server ignores a failed write (checked by breaking it).
+8. **U1 ran through a wrapper** and a scratch Claude config in which the scratch project
+   was trusted and the server enabled (a project-scope server is otherwise only "Pending
+   approval", not started).
 
 ### Review
