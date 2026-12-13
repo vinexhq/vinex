@@ -1529,7 +1529,9 @@ fn cases() -> Vec<Case> {
         Case {
             id: "caps",
             run: |cx| {
-                let mut m = cx.session(&[])?;
+                // The CLI has no time limit: neither does this comparison, on
+                // a loaded runner (the default is 30s).
+                let mut m = cx.session(&["--timeout", "10m"])?;
                 // N errors: the first 1,000 kept, the CLI's, then the count.
                 let mut f = vx("");
                 for i in 0..100_000 {
@@ -1678,19 +1680,29 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 cx.write("m.vx", running_balance(200_000));
                 let before = cx.read("m.vx");
-                let mut m = cx.session(&["--timeout", "200ms"])?;
-                // The fastest of three calls: reading and parsing the file
-                // come before the first step, so a loaded runner can stretch
-                // any one call past 2 s.
-                let mut fastest = Duration::MAX;
-                for id in 1..=3 {
-                    let started = Instant::now();
-                    let r = m.call(tool_call(id, "vinex_calc", json!({"file": "m.vx"})));
-                    fastest = fastest.min(started.elapsed());
-                    tool_error(&r, "resource")?;
-                }
-                check(fastest < Duration::from_secs(2), || {
-                    format!("took {fastest:?} at best")
+                // The fastest of three calls, out of time at once (`1ms`:
+                // the file read and parsed up to its first check) and after
+                // 200 ms. A loaded debug runner takes 2 s for the first alone,
+                // so the second is bounded by it: 200 ms more, give or take.
+                let fastest = |timeout: &str| -> Result<Duration, String> {
+                    let mut m = cx.session(&["--timeout", timeout])?;
+                    let mut fastest = Duration::MAX;
+                    for id in 1..=3 {
+                        let started = Instant::now();
+                        let r = m.call(tool_call(id, "vinex_calc", json!({"file": "m.vx"})));
+                        fastest = fastest.min(started.elapsed());
+                        let e = tool_error(&r, "resource")?;
+                        let msg = format!(
+                            "`m.vx` took longer than {timeout}; restart vinex mcp with a higher --timeout"
+                        );
+                        check(e["message"] == msg, || format!("the error: {e}"))?;
+                    }
+                    Ok(fastest)
+                };
+                let read = fastest("1ms")?;
+                let stopped = fastest("200ms")?;
+                check(stopped < read + Duration::from_secs(1), || {
+                    format!("took {stopped:?} at best; {read:?} out of time at once")
                 })?;
                 check(cx.read("m.vx") == before, || "m.vx changed".into())
             },
@@ -2873,7 +2885,13 @@ fn capped(m: &mut Mcp, cx: &Cx, file: &str) -> Result<(Json, String), String> {
                 d["hint"] = json!(mcp_hint);
             }
         }
-        check(s[list] == cli, || format!("{list} differ from the CLI's"))?;
+        check(s[list] == cli, || {
+            format!(
+                "{list} differ from the CLI's: {} / CLI {}",
+                common::truncate(&s[list].to_string()),
+                common::truncate(&cli.to_string())
+            )
+        })?;
     }
     check(
         s["files"][0]["changes"] == first(&j["files"][0]["changes"]),
