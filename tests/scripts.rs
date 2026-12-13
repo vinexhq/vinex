@@ -1,6 +1,8 @@
 //! The repository's shell scripts, run as CI runs them (`sh`, Unix only).
 #![cfg(unix)]
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -2673,4 +2675,173 @@ fn npm_publish_exits_2_on_a_usage_error() {
         assert!(err.starts_with("usage: sh "), "{err}");
     }
     assert!(fixture.npm_calls().is_empty());
+}
+
+/// `python3 -I scripts/mcp-smoke.py <command>...` in a scratch directory with
+/// a scratch HOME: its exit code, stdout and stderr, and how long it took.
+fn mcp_smoke(
+    dir: &Path,
+    command: &[&std::ffi::OsStr],
+) -> (Option<i32>, String, String, std::time::Duration) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/mcp-smoke.py");
+    let start = std::time::Instant::now();
+    let out = Command::new("python3")
+        .arg("-I")
+        .arg(script)
+        .args(command)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("TMPDIR", dir)
+        .output()
+        .expect("python3 runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        start.elapsed(),
+    )
+}
+
+/// M5 phase 2: the MCP smoke check passes against the real server, quickly.
+#[test]
+fn mcp_smoke_passes_against_the_binary() {
+    let dir = scratch("mcp-smoke-pass");
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let (code, out, err, took) = mcp_smoke(
+        &dir,
+        &[
+            common::binary().as_os_str(),
+            "mcp".as_ref(),
+            "--root".as_ref(),
+            root.as_os_str(),
+        ],
+    );
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.starts_with("mcp-smoke: ok ("), "{out}");
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A fake MCP server for `mcp-smoke.py`'s failing cases; its first argument
+/// picks how it misbehaves: `no-tools` (an empty tools/list), `hello` (a
+/// line that isn't JSON first), `no-exit` (starts a child, as npx does,
+/// writes both pids to its second argument, and ignores the end of input), `slow` (answers tools/call after
+/// 500 ms and exits at once at the end of input, even before answering).
+const MCP_FAKE: &str = r#"
+import json, os, queue, sys, threading, time
+mode = sys.argv[1]
+requests = queue.Queue()
+def read():
+    for line in sys.stdin:
+        requests.put(json.loads(line))
+    if mode == "no-exit":
+        return
+    os._exit(0)
+threading.Thread(target=read, daemon=True).start()
+if mode == "no-exit":
+    import subprocess
+    child = subprocess.Popen(["sleep", "60"])
+    with open(sys.argv[2], "w") as f:
+        f.write(f"{os.getpid()} {child.pid}")
+if mode == "hello":
+    print("hello", flush=True)
+def answer(id, result):
+    print(json.dumps({"jsonrpc": "2.0", "id": id, "result": result}), flush=True)
+while True:
+    m = requests.get()
+    method = m.get("method")
+    if method == "initialize":
+        answer(m["id"], {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                         "serverInfo": {"name": "fake", "version": "1"}})
+    elif method == "tools/list":
+        answer(m["id"], {"tools": [] if mode == "no-tools" else [{"name": "vinex_eval"}]})
+    elif method == "tools/call":
+        if mode == "slow":
+            time.sleep(0.5)
+        answer(m["id"], {"isError": False, "structuredContent": {"value": {"display": "2"}},
+                         "content": []})
+"#;
+
+/// Runs `mcp-smoke.py` against the fake in `mode`, in a scratch directory.
+fn mcp_smoke_fake(
+    mode: &str,
+) -> (
+    Option<i32>,
+    String,
+    String,
+    std::time::Duration,
+    std::path::PathBuf,
+) {
+    let dir = scratch(&format!("mcp-smoke-{mode}"));
+    let fake = dir.join("fake.py");
+    std::fs::write(&fake, MCP_FAKE).unwrap();
+    let pid = dir.join("pid");
+    let (code, out, err, took) = mcp_smoke(
+        &dir,
+        &[
+            "python3".as_ref(),
+            "-I".as_ref(),
+            fake.as_os_str(),
+            mode.as_ref(),
+            pid.as_os_str(),
+        ],
+    );
+    (code, out, err, took, dir)
+}
+
+/// M5 phase 2: a server without vinex_eval fails the smoke check.
+#[test]
+fn mcp_smoke_fails_without_vinex_eval() {
+    let (code, out, err, _, dir) = mcp_smoke_fake("no-tools");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("vinex_eval"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// M5 phase 2: a stdout line that isn't JSON fails the smoke check.
+#[test]
+fn mcp_smoke_fails_on_a_non_json_line() {
+    let (code, out, err, _, dir) = mcp_smoke_fake("hello");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("not JSON"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// M5 phase 2: a server that doesn't exit at the end of input fails the
+/// smoke check after 5 s, and is stopped.
+#[test]
+fn mcp_smoke_fails_when_the_server_does_not_exit() {
+    let (code, out, err, took, dir) = mcp_smoke_fake("no-exit");
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("did not exit"), "{out}");
+    assert!(took >= std::time::Duration::from_secs(5), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+    // Neither the fake nor its child is left (an orphan is reaped soon).
+    let pids = std::fs::read_to_string(dir.join("pid")).unwrap();
+    for pid in pids.split_whitespace() {
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", pid])
+                .status()
+                .unwrap()
+                .success()
+        };
+        let start = std::time::Instant::now();
+        while alive() && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!alive(), "pid {pid} of {pids} is still running");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// M5 phase 2: the smoke check closes stdin only after the last response:
+/// a server that answers late and exits at the end of input passes.
+#[test]
+fn mcp_smoke_waits_before_closing() {
+    let (code, out, err, _, dir) = mcp_smoke_fake("slow");
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.starts_with("mcp-smoke: ok (1 tools)"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
