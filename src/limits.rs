@@ -46,22 +46,31 @@ pub enum Exceeded {
 }
 
 impl Exceeded {
-    /// What ran out for `what` (`` `model.vx` ``), and the flag that
-    /// raises it.
-    pub fn message(self, what: &str) -> String {
-        match self {
-            Exceeded::Steps(n) => format!(
-                "{what} needs more than {} evaluation steps; raise the limit with --max-steps",
-                crate::num::group_thousands(&n.to_string())
+    /// What ran out for `what` (`` `model.vx` ``), and how to raise it: the
+    /// flag on the command line; for `vinex mcp`, a restart with it.
+    pub fn message(self, what: &str, surface: crate::commands::Surface) -> String {
+        let (ran_out, flag) = match self {
+            Exceeded::Steps(n) => (
+                format!(
+                    "{what} needs more than {} evaluation steps",
+                    crate::num::group_thousands(&n.to_string())
+                ),
+                "--max-steps",
             ),
-            Exceeded::Memory(n) => format!(
-                "{what} needs more than {} of memory; raise the limit with --max-memory",
-                show_size(n)
+            Exceeded::Memory(n) => (
+                format!("{what} needs more than {} of memory", show_size(n)),
+                "--max-memory",
             ),
-            Exceeded::Time(t) => format!(
-                "{what} took longer than {}; raise the limit with --timeout",
-                show_duration(t)
+            Exceeded::Time(t) => (
+                format!("{what} took longer than {}", show_duration(t)),
+                "--timeout",
             ),
+        };
+        match surface {
+            crate::commands::Surface::Cli => format!("{ran_out}; raise the limit with {flag}"),
+            crate::commands::Surface::Mcp => {
+                format!("{ran_out}; restart vinex mcp with a higher {flag}")
+            }
         }
     }
 }
@@ -247,7 +256,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
 }
 
 /// `n` bytes as `512M`, `2G` or `64K`.
-fn show_size(n: usize) -> String {
+pub fn show_size(n: usize) -> String {
     for (unit, shift) in [("G", 30), ("M", 20), ("K", 10)] {
         if n >= 1 << shift && n.is_multiple_of(1 << shift) {
             return format!("{}{unit}", n >> shift);

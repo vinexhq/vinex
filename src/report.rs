@@ -53,6 +53,29 @@ pub fn stale_hint(file: &str, markdown: bool) -> String {
     format!("run `vinex calc {arg}`")
 }
 
+/// What a `stale-annotation` warning suggests on `surface`: on the command
+/// line, [`stale_hint`]; for `vinex mcp`, the tool call, its file as given
+/// (JSON-escaped).
+pub fn stale_hint_on(surface: crate::commands::Surface, file: &str, markdown: bool) -> String {
+    match surface {
+        crate::commands::Surface::Cli => stale_hint(file, markdown),
+        crate::commands::Surface::Mcp => {
+            format!(
+                "call vinex_calc with {{\"file\": {}}}",
+                serde_json::json!(file)
+            )
+        }
+    }
+}
+
+/// The `pragma` warning's message on `surface`.
+pub fn pragma_message(surface: crate::commands::Surface) -> &'static str {
+    match surface {
+        crate::commands::Surface::Cli => "missing version line `# vinex 0.1`; `vinex calc` adds it",
+        crate::commands::Surface::Mcp => "missing version line `# vinex 0.1`; vinex_calc adds it",
+    }
+}
+
 impl Change {
     /// A stale annotation's message: `` `3` → `2` ``.
     pub fn stale_message(&self) -> String {
@@ -584,7 +607,7 @@ fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool
         out.diags.push(Diag {
             sev: Sev::Warning,
             code: "pragma".into(),
-            msg: "missing version line `# vinex 0.1`; `vinex calc` adds it".into(),
+            msg: pragma_message(crate::commands::Surface::Cli).into(),
             hint: None,
             line: 0,
             col: 0,

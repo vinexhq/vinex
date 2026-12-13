@@ -531,12 +531,17 @@ fn string_body(json: &str) -> String {
     let bytes = json.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
     let mut start = 0;
-    for (i, &b) in bytes.iter().enumerate() {
+    // An index loop: a debug build runs it several times faster than an
+    // iterator's.
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
         if b == b'"' || b == b'\\' {
             out.extend_from_slice(&bytes[start..i]);
             out.push(b'\\');
             start = i;
         }
+        i += 1;
     }
     out.extend_from_slice(&bytes[start..]);
     // Only ASCII was inserted, before ASCII characters.
@@ -1031,7 +1036,7 @@ mod tests {
             e["message"]
                 .as_str()
                 .unwrap()
-                .ends_with("raise the limit with --max-steps"),
+                .ends_with("restart vinex mcp with a higher --max-steps"),
             "{r}"
         );
         // The next call has its own steps.

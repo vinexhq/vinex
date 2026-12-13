@@ -668,14 +668,19 @@ pub fn show_value(v: &Value, ev: &Evaluator, label: Option<&str>) -> String {
 /// warnings: one per annotation in JSON, one summary at the first in text.
 /// If checking them runs out of a resource, the values already computed
 /// are still right: `annotations-unchecked` says what wasn't checked.
-pub fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, String) {
+pub fn stale_warnings(
+    surface: Surface,
+    file: &File,
+    doc: &Doc,
+    ev: &Evaluator,
+) -> (Vec<Json>, String) {
     let mut json = Vec::new();
     let mut lines = Vec::new();
     // The first stale annotation's line and column, and its source line.
     let mut first: Option<(usize, usize, String, (usize, usize))> = None;
     let mut note = |changes: Vec<report::Change>, d: &Doc| {
         let stale: Vec<_> = changes.into_iter().filter(|c| c.old.is_some()).collect();
-        json.extend(stale_json(&stale, d, file));
+        json.extend(stale_json(surface, &stale, d, file));
         lines.extend(stale.iter().map(|c| c.line + 1));
         if let Some(c) = stale.first() {
             if first.as_ref().is_none_or(|f| c.line + 1 < f.0) {
@@ -693,7 +698,7 @@ pub fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, Str
     if let Some(x) = crate::limits::forgive() {
         let msg = format!(
             "annotations not checked: {}",
-            x.message(&format!("`{}`", file.display))
+            x.message(&format!("`{}`", file.display), surface)
         );
         let mut j = diagnostic(
             "annotations-unchecked",
@@ -734,7 +739,7 @@ pub fn stale_warnings(file: &File, doc: &Doc, ev: &Evaluator) -> (Vec<Json>, Str
         if lines.len() == 1 { "line" } else { "lines" },
         listed.join(", ")
     );
-    let hint = report::stale_hint(&file.display, file.markdown);
+    let hint = report::stale_hint_on(surface, &file.display, file.markdown);
     let at = report::Place {
         file: &file.display,
         line,
@@ -780,8 +785,8 @@ pub fn request_warnings(ev: &Evaluator, n: usize, at: &Locator) -> (Vec<Json>, S
 }
 
 /// A `stale-annotation` warning (§14.3) for each change, at its `# =>`.
-pub fn stale_json(stale: &[report::Change], doc: &Doc, file: &File) -> Vec<Json> {
-    let hint = report::stale_hint(&file.display, file.markdown);
+pub fn stale_json(surface: Surface, stale: &[report::Change], doc: &Doc, file: &File) -> Vec<Json> {
+    let hint = report::stale_hint_on(surface, &file.display, file.markdown);
     let file = &file.display;
     stale
         .iter()
@@ -947,14 +952,14 @@ pub fn relabel(errors: &[(String, Value)], name: &str, label: &str) -> Vec<(Stri
 /// Reports that the work on `file` (or, for `None`, the expression) ran
 /// out of a resource (§14.6), if it did: exit 2, and nothing else is
 /// printed.
-pub fn ran_out(out: &mut Output, file: Option<&str>, json: bool) -> Option<u8> {
+pub fn ran_out(out: &mut Output, surface: Surface, file: Option<&str>, json: bool) -> Option<u8> {
     // Memory and time once more at the end, for work that took no step.
     crate::limits::check();
     let what = match file {
         Some(f) => format!("`{f}`"),
         None => "the expression".to_string(),
     };
-    let msg = crate::limits::exceeded()?.message(&what);
+    let msg = crate::limits::exceeded()?.message(&what, surface);
     if json {
         print_envelope(out, &[resource_json(&msg, file)], &[], &[]);
     } else {
@@ -971,7 +976,7 @@ pub fn resource_json(msg: &str, file: Option<&str>) -> Json {
 /// `vinex eval <expr> [-f file]`; returns the exit code (0–3, §14.4).
 pub fn eval(
     out: &mut Output,
-    _surface: Surface,
+    surface: Surface,
     expr: &str,
     file: Option<FileArg>,
     json: bool,
@@ -1008,11 +1013,16 @@ pub fn eval(
         err = errors_text(&named, &at, &[src]);
         None
     };
-    if let Some(code) = ran_out(out, loaded.as_ref().map(|f| f.display.as_str()), json) {
+    if let Some(code) = ran_out(
+        out,
+        surface,
+        loaded.as_ref().map(|f| f.display.as_str()),
+        json,
+    ) {
         return code;
     }
     let (stale, warning) = match &loaded {
-        Some(f) => stale_warnings(f, &doc, &ev),
+        Some(f) => stale_warnings(surface, f, &doc, &ev),
         None => Default::default(),
     };
     let file = loaded.as_ref().map(|f| f.display.as_str());
@@ -1047,7 +1057,7 @@ pub fn combine(a: u8, b: u8) -> u8 {
 }
 
 /// `vinex get <file> <name>…`; returns the exit code (0–2, §14.4).
-pub fn get(out: &mut Output, _surface: Surface, arg: FileArg, names: &[String], json: bool) -> u8 {
+pub fn get(out: &mut Output, surface: Surface, arg: FileArg, names: &[String], json: bool) -> u8 {
     let file = match load(out, arg, json) {
         Ok(f) => f,
         Err(c) => return c,
@@ -1128,13 +1138,13 @@ pub fn get(out: &mut Output, _surface: Surface, arg: FileArg, names: &[String], 
         printed.push((false, errors_text(&text_errors, &at, &own)));
         printed.push((false, raised));
     }
-    if let Some(code) = ran_out(out, Some(&file.display), json) {
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
     }
     // Checking the file's annotations evaluates all of it: if that runs out
     // of a resource, the values asked for are still right; say what wasn't
     // checked instead.
-    let (stale, warning) = stale_warnings(&file, &doc, &ev);
+    let (stale, warning) = stale_warnings(surface, &file, &doc, &ev);
     warnings.extend(stale);
     if json {
         let keys: Vec<String> = values
@@ -1168,7 +1178,7 @@ pub fn get(out: &mut Output, _surface: Surface, arg: FileArg, names: &[String], 
 /// it is `--check`); returns the exit code (0–3, §14.4).
 pub fn check(
     out: &mut Output,
-    _surface: Surface,
+    surface: Surface,
     args: &[FileArg],
     json: bool,
     calc: Option<bool>,
@@ -1248,7 +1258,10 @@ pub fn check(
         for unit in &file.units {
             let doc = parse_doc(&unit.lines);
             let ev = Evaluator::new(&doc);
-            let a = analyze(&doc, &ev, file.markdown);
+            let mut a = analyze(&doc, &ev, file.markdown);
+            for d in a.diags.iter_mut().filter(|d| d.code == "pragma") {
+                d.msg = report::pragma_message(surface).into();
+            }
             for d in &a.diags {
                 // `calc` adds the missing version line rather than warn about it.
                 if calc == Some(false) && d.code == "pragma" {
@@ -1283,12 +1296,12 @@ pub fn check(
                     changes.push(change);
                     // Stale annotations are warnings, unless calc fixes them.
                     if c.old.is_some() && calc != Some(false) {
-                        warnings.extend(stale_json(std::slice::from_ref(c), &doc, &file));
+                        warnings.extend(stale_json(surface, std::slice::from_ref(c), &doc, &file));
                     }
                 }
                 if calc.is_none() && old.is_some() {
                     if !json {
-                        let hint = report::stale_hint(&file.display, file.markdown);
+                        let hint = report::stale_hint_on(surface, &file.display, file.markdown);
                         text_out.push_str(&report::render_stale(c, &file.display, &doc, &hint));
                     }
                     n_warnings += 1;
@@ -1338,7 +1351,7 @@ pub fn check(
         // Memory and time are checked once more for work that took no step.
         crate::limits::check();
         if let Some(x) = crate::limits::exceeded() {
-            let msg = x.message(&format!("`{}`", file.display));
+            let msg = x.message(&format!("`{}`", file.display), surface);
             if json {
                 reports.push(failed_entry(&file.display));
                 all_errors.push(resource_json(&msg, Some(&file.display)));
@@ -1463,7 +1476,7 @@ pub fn check(
 }
 
 /// `vinex inputs <file>`; returns the exit code (0–2, §14.4).
-pub fn inputs(out: &mut Output, _surface: Surface, arg: FileArg, json: bool) -> u8 {
+pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u8 {
     let file = match load(out, arg, json) {
         Ok(f) => f,
         Err(c) => return c,
@@ -1544,10 +1557,10 @@ pub fn inputs(out: &mut Output, _surface: Surface, arg: FileArg, json: bool) -> 
         };
         listing.push_str(&format!("{} = {}{desc}\n", d.name, display(&v, &ev.reg)));
     }
-    if let Some(code) = ran_out(out, Some(&file.display), json) {
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
     }
-    let (warnings, warning) = stale_warnings(&file, &doc, &ev);
+    let (warnings, warning) = stale_warnings(surface, &file, &doc, &ev);
     if json {
         let inputs = Json::from(items).to_string();
         print_envelope(out, &errors, &warnings, &[("inputs", vec![&inputs])]);

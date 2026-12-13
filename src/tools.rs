@@ -83,6 +83,39 @@ pub const TOOLS: &[Tool] = &[
         cli: "vinex get <file> <name>…",
         run: run_get,
     },
+    Tool {
+        name: "vinex_check",
+        title: "Check a file",
+        description: "Check a .vx or Markdown file under the root without writing it: its errors, its warnings, and the `# =>` results that are out of date. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "overrides": {"type": "boolean", "default": false, "description": "Also list every per-row override"}
+  },
+  "required": ["file"],
+  "additionalProperties": false}"#,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex check <file> [--overrides]",
+        run: run_check,
+    },
+    Tool {
+        name: "vinex_inputs",
+        title: "List a file's inputs",
+        description: "List the inputs of a .vx or Markdown file under the root: the values a model's results depend on, each with its value, section and description. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {"file": {"type": "string", "description": "A .vx or Markdown file under the root"}},
+  "required": ["file"],
+  "additionalProperties": false}"#,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex inputs <file>",
+        run: run_inputs,
+    },
 ];
 
 /// Every tool's `outputSchema`: the report envelope (schema 1).
@@ -324,6 +357,25 @@ fn run_get(out: &mut Output, root: &Root, args: &Map<String, Json>) {
         .filter_map(|n| n.as_str().map(str::to_string))
         .collect();
     commands::get(out, Surface::Mcp, FileArg::Request(&file), &names, true);
+}
+
+fn run_check(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let overrides = args
+        .get("overrides")
+        .and_then(Json::as_bool)
+        .unwrap_or(false);
+    let files = [FileArg::Request(&file)];
+    commands::check(out, Surface::Mcp, &files, true, None, overrides);
+}
+
+fn run_inputs(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    commands::inputs(out, Surface::Mcp, FileArg::Request(&file), true);
 }
 
 /// A report's bytes and whether its `ok` is false.

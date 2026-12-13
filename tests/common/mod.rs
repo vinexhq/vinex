@@ -717,7 +717,15 @@ impl Mcp {
                 .and_then(|s| s.tool.as_deref())
                 .and_then(|t| t.strip_prefix("vinex_"))
                 .unwrap_or("request-error");
-            if let Err(e) = schema::check_output(cmd, &content.to_string()) {
+            // A request-level error (a refused path, `--max-output`) has
+            // no command fields, even for check and calc (SPEC §15.4).
+            let text = content.to_string();
+            let checked =
+                schema::check_output(cmd, &text).or_else(|e| match content.get("files") {
+                    None => schema::check_output("request-error", &text).map_err(|_| e),
+                    Some(_) => Err(e),
+                });
+            if let Err(e) = checked {
                 panic!("structuredContent violates schema/v1.json ({cmd}): {e}\n{line}");
             }
         }

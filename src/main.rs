@@ -954,7 +954,9 @@ fn cmd_set(
         };
         let new_ev = Evaluator::new(&new_doc);
         let back = read_back(&doc, &ev, &new_doc, &new_ev, &targets);
-        if let Some(code) = commands::ran_out(&mut Output::cli(), Some(&file.display), json) {
+        if let Some(code) =
+            commands::ran_out(&mut Output::cli(), Surface::Cli, Some(&file.display), json)
+        {
             return code;
         }
         if let Err(m) = back {
@@ -964,7 +966,9 @@ fn cmd_set(
     } else {
         None
     };
-    if let Some(code) = commands::ran_out(&mut Output::cli(), Some(&file.display), json) {
+    if let Some(code) =
+        commands::ran_out(&mut Output::cli(), Surface::Cli, Some(&file.display), json)
+    {
         return code;
     }
     let mut at = Locator::new(&ev, Some(&file.display));
@@ -973,7 +977,7 @@ fn cmd_set(
     }
     let (mut warnings, raised) = request_warnings(&ev, raised, &at);
     // The file's own annotations, as it is.
-    let (stale, warning) = stale_warnings(&file, &doc, &base);
+    let (stale, warning) = stale_warnings(Surface::Cli, &file, &doc, &base);
     warnings.extend(stale);
     if !json {
         printed.push((false, raised));

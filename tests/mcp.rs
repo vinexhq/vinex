@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
 const PENDING: &[&str] = &[
-    "5b", "5c", "6b", "6c", "9", "14", "15", "16", "17", "17a", "18", "19", "20", "20b", "20c",
-    "23a", "23b", "24", "25", "26", "27",
+    "5b", "5c", "6b", "6c", "9", "14", "15", "17", "17a", "18", "19", "20", "20b", "20c", "23a",
+    "23b", "24", "25", "26", "27",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -1080,12 +1080,8 @@ fn cases() -> Vec<Case> {
                 let mut m = cx.session(&["--max-steps", "100"])?;
                 let r = m.call(tool_call(1, "vinex_eval", json!({"expr": expr})));
                 let e = tool_error(&r, "resource")?;
-                check(
-                    e["message"].as_str().is_some_and(|m| {
-                        m.ends_with("restart vinex mcp with a higher --max-steps")
-                    }),
-                    || format!("message: {r}"),
-                )
+                let expected = "the expression needs more than 100 evaluation steps; restart vinex mcp with a higher --max-steps";
+                check(e["message"] == expected, || format!("message: {r}"))
             },
         },
         Case {
@@ -1690,6 +1686,24 @@ fn cases() -> Vec<Case> {
                         "vinex_eval needs `expr`",
                         "its arguments are expr (text) and file (text)",
                     ),
+                    (
+                        "vinex_check",
+                        json!({"file": "p.vx", "overides": true}),
+                        "vinex_check has no argument `overides`",
+                        "its arguments are file (text) and overrides (true or false)",
+                    ),
+                    (
+                        "vinex_check",
+                        json!({"file": "p.vx", "overrides": "yes"}),
+                        "`overrides` must be true or false, not a text",
+                        "its arguments are file (text) and overrides (true or false)",
+                    ),
+                    (
+                        "vinex_inputs",
+                        json!({"file": 7}),
+                        "`file` must be text, not a number",
+                        "write it as text: \"7\"",
+                    ),
                 ];
                 for (k, (tool, args, message, hint)) in rows.into_iter().enumerate() {
                     let r = m.call(tool_call(k as u64 + 1, tool, args));
@@ -1773,6 +1787,108 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "check-inputs-are-the-cli",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let (r, raw) =
+                    m.call_raw(tool_call(1, "vinex_check", json!({"file": "pricing.vx"})));
+                let (_, is_error) = tool_result(&r)?;
+                check(!is_error, || format!("check: {r}"))?;
+                same_report(&raw, &cx.vinex(&["check", "pricing.vx", "--json"]))?;
+                let (r, raw) =
+                    m.call_raw(tool_call(2, "vinex_inputs", json!({"file": "pricing.vx"})));
+                tool_result(&r)?;
+                same_report(&raw, &cx.vinex(&["inputs", "pricing.vx", "--json"]))?;
+                // A stale copy: the hint names the tool, the file JSON-escaped.
+                let mut stale = vec!["stale.vx".to_string()];
+                if cfg!(unix) {
+                    stale.push("it's \"q\".vx".into());
+                }
+                for (k, f) in stale.iter().enumerate() {
+                    cx.write(f, stale_pricing());
+                    let r = m.call(tool_call(k as u64 + 3, "vinex_check", json!({"file": f})));
+                    let (s, _) = tool_result(&r)?;
+                    let hint = format!("call vinex_calc with {{\"file\": {}}}", json!(f));
+                    check(s["warnings"][0]["hint"] == hint.as_str(), || {
+                        format!("expected {hint:?}: {r}")
+                    })?;
+                }
+                let cli = cx.vinex(&["check", "stale.vx", "--json"]);
+                let j: Json = serde_json::from_str(&cli.stdout).map_err(|e| e.to_string())?;
+                check(
+                    j["warnings"][0]["hint"] == "run `vinex calc stale.vx`",
+                    || format!("the CLI's hint: {}", cli.stdout),
+                )
+            },
+        },
+        Case {
+            id: "pragma-wording",
+            run: |cx| {
+                cx.write("bare.vx", "x = 1 + 1\n");
+                let mut m = cx.session(&[])?;
+                let r = m.call(tool_call(1, "vinex_check", json!({"file": "bare.vx"})));
+                let (s, _) = tool_result(&r)?;
+                let pragma = |s: &Json| {
+                    s["warnings"]
+                        .as_array()
+                        .and_then(|w| w.iter().find(|w| w["code"] == "pragma"))
+                        .map(|w| w["message"].as_str().unwrap_or("").to_string())
+                        .unwrap_or_default()
+                };
+                check(pragma(&s).ends_with("; vinex_calc adds it"), || {
+                    format!("MCP: {r}")
+                })?;
+                let cli = cx.vinex(&["check", "bare.vx", "--json"]);
+                let j: Json = serde_json::from_str(&cli.stdout).map_err(|e| e.to_string())?;
+                check(pragma(&j).ends_with("; `vinex calc` adds it"), || {
+                    format!("CLI: {}", cli.stdout)
+                })
+            },
+        },
+        Case {
+            id: "steps-in-a-file",
+            run: |cx| {
+                let mut s = vx("table t\n| v |\n| - |\n");
+                for i in 1..=300 {
+                    s.push_str(&format!("| {i} |\n"));
+                }
+                s.push_str("total = SUM(t.v)\n");
+                cx.write("big.vx", s);
+                let mut m = cx.session(&["--max-steps", "100"])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_get",
+                    json!({"file": "big.vx", "names": ["total"]}),
+                ));
+                let e = tool_error(&r, "resource")?;
+                let expected = "`big.vx` needs more than 100 evaluation steps; restart vinex mcp with a higher --max-steps";
+                check(e["message"] == expected, || {
+                    format!("expected {expected:?}: {r}")
+                })
+            },
+        },
+        Case {
+            id: "overrides-are-never-capped",
+            run: |cx| {
+                let mut s = vx("table t\n| v | w = v * 2 |\n| - | - |\n");
+                for i in 1..=2000 {
+                    s.push_str(&format!("| {i} | = 1 |\n"));
+                }
+                cx.write("p.vx", s);
+                let mut m = cx.session(&[])?;
+                let (r, raw) = m.call_raw_within(
+                    tool_call(1, "vinex_check", json!({"file": "p.vx", "overrides": true})),
+                    Duration::from_secs(60),
+                );
+                let (s, _) = tool_result(&r)?;
+                check(
+                    s["overrides"].as_array().map_or(0, Vec::len) == 2000
+                        && s.get("overrides_omitted").is_none(),
+                    || format!("overrides: {}", common::truncate(&raw)),
+                )
+            },
+        },
+        Case {
             id: "tools-listed",
             run: |cx| {
                 let mut m = cx.session(&[])?;
@@ -1786,7 +1902,7 @@ fn cases() -> Vec<Case> {
 }
 
 /// The reading tools phase 3 serves, in order.
-const READ_TOOLS: [&str; 2] = ["vinex_eval", "vinex_get"];
+const READ_TOOLS: [&str; 4] = ["vinex_eval", "vinex_get", "vinex_check", "vinex_inputs"];
 
 /// `tools/list` lists [`READ_TOOLS`] in order, each with its `inputSchema`
 /// (SPEC §15.3), `readOnlyHint` and the envelope `outputSchema`.
@@ -1800,6 +1916,16 @@ fn read_tools(list: &Json) -> Outcome {
                    "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                              "description": "Values, cells or expressions: \"ltv\", \"customers[2].mrr\", \"ltv * 2\""}},
                "required": ["file", "names"],
+               "additionalProperties": false}),
+        json!({"type": "object",
+               "properties": {
+                   "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+                   "overrides": {"type": "boolean", "default": false, "description": "Also list every per-row override"}},
+               "required": ["file"],
+               "additionalProperties": false}),
+        json!({"type": "object",
+               "properties": {"file": {"type": "string", "description": "A .vx or Markdown file under the root"}},
+               "required": ["file"],
                "additionalProperties": false}),
     ];
     for (name, schema) in READ_TOOLS.iter().zip(schemas) {
