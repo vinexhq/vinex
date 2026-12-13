@@ -56,6 +56,16 @@ runs an empty script and the pipe **exits 0** with nothing installed (exit 22 un
 
 The Linux binaries are static (musl): no glibc version is needed.
 
+### Homebrew (macOS and Linux)
+
+```sh
+brew install vinexhq/tap/vinex
+```
+
+The tap follows the latest release, alphas included, and the fully qualified name
+trusts this one formula (Homebrew 6 and later load a third-party tap's formula only once
+it is trusted). Uninstall with `brew uninstall vinex`.
+
 ### Windows
 
 In PowerShell or `cmd`:

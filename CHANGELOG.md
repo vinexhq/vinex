@@ -23,6 +23,8 @@ compare with the prototype first merged to `main`.
 - npm packages: `npx -y vinex@0.1.0-alpha.2 …` (`vinex` and six
   `@vinexhq/vinex-<os>-<cpu>` packages, no install script). Their tarballs are also
   attached to the GitHub release, with attestations.
+- Homebrew: `brew install vinexhq/tap/vinex` (macOS and Linux), from the release's
+  attested formula (the release asset `vinex.rb`).
 
 ### Changed
 

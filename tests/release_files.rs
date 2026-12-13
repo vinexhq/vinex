@@ -91,7 +91,8 @@ fn release_targets_and_licences_agree_across_the_configuration() {
 
 /// M4 phase 6: the README's Install section gives the commands for the
 /// crate's version: the download-then-run form (what install-check.sh's
-/// case 26 runs), the PowerShell one-liner and `cargo install`.
+/// case 26 runs), the PowerShell one-liner and `cargo install`; and (M5
+/// phase 6) the Homebrew tap's, which follows the latest release.
 #[test]
 fn the_readme_installs_the_crates_version() {
     let readme = read("README.md");
@@ -104,6 +105,7 @@ fn the_readme_installs_the_crates_version() {
         format!("curl --proto '=https' --tlsv1.2 -LsSf {base}/vinex-installer.sh | sh"),
         format!("powershell -ExecutionPolicy Bypass -c \"irm {base}/vinex-installer.ps1 | iex\""),
         format!("cargo install vinex --version {v} --locked"),
+        "brew install vinexhq/tap/vinex".to_string(),
     ] {
         assert!(
             readme.lines().any(|l| l == line),
