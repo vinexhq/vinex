@@ -54,7 +54,8 @@ Careful in scripts: when the tag doesn't exist (a mistyped version), `curl` fail
 runs an empty script and the pipe **exits 0** with nothing installed (exit 22 under
 `set -o pipefail`). The download-then-run form exits 22.
 
-The Linux binaries are static (musl): no glibc version is needed.
+The Linux binaries are static (musl): installed this way, vinex needs no glibc, whatever
+its version.
 
 ### Homebrew (macOS and Linux)
 
@@ -64,7 +65,12 @@ brew install vinexhq/tap/vinex
 
 The tap follows the latest release, alphas included, and the fully qualified name
 trusts this one formula (Homebrew 6 and later load a third-party tap's formula only once
-it is trusted). Uninstall with `brew uninstall vinex`.
+it is trusted). Uninstall with `brew uninstall vinex`, then remove the tap and its trust
+with `brew untap vinexhq/tap` and `brew untrust vinexhq/tap`.
+
+On Linux, Homebrew may also install its own `glibc` and `gcc`, several hundred MB (seen
+on Ubuntu 22.04), although vinex needs neither: it does so for a formula without bottles,
+and vinex's formula has none. The shell installer above installs vinex alone.
 
 ### Windows
 

@@ -93,7 +93,7 @@ jobs:
             release -Tag $env:TAG -Version $env:VERSION
           exit $LASTEXITCODE
 
-  # Case 27: the release holds the 18 assets, each under the name its digest
+  # Case 27: the release holds the 26 assets, each under the name its digest
   # was recorded under (sha256.sum and the .sha256 files), each attested by
   # release.yml, run on main, from the tag's commit; the manifest names the
   # version (scripts/verify-assets.sh).
