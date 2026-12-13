@@ -3107,3 +3107,48 @@ fn npm_launcher_names_the_missing_package() {
         launcher_missing_lines(&node_key())
     );
 }
+
+/// M5 phase 2 (review S2, design D9): alpha.1 has no `mcp` command, so its
+/// `vinex` package says the MCP server arrives in alpha.2; later versions
+/// name it.
+#[test]
+fn npm_packages_says_alpha1_has_no_mcp_server() {
+    let fixture = NpmFixture::new("alpha1-text");
+    let (distrib, out) = (fixture.distrib(), fixture.out());
+    for (version, mcp) in [(ALPHA, false), ("0.1.0-alpha.2", true)] {
+        let (code, stdout, err) = fixture.script(
+            "npm-packages.sh",
+            &[distrib.as_os_str(), version.as_ref(), out.as_os_str()],
+            &[],
+        );
+        assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{err}");
+        let manifest =
+            std::fs::read_to_string(fixture.staged("vinex").join("package.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        let description = manifest["description"].as_str().unwrap();
+        let readme = std::fs::read_to_string(fixture.staged("vinex").join("README.md")).unwrap();
+        if mcp {
+            assert!(
+                description.ends_with("a CLI and MCP server for agents"),
+                "{description}"
+            );
+            assert!(
+                readme.contains(&format!("npx -y vinex@{version} mcp --root .")),
+                "{readme}"
+            );
+            assert!(!readme.contains("alpha.2 adds"), "{readme}");
+        } else {
+            assert!(
+                description.ends_with("a CLI; its MCP server arrives in 0.1.0-alpha.2"),
+                "{description}"
+            );
+            assert!(
+                readme.contains(
+                    "This version has no MCP server: `vinex mcp` arrives in 0.1.0-alpha.2."
+                ),
+                "{readme}"
+            );
+            assert!(!readme.contains(" mcp --root"), "{readme}");
+        }
+    }
+}

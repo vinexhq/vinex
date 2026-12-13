@@ -229,8 +229,10 @@ sh scripts/npm-packages.sh --release <tag> <out>
   directory, stages the package in `<out>/staging/<key>/` (the files above), then stages
   `<out>/staging/vinex/` (the launcher with `<v>` substituted, `package.json`, the two
   licences from the repository root, a README: `# vinex`, one sentence, the install
-  lines `npx -y vinex@<v> eval "1 + 1"` and `npm install -g vinex@<v>`, and a link to the
-  repository). Then `npm pack --pack-destination <out>` in each staging directory, and
+  lines `npx -y vinex@<v> eval "1 + 1"` and `npm install -g vinex@<v>`, a line on the
+  MCP server, and a link to the repository; for `0.1.0-alpha.1`, which has no `mcp`
+  command, the description and that line say the server arrives in `0.1.0-alpha.2`
+  (review S2, D9)). Then `npm pack --pack-destination <out>` in each staging directory, and
   renames each tarball to its **release asset name**: `npm-vinex.tgz` and
   `npm-vinex-<key>.tgz` (versionless, so release-asset lists stay fixed). Finally writes
   `<out>/integrities.txt`: one line per tarball, `<asset name> <integrity>`, where

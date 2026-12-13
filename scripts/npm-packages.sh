@@ -187,7 +187,20 @@ done <<EOF
 $targets
 EOF
 
-# The launcher's package.
+# The launcher's package. 0.1.0-alpha.1, released before the MCP server,
+# has no `mcp` command (design D9): its text says the server arrives in
+# alpha.2.
+summary="Plain-text, reactive calculations with exact arithmetic, units and currencies"
+case "$version" in
+0.1.0-alpha.1)
+    description="$summary; a CLI; its MCP server arrives in 0.1.0-alpha.2"
+    mcp="This version has no MCP server: \`vinex mcp\` arrives in 0.1.0-alpha.2."
+    ;;
+*)
+    description="$summary; a CLI and MCP server for agents"
+    mcp="The MCP server, for agents: \`npx -y vinex@$version mcp --root .\`"
+    ;;
+esac
 stage="$out/staging/vinex"
 rm -rf "$stage"
 mkdir -p "$stage/bin" || exit 1
@@ -198,7 +211,7 @@ cat >"$stage/package.json" <<EOF
 {
   "name": "vinex",
   "version": "$version",
-  "description": "Plain-text, reactive calculations with exact arithmetic, units and currencies; a CLI and MCP server for agents",
+  "description": "$description",
   "license": "MIT OR Apache-2.0",
   $repository
   "bin": {"vinex": "bin/vinex.js"},
@@ -218,10 +231,12 @@ cat >"$stage/README.md" <<EOF
 # vinex
 
 Plain-text, reactive calculations that humans and agents can both read, write and
-trust: exact arithmetic, units and currencies, and an MCP server for agents.
+trust: exact arithmetic, units and currencies.
 
     npx -y vinex@$version eval "1 + 1"
     npm install -g vinex@$version
+
+$mcp
 
 https://github.com/vinexhq/vinex
 EOF
