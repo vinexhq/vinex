@@ -1,17 +1,17 @@
 #!/bin/sh
 # The release run's last step (plans/m4-installable-alpha.md §3.2, D3): makes
-# a **draft** release of the run's 18 files, then checks the draft. The human
+# a **draft** release of the run's 25 files, then checks the draft. The human
 # publishes the draft; this script never publishes, and never deletes.
 #
 #   sh scripts/draft-release.sh --dir <dist-dir> --sha <commit> --repo <owner/name> --summary <file>
 #
 # 1. Reads the tag, title, prerelease flag and notes from
 #    <dist-dir>/dist-manifest.json.
-# 2. Creates the draft, targeting <commit>, with the 18 files.
+# 2. Creates the draft, targeting <commit>, with the 25 files.
 # 3. Downloads the draft's assets and compares each digest with the run's.
 # 4. Verifies each asset's attestation (made by release.yml on main, from
 #    <commit>).
-# 5. Appends the draft's URL and the 18 digests to <summary>.
+# 5. Appends the draft's URL and the 25 digests to <summary>.
 #
 # Exits 1 when a check fails; 2 on a usage error, or when GitHub can't say
 # whether the release exists (never read as "it doesn't"). A failure after
@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$dir" ] && [ -n "$sha" ] && [ -n "$repo" ] && [ -n "$summary" ] || usage
 
-# The 18 files of a release (design §1.3).
+# The 25 files of a release (design §1.3; the npm tarballs, M5 design §1.5).
 files="dist-manifest.json
 sha256.sum
 source.tar.gz
@@ -62,7 +62,14 @@ vinex-x86_64-unknown-linux-musl.tar.gz.sha256
 vinex-aarch64-pc-windows-msvc.zip
 vinex-aarch64-pc-windows-msvc.zip.sha256
 vinex-x86_64-pc-windows-msvc.zip
-vinex-x86_64-pc-windows-msvc.zip.sha256"
+vinex-x86_64-pc-windows-msvc.zip.sha256
+npm-vinex.tgz
+npm-vinex-darwin-arm64.tgz
+npm-vinex-darwin-x64.tgz
+npm-vinex-linux-x64.tgz
+npm-vinex-linux-arm64.tgz
+npm-vinex-win32-x64.tgz
+npm-vinex-win32-arm64.tgz"
 
 scratch=$(mktemp -d) || exit 2
 # shellcheck disable=SC2329 # called by the EXIT trap
@@ -81,7 +88,7 @@ sha256() {
     fi
 }
 
-# missing <dir>: names on stderr each of the 18 files <dir> lacks; fails if
+# missing <dir>: names on stderr each of the 25 files <dir> lacks; fails if
 # there is one.
 missing() {
     status=0
@@ -95,7 +102,7 @@ missing() {
 }
 
 # unexpected <dir>: names on stderr each entry of <dir> that isn't one of the
-# 18 files; fails if there is one.
+# 25 files; fails if there is one.
 unexpected() {
     status=0
     for entry in $(cd "$1" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort); do

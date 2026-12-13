@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$dir" ] && [ -n "$sha" ] && [ -n "$repo" ] && [ -n "$version" ] || usage
 
-# The 18 files of a release (design §1.3).
+# The 25 files of a release (design §1.3; the npm tarballs, M5 design §1.5).
 files="dist-manifest.json
 sha256.sum
 source.tar.gz
@@ -56,9 +56,16 @@ vinex-x86_64-unknown-linux-musl.tar.gz.sha256
 vinex-aarch64-pc-windows-msvc.zip
 vinex-aarch64-pc-windows-msvc.zip.sha256
 vinex-x86_64-pc-windows-msvc.zip
-vinex-x86_64-pc-windows-msvc.zip.sha256"
+vinex-x86_64-pc-windows-msvc.zip.sha256
+npm-vinex.tgz
+npm-vinex-darwin-arm64.tgz
+npm-vinex-darwin-x64.tgz
+npm-vinex-linux-x64.tgz
+npm-vinex-linux-arm64.tgz
+npm-vinex-win32-x64.tgz
+npm-vinex-win32-arm64.tgz"
 
-# The release holds the 18 files, exactly: names on stderr each missing one
+# The release holds the 25 files, exactly: names on stderr each missing one
 # and each the release run didn't make.
 status=0
 for f in $files; do

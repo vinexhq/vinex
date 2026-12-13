@@ -241,6 +241,21 @@ jobs:
           mv "$RUNNER_TEMP/dist-manifest.json" target/distrib/dist-manifest.json
           rm target/distrib/*-dist-manifest.json
           ls -l target/distrib
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # The seven npm tarballs (M5 design §1.5), built from the six archives
+      # above and released with them; npm-publish.sh publishes these bytes.
+      # integrities.txt goes to the log, not the release.
+      - name: Build the npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --locked --format-version 1 |
+            python3 -I -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          sh scripts/npm-packages.sh target/distrib "$version" "$RUNNER_TEMP/npm"
+          mv "$RUNNER_TEMP"/npm/npm-*.tgz target/distrib/
+          ls -l target/distrib
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -429,7 +444,7 @@ jobs:
       - name: cargo deny check advisories
         run: cargo deny --locked check advisories
 
-  # On a release run only (design D3): a draft release of the 18 files this
+  # On a release run only (design D3): a draft release of the 25 files this
   # run built and checked, attested here, then downloaded back and verified
   # by scripts/draft-release.sh, which prints the draft's URL and digests in
   # the run summary. The human publishes that draft (CONTRIBUTING.md,
@@ -474,6 +489,13 @@ jobs:
             ${{ runner.temp }}/dist/vinex-aarch64-pc-windows-msvc.zip.sha256
             ${{ runner.temp }}/dist/vinex-x86_64-pc-windows-msvc.zip
             ${{ runner.temp }}/dist/vinex-x86_64-pc-windows-msvc.zip.sha256
+            ${{ runner.temp }}/dist/npm-vinex.tgz
+            ${{ runner.temp }}/dist/npm-vinex-darwin-arm64.tgz
+            ${{ runner.temp }}/dist/npm-vinex-darwin-x64.tgz
+            ${{ runner.temp }}/dist/npm-vinex-linux-x64.tgz
+            ${{ runner.temp }}/dist/npm-vinex-linux-arm64.tgz
+            ${{ runner.temp }}/dist/npm-vinex-win32-x64.tgz
+            ${{ runner.temp }}/dist/npm-vinex-win32-arm64.tgz
       - name: Draft the release and check it
         env:
           GH_TOKEN: ${{ github.token }}

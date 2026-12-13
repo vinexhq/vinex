@@ -799,8 +799,8 @@ fn release_check_exits_2_when_the_remote_cannot_be_read() {
     );
 }
 
-/// The 18 files of a release (design §1.3).
-const RELEASE_FILES: [&str; 18] = [
+/// The 25 files of a release (design §1.3; the npm tarballs, M5 §1.5).
+const RELEASE_FILES: [&str; 25] = [
     "dist-manifest.json",
     "sha256.sum",
     "source.tar.gz",
@@ -819,6 +819,13 @@ const RELEASE_FILES: [&str; 18] = [
     "vinex-aarch64-pc-windows-msvc.zip.sha256",
     "vinex-x86_64-pc-windows-msvc.zip",
     "vinex-x86_64-pc-windows-msvc.zip.sha256",
+    "npm-vinex.tgz",
+    "npm-vinex-darwin-arm64.tgz",
+    "npm-vinex-darwin-x64.tgz",
+    "npm-vinex-linux-x64.tgz",
+    "npm-vinex-linux-arm64.tgz",
+    "npm-vinex-win32-x64.tgz",
+    "npm-vinex-win32-arm64.tgz",
 ];
 
 /// A stand-in for `gh`, first on `PATH` in the draft-release tests: it logs
@@ -888,7 +895,7 @@ case "$1 $2" in
 esac
 "#;
 
-/// A draft-release test's scratch directory: `dist/` (the run's 18 files,
+/// A draft-release test's scratch directory: `dist/` (the run's 25 files,
 /// each holding its own name, and a manifest), `bin/gh` (the stub), its log,
 /// its store and the run summary.
 struct DraftFixture {
@@ -1042,8 +1049,8 @@ const ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
     --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main \
     --source-digest 0123456789abcdef0123456789abcdef01234567";
 
-/// draft-release: the draft is created from the run's 18 files, downloaded
-/// back and verified, in that order; the summary has its URL and the 18
+/// draft-release: the draft is created from the run's 25 files, downloaded
+/// back and verified, in that order; the summary has its URL and the 25
 /// digests.
 #[test]
 fn draft_release_creates_checks_and_summarises_the_draft() {
@@ -1052,7 +1059,8 @@ fn draft_release_creates_checks_and_summarises_the_draft() {
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
 
     let calls = fixture.calls();
-    assert_eq!(calls.len(), 22, "{calls:#?}");
+    let n = RELEASE_FILES.len();
+    assert_eq!(calls.len(), n + 4, "{calls:#?}");
     assert_eq!(calls[0], "release view v0.1.0-alpha.1 --repo vinexhq/vinex");
     let create = &calls[1];
     assert!(
@@ -1079,9 +1087,9 @@ fn draft_release_creates_checks_and_summarises_the_draft() {
     );
     let mut expected: Vec<String> = RELEASE_FILES.iter().map(|f| f.to_string()).collect();
     expected.sort();
-    assert_eq!(attested(&calls[3..21]), expected);
+    assert_eq!(attested(&calls[3..3 + n]), expected);
     assert_eq!(
-        calls[21],
+        calls[3 + n],
         "release view v0.1.0-alpha.1 --repo vinexhq/vinex --json url --jq .url"
     );
 
@@ -1103,7 +1111,7 @@ fn draft_release_creates_checks_and_summarises_the_draft() {
     }
 }
 
-/// draft-release: the run's directory must hold exactly the 18 files; a
+/// draft-release: the run's directory must hold exactly the 25 files; a
 /// missing or an extra one stops the script before it calls GitHub.
 #[test]
 fn draft_release_refuses_a_missing_or_unexpected_asset_before_calling_github() {
@@ -1216,7 +1224,7 @@ fn draft_release_fails_when_an_attestation_does_not_verify() {
     assert!(err.ends_with("attestation failed source.tar.gz\n"), "{err}");
     assert_eq!(err.matches("attestation failed").count(), 1, "{err}");
     let calls = subcommands(&fixture.calls());
-    assert_eq!(calls.len(), 21, "{calls:?}");
+    assert_eq!(calls.len(), 3 + RELEASE_FILES.len(), "{calls:?}");
     assert!(
         calls[3..].iter().all(|c| c == "attestation verify"),
         "{calls:?}"
@@ -1329,7 +1337,7 @@ fn attested(calls: &[String]) -> Vec<String> {
     files
 }
 
-/// verify-assets (M4 case 27): a published release whose 18 assets agree
+/// verify-assets (M4 case 27): a published release whose 25 assets agree
 /// with their checksums, were each attested by release.yml from the tag's
 /// commit, and whose manifest names the version.
 #[test]
@@ -1407,7 +1415,7 @@ fn verify_assets_fails_on_an_attestation_or_the_manifest_version() {
     let (code, out, err) = fixture.verify(&[("GH_STUB_ATTEST_FAIL", "source.tar.gz")]);
     assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
     assert!(err.contains("attestation failed source.tar.gz\n"), "{err}");
-    assert_eq!(fixture.calls().len(), 18);
+    assert_eq!(fixture.calls().len(), RELEASE_FILES.len());
 
     let fixture = DraftFixture::new("verify-version", true);
     let (code, out, err) = fixture.script("verify-assets.sh", &["--version", "0.1.0-alpha.2"], &[]);
@@ -1418,7 +1426,7 @@ fn verify_assets_fails_on_an_attestation_or_the_manifest_version() {
     );
 }
 
-/// verify-assets: the release holds exactly the 18 files; a missing one and
+/// verify-assets: the release holds exactly the 25 files; a missing one and
 /// one the release run didn't make are each named.
 #[test]
 fn verify_assets_fails_on_a_missing_or_unexpected_asset() {
@@ -1432,6 +1440,28 @@ fn verify_assets_fails_on_a_missing_or_unexpected_asset() {
         err.contains("unexpected asset vinex-installer.ps1.bak\n"),
         "{err}"
     );
+}
+
+/// M5 phase 2: the npm tarballs are release assets; a missing one is named.
+#[test]
+fn verify_assets_names_a_missing_npm_tarball() {
+    let fixture = DraftFixture::new("verify-npm", true);
+    std::fs::remove_file(fixture.dist().join("npm-vinex-win32-arm64.tgz")).unwrap();
+    let (code, out, err) = fixture.verify(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(err, "missing asset npm-vinex-win32-arm64.tgz\n");
+}
+
+/// M5 phase 2: draft-release refuses a run without one of the npm tarballs,
+/// before calling GitHub.
+#[test]
+fn draft_release_refuses_a_missing_npm_tarball() {
+    let fixture = DraftFixture::new("npm", true);
+    std::fs::remove_file(fixture.dist().join("npm-vinex-win32-arm64.tgz")).unwrap();
+    let (code, out, err) = fixture.run(&[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(err, "missing asset npm-vinex-win32-arm64.tgz\n");
+    assert_eq!(fixture.calls(), Vec::<String>::new());
 }
 
 /// `sh scripts/crate-published.sh <args>...`: its exit code, stdout and
