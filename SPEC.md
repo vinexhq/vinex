@@ -3202,7 +3202,9 @@ value passes through binary floating point.
 ### 15.6 Calls, cancellation and limits
 
 - `--max-output SIZE` (default `4M`) bounds a result's JSON; running out is
-  `error[resource]`.
+  `error[resource]`, found as the result is made, before it takes the memory
+  the rest would need. A call's own `usage` or `path` error, or a file that
+  can't be read, is never cut.
 
 ### 15.7 Agent instructions
 

@@ -64,6 +64,14 @@ impl Output {
         }
     }
 
+    /// Lifts the limit: for a request's own error (`usage`, `path`, a file
+    /// that can't be read), short apart from what it echoes, never cut.
+    pub fn unbounded(&mut self) {
+        if let Output::Buffer { limit, .. } = self {
+            *limit = usize::MAX;
+        }
+    }
+
     /// Notes that the report is larger than the limit, before writing it.
     pub fn overflow(&mut self) {
         if let Output::Buffer { overflowed, .. } = self {
@@ -121,6 +129,7 @@ pub fn stdin_markdown() -> bool {
 
 /// A `usage` error (§12.1): exit 2.
 pub fn usage_error(out: &mut Output, msg: &str, hint: Option<&str>, json: bool) -> u8 {
+    out.unbounded();
     if json {
         let j = diagnostic("usage", msg, hint, None, None, None);
         print_envelope(out, &[j], &[], &[]);
@@ -215,6 +224,7 @@ pub fn file_error(file: &str, e: FileError) -> (u8, serde_json::Value, String) {
 
 /// Reports why `path` couldn't be read or written; returns the exit code.
 pub fn load_failed(out: &mut Output, file: &str, e: FileError, json: bool) -> u8 {
+    out.unbounded();
     let (exit, j, text) = file_error(file, e);
     if json {
         print_envelope(out, &[j], &[], &[]);

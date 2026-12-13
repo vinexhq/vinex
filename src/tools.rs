@@ -298,8 +298,9 @@ fn kind(v: &Json) -> &'static str {
     match v {
         Json::Number(_) => "a number",
         Json::String(_) => "a text",
-        Json::Bool(true) => "true",
-        Json::Bool(false) => "false",
+        // As code: "must be text, not true" would read as a negation.
+        Json::Bool(true) => "`true`",
+        Json::Bool(false) => "`false`",
         Json::Array(_) => "a list",
         Json::Object(_) => "an object",
         Json::Null => "null",
@@ -336,6 +337,7 @@ fn resolve(out: &mut Output, root: &Root, given: &str) -> Option<RequestPath> {
     match crate::root::request_path(root, given) {
         Ok(r) => Some(r),
         Err(PathRefusal::Refused(message)) => {
+            out.unbounded();
             let e =
                 commands::diagnostic("path", &message, Some(PATH_HINT), Some(given), None, None);
             commands::print_envelope(out, &[e], &[], &[]);
@@ -503,8 +505,8 @@ mod tests {
     fn other_values_are_not_text() {
         let hint = Some("its arguments are expr (text) and file (text)");
         for (v, kind) in [
-            (json!(true), "true"),
-            (json!(false), "false"),
+            (json!(true), "`true`"),
+            (json!(false), "`false`"),
             (json!([]), "a list"),
             (json!({}), "an object"),
             (Json::Null, "null"),
@@ -514,6 +516,40 @@ mod tests {
             let message = format!("`expr` must be text, not {kind}");
             assert_eq!(usage(&r), (message.as_str(), hint));
         }
+    }
+
+    /// A request's own error is short apart from what it echoes: never
+    /// turned into "the result is larger than 1K".
+    #[test]
+    fn request_errors_are_never_capped() {
+        let s = scratch();
+        let root = Root::scratch(&s.0);
+        let code = |name: &str, args: Json| {
+            let args = args.as_object().unwrap().clone();
+            let (bytes, _) = call(name, &args, &root, 1024).unwrap();
+            let r: Json = serde_json::from_slice(&bytes).unwrap();
+            r["errors"][0]["code"].as_str().unwrap().to_string()
+        };
+        let long = format!("{}.vx", "x".repeat(2000));
+        assert_eq!(
+            code("vinex_get", json!({"file": long, "names": ["x"]})),
+            "path"
+        );
+        let dotdot = format!("../{long}");
+        assert_eq!(
+            code("vinex_get", json!({"file": dotdot, "names": ["x"]})),
+            "path"
+        );
+        let mut unknown = serde_json::Map::new();
+        unknown.insert("zz".repeat(1000), json!(1));
+        assert_eq!(code("vinex_get", Json::Object(unknown)), "usage");
+    }
+
+    #[test]
+    fn a_list_holding_a_boolean_names_it_as_code() {
+        let (r, _) = run("vinex_get", json!({"file": "x.vx", "names": [false]}));
+        let message = "`names` must be a list of text, not a list holding `false`";
+        assert_eq!(usage(&r).0, message);
     }
 
     #[test]

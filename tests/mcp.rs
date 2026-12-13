@@ -1726,9 +1726,15 @@ fn cases() -> Vec<Case> {
                 cx.write("pricing.vx", stale_pricing());
                 let before = cx.read("pricing.vx");
                 let mut m = cx.session(&[])?;
-                let mut call = tool_call(0, "vinex_calc", json!({"file": "pricing.vx"}));
-                call.as_object_mut().unwrap().remove("id");
-                m.notify(call);
+                // Neither a tool that writes nor one that only reads runs.
+                for (tool, args) in [
+                    ("vinex_calc", json!({"file": "pricing.vx"})),
+                    ("vinex_eval", json!({"expr": "1+1"})),
+                ] {
+                    let mut call = tool_call(0, tool, args);
+                    call.as_object_mut().unwrap().remove("id");
+                    m.notify(call);
+                }
                 m.silent_for(500);
                 check(cx.read("pricing.vx") == before, || {
                     "a tools/call notification ran".into()
