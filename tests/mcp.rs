@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
-const PENDING: &[&str] = &["5c", "6c", "19", "20", "20c", "23b", "27"];
+const PENDING: &[&str] = &["5c", "6c", "20", "20c", "27"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(120);
@@ -1605,6 +1605,34 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "ping-while-a-call-runs",
+            run: |cx| {
+                cx.write("m.vx", running_balance(200_000));
+                let mut m = cx.session(&["--timeout", "60s"])?;
+                m.notify(tool_call(
+                    1,
+                    "vinex_calc",
+                    json!({"file": "m.vx", "check": true}),
+                ));
+                std::thread::sleep(Duration::from_millis(100));
+                for (id, method) in [(2, "ping"), (3, "tools/list")] {
+                    let started = Instant::now();
+                    let r = m.call(request(id, method, None));
+                    let took = started.elapsed();
+                    check(r["id"] == id && r["result"].is_object(), || {
+                        format!("{method}: {r}")
+                    })?;
+                    check(took < Duration::from_millis(200), || {
+                        format!("{method} took {took:?}")
+                    })?;
+                }
+                let r = m
+                    .next_line(Duration::from_secs(60))
+                    .ok_or("call 1 was not answered")?;
+                check(r["id"] == 1, || format!("then the call: {r}"))
+            },
+        },
+        Case {
             id: "20",
             run: |cx| {
                 cx.write("m.vx", running_balance(200_000));
@@ -1626,6 +1654,13 @@ fn cases() -> Vec<Case> {
                     })?;
                 }
                 common::mcp_timed_out();
+                // Stopped, not merely slow: once the input ends, the server
+                // exits without having written.
+                let out = cx.close(m);
+                out.exit(0)?;
+                check(!out.stdout.lines().any(|l| l.contains("\"id\":2")), || {
+                    format!("the cancelled call was answered: {}", out.describe())
+                })?;
                 check(cx.read("m.vx") == before, || "m.vx changed".into())
             },
         },

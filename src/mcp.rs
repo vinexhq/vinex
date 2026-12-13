@@ -1,6 +1,7 @@
 //! `vinex mcp`: the Model Context Protocol server over stdio (SPEC §15,
-//! `plans/m5-agents-mcp.md` §2). One JSON-RPC message per line; calls run
-//! inline, one at a time, on the thread reading stdin.
+//! `plans/m5-agents-mcp.md` §2). One JSON-RPC message per line. The thread
+//! reading stdin answers everything but `tools/call` at once; the calls
+//! wait in a queue for one worker thread, which runs them in order.
 
 use crate::commands::Output;
 use crate::root::Root;
@@ -54,7 +55,7 @@ pub struct Config {
 
 /// The protocol state of one connection.
 pub struct Server {
-    config: Config,
+    config: std::sync::Arc<Config>,
     /// The revision `initialize` negotiated; `None` before any.
     negotiated: Option<&'static str>,
     log: Vec<String>,
@@ -335,11 +336,84 @@ fn escaped_line(id: &Json, result: &str) -> String {
     text
 }
 
-/// What a request answers: a result's JSON text, to be escaped, or one
-/// already escaped (a tool's report, megabytes long, isn't scanned twice).
+/// What a request answers: a result's JSON text, to be escaped, or a tool
+/// call to run.
 enum Reply {
     Text(String),
-    Escaped(String),
+    Call(Call),
+}
+
+/// A `tools/call` whose `name` and `arguments` were read.
+struct Call {
+    era: Era,
+    name: String,
+    args: Map<String, Json>,
+    /// The order of the arguments' keys, as written.
+    order: crate::tools::Order,
+}
+
+/// A `tools/call` to run, with its `id`.
+pub struct Job {
+    id: Json,
+    call: Call,
+}
+
+/// What a line asks of the server.
+pub enum Step {
+    /// A response to write now.
+    Answer(String),
+    /// A tool call to run; its response comes when it is done.
+    Run(Job),
+}
+
+impl Job {
+    /// Its `id` as the key of the calls in progress: typed, so `"1"` is
+    /// not `1`.
+    fn key(&self) -> String {
+        self.id.to_string()
+    }
+
+    /// Runs the tool: its response line. The result is escaped already:
+    /// the report is, by `JsonOut`, and so is its encoding as a JSON
+    /// string.
+    pub fn run(&self, config: &Config) -> String {
+        let Call {
+            era,
+            name,
+            args,
+            order,
+        } = &self.call;
+        crate::limits::set(config.limits);
+        let max = config.max_output;
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::tools::call(name, args, order, &config.root, max)
+        }));
+        let (report, is_error) = match ran {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                return error_line(
+                    Some(&self.id),
+                    fail(-32603, format!("no tool `{name}` to run")),
+                )
+            }
+            Err(panic) => internal(panic.as_ref()),
+        };
+        let report = String::from_utf8(report)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        let text = string_body(&report);
+        // `framed`, written in place: the report can be megabytes.
+        let (open, close) = frame(*era);
+        let mut result = String::with_capacity(report.len() + text.len() + 300);
+        result.push_str(open);
+        result.push_str("\"content\":[{\"type\":\"text\",\"text\":\"");
+        result.push_str(&text);
+        drop(text);
+        result.push_str("\"}],\"structuredContent\":");
+        result.push_str(&report);
+        drop(report);
+        result.push_str(&format!(",\"isError\":{is_error}{close}"));
+        escaped_line(&self.id, &result)
+    }
 }
 
 fn error_line(id: Option<&Json>, f: Failure) -> String {
@@ -388,20 +462,34 @@ fn server_info() -> Json {
 impl Server {
     pub fn new(config: Config) -> Server {
         Server {
-            config,
+            config: std::sync::Arc::new(config),
             negotiated: None,
             log: Vec::new(),
         }
     }
 
-    /// One line (without its `\n`): the response lines to write, in order.
+    /// One line (without its `\n`): the response lines to write, in order;
+    /// a tool call runs before this returns.
     pub fn handle_line(&mut self, line: &[u8]) -> Vec<String> {
-        self.respond(line).into_iter().collect()
+        match self.step(line) {
+            None => Vec::new(),
+            Some(Step::Answer(l)) => vec![l],
+            Some(Step::Run(job)) => vec![job.run(&self.config)],
+        }
+    }
+
+    /// One line (without its `\n`): what to do about it.
+    pub fn step(&mut self, line: &[u8]) -> Option<Step> {
+        self.respond(line)
     }
 
     /// The answer to a line over [`MAX_LINE`] the reader discarded.
     pub fn line_too_long(&mut self) -> Vec<String> {
         self.without_id(fail(-32600, "the line is longer than 1 MiB"))
+            .and_then(|s| match s {
+                Step::Answer(l) => Some(l),
+                Step::Run(_) => None,
+            })
             .into_iter()
             .collect()
     }
@@ -409,13 +497,13 @@ impl Server {
     /// The error for a line whose `id` can't be read: sent without an `id`,
     /// except in a 2025-06-18 session, whose errors must have one: there,
     /// no response, and a line for stderr.
-    fn without_id(&mut self, f: Failure) -> Option<String> {
+    fn without_id(&mut self, f: Failure) -> Option<Step> {
         if self.negotiated == Some("2025-06-18") {
             let m = "vinex mcp: ignored an unreadable line (2025-06-18 errors need an id)";
             self.log.push(m.into());
             return None;
         }
-        Some(error_line(None, f))
+        Some(Step::Answer(error_line(None, f)))
     }
 
     /// Lines for stderr since the last call.
@@ -423,7 +511,7 @@ impl Server {
         std::mem::take(&mut self.log)
     }
 
-    fn respond(&mut self, bytes: &[u8]) -> Option<String> {
+    fn respond(&mut self, bytes: &[u8]) -> Option<Step> {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return self.without_id(fail(-32700, "the line is not UTF-8"));
         };
@@ -467,9 +555,12 @@ impl Server {
         }
         let result = self.request(&reading.repeated, &message, text);
         Some(match result {
-            Ok(Reply::Text(body)) => line(Some(id), &format!("\"result\":{body}")),
-            Ok(Reply::Escaped(body)) => escaped_line(id, &body),
-            Err(f) => error_line(Some(id), f),
+            Ok(Reply::Text(body)) => Step::Answer(line(Some(id), &format!("\"result\":{body}"))),
+            Ok(Reply::Call(call)) => Step::Run(Job {
+                id: id.clone(),
+                call,
+            }),
+            Err(f) => Step::Answer(error_line(Some(id), f)),
         })
     }
 
@@ -571,7 +662,7 @@ impl Server {
                 }
                 Ok(Reply::Text(framed(era, &members(list))))
             }
-            _ => self.tools_call(era, params, line).map(Reply::Escaped),
+            _ => self.tools_call(era, params, line).map(Reply::Call),
         }
     }
 
@@ -593,16 +684,14 @@ impl Server {
         .to_string())
     }
 
-    /// `tools/call`: `name` and `arguments` checked; the tool run. The
-    /// result is escaped already: the report is, by `JsonOut`, and so is
-    /// its encoding as a JSON string.
+    /// `tools/call`: `name` and `arguments` checked, to be run.
     /// `line` is the request's text: the order of the arguments' keys.
     fn tools_call(
         &mut self,
         era: Era,
         params: &Map<String, Json>,
         line: &str,
-    ) -> Result<String, Failure> {
+    ) -> Result<Call, Failure> {
         let Some(name) = params.get("name").and_then(Json::as_str) else {
             return Err(fail(-32602, "tools/call needs a text `name`"));
         };
@@ -616,32 +705,12 @@ impl Server {
             Some(Json::Object(a)) => a.clone(),
             Some(_) => return Err(fail(-32602, "`arguments` must be an object")),
         };
-        let order = ordered_keys(line, &["params", "arguments"]);
-        crate::limits::set(self.config.limits);
-        let max = self.config.max_output;
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::tools::call(name, &args, &order, &self.config.root, max)
-        }));
-        let (report, is_error) = match ran {
-            Ok(Some(r)) => r,
-            Ok(None) => return Err(fail(-32603, format!("no tool `{name}` to run"))),
-            Err(panic) => internal(panic.as_ref()),
-        };
-        let report = String::from_utf8(report)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        let text = string_body(&report);
-        // `framed`, written in place: the report can be megabytes.
-        let (open, close) = frame(era);
-        let mut result = String::with_capacity(report.len() + text.len() + 300);
-        result.push_str(open);
-        result.push_str("\"content\":[{\"type\":\"text\",\"text\":\"");
-        result.push_str(&text);
-        drop(text);
-        result.push_str("\"}],\"structuredContent\":");
-        result.push_str(&report);
-        drop(report);
-        result.push_str(&format!(",\"isError\":{is_error}{close}"));
-        Ok(result)
+        Ok(Call {
+            era,
+            name: name.to_string(),
+            args,
+            order: ordered_keys(line, &["params", "arguments"]),
+        })
     }
 }
 
@@ -685,15 +754,111 @@ fn internal(panic: &(dyn std::any::Any + Send)) -> (Vec<u8>, bool) {
     (out.into_json(), true)
 }
 
-/// Serves the lines of `input` (SPEC §15.2): each response is written to
-/// `output` as one line and flushed, the log to `log`. `Ok` at the end of
-/// the input, and when `output` can't be written (the client closed it).
-pub fn serve(
-    server: &mut Server,
-    input: impl std::io::Read,
-    mut output: impl Write,
-    mut log: impl Write,
-) -> std::io::Result<()> {
+/// At most this many calls wait while one runs (SPEC §15.6).
+pub const MAX_WAITING: usize = 16;
+
+/// The calls received and not answered yet.
+#[derive(Default)]
+struct Calls {
+    /// In arrival order.
+    waiting: std::collections::VecDeque<Job>,
+    /// The keys of the calls waiting or running ([`Job::key`]).
+    in_flight: std::collections::HashSet<String>,
+    /// The worker has a call: running it, or writing its response.
+    busy: bool,
+    /// No more calls will come.
+    input_done: bool,
+}
+
+/// What the reader and the worker share.
+struct Shared {
+    calls: std::sync::Mutex<Calls>,
+    /// Signalled when a call is queued, when the worker finishes one, and
+    /// at the end of the input.
+    changed: std::sync::Condvar,
+    out: std::sync::Mutex<Box<dyn Write + Send>>,
+    /// A write to `out` failed: the client is gone.
+    out_closed: std::sync::atomic::AtomicBool,
+    /// Called once, by the thread whose write failed.
+    on_closed: Box<dyn Fn() + Send + Sync>,
+    config: std::sync::Arc<Config>,
+}
+
+impl Shared {
+    fn calls(&self) -> std::sync::MutexGuard<'_, Calls> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn closed(&self) -> bool {
+        self.out_closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Writes `line` and a line break in one write, then flushes; `false`
+    /// once `out` can't be written.
+    fn write(&self, mut line: String) -> bool {
+        let mut out = self
+            .out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.closed() {
+            return false;
+        }
+        line.push('\n');
+        if out
+            .write_all(line.as_bytes())
+            .and_then(|()| out.flush())
+            .is_ok()
+        {
+            return true;
+        }
+        self.out_closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(out);
+        self.changed.notify_all();
+        (self.on_closed)();
+        false
+    }
+}
+
+/// The worker: runs the calls one at a time, in arrival order, and writes
+/// each response.
+fn work(shared: std::sync::Arc<Shared>) {
+    loop {
+        let job = {
+            let mut calls = shared.calls();
+            loop {
+                if shared.closed() {
+                    return;
+                }
+                if let Some(job) = calls.waiting.pop_front() {
+                    calls.busy = true;
+                    break job;
+                }
+                if calls.input_done {
+                    return;
+                }
+                calls = shared
+                    .changed
+                    .wait(calls)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+        let line = job.run(&shared.config);
+        // Out of progress before its response is out: a call the client
+        // sends once it has the response may reuse the id.
+        shared.calls().in_flight.remove(&job.key());
+        shared.write(line);
+        shared.calls().busy = false;
+        shared.changed.notify_all();
+    }
+}
+
+/// Reads `input` line by line, a line up to [`MAX_LINE`] bytes: `each` gets
+/// each line without its line break, or `None` for one too long; reading
+/// stops at the end of the input or when `each` returns `false`.
+fn read_lines(input: impl std::io::Read, mut each: impl FnMut(Option<&[u8]>) -> bool) {
     let mut input = std::io::BufReader::new(input);
     let mut line = Vec::new();
     // Whether the line being read is over the limit (and being discarded).
@@ -709,7 +874,7 @@ pub fn serve(
         };
         let eof = buf.is_empty();
         if eof && line.is_empty() && !too_long {
-            return Ok(());
+            return;
         }
         if !eof {
             let (part, used, end) = match buf.iter().position(|&b| b == b'\n') {
@@ -731,42 +896,116 @@ pub fn serve(
         if line.last() == Some(&b'\r') {
             line.pop();
         }
-        let responses = if too_long || line.len() > MAX_LINE {
-            server.line_too_long()
-        } else if line.iter().all(u8::is_ascii_whitespace) {
-            Vec::new()
+        let go_on = if too_long || line.len() > MAX_LINE {
+            each(None)
         } else {
-            server.handle_line(&line)
+            each(Some(&line))
         };
         line.clear();
         too_long = false;
-        for l in server.take_log() {
-            let _ = writeln!(log, "{l}");
-        }
-        for r in responses {
-            if writeln!(output, "{r}")
-                .and_then(|_| output.flush())
-                .is_err()
-            {
-                return Ok(());
-            }
-        }
-        if eof {
-            return Ok(());
+        if eof || !go_on {
+            return;
         }
     }
 }
 
+/// Serves the lines of `input` (SPEC §15.2): each response is written to
+/// `output` as one line and flushed, the log to `log`. A tool call is
+/// queued for a worker thread; everything else is answered at once. At the
+/// end of the input, the calls received are answered, then this returns.
+/// When `output` can't be written (the client closed it), `on_closed` is
+/// called and this returns. `Err`: the worker couldn't be started.
+pub fn serve(
+    mut server: Server,
+    input: impl std::io::Read,
+    output: Box<dyn Write + Send>,
+    mut log: impl Write,
+    on_closed: Box<dyn Fn() + Send + Sync>,
+) -> std::io::Result<()> {
+    let shared = std::sync::Arc::new(Shared {
+        calls: std::sync::Mutex::new(Calls::default()),
+        changed: std::sync::Condvar::new(),
+        out: std::sync::Mutex::new(output),
+        out_closed: std::sync::atomic::AtomicBool::new(false),
+        on_closed,
+        config: server.config.clone(),
+    });
+    {
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name("vinex-mcp-call".into())
+            .stack_size(crate::STACK_SIZE)
+            .spawn(move || work(shared))?;
+    }
+    read_lines(input, |line| {
+        let step = match line {
+            None => server.line_too_long().pop().map(Step::Answer),
+            Some(l) if l.iter().all(u8::is_ascii_whitespace) => None,
+            Some(l) => server.step(l),
+        };
+        for l in server.take_log() {
+            let _ = writeln!(log, "{l}");
+        }
+        match step {
+            None => {}
+            Some(Step::Answer(l)) => {
+                shared.write(l);
+            }
+            Some(Step::Run(job)) => {
+                let key = job.key();
+                let mut calls = shared.calls();
+                if calls.in_flight.contains(&key) {
+                    drop(calls);
+                    let _ = writeln!(
+                        log,
+                        "vinex mcp: ignored a tools/call reusing the id {} of a call in progress",
+                        crate::commands::esc(&key)
+                    );
+                } else if calls.waiting.len() >= MAX_WAITING {
+                    drop(calls);
+                    let m = format!(
+                        "{MAX_WAITING} calls are already waiting; send the next one when one is answered"
+                    );
+                    shared.write(error_line(Some(&job.id), fail(-32603, m)));
+                } else {
+                    calls.in_flight.insert(key);
+                    calls.waiting.push_back(job);
+                    drop(calls);
+                    shared.changed.notify_all();
+                }
+            }
+        }
+        !shared.closed()
+    });
+    // The calls received are answered.
+    let mut calls = shared.calls();
+    calls.input_done = true;
+    shared.changed.notify_all();
+    while !shared.closed() && (calls.busy || !calls.waiting.is_empty()) {
+        calls = shared
+            .changed
+            .wait(calls)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    Ok(())
+}
+
 /// `vinex mcp`: serves stdin and stdout, logs to stderr; the exit code.
-pub fn serve_stdio(mut server: Server) -> u8 {
-    let stdout = std::io::stdout().lock();
-    let _ = serve(
-        &mut server,
+pub fn serve_stdio(server: Server) -> u8 {
+    let served = serve(
+        server,
         std::io::stdin().lock(),
-        stdout,
+        Box::new(std::io::stdout()),
         std::io::stderr(),
+        Box::new(|| {}),
     );
-    0
+    match served {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("vinex mcp: cannot start the thread that runs calls: {e}");
+            2
+        }
+    }
 }
 
 #[cfg(test)]
@@ -777,7 +1016,16 @@ mod tests {
     /// A server on a scratch root, removed when it is dropped.
     struct TestServer {
         server: Server,
-        dir: std::path::PathBuf,
+        dir: Scratch,
+    }
+
+    /// A scratch directory, removed when it is dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     impl std::ops::Deref for TestServer {
@@ -790,12 +1038,6 @@ mod tests {
     impl std::ops::DerefMut for TestServer {
         fn deref_mut(&mut self) -> &mut Server {
             &mut self.server
-        }
-    }
-
-    impl Drop for TestServer {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -825,7 +1067,10 @@ mod tests {
             limits,
             max_output: usize::MAX,
         });
-        TestServer { server, dir }
+        TestServer {
+            server,
+            dir: Scratch(dir),
+        }
     }
 
     /// The one response to `line`, parsed.
@@ -1147,6 +1392,62 @@ mod tests {
         );
         let r = one(&mut s, &request(2, "tools/call", Some(call)));
         assert_eq!(r["result"]["isError"], false, "{r}");
+    }
+
+    /// Output the server writes to, readable once it has written.
+    #[derive(Clone, Default)]
+    struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Serves `lines` with the worker: the response lines, parsed.
+    fn serve_lines(lines: &[String]) -> Vec<Json> {
+        let TestServer { server, dir: _dir } = server();
+        let input = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+        let out = Shared::default();
+        let mut log = Vec::new();
+        serve(
+            server,
+            input.as_bytes(),
+            Box::new(out.clone()),
+            &mut log,
+            Box::new(|| {}),
+        )
+        .unwrap();
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_panic_on_the_worker_is_an_internal_result_and_the_next_call_runs() {
+        let call = |expr: &str| {
+            json!({"_meta": meta(json!(MODERN)), "name": "vinex_eval",
+                   "arguments": {"expr": expr}})
+        };
+        let r = serve_lines(&[
+            request(1, "tools/call", Some(call(crate::tools::PANIC_EXPR))),
+            request(2, "tools/call", Some(call("1 + 1"))),
+        ]);
+        assert_eq!(r.len(), 2, "{r:?}");
+        let e = &r[0]["result"]["structuredContent"]["errors"][0];
+        assert_eq!(r[0]["id"], 1);
+        assert_eq!(e["code"], "internal", "{}", r[0]);
+        assert_eq!(r[1]["id"], 2);
+        assert_eq!(
+            r[1]["result"]["structuredContent"]["value"]["display"], "2",
+            "{}",
+            r[1]
+        );
     }
 
     #[test]

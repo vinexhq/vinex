@@ -703,13 +703,19 @@ impl Mcp {
             revision,
             tool: j["params"]["name"].as_str().map(str::to_string),
         };
-        self.sent.insert(id.to_string(), sent);
+        // A request reusing the id of one not answered yet is ignored by
+        // the server (SPEC §15.2): the response is the first one's.
+        self.sent.entry(id.to_string()).or_insert(sent);
     }
 
     /// A stdout line received within `wait`, checked.
     fn receive(&mut self, wait: Duration) -> Option<(serde_json::Value, String)> {
         let raw = self.lines.as_ref()?.recv_timeout(wait).ok()?;
-        Some((self.check_line(&raw), raw))
+        let j = self.check_line(&raw);
+        if let Some(id) = j.get("id") {
+            self.sent.remove(&id.to_string());
+        }
+        Some((j, raw))
     }
 
     /// One line the server wrote, as MCP stdio and SPEC §15.2 require.

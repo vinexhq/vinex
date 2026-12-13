@@ -201,6 +201,11 @@ pub fn tools_list_json() -> Json {
         .collect()
 }
 
+/// An expression `vinex_eval` panics on, in unit tests: the worker
+/// thread's backstop's test.
+#[cfg(test)]
+pub(crate) const PANIC_EXPR: &str = "1 + 1 # panic";
+
 #[cfg(test)]
 thread_local! {
     /// Makes the next [`call`] panic, for the server's backstop's test.
@@ -228,7 +233,7 @@ pub fn call(
     CALLS.set(CALLS.get() + 1);
     let t = tool(name)?;
     #[cfg(test)]
-    if PANIC_NEXT_CALL.take() {
+    if PANIC_NEXT_CALL.take() || args.get("expr").and_then(Json::as_str) == Some(PANIC_EXPR) {
         panic!("a test panic");
     }
     let mut out = Output::buffer(out_limit);

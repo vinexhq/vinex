@@ -585,12 +585,12 @@ the previous response, in under 2 s (debug), as in phase 1; 1,000 calls sent in 
 write with 16 waiting at most: every reply is `-32603` or a result, total under 4 s.
 
 **Acceptance criteria:**
-- [ ] case 19: 3 or 4 `-32603` at once with the message above; the others answered in arrival order
-- [ ] while call 1 (a 200,000-row `calc`) runs, `ping` and `tools/list` are answered within 200 ms
-- [ ] case 23b: one response with `id` `1`, one stderr line, the duplicate never ran
-- [ ] a panic injected in a test-only tool path (`#[cfg(test)]` unit test of the worker loop, not the binary) yields `internal` and the next call is served
-- [ ] cases 4, 4a, 4b (end of input, `EPIPE`) still pass with the worker
-- [ ] 19 and 23b leave `PENDING`
+- [x] case 19: 3 or 4 `-32603` at once with the message above; the others answered in arrival order
+- [x] while call 1 (a 200,000-row `calc`) runs, `ping` and `tools/list` are answered within 200 ms
+- [x] case 23b: one response with `id` `1`, one stderr line, the duplicate never ran
+- [x] a panic injected in a test-only tool path (`#[cfg(test)]` unit test of the worker loop, not the binary) yields `internal` and the next call is served
+- [x] cases 4, 4a, 4b (end of input, `EPIPE`) still pass with the worker
+- [x] 19 and 23b leave `PENDING`
 
 ### Task 6: Cancellation (cases 20, 20c)
 
