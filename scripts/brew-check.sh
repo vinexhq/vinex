@@ -21,9 +21,10 @@
 # audit: <dist>/vinex.rb, the formula that will be published (GitHub URLs),
 #   replaces the tap's, and `brew audit --strict` checks it. Offline (no
 #   --online): the GitHub URLs aren't fetched.
-# cleanup: uninstalls vinex (if installed), removes the local tap (if
-#   there) and the trust its install recorded; fails only when the tap or
-#   the trust stays.
+# cleanup: uninstalls vinex (if installed), which also drops the trust its
+#   install recorded (seen on Homebrew 7.0.20), and removes the local tap
+#   (if there);
+#   fails only when the tap stays.
 #
 # Exits 1 when a check fails, 2 on a usage error.
 
@@ -134,16 +135,6 @@ cleanup)
     if [ -d "$repository" ]; then
         brew untap "$tap" || exit 1
     fi
-    # Homebrew 6+ keeps the trust the install recorded, tap or no tap: the
-    # README's uninstall removes it the same way.
-    brew untrust "$tap" || exit 1
-    trusted=$(brew trust) || exit 1
-    case "$trusted" in
-    *"$tap"*)
-        echo "brew-check: $tap/vinex is still trusted after brew untrust" >&2
-        exit 1
-        ;;
-    esac
     ;;
 *) usage ;;
 esac

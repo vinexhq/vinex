@@ -65,8 +65,8 @@ brew install vinexhq/tap/vinex
 
 The tap follows the latest release, alphas included, and the fully qualified name
 trusts this one formula (Homebrew 6 and later load a third-party tap's formula only once
-it is trusted). Uninstall with `brew uninstall vinex`, then remove the tap and its trust
-with `brew untap vinexhq/tap` and `brew untrust vinexhq/tap`.
+it is trusted). Uninstall with `brew uninstall vinex` (which also drops the formula's trust), then remove
+the tap with `brew untap vinexhq/tap`.
 
 On Linux, Homebrew may also install its own `glibc` and `gcc`, several hundred MB (seen
 on Ubuntu 22.04), although vinex needs neither: it does so for a formula without bottles,

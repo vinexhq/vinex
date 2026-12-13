@@ -4169,8 +4169,6 @@ tap-new)
     echo "$root/Library/Taps/$user/homebrew-${2#*/}"
     ;;
 install)
-    # Homebrew 6+: installing a fully qualified name trusts it.
-    echo "$3" >>"$root/trust"
     mkdir -p "$prefix/bin"
     for f in vinex LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt; do
         [ "$f" = "${BREW_STUB_OMIT:-}" ] && continue
@@ -4186,15 +4184,6 @@ uninstall)
 untap)
     user=${2%%/*}
     rm -rf "$root/Library/Taps/$user/homebrew-${2#*/}"
-    ;;
-trust)
-    if [ -f "$root/trust" ]; then cat "$root/trust"; fi
-    ;;
-untrust)
-    if [ -f "$root/trust" ] && [ -z "${BREW_STUB_UNTRUST_KEEPS:-}" ]; then
-        grep -v -e "^$2\$" -e "^$2/" "$root/trust" >"$root/trust.new"
-        mv "$root/trust.new" "$root/trust"
-    fi
     ;;
 test | audit) ;;
 *)
@@ -4438,11 +4427,10 @@ fn brew_check_audits_the_release_formula() {
     assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
 }
 
-/// M5 phase 6: `cleanup` uninstalls vinex, removes the local tap and the
-/// trust the install recorded (review N6: the README's uninstall commands,
-/// with the check's tap), then checks nothing of the tap is still trusted;
-/// with nothing installed or tapped (an earlier step failed) it still
-/// exits 0, and a tap it can't remove fails it.
+/// M5 phase 6: `cleanup` uninstalls vinex and removes the local tap; with
+/// nothing installed or tapped (an earlier step failed) it still exits 0,
+/// and a tap it can't remove fails it. (Uninstalling also drops the trust
+/// the install recorded: seen on Homebrew 7.0.20, review N6.)
 #[test]
 fn brew_check_cleanup_uninstalls_and_untaps() {
     let fixture = BrewFixture::new("cleanup");
@@ -4457,8 +4445,6 @@ fn brew_check_cleanup_uninstalls_and_untaps() {
             "uninstall --formula vinexhq-check/tap/vinex",
             "--repository vinexhq-check/tap",
             "untap vinexhq-check/tap",
-            "untrust vinexhq-check/tap",
-            "trust",
         ]
     );
     assert!(!fixture.tap().exists());
@@ -4471,29 +4457,7 @@ fn brew_check_cleanup_uninstalls_and_untaps() {
         [
             "uninstall --formula vinexhq-check/tap/vinex",
             "--repository vinexhq-check/tap",
-            "untrust vinexhq-check/tap",
-            "trust",
         ]
-    );
-
-    for fail in ["untrust", "trust"] {
-        let fixture = BrewFixture::new(&format!("cleanup-{fail}"));
-        let (code, out, err) = fixture.run(&brew_args("install"), &[]);
-        assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-        let (code, out, err) = fixture.run(&["cleanup"], &[("BREW_STUB_FAIL", fail)]);
-        assert_eq!(code, Some(1), "{fail}: stdout:\n{out}\nstderr:\n{err}");
-    }
-
-    // An untrust that leaves the formula trusted (a Homebrew that keeps
-    // item trust after the tap's) fails, naming it.
-    let fixture = BrewFixture::new("cleanup-still-trusted");
-    let (code, out, err) = fixture.run(&brew_args("install"), &[]);
-    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
-    let (code, out, err) = fixture.run(&["cleanup"], &[("BREW_STUB_UNTRUST_KEEPS", "1")]);
-    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
-    assert_eq!(
-        err,
-        "brew-check: vinexhq-check/tap/vinex is still trusted after brew untrust\n"
     );
 
     let fixture = BrewFixture::new("cleanup-untap");
