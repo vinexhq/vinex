@@ -15,6 +15,8 @@
 # 0. With --expect, every tarball in <dir> is listed in the file with the
 #    same integrity, and every listed one exists, or nothing is published
 #    (no npm call at all).
+#    Then the unscoped `vinex` must be free (E404) or list `npm whoami` among
+#    its owners (`npm owner ls vinex`), or nothing is published.
 # 1. Each platform package: `npm view <pkg>@<version> dist.integrity`. The
 #    local tarball's integrity: skip (a re-run). Another one: fail, that
 #    version is burnt and never overwritten. Not published (empty output, or
@@ -214,6 +216,29 @@ wait_for() {
         sleep "$interval"
     done
 }
+
+# The unscoped name `vinex` is free, or its owners include whoever is
+# logged in: otherwise `vinex` couldn't follow its platform packages, whose
+# versions would be burnt for nothing (review S5). Asked before anything is
+# published.
+status=0
+npm view vinex name >"$scratch/name.out" 2>"$scratch/name.err" || status=$?
+if [ "$status" -eq 0 ] && [ "$(tr -d '\r\n' <"$scratch/name.out")" = vinex ]; then
+    me=$(npm whoami 2>"$scratch/whoami.err") || fail "cannot tell who is logged in to npm: $(tr '\n' ' ' <"$scratch/whoami.err")"
+    npm owner ls vinex >"$scratch/owners" 2>"$scratch/owners.err" ||
+        fail "cannot list the owners of vinex: $(tr '\n' ' ' <"$scratch/owners.err")"
+    owners=$(awk 'NF { printf "%s%s", sep, $1; sep = ", " }' "$scratch/owners")
+    # One of the owners' names, matched in awk: no pipe into `grep -q`
+    # (tests/scripts.rs), safe should this script ever use pipefail.
+    if ! ME=$me awk '($1 "") == ENVIRON["ME"] { found = 1 } END { exit !found }' "$scratch/owners"; then
+        fail "the package vinex exists and $me is not one of its owners ($owners); nothing was published"
+    fi
+    echo "vinex exists; $me is one of its owners"
+elif [ "$status" -ne 0 ] && grep -q E404 "$scratch/name.err"; then
+    echo "vinex is not on the registry yet"
+else
+    fail "cannot ask the registry about vinex: $(tr '\n' ' ' <"$scratch/name.err")"
+fi
 
 platforms=""
 for key in $keys; do

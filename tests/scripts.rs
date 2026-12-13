@@ -1991,6 +1991,9 @@ const NPM_ASSETS: [&str; 7] = [
 /// public` stores the tarball's integrity under its name and version.
 /// `NPM_STUB_WITHHOLD=<pkg>` publishes that package but never shows it;
 /// `NPM_STUB_LAG=<n>` hides each published package from its next `n` views.
+/// `view vinex name` prints `vinex` when a version of it is stored or
+/// `NPM_STUB_TAKEN` is set, else E404; `whoami` prints `ci`; `owner ls
+/// <pkg>` prints `$NPM_STUB_OWNERS` (default `ci <ci@example.com>`).
 const NPM_STUB: &str = r#"#!/bin/sh
 printf '%s: %s\n' "$(pwd)" "$*" >>"$NPM_STUB_LOG"
 store=${NPM_STUB_STORE:-/nonexistent}
@@ -2013,8 +2016,26 @@ pack)
     rm -rf "$tmp"
     echo "$file"
     ;;
+whoami)
+    echo ci
+    ;;
+owner)
+    printf '%s\n' "${NPM_STUB_OWNERS:-ci <ci@example.com>}"
+    ;;
 view)
     spec=$2
+    if [ "${3:-}" = name ]; then
+        if [ "${NPM_STUB_VIEW:-}" = error ]; then
+            echo "npm error code ETIMEDOUT" >&2
+            exit 1
+        fi
+        if [ -n "${NPM_STUB_TAKEN:-}" ] || ls "$store" 2>/dev/null | grep -q "^$spec@"; then
+            echo "$spec"
+            exit 0
+        fi
+        echo "npm error code E404" >&2
+        exit 1
+    fi
     pkg=${spec%@*}
     version=${spec##*@}
     key=$(printf '%s' "$pkg" | tr / _)
@@ -3177,4 +3198,47 @@ fn npm_publish_passes_npm_an_absolute_tarball_path() {
             "{call}"
         );
     }
+}
+
+/// M5 phase 2 (review S5): the unscoped `vinex` taken by someone else stops
+/// the script before any publish: the six platform versions are never
+/// burnt for a `vinex` that can't follow.
+#[test]
+fn npm_publish_refuses_a_vinex_owned_by_someone_else() {
+    let fixture = NpmFixture::tarballs("publish-taken");
+    let env = [
+        ("NPM_STUB_TAKEN", "1"),
+        (
+            "NPM_STUB_OWNERS",
+            "mallory <mallory@example.com>\nmal2 <m2@example.com>",
+        ),
+    ];
+    let (code, out, err) = fixture.publish(&[], &env);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(fixture.published().is_empty(), "{:#?}", fixture.published());
+    assert_eq!(
+        err,
+        "npm-publish: the package vinex exists and ci is not one of its owners (mallory, mal2); nothing was published\n"
+    );
+}
+
+/// M5 phase 2 (review S5): `vinex` existing and ours (a re-run, or a later
+/// release) goes on.
+#[test]
+fn npm_publish_goes_on_when_vinex_is_ours() {
+    let fixture = NpmFixture::tarballs("publish-ours");
+    let env = [
+        ("NPM_STUB_TAKEN", "1"),
+        (
+            "NPM_STUB_OWNERS",
+            "someone <s@example.com>\nci <ci@example.com>",
+        ),
+    ];
+    let (code, out, err) = fixture.publish(&[], &env);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(fixture.published().len(), 7);
+    assert!(
+        out.starts_with("vinex exists; ci is one of its owners\n"),
+        "{out}"
+    );
 }
