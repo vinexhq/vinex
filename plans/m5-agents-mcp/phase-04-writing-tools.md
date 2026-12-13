@@ -711,9 +711,9 @@ log their calls and print canned output chosen by an env var):
 - `verify_npm_exits_2_without_a_version`
 
 **Acceptance criteria:**
-- [ ] the eleven tests pass, each seen failing first (break the script line it guards)
-- [ ] `publish-npm` and `verify-npm` contain no logic beyond downloading inputs and calling the scripts (review it)
-- [ ] `actionlint` (or the repository's existing workflow lint, if any) clean on `publish.yml`; recorded
+- [x] the eleven tests pass, each seen failing first (break the script line it guards)
+- [x] `publish-npm` and `verify-npm` contain no logic beyond downloading inputs and calling the scripts (review it)
+- [x] `actionlint` (or the repository's existing workflow lint, if any) clean on `publish.yml`; recorded
 - [ ] the Handover states: these jobs run only at H6 and can't be seen red before it; the offline stub tests stand in (design-and-planning.md)
 
 ### Task 9: Close the phase

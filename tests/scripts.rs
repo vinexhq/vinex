@@ -1992,8 +1992,11 @@ const NPM_ASSETS: [&str; 7] = [
 /// `NPM_STUB_WITHHOLD=<pkg>` publishes that package but never shows it;
 /// `NPM_STUB_LAG=<n>` hides each published package from its next `n` views.
 /// `view vinex name` prints `vinex` when a version of it is stored or
-/// `NPM_STUB_TAKEN` is set, else E404; `whoami` prints `ci`; `owner ls
-/// <pkg>` prints `$NPM_STUB_OWNERS` (default `ci <ci@example.com>`).
+/// `NPM_STUB_TAKEN` is set, else E404; `whoami` prints `ci`, or fails
+/// without a login when `NPM_STUB_NO_LOGIN` is set (trusted publishing has
+/// none); `owner ls <pkg>` prints `$NPM_STUB_OWNERS` (default `ci
+/// <ci@example.com>`), or for a scoped `<pkg>` `$NPM_STUB_SCOPE_OWNERS`
+/// (the same default).
 const NPM_STUB: &str = r#"#!/bin/sh
 printf '%s: %s\n' "$(pwd)" "$*" >>"$NPM_STUB_LOG"
 store=${NPM_STUB_STORE:-/nonexistent}
@@ -2004,6 +2007,9 @@ integrity() {
     python3 -I -c 'import base64, hashlib, sys; print("sha512-" + base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' "$1"
 }
 case "$1" in
+--version)
+    echo "${NPM_STUB_VERSION:-11.6.2}"
+    ;;
 pack)
     dest=.
     if [ "${2:-}" = --pack-destination ]; then dest=$3; fi
@@ -2017,10 +2023,17 @@ pack)
     echo "$file"
     ;;
 whoami)
+    if [ -n "${NPM_STUB_NO_LOGIN:-}" ]; then
+        echo "npm error code ENEEDAUTH" >&2
+        exit 1
+    fi
     echo ci
     ;;
 owner)
-    printf '%s\n' "${NPM_STUB_OWNERS:-ci <ci@example.com>}"
+    case "$3" in
+    @*) printf '%s\n' "${NPM_STUB_SCOPE_OWNERS:-ci <ci@example.com>}" ;;
+    *) printf '%s\n' "${NPM_STUB_OWNERS:-ci <ci@example.com>}" ;;
+    esac
     ;;
 view)
     spec=$2
@@ -2176,14 +2189,17 @@ impl NpmFixture {
             std::env::var("PATH").unwrap_or_default()
         );
         let home = self.dir.join("home");
+        let tmp = self.dir.join("tmp");
         std::fs::create_dir_all(&home).unwrap();
-        let mut command = Command::new("sh");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut command = isolated("sh");
         command
             .arg(root.join("scripts").join(script))
             .args(args)
             .current_dir(&self.dir)
             .env("PATH", path)
             .env("HOME", &home)
+            .env("TMPDIR", &tmp)
             .env("NPM_STUB_LOG", self.dir.join("npm.log"))
             .env("NPM_STUB_STORE", self.dir.join("store"))
             .env("GH_STUB_LOG", self.dir.join("gh.log"))
@@ -3315,4 +3331,358 @@ fn alpha1_integrities_are_committed_for_h2() {
         );
     }
     assert!(text.ends_with('\n') && !text.contains('\r'));
+}
+
+impl NpmFixture {
+    /// The seven tarballs of `version` in `out/`, and the stub `gh` in
+    /// `bin/`; the stubs' logs emptied.
+    fn release_tarballs(name: &str, version: &str) -> NpmFixture {
+        let fixture = NpmFixture::new(name);
+        let (distrib, out) = (fixture.distrib(), fixture.out());
+        let (code, stdout, err) = fixture.script(
+            "npm-packages.sh",
+            &[distrib.as_os_str(), version.as_ref(), out.as_os_str()],
+            &[],
+        );
+        assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{err}");
+        // `--pattern '*.tgz'` downloads the tarballs only: release.yml
+        // keeps integrities.txt in its log.
+        std::fs::remove_dir_all(out.join("staging")).unwrap();
+        std::fs::remove_file(out.join("integrities.txt")).unwrap();
+        let gh = fixture.dir.join("bin").join("gh");
+        std::fs::write(&gh, GH_STUB).unwrap();
+        let chmod = Command::new("chmod").arg("+x").arg(&gh).status();
+        assert!(chmod.expect("chmod runs").success());
+        std::fs::write(fixture.dir.join("npm.log"), "").unwrap();
+        std::fs::write(fixture.dir.join("gh.log"), "").unwrap();
+        fixture
+    }
+
+    /// `sh scripts/npm-release.sh out <version>`.
+    fn npm_release(&self, version: &str, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let out = self.out();
+        let mut env = env.to_vec();
+        env.push(("NPM_PUBLISH_INTERVAL_S", "0"));
+        self.script("npm-release.sh", &[out.as_os_str(), version.as_ref()], &env)
+    }
+
+    /// The tarballs `gh attestation verify` was asked about, with their flags.
+    fn attestations(&self) -> Vec<String> {
+        self.gh_calls()
+            .into_iter()
+            .filter_map(|c| c.strip_prefix("attestation verify ").map(str::to_owned))
+            .collect()
+    }
+}
+
+/// The seven tarballs' names.
+fn npm_tarballs() -> Vec<String> {
+    let mut all: Vec<String> = NPM_PLATFORMS.iter().map(|p| npm_asset(p)).collect();
+    all.push("npm-vinex.tgz".into());
+    all
+}
+
+/// `gh attestation verify`'s flags for a tarball release.yml made on main.
+const NPM_ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
+--signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main";
+
+/// M5 phase 4: every tarball's attestation is verified, then the seven
+/// packages are published under `alpha`.
+#[test]
+fn npm_release_publishes_with_the_alpha_tag_after_verifying_every_tarball() {
+    let fixture = NpmFixture::release_tarballs("release-alpha", ALPHA);
+    let (code, out, err) = fixture.npm_release(ALPHA, &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let mut verified = fixture.attestations();
+    verified.sort();
+    let mut expected: Vec<String> = npm_tarballs()
+        .iter()
+        .map(|t| {
+            format!(
+                "{} {NPM_ATTESTATION_FLAGS}",
+                fixture.out().join(t).display()
+            )
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(verified, expected);
+    let published = fixture.published();
+    assert_eq!(published.len(), 7, "{published:?}");
+    assert!(
+        published
+            .iter()
+            .all(|p| p.ends_with(" --tag alpha --access public")),
+        "{published:?}"
+    );
+}
+
+/// M5 phase 4: trusted publishing has no login (`npm whoami` fails): an
+/// existing `vinex` must share an owner with the platform packages instead,
+/// or nothing is published.
+#[test]
+fn npm_release_checks_the_owners_of_vinex_without_a_login() {
+    let fixture = NpmFixture::release_tarballs("release-owners", ALPHA);
+    let env = [("NPM_STUB_TAKEN", "1"), ("NPM_STUB_NO_LOGIN", "1")];
+    let (code, out, err) = fixture.npm_release(ALPHA, &env);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(fixture.published().len(), 7);
+    let fixture = NpmFixture::release_tarballs("release-squatted", ALPHA);
+    let env = [
+        ("NPM_STUB_TAKEN", "1"),
+        ("NPM_STUB_NO_LOGIN", "1"),
+        ("NPM_STUB_OWNERS", "mallory <mallory@example.com>"),
+    ];
+    let (code, out, err) = fixture.npm_release(ALPHA, &env);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("mallory") && err.contains("ci"), "{err}");
+    assert!(fixture.published().is_empty());
+}
+
+/// M5 phase 4: `-rc.N` is published under `next`, a release under `latest`.
+#[test]
+fn npm_release_maps_rc_to_next_and_a_release_to_latest() {
+    for (version, tag) in [("0.1.0-rc.2", "next"), ("0.1.0", "latest")] {
+        let fixture = NpmFixture::release_tarballs(&format!("release-{tag}"), version);
+        let (code, out, err) = fixture.npm_release(version, &[]);
+        assert_eq!(code, Some(0), "{version}: stdout:\n{out}\nstderr:\n{err}");
+        let published = fixture.published();
+        assert_eq!(published.len(), 7, "{published:?}");
+        let suffix = format!(" --tag {tag} --access public");
+        assert!(
+            published.iter().all(|p| p.ends_with(&suffix)),
+            "{published:?}"
+        );
+    }
+}
+
+/// M5 phase 4: a prerelease other than alpha and rc has no dist-tag: a
+/// usage error, before anything is verified or published.
+#[test]
+fn npm_release_refuses_an_unknown_prerelease() {
+    let fixture = NpmFixture::release_tarballs("release-beta", ALPHA);
+    for version in ["0.1.0-beta.1", "0.1.0-alpha", "0.1.0-rc.1.2", "v0.1.0"] {
+        let (code, _, err) = fixture.npm_release(version, &[]);
+        assert_eq!(code, Some(2), "{version}: {err}");
+    }
+    assert!(fixture.gh_calls().is_empty() && fixture.npm_calls().is_empty());
+}
+
+/// M5 phase 4: one attestation that doesn't verify stops the release
+/// before npm is called at all.
+#[test]
+fn npm_release_stops_before_publishing_when_an_attestation_fails() {
+    let fixture = NpmFixture::release_tarballs("release-attest", ALPHA);
+    let env = [("GH_STUB_ATTEST_FAIL", "npm-vinex-linux-x64.tgz")];
+    let (code, out, err) = fixture.npm_release(ALPHA, &env);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("npm-vinex-linux-x64.tgz"), "{err}");
+    assert!(fixture.npm_calls().is_empty(), "{:?}", fixture.npm_calls());
+}
+
+/// M5 phase 4: exactly the seven tarballs: one missing, or one more, and
+/// nothing is verified or published.
+#[test]
+fn npm_release_refuses_a_missing_or_extra_tarball() {
+    let fixture = NpmFixture::release_tarballs("release-set", ALPHA);
+    let gone = fixture.out().join("npm-vinex-win32-arm64.tgz");
+    let kept = fixture.dir.join("kept.tgz");
+    std::fs::rename(&gone, &kept).unwrap();
+    let (code, _, err) = fixture.npm_release(ALPHA, &[]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("npm-vinex-win32-arm64.tgz"), "{err}");
+    std::fs::rename(&kept, &gone).unwrap();
+    std::fs::write(fixture.out().join("npm-vinex-freebsd-x64.tgz"), "x").unwrap();
+    let (code, _, err) = fixture.npm_release(ALPHA, &[]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("npm-vinex-freebsd-x64.tgz"), "{err}");
+    assert!(fixture.gh_calls().is_empty() && fixture.npm_calls().is_empty());
+}
+
+/// M5 phase 4: trusted publishing needs npm 11.5.1 or later.
+#[test]
+fn npm_release_refuses_npm_older_than_11_5_1() {
+    let fixture = NpmFixture::release_tarballs("release-npm", ALPHA);
+    for old in ["11.5.0", "10.9.2", "9.99.99"] {
+        let (code, _, err) = fixture.npm_release(ALPHA, &[("NPM_STUB_VERSION", old)]);
+        assert_eq!(code, Some(1), "{old}: {err}");
+        assert!(err.contains(old), "{err}");
+        assert!(fixture.published().is_empty());
+    }
+    let (code, out, err) = fixture.npm_release(ALPHA, &[("NPM_STUB_VERSION", "11.5.1")]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+}
+
+/// The stubs `verify-npm.sh` runs: `npx` and `npm`, each logging its calls
+/// (with the npm cache it was given), their output chosen by variables.
+const VERIFY_NPX_STUB: &str = r#"#!/bin/sh
+printf 'npx %s (cache %s)\n' "$*" "${npm_config_cache:-}" >>"$VERIFY_STUB_LOG"
+if [ -n "${NPX_STUB_FAIL:-}" ]; then
+    echo "npm error code E404" >&2
+    exit 1
+fi
+echo "${NPX_STUB_OUT:-vinex 0.1.0-alpha.2}"
+"#;
+
+const VERIFY_NPM_STUB: &str = r#"#!/bin/sh
+printf 'npm %s (in %s, cache %s)\n' "$*" "$(pwd)" "${npm_config_cache:-}" >>"$VERIFY_STUB_LOG"
+case "$1 ${2:-}" in
+"init -y") echo '{"name": "scratch"}' >package.json ;;
+"install --save-exact") echo "added 2 packages in 1s" ;;
+"audit signatures")
+    if [ -n "${NPM_STUB_AUDIT:-}" ]; then
+        printf '%b\n' "$NPM_STUB_AUDIT"
+    else
+        printf 'audited 2 packages in 1s\n\n2 packages have verified registry signatures\n\n2 packages have verified attestations\n'
+    fi
+    exit "${NPM_STUB_AUDIT_EXIT:-0}"
+    ;;
+*)
+    echo "npm stub: unexpected call: $*" >&2
+    exit 3
+    ;;
+esac
+"#;
+
+/// `sh scripts/verify-npm.sh <args>` with the stubs first on `PATH`: its
+/// exit code, stdout, stderr, and the stubs' calls.
+fn verify_npm(
+    name: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Option<i32>, String, String, Vec<String>) {
+    let dir = scratch(&format!("verify-npm-{name}"));
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (stub, text) in [("npx", VERIFY_NPX_STUB), ("npm", VERIFY_NPM_STUB)] {
+        std::fs::write(bin.join(stub), text).unwrap();
+        let chmod = Command::new("chmod").arg("+x").arg(bin.join(stub)).status();
+        assert!(chmod.expect("chmod runs").success());
+    }
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let log = dir.join("stub.log");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tmp = dir.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut command = isolated("sh");
+    command
+        .arg(root.join("scripts").join("verify-npm.sh"))
+        .args(args)
+        .current_dir(&dir)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("HOME", &home)
+        .env("TMPDIR", &tmp)
+        .env("VERIFY_STUB_LOG", &log)
+        .env_remove("npm_config_cache");
+    for (k, v) in env {
+        command.env(k, v);
+    }
+    let out = command.output().expect("sh runs");
+    let calls = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        calls,
+    )
+}
+
+/// M5 phase 4: `npx` prints the version, from a scratch cache; then a
+/// scratch project's install has every package's signature and attestation
+/// verified.
+#[test]
+fn verify_npm_passes_when_version_signatures_and_attestations_check_out() {
+    let (code, out, err, calls) = verify_npm("passes", &["0.1.0-alpha.2"], &[]);
+    assert_eq!(
+        code,
+        Some(0),
+        "stdout:\n{out}\nstderr:\n{err}\ncalls: {calls:?}"
+    );
+    let npx = calls
+        .iter()
+        .find(|c| c.starts_with("npx "))
+        .expect("npx ran");
+    assert!(
+        npx.starts_with("npx -y vinex@0.1.0-alpha.2 --version (cache "),
+        "{npx}"
+    );
+    assert!(!npx.ends_with("(cache )"), "a scratch npm cache: {npx}");
+    let npm: Vec<&str> = calls
+        .iter()
+        .filter_map(|c| c.strip_prefix("npm "))
+        .map(|c| c.split(" (in ").next().unwrap_or(c))
+        .collect();
+    assert_eq!(
+        npm,
+        [
+            "init -y",
+            "install --save-exact vinex@0.1.0-alpha.2",
+            "audit signatures"
+        ]
+    );
+}
+
+/// M5 phase 4: `npx` printing another version fails.
+#[test]
+fn verify_npm_fails_on_a_wrong_version() {
+    let env = [("NPX_STUB_OUT", "vinex 0.1.0-alpha.1")];
+    let (code, _, err, _) = verify_npm("wrong-version", &["0.1.0-alpha.2"], &env);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("vinex 0.1.0-alpha.1"), "{err}");
+}
+
+/// M5 phase 4: a package without a verified attestation, or one whose
+/// signature or attestation is missing or invalid, fails, even when
+/// `npm audit signatures` itself exits 0.
+#[test]
+fn verify_npm_fails_when_an_attestation_is_missing() {
+    for audit in [
+        "audited 2 packages in 1s\\n\\n2 packages have verified registry signatures\\n\\n1 package has a verified attestation",
+        "audited 2 packages in 1s\\n\\n2 packages have verified registry signatures",
+        "audited 2 packages in 1s\\n\\n2 packages have verified registry signatures\\n\\n2 packages have verified attestations\\n\\n1 package has a missing attestation",
+        "audited 2 packages in 1s\\n\\n1 package has a verified registry signature\\n\\n2 packages have verified attestations",
+        "audited 1 package in 1s\\n\\n1 package has a verified registry signature\\n\\n1 package has a verified attestation",
+    ] {
+        let env = [("NPM_STUB_AUDIT", audit)];
+        let (code, out, err, _) = verify_npm("attestation", &["0.1.0-alpha.2"], &env);
+        assert_eq!(code, Some(1), "{audit}: stdout:\n{out}\nstderr:\n{err}");
+    }
+    let env = [("NPM_STUB_AUDIT_EXIT", "1")];
+    let (code, _, err, _) = verify_npm("audit-exit", &["0.1.0-alpha.2"], &env);
+    assert_eq!(code, Some(1), "{err}");
+}
+
+/// M5 phase 4: `npx` failing (the version isn't installable) fails.
+#[test]
+fn verify_npm_fails_when_npx_fails() {
+    let env = [("NPX_STUB_FAIL", "1")];
+    let (code, _, err, calls) = verify_npm("npx-fails", &["0.1.0-alpha.2"], &env);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("npx -y vinex@0.1.0-alpha.2 --version failed"),
+        "{err}"
+    );
+    assert!(!calls.iter().any(|c| c.starts_with("npm ")), "{calls:?}");
+}
+
+/// M5 phase 4: a usage error without a version, or with something else.
+#[test]
+fn verify_npm_exits_2_without_a_version() {
+    for args in [&[][..], &[""], &["0.1.0", "extra"], &["latest; rm"]] {
+        let (code, _, err, calls) = verify_npm("usage", args, &[]);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(calls.is_empty(), "{calls:?}");
+    }
 }

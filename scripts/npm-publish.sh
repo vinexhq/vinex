@@ -6,7 +6,7 @@
 # optional dependency, and npx caches that broken install: `vinex` must never
 # be visible before its platform packages are.
 #
-#   sh scripts/npm-publish.sh [--expect <integrities-file>] <dir> <version> <dist-tag>
+#   sh scripts/npm-publish.sh [--expect <integrities-file>] [--owners-from <pkg>] <dir> <version> <dist-tag>
 #
 # <dir> holds the seven tarballs (npm-vinex.tgz, npm-vinex-<key>.tgz). Each
 # tarball's package.json must say <version>. The registry and credentials are
@@ -16,7 +16,10 @@
 #    same integrity, and every listed one exists, or nothing is published
 #    (no npm call at all).
 #    Then the unscoped `vinex` must be free (E404) or list `npm whoami` among
-#    its owners (`npm owner ls vinex`), or nothing is published.
+#    its owners (`npm owner ls vinex`), or nothing is published. With
+#    --owners-from, `vinex` must instead share an owner with <pkg>: trusted
+#    publishing has no login for `npm whoami` (npm's OIDC token is for
+#    publishing only), and the scope's packages are ours.
 # 1. Each platform package: `npm view <pkg>@<version> dist.integrity`. The
 #    local tarball's integrity: skip (a re-run). Another one: fail, that
 #    version is burnt and never overwritten. Not published (empty output, or
@@ -37,7 +40,7 @@ set -u
 set -f
 
 usage() {
-    echo "usage: sh $0 [--expect <integrities-file>] <dir> <version> <dist-tag>" >&2
+    echo "usage: sh $0 [--expect <integrities-file>] [--owners-from <pkg>] <dir> <version> <dist-tag>" >&2
     exit 2
 }
 
@@ -51,6 +54,15 @@ if [ "${1:-}" = --expect ]; then
     [ $# -ge 2 ] || usage
     expect=$2
     shift 2
+fi
+owners_from=""
+if [ "${1:-}" = --owners-from ]; then
+    [ $# -ge 2 ] || usage
+    owners_from=$2
+    shift 2
+    case "$owners_from" in
+    "" | -* | *[!0-9A-Za-z@/._-]*) usage ;;
+    esac
 fi
 [ $# -eq 3 ] || usage
 dir=$1
@@ -227,14 +239,24 @@ wait_for() {
 status=0
 npm view vinex name >"$scratch/name.out" 2>"$scratch/name.err" || status=$?
 if [ "$status" -eq 0 ] && [ "$(tr -d '\r\n' <"$scratch/name.out")" = vinex ]; then
-    me=$(npm whoami 2>"$scratch/whoami.err") || fail "cannot tell who is logged in to npm: $(tr '\n' ' ' <"$scratch/whoami.err")"
     npm owner ls vinex >"$scratch/owners" 2>"$scratch/owners.err" ||
         fail "cannot list the owners of vinex: $(tr '\n' ' ' <"$scratch/owners.err")"
     owners=$(awk 'NF { printf "%s%s", sep, $1; sep = ", " }' "$scratch/owners")
-    # One of the owners' names, matched in awk: no pipe into `grep -q`
-    # (tests/scripts.rs), safe should this script ever use pipefail.
-    if ! ME=$me awk '($1 "") == ENVIRON["ME"] { found = 1 } END { exit !found }' "$scratch/owners"; then
-        fail "the package vinex exists and $me is not one of its owners ($owners); nothing was published"
+    if [ -n "$owners_from" ]; then
+        npm owner ls "$owners_from" >"$scratch/ours" 2>"$scratch/ours.err" ||
+            fail "cannot list the owners of $owners_from: $(tr '\n' ' ' <"$scratch/ours.err")"
+        ours=$(awk 'NF { printf "%s%s", sep, $1; sep = ", " }' "$scratch/ours")
+        me=$(awk 'NR == FNR { if (NF) owns[$1] = 1; next } NF && ($1 in owns) { print $1; exit }' \
+            "$scratch/ours" "$scratch/owners")
+        [ -n "$me" ] ||
+            fail "the package vinex exists and none of its owners ($owners) owns $owners_from ($ours); nothing was published"
+    else
+        me=$(npm whoami 2>"$scratch/whoami.err") || fail "cannot tell who is logged in to npm: $(tr '\n' ' ' <"$scratch/whoami.err")"
+        # One of the owners' names, matched in awk: no pipe into `grep -q`
+        # (tests/scripts.rs), safe should this script ever use pipefail.
+        if ! ME=$me awk '($1 "") == ENVIRON["ME"] { found = 1 } END { exit !found }' "$scratch/owners"; then
+            fail "the package vinex exists and $me is not one of its owners ($owners); nothing was published"
+        fi
     fi
     echo "vinex exists; $me is one of its owners"
 elif [ "$status" -ne 0 ] && grep -q E404 "$scratch/name.err"; then
