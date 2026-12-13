@@ -751,7 +751,10 @@ mod tests {
         assert!(line.len() <= MAX_LINE, "{}", line.len());
         let t = std::time::Instant::now();
         let reading = read_json(&line).unwrap();
-        assert!(t.elapsed().as_millis() < 200, "{:?}", t.elapsed());
+        // The target is 200 ms (about 100 ms on the author's machine, debug);
+        // the test allows 1 s, as a shared Windows runner took 209 ms once. A
+        // quadratic reader would take seconds.
+        assert!(t.elapsed().as_millis() < 1000, "{:?}", t.elapsed());
         assert_eq!(reading.value.as_object().map(|o| o.len()), Some(50_000));
         assert!(reading.repeated.is_none());
     }
