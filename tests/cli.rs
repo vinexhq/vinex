@@ -3937,9 +3937,19 @@ fn set_write_refuses_to_write_a_file_changed_since_it_was_read() {
     let out = write_during_the_pause(
         &p,
         &original,
-        &["set", "pricing.vx", "churn=3%/month", "--write"],
+        &[
+            "set",
+            "pricing.vx",
+            "churn=3%/month",
+            "--get",
+            "ltv",
+            "--write",
+        ],
     );
     assert_eq!(out.code, Some(2), "{}", out.describe());
+    // Nothing from the file is printed (§12.1): no value of a set not made
+    // (review N6).
+    assert_eq!(out.stdout, "", "{}", out.describe());
     assert_eq!(
         out.stderr,
         "error[path]: `pricing.vx` changed since vinex read it; nothing was written\n  hint: run the command again\n",

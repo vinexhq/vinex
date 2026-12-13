@@ -2633,6 +2633,18 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         printed.push((false, raised));
         printed.push((false, warning));
     }
+    // The CLI saves before it prints: a write refused (a file changed since
+    // it was read) prints nothing from the file (§12.1). MCP builds its
+    // result first and writes after (SPEC §15.6).
+    let saving = match (&new_text, &dest) {
+        (Some(text), Some(dest)) if !to_stdout && !edits.is_empty() => Some((dest, text)),
+        _ => None,
+    };
+    if let (false, Some((dest, text))) = (out.caps(), saving) {
+        if let Err(e) = save(arg, dest, &file, text) {
+            return load_failed(out, &file.display, e, json);
+        }
+    }
     for (to_stdout, text) in printed {
         if to_stdout {
             out.print(&text);
@@ -2652,12 +2664,10 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         } else {
             out.print(text);
         }
-    } else if let (true, Some(text), Some(dest)) = (!edits.is_empty(), &new_text, &dest) {
+    } else if let Some((dest, text)) = saving {
         // MCP: written once the report is built (SPEC §15.6).
         if out.caps() {
             later = Some((dest, text));
-        } else if let Err(e) = save(arg, dest, &file, text) {
-            return load_failed(out, &file.display, e, json);
         }
         if surface == Surface::Cli && !json {
             out.eprint(&format!(
