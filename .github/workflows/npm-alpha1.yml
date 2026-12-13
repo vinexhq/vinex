@@ -53,7 +53,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # The four steps alpha.1 can pass. No MCP smoke step: alpha.1 has no `mcp`
+  # The five steps alpha.1 can pass. No MCP smoke step: alpha.1 has no `mcp`
   # command (design D9); release.yml's npm-check runs it on the branch's own
   # tarballs.
   npm-check-alpha1:
@@ -99,6 +99,9 @@ jobs:
       - name: npm install --omit=optional
         if: ${{ !cancelled() && steps.start.outcome == 'success' }}
         run: sh scripts/npm-check.sh omit-optional "$VERSION" "$RUNNER_TEMP/npm"
+      - name: npx recovery, the launcher's hint on npm 10, 11 and 12
+        if: ${{ !cancelled() && steps.start.outcome == 'success' }}
+        run: sh scripts/npm-check.sh npx-recovery "$VERSION" "$RUNNER_TEMP/npm"
       - name: Stop the registry
         if: always()
         run: sh scripts/npm-check.sh stop "$VERSION" "$RUNNER_TEMP/npm"

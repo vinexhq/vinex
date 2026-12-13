@@ -418,6 +418,9 @@ jobs:
       - name: npm install --omit=optional
         if: ${{ !cancelled() && steps.start.outcome == 'success' }}
         run: sh scripts/npm-check.sh omit-optional "$VERSION" "$RUNNER_TEMP/dist"
+      - name: npx recovery, the launcher's hint on npm 10, 11 and 12
+        if: ${{ !cancelled() && steps.start.outcome == 'success' }}
+        run: sh scripts/npm-check.sh npx-recovery "$VERSION" "$RUNNER_TEMP/dist"
       - name: Stop the registry
         if: always()
         run: sh scripts/npm-check.sh stop "$VERSION" "$RUNNER_TEMP/dist"

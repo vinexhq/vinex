@@ -18,6 +18,10 @@
 #   install-global  npm install -g --prefix <scratch>; its vinex --version
 #   omit-optional   npm install --omit=optional, then npx vinex --version:
 #                   exit 2 and exactly the launcher's two lines on stderr
+#   npx-recovery    the launcher's hint, followed as written, on npm 10, 11
+#                   (the runner's) and 12: npx caches an install without the
+#                   platform package; deleting the _npx directory in the
+#                   directory `npm config get cache` prints makes npx work
 #   stop            stops Verdaccio and deletes its scratch state; exits 0
 #
 # Exits 1 when a check fails (a missing tool fails, never skips), 2 on a
@@ -28,7 +32,7 @@ set -u
 set -f
 
 usage() {
-    echo "usage: sh $0 start|version|eval|smoke|install-global|omit-optional|stop <version> <dir>" >&2
+    echo "usage: sh $0 start|version|eval|smoke|install-global|omit-optional|npx-recovery|stop <version> <dir>" >&2
     exit 2
 }
 
@@ -42,7 +46,7 @@ step=$1
 version=$2
 dir=$3
 case "$step" in
-start | version | eval | smoke | install-global | omit-optional | stop) ;;
+start | version | eval | smoke | install-global | omit-optional | npx-recovery | stop) ;;
 *) usage ;;
 esac
 case "$version" in
@@ -210,10 +214,50 @@ omit-optional)
     [ "$code" -eq 0 ] || fail "npm install --omit=optional vinex@$version failed"
     key=$(node -p 'process.platform + "-" + process.arch') || exit 1
     run npx vinex --version
-    printf 'error[path]: the package @vinexhq/vinex-%s@%s is missing; vinex needs it to run on this platform\n  hint: npm install vinex@%s --include=optional; with npx, clear its cache first (npm cache npx rm, or delete ~/.npm/_npx), then run the npx command again\n' \
+    # shellcheck disable=SC2016 # the backticks are the hint's own
+    printf 'error[path]: the package @vinexhq/vinex-%s@%s is missing; vinex needs it to run on this platform\n  hint: npm install vinex@%s --include=optional; with npx, delete the _npx directory in npm'\''s cache (the directory `npm config get cache` prints), then run the npx command again\n' \
         "$key" "$version" "$version" >"$work/want-err"
     { [ "$code" -eq 2 ] && [ ! -s "$work/out" ] && cmp -s "$work/err" "$work/want-err"; } ||
         fail "npx vinex --version without @vinexhq/vinex-$key: expected exit 2, an empty stdout and exactly the launcher's two lines on stderr"
+    ;;
+npx-recovery)
+    # The npm versions besides the runner's, exact (npm bundles its own
+    # dependencies), from npmjs.
+    for npm_version in "" 10.9.11 12.2.3; do
+        if [ -z "$npm_version" ]; then
+            npm_bin=$(dirname "$(command -v npm)")
+        else
+            prefix="$work/npm-$npm_version"
+            run npm install -g --prefix "$prefix" --ignore-scripts --registry https://registry.npmjs.org/ "npm@$npm_version"
+            [ "$code" -eq 0 ] || fail "cannot install npm $npm_version"
+            if [ -n "$windows" ]; then npm_bin=$prefix; else npm_bin=$prefix/bin; fi
+        fi
+        npm_config_cache="$work/cache-${npm_version:-runner}"
+        rm -rf "$npm_config_cache"
+        mkdir -p "$npm_config_cache" || exit 1
+        run "$npm_bin/npm" --version
+        echo "npm $(cat "$work/out")"
+        # A broken install in npx's cache: optional dependencies omitted.
+        npm_config_omit=optional
+        export npm_config_omit
+        run "$npm_bin/npx" -y "vinex@$version" --version
+        unset npm_config_omit
+        { [ "$code" -eq 2 ] && grep -q 'is missing' "$work/err"; } ||
+            fail "npx with omit=optional: expected the launcher's missing-package error"
+        # npx keeps it: the case the hint is for.
+        run "$npm_bin/npx" -y "vinex@$version" --version
+        { [ "$code" -eq 2 ] && grep -q 'is missing' "$work/err"; } ||
+            fail "npx again: expected the cached broken install to fail as before"
+        # The hint, as written.
+        run "$npm_bin/npm" config get cache
+        cache=$(tr -d '\r\n' <"$work/out")
+        if command -v cygpath >/dev/null 2>&1; then cache=$(cygpath -u "$cache"); fi
+        [ -d "$cache/_npx" ] || fail "no _npx directory in $cache, the directory npm config get cache prints"
+        rm -rf "$cache/_npx"
+        run "$npm_bin/npx" -y "vinex@$version" --version
+        { [ "$code" -eq 0 ] && exactly "$work/out" "vinex $version\n"; } ||
+            fail "npx after deleting $cache/_npx: expected exactly \"vinex $version\", exit 0"
+    done
     ;;
 esac
 echo "npm-check $step: ok"

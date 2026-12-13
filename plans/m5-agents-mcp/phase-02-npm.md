@@ -199,7 +199,7 @@ stderr, exit 2:
 
   ```
   error[path]: the package @vinexhq/vinex-<key>@<v> is missing; vinex needs it to run on this platform
-    hint: npm install vinex@<v> --include=optional; with npx, clear its cache first (npm cache npx rm, or delete ~/.npm/_npx), then run the npx command again
+    hint: npm install vinex@<v> --include=optional; with npx, delete the _npx directory in npm's cache (the directory `npm config get cache` prints), then run the npx command again
   ```
 
   For example on Apple silicon with `0.1.0-alpha.2`:

@@ -3033,3 +3033,77 @@ fn npm_packages_release_exits_2_on_a_malformed_tag() {
     }
     assert!(fixture.gh_calls().is_empty());
 }
+
+/// The npm launcher hint for a missing platform package (M5 design §1.5),
+/// for this version: what `npm-check.sh omit-optional` also pins.
+fn launcher_missing_lines(key: &str) -> String {
+    format!(
+        "error[path]: the package @vinexhq/vinex-{key}@{ALPHA} is missing; vinex needs it to run on this platform\n  \
+         hint: npm install vinex@{ALPHA} --include=optional; with npx, delete the _npx directory in npm's cache \
+         (the directory `npm config get cache` prints), then run the npx command again\n"
+    )
+}
+
+/// This host's npm platform key, as the launcher computes it.
+fn node_key() -> String {
+    let out = Command::new("node")
+        .args(["-p", "process.platform + '-' + process.arch"])
+        .output()
+        .expect("node runs (a missing tool fails, never skips)");
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+impl NpmFixture {
+    /// An install of the staged `vinex` under `<dir>/app/node_modules`, with
+    /// this host's platform package holding `binary` (a shell script) as its
+    /// `bin/vinex`, or without it.
+    fn installed(&self, binary: Option<&str>) -> std::path::PathBuf {
+        let (code, out, err) = self.packages();
+        assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+        let modules = self.dir.join("app").join("node_modules");
+        let vinex = modules.join("vinex");
+        std::fs::create_dir_all(vinex.join("bin")).unwrap();
+        for f in ["package.json", "bin/vinex.js"] {
+            std::fs::copy(self.staged("vinex").join(f), vinex.join(f)).unwrap();
+        }
+        if let Some(binary) = binary {
+            let key = node_key();
+            let platform = modules.join("@vinexhq").join(format!("vinex-{key}"));
+            std::fs::create_dir_all(platform.join("bin")).unwrap();
+            std::fs::write(
+                platform.join("package.json"),
+                format!(r#"{{"name": "@vinexhq/vinex-{key}", "version": "{ALPHA}"}}"#),
+            )
+            .unwrap();
+            let bin = platform.join("bin").join("vinex");
+            std::fs::write(&bin, binary).unwrap();
+            assert!(Command::new("chmod")
+                .arg("755")
+                .arg(&bin)
+                .status()
+                .unwrap()
+                .success());
+        }
+        vinex.join("bin").join("vinex.js")
+    }
+}
+
+/// M5 phase 2 (review S1): without its platform package, the launcher exits
+/// 2 with the two lines, whose hint works on npm 10, 11 and 12.
+#[test]
+fn npm_launcher_names_the_missing_package() {
+    let fixture = NpmFixture::new("launcher-missing");
+    let launcher = fixture.installed(None);
+    let out = Command::new("node")
+        .arg(&launcher)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        launcher_missing_lines(&node_key())
+    );
+}

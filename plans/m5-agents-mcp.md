@@ -296,12 +296,15 @@ holding that target's binary from the release archive (§8). No install script r
 ```console
 $ npx vinex --version
 error[path]: the package @vinexhq/vinex-darwin-arm64@0.1.0-alpha.2 is missing; vinex needs it to run on this platform
-  hint: npm install vinex@0.1.0-alpha.2 --include=optional; with npx, clear its cache first (npm cache npx rm, or delete ~/.npm/_npx), then run the npx command again
+  hint: npm install vinex@0.1.0-alpha.2 --include=optional; with npx, delete the _npx directory in npm's cache (the directory `npm config get cache` prints), then run the npx command again
 $ echo $?
 2
 ```
 
-(the first line observed in the POC, §13 Q1, in its earlier wording; the hint is S13's).
+(the first line observed in the POC, §13 Q1, in its earlier wording; the hint is S13's,
+reworded after phase 2's review S1: `npm cache npx rm` needs `--force` on npm 11 and 12
+and doesn't exist on npm 10, and `~/.npm` isn't npm's cache on Windows; deleting `_npx`
+in the directory `npm config get cache` prints was checked on npm 10, 11 and 12).
 npx keeps a broken install in its cache (§13 Q1 (2)), and a user can get one without
 vinex's publish order being wrong: `omit=optional` in a user or corporate `.npmrc`, a
 registry mirror that synced `vinex` before its platform package, or a CDN that cached
@@ -1694,7 +1697,7 @@ containment (§4.2) doesn't depend on either.
 | Agents write files the user didn't intend | Only two tools write, one only on `write: true`; annotations let clients ask; root confinement; atomic writes; D7 protects concurrent edits; files are in git |
 | Prompt injection through file text in results | Stated in SPEC §15.5; vinex escapes controls; clients' concern |
 | Huge results flood a model | Report lists capped at 1,000 (D15); `--max-output` 4M for values; hints point to narrower requests |
-| A registry mirror or `.npmrc` leaves a broken install in npx's cache | The launcher's hint names `--include=optional` and `npm cache npx rm` (§1.5, S13) |
+| A registry mirror or `.npmrc` leaves a broken install in npx's cache | The launcher's hint names `--include=optional` and deleting `_npx` in npm's cache (§1.5, S13; phase 2 review S1: `npm cache npx rm` fails on every npm version) |
 | One maintainer, two more channels | One release drives all: npm and the tap publish the release's attested assets; drop a channel rather than let it rot (roadmap §13) |
 
 ## 15. Decisions for the human

@@ -33,7 +33,7 @@ const pkg = `@vinexhq/vinex-${key}`;
 function missing() {
   fail(
     `the package ${pkg}@${VERSION} is missing; vinex needs it to run on this platform`,
-    `npm install vinex@${VERSION} --include=optional; with npx, clear its cache first (npm cache npx rm, or delete ~/.npm/_npx), then run the npx command again`,
+    `npm install vinex@${VERSION} --include=optional; with npx, delete the _npx directory in npm's cache (the directory \`npm config get cache\` prints), then run the npx command again`,
   );
 }
 
