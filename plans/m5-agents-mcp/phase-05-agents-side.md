@@ -1238,3 +1238,16 @@ read. `calc_keeps_acls_and_extended_attributes` passed on every commit.
 
 **For the human (H3)** — see the reply that handed this phase over: the steps are paths
 on this machine, so they aren't committed.
+
+**Note added at the end of phase 6: the `markdown` fuzz finding.** A CI fuzz run during M5
+had a finding on the `markdown` target ("calc changed how the blocks are read"). The
+same finding exists on `main`. It could be reached only through the fuzz target, never
+through the CLI:
+- The target's `shape()` passed `markdown::blocks` the whole input, a leading UTF-8 byte
+  order mark included.
+- The CLI's `files::from_text` always removes the mark before `blocks` sees the text.
+
+The fix belongs in the harness, not in vinex. It is on PR #11 (`fix/main-findings`):
+- `shape()` skips one mark, as `from_text` does.
+- A double-mark CLI test.
+- `Builder::drop_repeated` is hardened, with a unit test.

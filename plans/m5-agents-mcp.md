@@ -1802,3 +1802,98 @@ repositories or tokens, dispatch workflows or approve environments.
 No process rule changes are proposed. `CLAUDE.md`'s layout table gains `src/commands.rs`,
 `src/mcp.rs`, `src/tools.rs`, `src/root.rs`, `tests/mcp.rs` and `packaging/` in phase 1–6
 as they appear.
+
+## 18. Deviations (recorded at the end of the feature)
+
+Deviations from this signed-off design, found while building it. The user-visible ones
+were put to the human at the end of their phase. The internal ones, listed in full in
+each phase file's Handover, are not repeated here.
+
+**Phase 1** (`phase-01-thin-path.md`):
+- An `id` the reader can't hold (`1e400`) makes the line `-32700` without `id`, not R6's
+  `-32600`. A number beyond binary64 anywhere in a request does the same (SPEC §15.2).
+- `vinex mcp --markdown` is a usage error: ``--markdown applies to stdin (`-`) only;
+  vinex mcp reads no file from stdin``.
+- `--timeout`'s help reads ``[default: none; for each call of `vinex mcp`: 30s]``.
+- A `HOME` (`USERPROFILE`) that isn't a directory refuses to start (`error[path]`, exit
+  2). Its hint, after phase 2's N5: "set HOME to an existing directory: your home
+  directory, or any directory for a user without one".
+- A number argument's hint quotes the number only when it is an exact integer.
+- A closed stdout ends the server at its next response (SPEC §15.1).
+- Dependencies: `serde_core` became a direct dependency, and serde_json's
+  `unbounded_depth` moved to the normal dependency. No new crate.
+
+**Phase 2** (`phase-02-npm.md`):
+- The launcher's missing-package hint works on npm 10, 11 and 12 (review S1).
+- alpha.1's npm description and README say the MCP server arrives in 0.1.0-alpha.2 (D9's
+  intent; review S2).
+- `npm-publish.sh` checks that the unscoped `vinex` is free or ours before it publishes
+  anything (review S5). In phase 4 this became `--owners-from`, because `npm whoami` has
+  no login under trusted publishing.
+- `draft-release` also needs `npm-check`.
+
+**Phase 3** (`phase-03-reading-tools.md`):
+- §4.2 amended: request paths are walked from the root, each directory held open (review
+  B1/B2). Some paths step 4 served are now refused:
+  - a path that leaves the root and comes back;
+  - an absolute path through outside directories, or through another spelling of the
+    root;
+  - an absolute symlink target that doesn't start with the root.
+- A file followed by `/`, `/.` or `/../` is "Not a directory", as on the CLI.
+- On Windows, `a:b.vx` is drive-relative and gets the drive message.
+- Wording:
+  - The first of several unknown arguments is named in key order.
+  - A list item of the wrong type reads `` `names` must be a list of text, not a list
+    holding a number ``.
+  - `true`/`false` are named as code.
+- `vinex_get`'s `unknown-name` error has `file` `null`, as the CLI's does.
+- A request path longer than `realpath` takes is served once the walk completes.
+- `--max-output`:
+  - It is found out as the result is made, without first taking the memory the rest
+    would need.
+  - It never cuts a call's own `usage` or `path` error.
+
+**Phase 4** (`phase-04-writing-tools.md`):
+- Wording:
+  - `vinex_set`'s hint lists the inputs typed, in the schema's order.
+  - A text given where another type is wanted reads "not a text".
+- The CLI's `set --write` saves before it prints (a refused write prints nothing), and
+  `set` out of time or memory is `error[resource]`. Both are CHANGELOG entries.
+- A failing `tools/call` that reuses a running call's id gets no response.
+- Case 17a's response is about 86 KB, not under 64 KB. The cap is unchanged.
+- Node 24 in the npm jobs, not 22: Node 22's npm 10 is refused.
+
+**Phase 5** (`phase-05-agents-side.md`):
+- `--timeout` reads the clock after every charge of 1,024 steps or more: a fix found by
+  the fuzz target's timing (CHANGELOG "Fixed").
+- README client setups:
+  - VS Code uses `~/.copilot/mcp-config.json` with `"type": "stdio"`.
+  - Cursor has its own block with `"type": "stdio"`.
+  - Claude Code's root is the directory it started in, since `CLAUDE_PROJECT_DIR` isn't
+    expanded in `args`.
+  - The VS Code and Cursor setups are unverified (H3, optional).
+- `initialize`'s and `server/discover`'s `instructions` have no final newline.
+- §6: the fuzz target's calls get 10⁵ steps, not 10⁶, and its seeds are committed in
+  `fuzz/seeds/mcp/`.
+
+**Phase 6** (`phase-06-homebrew.md`):
+- The README's Homebrew section:
+  - gives the full uninstall: `brew uninstall vinex`, which also drops the formula's
+    trust (seen on Homebrew 7), then `brew untap vinexhq/tap`;
+  - says Homebrew 6 and later need the trust;
+  - says that on Linux, Homebrew may install its own `glibc` and `gcc`, since the
+    formula has no bottles (seen on Ubuntu 22.04), and points to the shell installer.
+- The tap's `update.yml` refuses a version older than the tap's formula, and a run from
+  a branch other than `main`.
+- `brew-check` and the tap's workflows install the formula on four runners, one per
+  branch (macOS and Linux, arm64 and x86_64), not the design's two.
+- §16's H4 row is superseded:
+  - The tap's files are created and later updated with CONTRIBUTING's "The Homebrew
+    tap's files".
+  - The workflow permissions may stay read-only: `commit` asks for `contents: write`
+    itself.
+  - `main` must not require pull requests or checks that GitHub Actions can't bypass.
+  - H4 comes after phase 6's review fixes.
+  - H5's required checks include the four `brew-check` legs.
+- `verify-assets.sh` also checks each npm tarball's version, and `vinex.rb`'s URLs.
+- `draft-release` also needs `brew-check`.

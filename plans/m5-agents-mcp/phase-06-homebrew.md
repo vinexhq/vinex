@@ -665,18 +665,20 @@ repository through `isolated()` (no inherited `GIT_*`), with a bare repository a
 
 **Files:** none (agent), apart from the Handover.
 
-**The agent** sends the human one message with these steps and waits. The human:
+**When:** after this phase's review fixes are pushed. The review's S3 found that
+changing `packaging/homebrew-tap/` after the copy had no procedure, so the copy waits
+for the final files. Any later change uses the same procedure.
+
+**The agent** sends the human one message with the steps (the Handover's "HUMAN GATE
+H4") and waits. The human follows CONTRIBUTING's "The Homebrew tap's files":
 1. creates the **public** repository `vinexhq/homebrew-tap`, with no template and no
-   initial files (`gh repo create vinexhq/homebrew-tap --public --description "Homebrew
-   tap for vinex"`, or the web UI);
-2. copies `packaging/homebrew-tap/`'s files to its root from a checkout of this branch:
-   `README.md`, `update.sh` and `.github/workflows/{update,test}.yml`. Then commits with
-   `git commit -s` and pushes `main` **themself**. Agents never push to a repository's
-   default branch.
-3. in the tap's Settings → Actions → General:
-   - Actions allowed;
-   - Workflow permissions set so that a job can request `contents: write`. That is the
-     `commit` job's own `permissions:`; the default may stay read-only.
+   initial files;
+2. in its Settings → Actions → General, allows actions. The workflow permissions may
+   stay read-only, and `main` gets no rule requiring pull requests or checks that
+   GitHub Actions can't bypass;
+3. copies `packaging/homebrew-tap/`'s four files to it from a checkout of this branch,
+   with the section's commands (signed off, pushed by the human). Agents never push to
+   a repository's default branch.
 
 **Then the agent checks, read-only, and records the results in the Handover:**
 - `gh api repos/vinexhq/homebrew-tap --jq .visibility` → `public`;
@@ -751,7 +753,9 @@ it doesn't push.
      H6.
    - **Human gates pending:**
      - the exact required-check names to add at H5, copied from `gh pr checks`, at least
-       every `npm-check (…)` and `brew-check (macos-15)`, `brew-check (ubuntu-22.04)`;
+       every `npm-check (…)` and the four `brew-check (macos-15)`,
+       `brew-check (macos-15-intel)`, `brew-check (ubuntu-22.04)`,
+       `brew-check (ubuntu-22.04-arm)` (two legs added by review N2);
      - H6's steps, as in task 10.
    - The attribution line: `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 6. The last commit deletes `reviews/m5-agents-mcp/` (its findings are summarised in the PR
@@ -764,7 +768,7 @@ it doesn't push.
 - [ ] Every CI check on the PR is green, and the PR is marked ready.
 - [ ] `dco-check.sh` over the range exits 0.
 - [ ] `reviews/m5-agents-mcp/` is absent at the PR head.
-- [ ] The retrospective exists; the design doc lists the deviations; `README.md` and
+- [x] The retrospective exists; the design doc lists the deviations; `README.md` and
       `CHANGELOG.md` cover every user-visible change.
 
 ### Task 9 — HUMAN GATE H5: required checks and merge (agents stop)
@@ -819,7 +823,7 @@ request.
       linked.
 - [ ] H4 done and checked (task 6).
 - [ ] Task 7 done (jobs removed, or kept with the reason).
-- [ ] Adversarial review in `reviews/m5-agents-mcp/phase-06-homebrew.md`, all blockers and
+- [x] Adversarial review in `reviews/m5-agents-mcp/phase-06-homebrew.md`, all blockers and
       should-fix items resolved before task 8 deletes the directory.
 - [ ] Task 8: the PR is ready and green; the agent has stopped.
 - [ ] brew-5 and the npm publish pass at H6 (the human's run).
@@ -1006,67 +1010,152 @@ recorded here once the human has done them.
 - No SPEC change: SPEC.md says nothing about distribution channels (the design's §10 has
   none for Homebrew).
 
-**For the human.**
-- On Linux older than Homebrew's baseline (seen on ubuntu-22.04), `brew install
-  vinexhq/tap/vinex` pulls in Homebrew's `glibc` and `gcc` (hundreds of MB) although vinex
-  needs neither. Homebrew adds them to formulae installed without a bottle. Avoiding it
-  would mean publishing bottles (a non-goal of the design, §14). The README doesn't
-  mention it; say if it should.
+**Review fixes.** The review (`reviews/m5-agents-mcp/phase-06-homebrew.md`) found 0
+blockers, 3 should-fix and 6 nits. Each fix is signed off; how each finding was
+resolved is in the review's Resolution.
+
+| Commit | Findings | Gate (`git rebase --exec` over the fix commits only, base `6346b09`) | Tests |
+|---|---|---|---|
+| `d9c67e0` fix(tap): update.sh refuses a version older than the tap's | S1 | PASS | 925 |
+| `b7a202f` fix(tap): update.sh names a missing vinex.rb; commit only from main | N1, N3 | PASS | 927 |
+| `dde50d1` ci(brew): install on Intel macOS too; clean-up removes the tap's trust | N2, N6 (trust part undone by `57b88a1`) | PASS | 928 |
+| `45eb3e0` docs(brew): Homebrew's glibc and gcc on Linux; updating the tap's files | S2, S3, N4, N5, N6 | PASS | 928 |
+| `b1272fc` ci(brew): install on Linux arm64 too, every branch of the formula | N2 | PASS | 928 |
+| `57b88a1` fix(brew): brew uninstall drops the trust; no untrust step | N6 | PASS | 928 |
+| `6ce0178` docs(readme): M5's status names the call limits, D7's refusal and Homebrew | task 8 (README coverage) | PASS (gated at commit, after the `rebase --exec`) | 928 |
+
+Each commit was also gated at commit (`<gate> && git commit -s`). One gate run of
+`d9c67e0` failed on `calc_keeps_acls_and_extended_attributes`, the known macOS flake;
+the re-run passed. A second run failed on rustfmt's layout of the new test, which was
+fixed before the commit.
+
+**Red runs for the review's new checks.** Each was a plant pushed as `test(ci): plant —
+…, to be dropped`. Its runs were read, then it was dropped (`git reset --keep HEAD~1`,
+`git push --force-with-lease`). `git log 6346b09..origin/feat/mcp-server` holds no plant.
+
+| # | Check | Plant | Run | Seen |
+|---|---|---|---|---|
+| 6 | `brew-check (macos-15-intel)` (new leg) | `on_arm`/`on_intel` swapped inside `on_macos` (both modes) | Release [49131430213](https://github.com/vinexhq/vinex/actions/runs/49131430213) | red at `brew test`: `/usr/local/Cellar/vinex/0.1.0-alpha.2/bin/vinex: Bad CPU type in executable`. `brew audit --strict` was also red on **both** macOS legs: `Binaries built for a non-native architecture were installed into vinex's prefix.` `brew test` on macos-15 passed (Rosetta). |
+| 7 | `brew-check (ubuntu-22.04-arm)` (new leg) | the same swap inside `on_linux` | Release [49132682749](https://github.com/vinexhq/vinex/actions/runs/49132682749) | red at `brew test`: `…/bin/vinex: Exec format error`, and at the audit (`non-native architecture`). `brew-check (ubuntu-22.04)` was red the same way. |
+
+The same two pushes answered two questions:
+- **`ubuntu-22.04-arm` has Homebrew.** The first push ran it as a probe. It has 7.0.20
+  and arm64 bottles of glibc and gcc, and the leg passed in 78 s. The image notes said
+  it had no Homebrew. The leg was kept (`b1272fc`).
+- **Tap trust after uninstall.** The second push printed `brew trust` after each
+  clean-up stage:
+  - Install by the qualified name: `Trusted formula vinexhq-check/tap/vinex`.
+  - `brew uninstall`: the entry is gone (Linux 7.0.20: "No trusted taps, formulae,
+    casks or commands"; macOS 7.0.19: only the image's own `hashicorp/tap/packer`
+    left).
+  - `brew untrust vinexhq-check/tap` then printed `Not trusted tap`.
+  - So the READMEs give `brew uninstall vinex` and `brew untap vinexhq/tap`
+    (`57b88a1`).
+  - `dde50d1`'s trust check in `brew-check.sh cleanup` was removed. It was vacuous: the
+    first push, with `brew untrust` planted out, stayed green, and the workflow's
+    clean-up step tolerates failure anyway.
+
+**CI at the fix tip:** `6ce0178`, every run green:
+- Release [49135025533](https://github.com/vinexhq/vinex/actions/runs/49135025533): the
+  build ×6, `global` (26 files), `brew-check` ×4, `npm-check` ×6, `install-check` ×9,
+  `perf` ×3 and `release-scripts`.
+  - `brew-check` took 65 s on macos-15, 149 s on macos-15-intel, 98 s on ubuntu-22.04
+    and 83 s on ubuntu-22.04-arm (target 15 min).
+  - On attempt 1, `perf (aarch64-apple-darwin)` got no runner: no steps, no log,
+    cancelled after 15 min. **Re-run failed jobs** passed it on attempt 2.
+- CI [49135025383](https://github.com/vinexhq/vinex/actions/runs/49135025383): `gates` on
+  Ubuntu, macOS and Windows, `fuzz` (every target, the markdown one included), `dco` and
+  `package`.
+- npm alpha.1 49135025372 and Dependencies 49135025482.
+
+**Deviations, review round.** Marked **(user-visible)** where a user or the maintainer
+sees them:
+- **(user-visible)** README and the tap's README:
+  - uninstall is `brew uninstall vinex` (which drops the trust), then `brew untap
+    vinexhq/tap`;
+  - on Linux, Homebrew may also install its own glibc and gcc, and the shell installer
+    installs vinex alone (S2, N6).
+- **(user-visible, maintainer)** The tap's `update.sh`:
+  - refuses an older version and a commit from a branch other than `main`;
+  - names a release without `vinex.rb` (S1, N1, N3).
+- **(user-visible, maintainer)** CONTRIBUTING gains "The Homebrew tap's files". Step 8
+  waits for `verify-release` and `verify-attestations` and names the version just
+  released (S3, N5). H4 is that procedure.
+- **(maintainer)** `brew-check` and the tap's workflows run on four runners (N2). H5's
+  required checks gain `brew-check (macos-15-intel)` and `brew-check (ubuntu-22.04-arm)`.
+- The tap doesn't run `update.sh`'s offline tests (S3): the reason is in the review's
+  Resolution.
+
+**For the human.** On Linux older than Homebrew's baseline (seen on ubuntu-22.04),
+`brew install vinexhq/tap/vinex` pulls in Homebrew's `glibc` and `gcc` (hundreds of MB),
+although vinex needs neither. Homebrew adds them to formulae installed without a bottle,
+and bottles are a non-goal of the design (§14). The review's S2 settled whether the
+README should say so: both READMEs now do, and point to the shell installer
+(`45eb3e0`).
 
 ### HUMAN GATE H4: the tap repository (the human's steps)
 
-Agents never create the repository or push to it. In a shell:
+Do this now: the review's fixes are pushed, so the tap's files are final for this pull
+request. These steps are CONTRIBUTING's "The Homebrew tap's files". Steps 2 and 3 are
+the same commands for a later change to `packaging/homebrew-tap/`, and re-running them
+changes nothing. Agents never create the repository or push to it.
 
 1. Create the repository, public and empty (no README, licence or `.gitignore`):
    ```sh
    gh repo create vinexhq/homebrew-tap --public --description "Homebrew tap for vinex"
    ```
    The name must be exactly `homebrew-tap` under `vinexhq`: `brew install
-   vinexhq/tap/vinex` resolves to it.
-2. Push the tap's four files from this branch, as yourself, signed off:
+   vinexhq/tap/vinex` resolves to it. If it already exists (a re-run), skip this step.
+2. In `vinexhq/homebrew-tap`, Settings → Actions → General:
+   - **Actions permissions:** allow actions. Either all, or "Allow actions created by
+     GitHub": the workflows use only `actions/checkout`, `actions/upload-artifact` and
+     `actions/download-artifact`, pinned by SHA.
+   - **Workflow permissions:** the default may stay "Read repository contents and
+     packages permissions". `update.yml`'s `commit` job asks for `contents: write`
+     itself.
+   - No branch protection or ruleset on `main` that requires pull requests or status
+     checks, unless GitHub Actions may bypass it. `commit` pushes `Formula/vinex.rb` to
+     `main` directly, as `github-actions[bot]`.
+3. Copy the tap's four files from this branch, as yourself, signed off:
    ```sh
    cd <your vinex checkout>
    git fetch origin && git checkout feat/mcp-server && git pull --ff-only
    src="$PWD/packaging/homebrew-tap"
    rev=$(git rev-parse --short HEAD)
-   git clone https://github.com/vinexhq/homebrew-tap.git /tmp/homebrew-tap
-   cd /tmp/homebrew-tap
-   git switch -c main
-   cp "$src/README.md" "$src/update.sh" .
+   tap=$(mktemp -d)
+   git clone https://github.com/vinexhq/homebrew-tap.git "$tap"
+   cd "$tap"
+   git switch main 2>/dev/null || git switch -c main   # -c: the empty tap's first commit
    mkdir -p .github/workflows
+   cp "$src/README.md" "$src/update.sh" .
    cp "$src/.github/workflows/update.yml" "$src/.github/workflows/test.yml" .github/workflows/
    git add README.md update.sh .github/workflows/update.yml .github/workflows/test.yml
-   git status --short     # exactly four lines, each "A "
-   git commit -s -m "The tap's files, from vinex's packaging/homebrew-tap/ at $rev"
-   git push -u origin main
-   cd - && rm -rf /tmp/homebrew-tap
+   git status --short   # these paths only: A the first time, M after, none if up to date
+   git diff --cached --quiet || { git commit -s -m "The tap's files, from vinex $rev" && git push -u origin main; }
+   cd - && rm -rf "$tap"
    ```
-   There is no `Formula/` yet: `update.yml` writes `Formula/vinex.rb` at the first
-   release (H6), and `test.yml` runs only on changes to `Formula/**`, so this push starts
-   no run.
-3. In `vinexhq/homebrew-tap`, Settings → Actions → General:
-   - **Actions permissions:** allow actions (all, or "Allow actions created by GitHub":
-     the workflows use only `actions/checkout`, `actions/upload-artifact` and
-     `actions/download-artifact`, pinned by SHA).
-   - **Workflow permissions:** the default may stay "Read repository contents and
-     packages permissions": `update.yml`'s `commit` job asks for `contents: write` itself.
-   - No branch protection or ruleset on `main` that requires pull requests or status
-     checks: `commit` pushes `Formula/vinex.rb` to `main` directly as
-     `github-actions[bot]`. (A ruleset is fine if GitHub Actions may bypass it.)
-4. Tell the agent. It then checks, read-only, and records in this Handover:
+   There is no `Formula/` yet. `update.yml` writes `Formula/vinex.rb` at the first
+   release (H6), and `test.yml` runs only on changes to `Formula/**`, so this push
+   starts no run. The commands were run against local bare repositories: an empty one
+   (four `A` lines, a root commit on `main`), the same again (nothing listed, no
+   commit), and after a change to `update.sh` (one `M` line, one commit).
+4. Tell the agent. It then checks, read-only, and records the results in this Handover:
    ```sh
    gh api repos/vinexhq/homebrew-tap --jq .visibility        # public
    for p in README.md update.sh .github/workflows/update.yml .github/workflows/test.yml; do
-     gh api "repos/vinexhq/homebrew-tap/contents/$p" --jq .content | base64 -d | cmp - "packaging/homebrew-tap/$p"
-   done                                                      # no output, exit 0
+     gh api "repos/vinexhq/homebrew-tap/contents/$p" --jq .content | base64 -d |
+       cmp -s - "packaging/homebrew-tap/$p" || echo "differs: $p"
+   done                                                      # prints nothing
    gh workflow list --repo vinexhq/homebrew-tap              # "Update vinex", "Test the formula"
    ```
-   It never dispatches them; if a file differs, it says which one and doesn't push.
+   It never dispatches them. If a file differs, it says which one and doesn't push; the
+   fix is step 3 again.
 
 ### HUMAN GATE H5 (after the pull request is ready): required checks, review, merge
 
 1. In `vinexhq/vinex`, Settings → Rules → the `main` ruleset → "Require status checks to
-   pass": add `brew-check (macos-15)`, `brew-check (ubuntu-22.04)` and the six
+   pass": add the four `brew-check (macos-15)`, `brew-check (macos-15-intel)`,
+   `brew-check (ubuntu-22.04)`, `brew-check (ubuntu-22.04-arm)` and the six
    `npm-check (ubuntu-22.04)`, `npm-check (ubuntu-22.04-arm)`, `npm-check (macos-15)`,
    `npm-check (macos-15-intel)`, `npm-check (windows-2022)`, `npm-check (windows-11-arm)`
    (the PR description lists them as `gh pr checks` names them). Not
@@ -1091,11 +1180,12 @@ updates that heading's date first.
    digests, URLs and version, and each npm tarball's package and version) and
    `verify-unknown-version`. Then approve **`crates-io`** and watch `verify-crate`; approve
    **`npm`** and watch `publish-npm` and `verify-npm` (×6).
-4. In `vinexhq/homebrew-tap`: Actions → **Update vinex** → **Run workflow** with
-   `0.1.0-alpha.2` (or `gh workflow run update.yml -R vinexhq/homebrew-tap -f
-   version=0.1.0-alpha.2`). Watch `fetch`, `test (macos-15)`, `test (ubuntu-22.04)` and
-   `commit`; `Formula/vinex.rb` appears on the tap's `main`, committed by
-   `github-actions[bot]` as `vinex 0.1.0-alpha.2`.
+4. Once `verify-release` and `verify-attestations` are green: in `vinexhq/homebrew-tap`,
+   Actions → **Update vinex** → **Run workflow** from `main` with `0.1.0-alpha.2` (or
+   `gh workflow run update.yml -R vinexhq/homebrew-tap --ref main -f
+   version=0.1.0-alpha.2`). Watch `fetch`, `test (macos-15)`, `test (macos-15-intel)`,
+   `test (ubuntu-22.04)`, `test (ubuntu-22.04-arm)` and `commit`. `Formula/vinex.rb` appears on the tap's `main`,
+   committed by `github-actions[bot]` as `vinex 0.1.0-alpha.2`.
 5. Optionally, on a Mac: `brew install vinexhq/tap/vinex && vinex --version` →
    `vinex 0.1.0-alpha.2`.
 
