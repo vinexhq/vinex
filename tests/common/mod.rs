@@ -613,6 +613,26 @@ impl Mcp {
         found
     }
 
+    /// Sends `request` and returns its response's line, not checked against
+    /// the schemas: for a loop of thousands of calls, where the checks
+    /// would take most of the time. Check one such call with [`Mcp::call`].
+    pub fn call_unchecked(&mut self, request: serde_json::Value) -> String {
+        assert!(self.unclaimed.is_empty(), "unclaimed lines");
+        if let Some(w) = self.stdin.as_mut() {
+            let _ = w
+                .write_all(format!("{request}\n").as_bytes())
+                .and_then(|_| w.flush());
+        }
+        let raw = self
+            .lines
+            .as_ref()
+            .and_then(|l| l.recv_timeout(MCP_WAIT).ok())
+            .unwrap_or_else(|| panic!("no response within {MCP_WAIT:?} to {request}"));
+        let j: serde_json::Value = serde_json::from_str(&raw).expect("a JSON line");
+        assert_eq!(j.get("id"), request.get("id"), "{raw}");
+        raw
+    }
+
     /// The next stdout line, waiting up to `wait`: one received earlier and
     /// not claimed, else a new one.
     pub fn next_line(&mut self, wait: Duration) -> Option<serde_json::Value> {

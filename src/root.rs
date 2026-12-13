@@ -272,24 +272,74 @@ pub fn display_path(p: &Path) -> String {
     s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_string)
 }
 
-/// A request's `file`, resolved inside the root (SPEC §15.5).
-#[derive(Clone, Debug)]
+/// A request's `file`, reached from the root without leaving it (SPEC
+/// §15.5): the directory holding it, held open, and its name there.
+#[derive(Debug)]
 pub struct RequestPath {
-    /// The file, every symlink and `..` resolved.
+    /// The file's path: the root's, then the names the walk took.
     pub resolved: PathBuf,
     /// The path as given, as reports name it.
     pub display: String,
-    /// The identity of the file `resolved` named when it was resolved.
+    /// Every directory from the root to the file's, held open: on Windows
+    /// none of them can be renamed or removed meanwhile.
+    dirs: Vec<Dir>,
+    /// The file's name in the last of `dirs`.
+    name: std::ffi::OsString,
+    /// The identity of the file the walk found, taken through `dirs`.
     id: FileId,
     root_id: FileId,
     root_display: String,
 }
 
+/// Why [`RequestPath::open`] didn't give a regular file.
+#[derive(Debug)]
+pub enum Opening {
+    /// A directory, FIFO, device or socket: never opened.
+    NotRegular,
+    /// The name now holds another file than the walk found.
+    Changed,
+    Io(std::io::Error),
+}
+
 impl RequestPath {
+    /// The name the walk reached, links followed: its extension decides
+    /// how the file is read.
+    pub fn name(&self) -> &Path {
+        Path::new(&self.name)
+    }
+
+    /// Opens the file the walk found, through the directory it holds, never
+    /// following a link: a regular file, the one found, or why not.
+    pub fn open(&self) -> Result<std::fs::File, Opening> {
+        let dir = self.dirs.last().expect("the walk holds the root");
+        let (entry, id) = dir.entry(&self.name).map_err(Opening::Io)?;
+        match entry {
+            Entry::File if id == self.id => {}
+            Entry::File | Entry::Link => return Err(Opening::Changed),
+            Entry::Dir | Entry::Other => return Err(Opening::NotRegular),
+        }
+        let f = match dir.open_file(&self.name) {
+            Ok(f) => f,
+            Err(e) if is_link_error(&e) => return Err(Opening::Changed),
+            Err(e) => return Err(Opening::Io(e)),
+        };
+        let meta = f.metadata().map_err(Opening::Io)?;
+        if meta.file_type().is_symlink() {
+            return Err(Opening::Changed);
+        }
+        if !meta.is_file() {
+            return Err(Opening::NotRegular);
+        }
+        if handle_id(&f).map_err(Opening::Io)? != self.id {
+            return Err(Opening::Changed);
+        }
+        Ok(f)
+    }
+
     /// Step 7 of SPEC §15.5, on the file opened: its own path (as the OS
-    /// tells it) must be in the root, or the file must be the one resolved
-    /// (a hard link's other name). A directory swapped for a symlink after
-    /// resolving gives another file, outside: refused.
+    /// tells it) must be in the root, or it must be the file the walk
+    /// found inside the root (a hard link's other name), its identity taken
+    /// through the directories the walk holds.
     pub fn check_opened(&self, f: &std::fs::File) -> Result<(), crate::files::FileError> {
         if opened_path(f).is_some_and(|p| within(self.root_id, &p)) || self.same_file(f) {
             return Ok(());
@@ -300,10 +350,514 @@ impl RequestPath {
         )))
     }
 
-    /// Whether `f` is the file resolved (the step-7 fallback).
+    /// Whether `f` is the file the walk found (the step-7 fallback).
     fn same_file(&self, f: &std::fs::File) -> bool {
         handle_id(f).is_ok_and(|id| id == self.id)
     }
+}
+
+/// What a name in a directory is, never following a link.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Dir,
+    File,
+    Link,
+    /// A FIFO, device or socket.
+    Other,
+}
+
+/// A directory the walk holds open.
+#[derive(Debug)]
+struct Dir {
+    #[cfg(unix)]
+    fd: std::os::fd::OwnedFd,
+    /// Opened without delete sharing: it can't be renamed or removed while
+    /// held, so `path` keeps naming it.
+    #[cfg(windows)]
+    handle: std::fs::File,
+    #[cfg(windows)]
+    path: PathBuf,
+}
+
+/// How a directory is opened to walk through it: for searching only, so
+/// one that can't be listed is walked, as the OS's own lookups do.
+#[cfg(target_os = "macos")]
+const SEARCH: libc::c_int = libc::O_SEARCH;
+#[cfg(target_os = "linux")]
+const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+const SEARCH: libc::c_int = libc::O_DIRECTORY;
+
+#[cfg(unix)]
+fn c_name(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(name.as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+}
+
+#[cfg(unix)]
+impl Dir {
+    fn root(path: &Path) -> std::io::Result<(Dir, FileId)> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(SEARCH | libc::O_CLOEXEC)
+            .open(path)?;
+        let id = handle_id(&f)?;
+        Ok((Dir { fd: f.into() }, id))
+    }
+
+    /// `name` here, not followed if a link: what it is and its identity.
+    fn entry(&self, name: &std::ffi::OsStr) -> std::io::Result<(Entry, FileId)> {
+        use std::os::fd::AsRawFd;
+        let c = c_name(name)?;
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: the descriptor is open while `self` lives, `c` is a valid
+        // C string, and `st` is writable for one `stat`.
+        let r = unsafe {
+            libc::fstatat(
+                self.fd.as_raw_fd(),
+                c.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fstatat succeeded, so it filled `st`.
+        let st = unsafe { st.assume_init() };
+        let entry = match st.st_mode & libc::S_IFMT {
+            libc::S_IFDIR => Entry::Dir,
+            libc::S_IFREG => Entry::File,
+            libc::S_IFLNK => Entry::Link,
+            _ => Entry::Other,
+        };
+        #[allow(clippy::unnecessary_cast)] // `dev_t`'s width differs by system
+        let id = FileId::new(st.st_dev as u64, u128::from(st.st_ino as u64));
+        Ok((entry, id))
+    }
+
+    fn read_link(&self, name: &std::ffi::OsStr) -> std::io::Result<PathBuf> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStringExt;
+        let c = c_name(name)?;
+        let mut buf = vec![0u8; 256];
+        loop {
+            // SAFETY: as in `entry`; `buf` is writable for its length.
+            let n = unsafe {
+                libc::readlinkat(
+                    self.fd.as_raw_fd(),
+                    c.as_ptr(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                )
+            };
+            if n < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let n = n as usize;
+            if n < buf.len() {
+                buf.truncate(n);
+                return Ok(PathBuf::from(std::ffi::OsString::from_vec(buf)));
+            }
+            buf.resize(buf.len() * 2, 0);
+        }
+    }
+
+    fn open_at(
+        &self,
+        name: &std::ffi::OsStr,
+        flags: libc::c_int,
+    ) -> std::io::Result<std::fs::File> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let c = c_name(name)?;
+        let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: as in `entry`.
+        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), c.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was just opened and is owned by nothing else.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+
+    fn open_dir(&self, name: &std::ffi::OsStr) -> std::io::Result<Dir> {
+        let f = self.open_at(name, SEARCH)?;
+        // Linux's `O_PATH | O_NOFOLLOW` would open a link itself.
+        #[cfg(target_os = "linux")]
+        if !f.metadata()?.is_dir() {
+            return Err(not_a_directory());
+        }
+        Ok(Dir { fd: f.into() })
+    }
+
+    /// Opens `name`, a link not followed, a FIFO never waited on.
+    fn open_file(&self, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+        self.open_at(name, libc::O_NONBLOCK)
+    }
+}
+
+#[cfg(windows)]
+impl Dir {
+    /// Opens a directory without following a reparse point, and without
+    /// delete sharing.
+    fn open_path(path: PathBuf) -> std::io::Result<Dir> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)?;
+        let meta = handle.metadata()?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(std::io::Error::from_raw_os_error(
+                windows_sys::Win32::Foundation::ERROR_DIRECTORY as i32,
+            ));
+        }
+        Ok(Dir { handle, path })
+    }
+
+    fn root(path: &Path) -> std::io::Result<(Dir, FileId)> {
+        let d = Dir::open_path(path.to_path_buf())?;
+        let id = handle_id(&d.handle)?;
+        Ok((d, id))
+    }
+
+    fn entry(&self, name: &std::ffi::OsStr) -> std::io::Result<(Entry, FileId)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        // Attributes only, the reparse point itself if it is one.
+        let f = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.join(name))?;
+        let meta = f.metadata()?;
+        let t = meta.file_type();
+        let entry = if t.is_symlink() {
+            Entry::Link
+        } else if t.is_dir() {
+            Entry::Dir
+        } else if t.is_file() {
+            Entry::File
+        } else {
+            Entry::Other
+        };
+        Ok((entry, handle_id(&f)?))
+    }
+
+    fn read_link(&self, name: &std::ffi::OsStr) -> std::io::Result<PathBuf> {
+        // `\\?\C:\…` targets (junctions) are shown as `C:\…`.
+        std::fs::read_link(self.path.join(name)).map(|t| PathBuf::from(display_path(&t)))
+    }
+
+    fn open_dir(&self, name: &std::ffi::OsStr) -> std::io::Result<Dir> {
+        Dir::open_path(self.path.join(name))
+    }
+
+    /// Opens `name`, a reparse point not followed (`open` refuses one).
+    fn open_file(&self, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.join(name))
+    }
+}
+
+/// Whether an open failed because the name had become a link.
+fn is_link_error(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // Linux and macOS say ELOOP; FreeBSD says EMLINK.
+        matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
+    }
+    #[cfg(windows)]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// "Not a directory": a name that isn't one, followed by another name.
+fn not_a_directory() -> std::io::Error {
+    #[cfg(unix)]
+    {
+        std::io::Error::from_raw_os_error(libc::ENOTDIR)
+    }
+    #[cfg(windows)]
+    {
+        std::io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_DIRECTORY as i32)
+    }
+}
+
+/// Why a request's `file` isn't read: a `path` error.
+#[derive(Debug)]
+pub enum PathRefusal {
+    /// Refused, with this message (SPEC §15.5).
+    Refused(String),
+    /// Inside the root, but it can't be read: the OS's reason.
+    Unreadable(std::io::Error),
+}
+
+/// The most links followed in resolving one path, as Linux allows.
+const MAX_LINKS: usize = 40;
+
+/// How often a name that changed while it was being opened is looked at
+/// again before giving up.
+const MAX_RETRIES: usize = 40;
+
+/// Resolves a request's `file` under `root` (SPEC §15.5): its spelling
+/// checked, then walked one name at a time from the root, held open, never
+/// looking at a name outside it. A `..` at the root, an absolute path that
+/// doesn't start with the root, and a link that leads out are refused
+/// before anything outside is looked up, so the answer is the same whether
+/// what lies outside exists or not.
+pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal> {
+    if let Some(m) = refused_spelling(given, cfg!(windows)) {
+        return Err(PathRefusal::Refused(m));
+    }
+    let shown = root.display();
+    let moved = || {
+        PathRefusal::Refused(format!(
+            "the root `{shown}` was moved or replaced; restart vinex mcp"
+        ))
+    };
+    let (top, id) = Dir::root(&root.path).map_err(|_| moved())?;
+    if id != root.id {
+        return Err(moved());
+    }
+    let refused = |linked: bool| {
+        PathRefusal::Refused(if linked {
+            format!("`{given}` resolves outside the root `{shown}`")
+        } else {
+            format!("`{given}` is outside the root `{shown}`")
+        })
+    };
+    let given_path = Path::new(given);
+    let names = if given_path.has_root() {
+        under_root(root, given_path).ok_or_else(|| refused(false))?
+    } else {
+        names_of(given_path)
+    };
+    let mut walk = Walk {
+        dirs: vec![top],
+        path: root.path.clone(),
+        pending: names.into(),
+        linked: false,
+    };
+    walk.fold().map_err(|()| refused(false))?;
+    let (mut links, mut retries) = (0, 0);
+    while let Some(name) = walk.pending.pop_front() {
+        if name == ".." {
+            if walk.dirs.len() == 1 {
+                return Err(refused(walk.linked));
+            }
+            walk.dirs.pop();
+            walk.path.pop();
+            continue;
+        }
+        if name == "." {
+            // Each name walked so far is a directory.
+            continue;
+        }
+        let dir = walk.dirs.last().expect("the walk holds the root");
+        let up_next = walk.pending.front().is_some_and(|n| n == "..");
+        // Most names on the way are directories: opened first, looked at
+        // only when that fails.
+        if !walk.pending.is_empty() && !up_next {
+            if let Ok(d) = dir.open_dir(&name) {
+                walk.dirs.push(d);
+                walk.path.push(&name);
+                continue;
+            }
+        }
+        let (entry, id) = dir.entry(&name).map_err(PathRefusal::Unreadable)?;
+        match entry {
+            Entry::Link => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(PathRefusal::Unreadable(std::io::Error::other(
+                        "too many levels of symbolic links",
+                    )));
+                }
+                let target = dir.read_link(&name).map_err(PathRefusal::Unreadable)?;
+                let names = if target.has_root() {
+                    let names = under_root(root, &target).ok_or_else(|| refused(true))?;
+                    walk.dirs.truncate(1);
+                    walk.path = root.path.clone();
+                    names
+                } else {
+                    names_of(&target)
+                };
+                walk.linked = true;
+                for n in names.into_iter().rev() {
+                    walk.pending.push_front(n);
+                }
+                walk.fold().map_err(|()| refused(true))?;
+            }
+            _ if walk.pending.is_empty() => {
+                walk.path.push(&name);
+                return Ok(RequestPath {
+                    resolved: walk.path,
+                    display: given.to_string(),
+                    dirs: walk.dirs,
+                    name,
+                    id,
+                    root_id: root.id,
+                    root_display: shown,
+                });
+            }
+            // `x/..` with `x` a directory: where the walk is.
+            Entry::Dir if up_next => {
+                walk.pending.pop_front();
+            }
+            Entry::Dir => match dir.open_dir(&name) {
+                Ok(d) => {
+                    walk.dirs.push(d);
+                    walk.path.push(&name);
+                }
+                // It changed between the look and the open: look again.
+                Err(_) if retries < MAX_RETRIES => {
+                    retries += 1;
+                    walk.pending.push_front(name);
+                }
+                Err(e) => return Err(PathRefusal::Unreadable(e)),
+            },
+            Entry::File | Entry::Other => {
+                return Err(PathRefusal::Unreadable(not_a_directory()));
+            }
+        }
+    }
+    // A directory (`sub/..`, `sub/`): its name has no extension, so the
+    // load refuses it, as the CLI does, before anything is opened.
+    Ok(RequestPath {
+        resolved: walk.path,
+        display: given.to_string(),
+        dirs: walk.dirs,
+        name: ".".into(),
+        id: root.id,
+        root_id: root.id,
+        root_display: shown,
+    })
+}
+
+/// Where a request's walk stands.
+struct Walk {
+    /// The root, then each directory entered, held open.
+    dirs: Vec<Dir>,
+    /// Their path, from the root's.
+    path: PathBuf,
+    /// The names still to walk: names, `.` and `..`.
+    pending: std::collections::VecDeque<std::ffi::OsString>,
+    /// Whether a link was followed (which message a refusal gets).
+    linked: bool,
+}
+
+impl Walk {
+    /// On Windows, `..` is folded before the file system sees a path, as
+    /// Windows does: `a.vx\..\b.vx` is `b.vx`. `Err`: a `..` above the root.
+    /// Elsewhere `..` is the parent of the directory reached.
+    fn fold(&mut self) -> Result<(), ()> {
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let mut kept: Vec<std::ffi::OsString> = Vec::new();
+        let mut up = 0;
+        for n in self.pending.drain(..) {
+            if n == "." {
+                continue;
+            }
+            if n == ".." {
+                if kept.pop().is_none() {
+                    up += 1;
+                }
+                continue;
+            }
+            kept.push(n);
+        }
+        if up >= self.dirs.len() {
+            return Err(());
+        }
+        for _ in 0..up {
+            self.dirs.pop();
+            self.path.pop();
+        }
+        self.pending = kept.into();
+        Ok(())
+    }
+}
+
+/// The names of a relative path: names, `.` and `..`.
+/// A trailing `/` or `/.` asks for a directory: it is kept as a last `.`,
+/// so a file before it is "not a directory", as the OS says (Windows folds
+/// both away).
+fn names_of(p: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = p
+        .components()
+        .map(|c| c.as_os_str().to_os_string())
+        .collect();
+    if wants_dir(p) {
+        names.push(".".into());
+    }
+    names
+}
+
+fn wants_dir(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let b = p.as_os_str().as_bytes();
+        b.ends_with(b"/") || b.ends_with(b"/.")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        false
+    }
+}
+
+/// The names of absolute `p` below the root, when `p` starts with one of
+/// the root's spellings (its resolved path, or the path `--root` gave);
+/// `None` otherwise. Spellings are compared, nothing is looked up: case
+/// aside on Windows, exactly elsewhere.
+fn under_root(root: &Root, p: &Path) -> Option<Vec<std::ffi::OsString>> {
+    strip_spelling(&root.path, p)
+        .or_else(|| strip_spelling(Path::new(&root.display()), p))
+        .or_else(|| strip_spelling(&root.given, p))
+}
+
+fn strip_spelling(spelling: &Path, p: &Path) -> Option<Vec<std::ffi::OsString>> {
+    let same = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| {
+        if cfg!(windows) {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    let mut rest = p.components();
+    for c in spelling.components() {
+        if !same(c.as_os_str(), rest.next()?.as_os_str()) {
+            return None;
+        }
+    }
+    let mut names: Vec<_> = rest.map(|c| c.as_os_str().to_os_string()).collect();
+    if wants_dir(p) {
+        names.push(".".into());
+    }
+    Some(names)
+}
+
+/// Whether `p` is the directory with identity `root`, or in it: walks
+/// `p`'s ancestors, comparing identities, never spellings.
+fn within(root: FileId, p: &Path) -> bool {
+    p.ancestors().any(|a| file_id(a).is_ok_and(|id| id == root))
 }
 
 /// The path of an open file, as the OS tells it: `F_GETPATH` on macOS.
@@ -360,151 +914,6 @@ fn opened_path(f: &std::fs::File) -> Option<PathBuf> {
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn opened_path(_: &std::fs::File) -> Option<PathBuf> {
     None
-}
-
-/// Why a request's `file` isn't read: a `path` error.
-#[derive(Debug)]
-pub enum PathRefusal {
-    /// Refused, with this message (SPEC §15.5).
-    Refused(String),
-    /// Inside the root, but it can't be read: the OS's reason.
-    Unreadable(std::io::Error),
-}
-
-/// Resolves a request's `file` under `root` (SPEC §15.5, steps 1–5): its
-/// spelling checked, joined to the root when relative, resolved fully,
-/// and inside the root by identity. A path outside the root gets the same
-/// answer whether it exists, is missing or can't be read.
-pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal> {
-    if let Some(m) = refused_spelling(given, cfg!(windows)) {
-        return Err(PathRefusal::Refused(m));
-    }
-    let shown = root.display();
-    if file_id(&root.path).ok() != Some(root.id) {
-        return Err(PathRefusal::Refused(format!(
-            "the root `{shown}` was moved or replaced; restart vinex mcp"
-        )));
-    }
-    // Joined to the root as shown: a Windows `\\?\` path folds nothing.
-    let base = if cfg!(windows) {
-        PathBuf::from(&shown)
-    } else {
-        root.path.clone()
-    };
-    let joined = base.join(given);
-    let folded = fold(&joined);
-    // Which message a refusal gets, never whether it is one.
-    let lexically_inside = folded.starts_with(&root.given) || folded.starts_with(&base);
-    let refused = |inside: bool| {
-        PathRefusal::Refused(if inside {
-            format!("`{given}` resolves outside the root `{shown}`")
-        } else {
-            format!("`{given}` is outside the root `{shown}`")
-        })
-    };
-    let resolved = match std::fs::canonicalize(&joined) {
-        Ok(p) => p,
-        Err(_) if !lexically_inside => return Err(refused(false)),
-        Err(_) => {
-            // Windows folds `..` before resolving; Unix resolves each name.
-            let walked = if cfg!(windows) { &folded } else { &joined };
-            match resolve_prefix(walked) {
-                // Resolved name by name: longer than the OS's `realpath`
-                // takes (1,024 bytes on macOS).
-                (whole, None) => whole,
-                (prefix, Some(e)) if within(root.id, &prefix) => {
-                    return Err(PathRefusal::Unreadable(e))
-                }
-                _ => return Err(refused(true)),
-            }
-        }
-    };
-    if !within(root.id, &resolved) {
-        return Err(refused(lexically_inside));
-    }
-    let id = file_id(&resolved).map_err(PathRefusal::Unreadable)?;
-    Ok(RequestPath {
-        resolved,
-        display: given.to_string(),
-        id,
-        root_id: root.id,
-        root_display: shown,
-    })
-}
-
-/// Whether `p` is the directory with identity `root`, or in it: walks
-/// `p`'s ancestors, comparing identities, never spellings.
-fn within(root: FileId, p: &Path) -> bool {
-    p.ancestors().any(|a| file_id(a).is_ok_and(|id| id == root))
-}
-
-/// The most symlinks followed in resolving one path, as Linux allows.
-const MAX_LINKS: usize = 40;
-
-/// The names of `p` after its prefix and root, and those (`/`, `C:\`).
-fn split_head(p: &Path) -> (PathBuf, Vec<std::ffi::OsString>) {
-    use std::path::Component;
-    let mut head = PathBuf::new();
-    let mut names = Vec::new();
-    for c in p.components() {
-        match c {
-            Component::Prefix(_) | Component::RootDir => head.push(c.as_os_str()),
-            c => names.push(c.as_os_str().to_os_string()),
-        }
-    }
-    (head, names)
-}
-
-/// The longest prefix of `path` (absolute) the OS can resolve, one name at
-/// a time from the left, each symlink followed into its target's names:
-/// the directory reached, and why the next lookup failed. Each name costs
-/// one lookup, so the work is linear in the names and links.
-fn resolve_prefix(path: &Path) -> (PathBuf, Option<std::io::Error>) {
-    let (head, names) = split_head(path);
-    let mut pending: std::collections::VecDeque<_> = names.into();
-    let mut resolved = match std::fs::canonicalize(&head) {
-        Ok(p) => p,
-        Err(e) => return (head, Some(e)),
-    };
-    let mut links = 0;
-    while let Some(name) = pending.pop_front() {
-        if name == "." {
-            continue;
-        }
-        if name == ".." {
-            resolved.pop();
-            continue;
-        }
-        let next = resolved.join(&name);
-        let meta = match std::fs::symlink_metadata(&next) {
-            Ok(m) => m,
-            Err(e) => return (resolved, Some(e)),
-        };
-        if !meta.file_type().is_symlink() {
-            resolved = next;
-            continue;
-        }
-        links += 1;
-        let target = match std::fs::read_link(&next) {
-            Ok(_) if links > MAX_LINKS => {
-                let e = std::io::Error::other("too many levels of symbolic links");
-                return (resolved, Some(e));
-            }
-            Ok(t) => t,
-            Err(e) => return (resolved, Some(e)),
-        };
-        let (head, names) = split_head(&target);
-        for n in names.into_iter().rev() {
-            pending.push_front(n);
-        }
-        if !head.as_os_str().is_empty() {
-            resolved = match std::fs::canonicalize(&head) {
-                Ok(p) => p,
-                Err(e) => return (resolved, Some(e)),
-            };
-        }
-    }
-    (resolved, None)
 }
 
 /// Step 1 of SPEC §15.5: a `file` refused before the file system is
@@ -1156,6 +1565,98 @@ mod tests {
         let r = request_path(&root, &given).unwrap();
         assert_eq!(r.resolved, dir.join("sub").join("p.vx"));
         assert_eq!(r.display, given);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_opened_elsewhere_is_refused() {
+        let dir = scratch("opened");
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::write(dir.join("root").join("a.vx"), "x = 1\n").unwrap();
+        std::fs::write(dir.join("out.vx"), "x = 2\n").unwrap();
+        let root = Root::scratch(&dir.join("root"));
+        let r = request_path(&root, "a.vx").unwrap();
+        r.check_opened(&r.open().unwrap()).unwrap();
+        let outside = std::fs::File::open(dir.join("out.vx")).unwrap();
+        let want = format!("`a.vx` resolves outside the root `{}`", root.display());
+        assert!(
+            matches!(r.check_opened(&outside), Err(crate::files::FileError::Path(m)) if m == want)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What changes between the walk and the open: the directory walked
+    /// moved and a link to one outside put in its place, then the file
+    /// itself replaced by a link out, then by another file.
+    #[cfg(unix)]
+    #[test]
+    fn a_swap_after_the_walk_never_reads_outside() {
+        let dir = scratch("swapped");
+        let (inside, ext) = (dir.join("root"), dir.join("ext"));
+        std::fs::create_dir_all(inside.join("sub")).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(inside.join("sub").join("a.vx"), "x = 1\n").unwrap();
+        std::fs::write(ext.join("a.vx"), "x = 999\n").unwrap();
+        let root = Root::scratch(&inside);
+        let read = |r: &RequestPath| {
+            r.open()
+                .map(|f| std::io::read_to_string(f).unwrap())
+                .map_err(|e| format!("{e:?}"))
+        };
+        let r = request_path(&root, "sub/a.vx").unwrap();
+        std::fs::rename(inside.join("sub"), inside.join("old")).unwrap();
+        std::os::unix::fs::symlink(&ext, inside.join("sub")).unwrap();
+        // The directory held is the one walked, wherever it went.
+        assert_eq!(read(&r), Ok("x = 1\n".to_string()));
+        let r = request_path(&root, "old/a.vx").unwrap();
+        let held = inside.join("old").join("a.vx");
+        std::fs::rename(&held, inside.join("kept.vx")).unwrap();
+        std::os::unix::fs::symlink(ext.join("a.vx"), &held).unwrap();
+        assert_eq!(read(&r), Err("Changed".to_string()));
+        std::fs::remove_file(&held).unwrap();
+        std::fs::write(&held, "x = 3\n").unwrap();
+        assert_eq!(read(&r), Err("Changed".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link to a directory outside, on the way: refused before anything
+    /// in it is looked at.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_on_the_way_out_is_refused() {
+        let dir = scratch("onway");
+        let (inside, ext) = (dir.join("root"), dir.join("ext"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("a.vx"), "x = 999\n").unwrap();
+        std::os::unix::fs::symlink("../ext", inside.join("out")).unwrap();
+        let root = Root::scratch(&inside);
+        let want = format!("`out/a.vx` resolves outside the root `{}`", root.display());
+        let got = request_path(&root, "out/a.vx");
+        assert!(
+            matches!(&got, Err(PathRefusal::Refused(m)) if *m == want),
+            "{got:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Passing through a directory needs search permission only, as for
+    /// the CLI: one that can't be listed is walked.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cant_be_listed_is_walked() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("search");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("a.vx"), "x = 1\n").unwrap();
+        let mode = |m| std::fs::set_permissions(dir.join("sub"), PermissionsExt::from_mode(m));
+        mode(0o111).unwrap();
+        let root = Root::scratch(&dir);
+        let read = request_path(&root, "sub/a.vx")
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|r| r.open().map_err(|e| format!("{e:?}")));
+        mode(0o755).unwrap();
+        assert!(read.is_ok(), "{read:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

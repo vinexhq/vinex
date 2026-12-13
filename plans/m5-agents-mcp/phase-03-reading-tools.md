@@ -976,6 +976,14 @@ after task 1 and again after task 3.
   too. The commit after it touches only this file.
 
 **Deviations from this plan.** Marked **(user-visible)** where a user or agent sees them.
+- **(user-visible, review B1/B2)** Request paths are walked from the root, each
+  directory held open (design §4.2, amended). Refused as `is outside the root` where the
+  design's step 4 served them: a path that leaves the root and comes back
+  (`../root/x.vx`), and an absolute path through outside directories or another spelling
+  of the root (other letter case; on macOS `/private/tmp/r` is served only as given to
+  `--root` or as resolved). An absolute symlink target must also start with the root,
+  else `resolves outside`. A file followed by `/`, `/.` or `/../` is "Not a directory",
+  as on the CLI.
 - **(user-visible)** On Windows, `a:b.vx` (one letter, then `:`) is drive-relative, so
   it gets the drive message, not the alternate-data-stream one. The ADS row is tested
   with `ab:c.vx`.

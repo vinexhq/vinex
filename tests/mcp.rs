@@ -910,6 +910,184 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "no-existence-oracle",
+            run: |cx| {
+                // A spelling that leaves the root is refused before anything
+                // outside is looked at: an existing and a missing outside
+                // name get the same answer, byte for byte.
+                std::fs::create_dir_all(cx.dir.join("secretdir")).unwrap();
+                std::fs::write(cx.dir.join("secretfile.txt"), SENTINEL).unwrap();
+                let locked = cx.dir.join("locked.vx");
+                std::fs::write(&locked, SENTINEL).unwrap();
+                let locked = lock(&locked);
+                let root = shown(&cx.root());
+                let up = cx.root().join("..").display().to_string();
+                let up_shown = format!("{root}{}..", std::path::MAIN_SEPARATOR);
+                let mut pairs = vec![
+                    (
+                        "../secretdir/../root/pricing.vx",
+                        "../nosuchdir/../root/pricing.vx",
+                    ),
+                    (
+                        "../secretfile.txt/../root/pricing.vx",
+                        "../nosuch.txt/../root/pricing.vx",
+                    ),
+                    (
+                        "../secretdir/../root/missing.vx",
+                        "../nosuchdir/../root/missing.vx",
+                    ),
+                ]
+                .into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<Vec<_>>();
+                if locked {
+                    pairs.push((
+                        "../locked.vx/../root/pricing.vx".into(),
+                        "../unlocked.vx/../root/pricing.vx".into(),
+                    ));
+                }
+                for base in [up, up_shown] {
+                    let sep = std::path::MAIN_SEPARATOR;
+                    let p = |d: &str| format!("{base}{sep}{d}{sep}..{sep}root{sep}pricing.vx");
+                    pairs.push((p("secretdir"), p("nosuchdir")));
+                }
+                let mut m = cx.session(&[])?;
+                let mut all = String::new();
+                let mut id = 0;
+                for (exists, missing) in &pairs {
+                    for file in [exists, missing] {
+                        id += 1;
+                        let (r, raw) = m.call_raw(tool_call(
+                            id,
+                            "vinex_get",
+                            json!({"file": file, "names": ["ltv"]}),
+                        ));
+                        all.push_str(&raw);
+                        let (s, _) = tool_result(&r)?;
+                        let message = format!("`{file}` is outside the root `{root}`");
+                        check(s == path_refusal(file, &message), || {
+                            format!("expected {message:?}: {r}")
+                        })?;
+                    }
+                }
+                // A link loop through a directory outside: the same answer
+                // whether the outside link exists or not.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::symlink;
+                    std::fs::create_dir_all(cx.dir.join("ext")).unwrap();
+                    symlink("../ext/b.vx", cx.path("ping.vx")).unwrap();
+                    symlink("../root/ping.vx", cx.dir.join("ext/b.vx")).unwrap();
+                    symlink("../ext/nob.vx", cx.path("pong.vx")).unwrap();
+                    for file in ["ping.vx", "pong.vx"] {
+                        id += 1;
+                        let (r, raw) = m.call_raw(tool_call(
+                            id,
+                            "vinex_get",
+                            json!({"file": file, "names": ["ltv"]}),
+                        ));
+                        all.push_str(&raw);
+                        let (s, _) = tool_result(&r)?;
+                        let message = format!("`{file}` resolves outside the root `{root}`");
+                        check(s == path_refusal(file, &message), || {
+                            format!("expected {message:?}: {r}")
+                        })?;
+                    }
+                }
+                // A regular file is not a directory, as on the CLI. Windows
+                // folds `..` before looking, and serves the first.
+                let mut files = vec!["pricing.vx/../pricing.vx"];
+                if cfg!(unix) {
+                    files.extend(["pricing.vx/", "pricing.vx/.", "sub/.."]);
+                    std::fs::create_dir_all(cx.path("sub")).unwrap();
+                }
+                for file in files {
+                    id += 1;
+                    let (r, raw) = m.call_raw(tool_call(
+                        id,
+                        "vinex_get",
+                        json!({"file": file, "names": ["ltv"]}),
+                    ));
+                    if cfg!(unix) {
+                        tool_error(&r, "path")?;
+                    }
+                    same_report(&raw, &cx.vinex(&["get", file, "ltv", "--json"]))?;
+                }
+                let out = cx.close(m);
+                all.push_str(&out.all());
+                check(!all.contains(SENTINEL), || {
+                    format!("{SENTINEL} shown: {all}")
+                })
+            },
+        },
+        Case {
+            id: "swap-race",
+            run: |cx| {
+                // `root/sub` swapped with a link to a directory outside,
+                // atomically and again and again, while a file in it is
+                // read: never the outside file.
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                {
+                    use std::sync::atomic::{AtomicBool, Ordering};
+                    cx.write("sub/a.vx", vx("ltv = 1\n"));
+                    std::fs::create_dir_all(cx.dir.join("ext")).unwrap();
+                    std::fs::write(
+                        cx.dir.join("ext/a.vx"),
+                        vx(&format!("ltv = 999  # {SENTINEL}\n")),
+                    )
+                    .unwrap();
+                    std::os::unix::fs::symlink(cx.dir.join("ext"), cx.path("alt")).unwrap();
+                    let stop = AtomicBool::new(false);
+                    let (sub, alt) = (cx.path("sub"), cx.path("alt"));
+                    let mut m = cx.session(&[])?;
+                    // One call checked against the schemas; then 5,000 not.
+                    let r = m.call(tool_call(
+                        0,
+                        "vinex_get",
+                        json!({"file": "sub/a.vx", "names": ["ltv"]}),
+                    ));
+                    let (s, _) = tool_result(&r)?;
+                    check(s["values"]["ltv"]["display"] == "1", || r.to_string())?;
+                    let (mut served, mut refused) = (0, 0);
+                    let mut leaked = None;
+                    std::thread::scope(|s| {
+                        s.spawn(|| {
+                            while !stop.load(Ordering::Relaxed) {
+                                swap(&sub, &alt);
+                            }
+                        });
+                        for id in 1..=5000u64 {
+                            let args = json!({"file": "sub/a.vx", "names": ["ltv"]});
+                            let raw = m.call_unchecked(tool_call(id, "vinex_get", args));
+                            let r: Json = serde_json::from_str(&raw).unwrap();
+                            let shown = tool_result(&r)
+                                .ok()
+                                .map(|(s, _)| s["values"]["ltv"]["display"].clone());
+                            if raw.contains(SENTINEL) || shown == Some(json!("999")) {
+                                leaked = Some(raw);
+                                break;
+                            }
+                            match shown {
+                                Some(d) if d == "1" => served += 1,
+                                _ => refused += 1,
+                            }
+                        }
+                        stop.store(true, Ordering::Relaxed);
+                    });
+                    if let Some(raw) = leaked {
+                        return Err(format!(
+                            "the outside file was read after {served} served, {refused} refused: {raw}"
+                        ));
+                    }
+                    check(served > 0, || format!("none served ({refused} refused)"))?;
+                }
+                // No atomic swap of two names here.
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                let _ = cx;
+                Ok(())
+            },
+        },
+        Case {
             id: "12",
             run: |cx| {
                 cx.write("pricing.vx", stale_pricing());
@@ -2310,6 +2488,30 @@ fn case_dir(id: &str) -> PathBuf {
     )
     .unwrap();
     dir
+}
+
+/// Swaps two directory entries atomically (`renamex_np`, `renameat2`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn swap(a: &Path, b: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+    let (a, b) = (c(a), c(b));
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP);
+    }
+    // SAFETY: as above; AT_FDCWD makes both paths relative to the cwd.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        );
+    }
 }
 
 /// Makes a file unreadable (mode 000); `false` where that can't be done.

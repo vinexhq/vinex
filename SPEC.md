@@ -3168,13 +3168,26 @@ value passes through binary floating point.
   `error[path]`: `-` (stdin carries the protocol); on Windows, UNC and device
   paths (`\\server\…`, `\\.\…`, `\\?\…`), `C:x.vx`, `\x.vx`, and any other
   `:`.
-- The path is resolved fully, through symlinks and `..`, and the file it
-  resolves to must be inside the root, compared by identity (device and file
-  number), not by spelling: `` `../x.vx` is outside the root `…` ``;
-  `` `link.vx` resolves outside the root `…` `` (a link's target is not
-  named). A path outside the root gets that answer whether it exists or not,
+- The path is walked from the root one name at a time, each directory held
+  open, and nothing outside the root is looked at. A path that leaves the
+  root at any point is refused, even if it comes back: a `..` at the root
+  (`../root/x.vx`), or an absolute path that doesn't start with the root, as
+  `--root` gave it or resolved (on macOS, with `--root /tmp/r`, both
+  `/tmp/r/x.vx` and `/private/tmp/r/x.vx`; another spelling, such as other
+  letter case, is refused). The answer is
+  `` `../x.vx` is outside the root `…` ``. Symlinks inside the root are
+  followed: a relative target from the link's directory, an absolute one only
+  when it starts with the root. A link that leads out is refused with
+  `` `link.vx` resolves outside the root `…` `` (its target is not named).
+  On Windows `..` is folded before the walk, as Windows does
+  (`a.vx\..\b.vx` is `b.vx`). Elsewhere `..` is the parent of the directory
+  reached, and a name followed by another, or by a trailing `/`, must be a
+  directory: `x.vx/../y.vx` and `x.vx/` are "Not a directory", as for the CLI.
+  So a path outside the root gets the same answer whether it exists or not,
   and whether it can be read or not: only a path inside the root is reported
-  as missing or unreadable. The file is checked again once opened. Then
+  as missing or unreadable. The file is opened through the directory the walk
+  holds, never through a link, and must be the file the walk found; if it was
+  swapped meanwhile, `` `x.vx` changed while vinex was reading it ``. Then
   [§14.6](#146-limits-and-safety) applies as to a file argument.
 - A hard link is the file itself ([§14.6](#146-limits-and-safety)): one inside
   the root to a file outside it is read.

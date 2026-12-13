@@ -735,6 +735,31 @@ For each `file`:
 8. The report names the file **as given** (`"file": "pricing.vx"`), as the CLI does;
    absolute paths in messages are shown without Windows' `\\?\` prefix (§4.1).
 
+**Amended in phase 3's review (B1, B2, S1; user-visible).** Steps 2–5 and 7 are replaced
+by a walk from the root. Resolving with `canonicalize` looked at names outside the root
+(`../x/../root/pricing.vx` answered differently whether `x` existed), and the check after
+opening raced the resolution. Now:
+- The root is opened, and its identity checked. Each name is then looked up in the
+  directory held (`fstatat` without following, `openat` with `O_NOFOLLOW|O_DIRECTORY`;
+  on Windows, directory handles without delete sharing, so they can't be renamed or
+  removed while held).
+- A `..` at the root is refused, `is outside`, even if the path comes back. So is an
+  absolute path that doesn't start with the root's path as given or resolved (compared
+  component by component, case aside on Windows). Nothing outside is ever looked up.
+- A symlink is followed inside the root. A relative target continues from the link's
+  directory; an absolute target must start with the root, else `resolves outside`.
+- A name followed by another name, or by a trailing `/`, must be a directory ("Not a
+  directory", as the CLI says). On Windows `..` is folded before the walk, as Win32
+  does.
+- The file is opened through the last directory held, never following a link, and must
+  have the identity the walk saw, else `changed while vinex was reading it`. Step 7's
+  check of the opened handle's own path stays as a second check.
+
+What users see change: a path that leaves the root and comes back (`../root/x.vx`,
+`/tmp/../tmp/root/x.vx`), an absolute path through another spelling of the root (other
+letter case, an 8.3 name), and a link whose absolute target spells the root differently
+are refused as outside, where step 4 served them.
+
 Hard links can't be told apart from the file (SPEC §14.6: a hard link is the file). A hard
 link inside the root to a file outside it must already exist, made by someone who could
 write both; git doesn't store hard links. Accepted, documented in §15.5.

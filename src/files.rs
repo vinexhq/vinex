@@ -653,29 +653,38 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
         let s = read_bounded(std::io::stdin().lock())?;
         return Ok(from_text(path, &s, stdin_markdown));
     }
-    read_file(path, path, &path.display().to_string(), &|_| Ok(()))
+    read_file(path, &path.display().to_string())
 }
 
-/// [`load`] of `resolved` (an MCP request's file, SPEC §15.5), named
-/// `display` (as given) in the file and in every error. `after_open` checks
-/// the opened file before anything is read.
-pub fn load_as(
-    resolved: &Path,
-    display: &str,
-    after_open: &dyn Fn(&std::fs::File) -> Result<(), FileError>,
-) -> Result<File, FileError> {
-    read_file(Path::new(display), resolved, display, after_open)
+/// Loads an MCP request's file (SPEC §15.5), named as given in the file
+/// and in every error: opened through the directory the walk holds, never
+/// following a link, and checked to be the file the walk found inside the
+/// root before anything is read.
+pub fn load_request(r: &crate::root::RequestPath) -> Result<File, FileError> {
+    use crate::root::Opening;
+    let display = r.display.as_str();
+    markdown_name(Path::new(display)).ok_or_else(|| refuse(display))?;
+    let markdown = markdown_name(r.name()).ok_or_else(|| refuse(display))?;
+    let f = match r.open() {
+        Ok(f) => f,
+        Err(Opening::NotRegular) => return Err(refuse(display)),
+        Err(Opening::Changed) => return Err(changed(display)),
+        Err(Opening::Io(e)) => return Err(read_error(display, e)),
+    };
+    r.check_opened(&f)?;
+    if f.metadata().map_err(|e| read_error(display, e))?.len() > MAX_INPUT {
+        return Err(FileError::TooLarge);
+    }
+    let text = read_bounded(f)?;
+    let mut file = from_text(&r.resolved, &text, markdown);
+    file.display = display.to_string();
+    Ok(file)
 }
 
-/// Reads `path` (named `named`, shown as `display`): `named` and the file
-/// it resolves to must both be `.vx` or Markdown (SPEC §14.6).
-fn read_file(
-    named: &Path,
-    path: &Path,
-    display: &str,
-    after_open: &dyn Fn(&std::fs::File) -> Result<(), FileError>,
-) -> Result<File, FileError> {
-    markdown_name(named).ok_or_else(|| refuse(display))?;
+/// Reads `path` (shown as `display`): it and the file it resolves to must
+/// both be `.vx` or Markdown (SPEC §14.6).
+fn read_file(path: &Path, display: &str) -> Result<File, FileError> {
+    markdown_name(path).ok_or_else(|| refuse(display))?;
     // The type is checked before opening, so a FIFO or device never blocks,
     // and symlinks are resolved: the target decides what is read.
     if !std::fs::metadata(path)
@@ -710,7 +719,6 @@ fn read_file(
     if !same_file(&checked, &meta) {
         return Err(changed(display));
     }
-    after_open(&f)?;
     if meta.len() > MAX_INPUT {
         return Err(FileError::TooLarge);
     }
