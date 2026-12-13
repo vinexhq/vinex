@@ -23,6 +23,23 @@ const INITIALIZE_REVISIONS: [&str; 2] = ["2025-11-25", "2025-06-18"];
 const PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 
+/// A call's time limit when `--timeout` isn't given (SPEC §14.6).
+pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The limits of each call, from `--max-steps`, `--max-memory` and
+/// `--timeout` (each `None` when not given).
+pub fn call_limits(
+    steps: Option<u64>,
+    memory: Option<usize>,
+    timeout: Option<std::time::Duration>,
+) -> crate::limits::Limits {
+    crate::limits::Limits {
+        steps: steps.unwrap_or(crate::limits::DEFAULT_STEPS),
+        memory: memory.unwrap_or(crate::limits::DEFAULT_MEMORY),
+        timeout: Some(timeout.unwrap_or(DEFAULT_TIMEOUT)),
+    }
+}
+
 /// What the server was started with.
 pub struct Config {
     pub root: Root,
@@ -630,8 +647,41 @@ mod tests {
     use super::*;
     use serde_json::{json, Value as Json};
 
-    fn server() -> Server {
-        let dir = std::env::temp_dir().join(format!("vinex-mcp-unit-{}", std::process::id()));
+    /// A server on a scratch root, removed when it is dropped.
+    struct TestServer {
+        server: Server,
+        dir: std::path::PathBuf,
+    }
+
+    impl std::ops::Deref for TestServer {
+        type Target = Server;
+        fn deref(&self) -> &Server {
+            &self.server
+        }
+    }
+
+    impl std::ops::DerefMut for TestServer {
+        fn deref_mut(&mut self) -> &mut Server {
+            &mut self.server
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn server() -> TestServer {
+        server_with(crate::limits::Limits::default())
+    }
+
+    fn server_with(limits: crate::limits::Limits) -> TestServer {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let name = format!("vinex-mcp-unit-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let root = crate::root::open_root_on(
             Some(&dir),
@@ -643,11 +693,12 @@ mod tests {
             },
         )
         .unwrap();
-        Server::new(Config {
+        let server = Server::new(Config {
             root,
-            limits: crate::limits::Limits::default(),
+            limits,
             max_output: usize::MAX,
-        })
+        });
+        TestServer { server, dir }
     }
 
     /// The one response to `line`, parsed.
@@ -870,7 +921,14 @@ mod tests {
     #[test]
     fn notifications_are_never_answered_or_run() {
         let mut s = server();
+        // A call that ran would take this, and panic.
+        crate::tools::PANIC_NEXT_CALL.set(true);
+        let modern = json!({"jsonrpc": "2.0", "method": "tools/call",
+                            "params": {"_meta": meta(json!(MODERN)), "name": "vinex_eval",
+                                       "arguments": {"expr": "1"}}})
+        .to_string();
         for line in [
+            &modern,
             r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"vinex_eval","arguments":{"expr":"1"}}}"#,
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
@@ -882,6 +940,7 @@ mod tests {
                 "{line}"
             );
         }
+        assert!(crate::tools::PANIC_NEXT_CALL.take(), "a notification ran");
     }
 
     #[test]
@@ -944,5 +1003,67 @@ mod tests {
         let report = r#"{"a":"x\\y \"q\" é"}"#;
         let text = format!("\"{}\"", string_body(report));
         assert_eq!(serde_json::from_str::<String>(&text).unwrap(), report);
+    }
+
+    /// `vinex_eval`'s result for `expr`, in the 2026 framing.
+    fn eval_call(s: &mut Server, id: u64, expr: &str) -> Json {
+        let call = json!({"_meta": meta(json!(MODERN)), "name": "vinex_eval",
+                          "arguments": {"expr": expr}});
+        one(s, &request(id, "tools/call", Some(call)))["result"].clone()
+    }
+
+    #[test]
+    fn each_call_runs_under_the_servers_step_limit() {
+        let limits = crate::limits::Limits {
+            steps: 100,
+            ..Default::default()
+        };
+        let mut s = server_with(limits);
+        let items: Vec<String> = (1..=300).map(|i| i.to_string()).collect();
+        let r = eval_call(&mut s, 1, &format!("SUM([{}])", items.join(", ")));
+        assert_eq!(r["isError"], true, "{r}");
+        let e = &r["structuredContent"]["errors"][0];
+        assert_eq!(e["code"], "resource", "{r}");
+        assert!(
+            e["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("raise the limit with --max-steps"),
+            "{r}"
+        );
+        // The next call has its own steps.
+        let r = eval_call(&mut s, 2, "1 + 1");
+        assert_eq!(r["structuredContent"]["value"]["display"], "2", "{r}");
+    }
+
+    #[test]
+    fn each_call_has_its_own_timeout() {
+        let limits = crate::limits::Limits {
+            timeout: Some(std::time::Duration::from_millis(200)),
+            ..Default::default()
+        };
+        let mut s = server_with(limits);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let r = eval_call(&mut s, 1, "1 + 1");
+        assert_eq!(r["structuredContent"]["value"]["display"], "2", "{r}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let r = eval_call(&mut s, 2, "2 + 2");
+        assert_eq!(r["structuredContent"]["value"]["display"], "4", "{r}");
+    }
+
+    #[test]
+    fn a_call_has_30_seconds_unless_timeout_says_otherwise() {
+        use std::time::Duration;
+        let l = call_limits(None, None, None);
+        assert_eq!(l.timeout, Some(Duration::from_secs(30)));
+        assert_eq!(
+            (l.steps, l.memory),
+            (crate::limits::DEFAULT_STEPS, crate::limits::DEFAULT_MEMORY)
+        );
+        let l = call_limits(Some(7), Some(1024), Some(Duration::from_millis(5)));
+        assert_eq!(
+            (l.steps, l.memory, l.timeout),
+            (7, 1024, Some(Duration::from_millis(5)))
+        );
     }
 }

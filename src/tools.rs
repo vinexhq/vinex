@@ -131,7 +131,12 @@ pub fn call(
         usage(&mut out, &format!("{name} needs `expr`"), Some(TYPES));
     } else if let Some((key, v)) = args.iter().find(|(_, v)| !v.is_string()) {
         let (kind, hint) = match v {
-            Json::Number(n) => ("a number", format!("write it as text: \"{n}\"")),
+            // Only an integer is shown exactly; another number's value may
+            // already be rounded.
+            Json::Number(n) if n.is_i64() || n.is_u64() => {
+                ("a number", format!("write it as text: \"{n}\""))
+            }
+            Json::Number(_) => ("a number", "write the number as text, in quotes".into()),
             Json::Bool(true) => ("true", TYPES.to_string()),
             Json::Bool(false) => ("false", TYPES.to_string()),
             Json::Array(_) => ("a list", TYPES.to_string()),
@@ -271,5 +276,28 @@ mod tests {
         let (r, is_error) = eval(json!({"expr": "29 USD + 7%"}));
         assert!(is_error, "{r}");
         assert_eq!(r["errors"][0]["code"], "unit-mismatch", "{r}");
+    }
+
+    #[test]
+    fn a_number_that_isnt_an_exact_integer_is_not_quoted_in_the_hint() {
+        for n in [
+            "0.30000000000000000001",
+            "12345678901234567890123",
+            "1.5",
+            "1e3",
+        ] {
+            let args = format!(r#"{{"expr":{n}}}"#);
+            let (r, _) = eval(serde_json::from_str(&args).unwrap());
+            assert_eq!(
+                usage(&r),
+                (
+                    "`expr` must be text, not a number",
+                    Some("write the number as text, in quotes")
+                ),
+                "{n}"
+            );
+        }
+        let (r, _) = eval(json!({"expr": -7}));
+        assert_eq!(usage(&r).1, Some(r#"write it as text: "-7""#));
     }
 }

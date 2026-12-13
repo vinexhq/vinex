@@ -276,6 +276,9 @@ pub struct Host<'a> {
     pub fs: &'a dyn Fs,
 }
 
+/// The variable naming the home directory.
+const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// The home directory: the environment's (`HOME`; on Windows
 /// `USERPROFILE`) unless it is unset or empty, else the OS's.
 pub fn home_from(
@@ -291,11 +294,10 @@ pub fn home_from(
 /// Resolves `--root` and refuses the roots SPEC §15.1 refuses, with the
 /// real environment, file system and mount table.
 pub fn open_root(given: Option<&Path>) -> Result<Root, Refusal> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let (drives, mounts) = mount_table();
     let mount_of = |home: &Path| home_mount(home, mounts.as_deref());
     let host = Host {
-        home: home_from(std::env::var_os(var), os_home),
+        home: home_from(std::env::var_os(HOME_VAR), os_home),
         mount_of: &mount_of,
         drives,
         fs: &RealFs,
@@ -337,10 +339,24 @@ pub fn open_root_on(given: Option<&Path>, host: &Host) -> Result<Root, Refusal> 
     }
     let mut notes = Vec::new();
     let mut set = Vec::new();
-    let home = host
-        .home
-        .as_ref()
-        .map(|h| std::fs::canonicalize(h).unwrap_or_else(|_| h.clone()));
+    // A home that isn't a directory would check the root against the
+    // wrong directories: refused rather than weakened.
+    let home = match &host.home {
+        None => None,
+        Some(h) => match std::fs::canonicalize(h) {
+            Ok(resolved) if resolved.is_dir() => Some(resolved),
+            _ => {
+                return Err(Refusal {
+                    code: "path",
+                    message: format!(
+                        "cannot check the root against the home directory: {HOME_VAR} is `{}`, not a directory",
+                        display_path(h)
+                    ),
+                    hint: Some(format!("set {HOME_VAR} to your home directory")),
+                })
+            }
+        },
+    };
     match &home {
         Some(home) => {
             let mount = match (host.mount_of)(home) {
@@ -771,6 +787,38 @@ mod tests {
             refusal.message.ends_with("not a filesystem root"),
             "{refusal:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_home_that_isnt_a_directory_is_refused_with_a_message() {
+        let dir = scratch("badhome");
+        let file = dir.join("hosts");
+        std::fs::write(&file, "x").unwrap();
+        let project = dir.join("p");
+        std::fs::create_dir(&project).unwrap();
+        for home in [file.clone(), dir.join("nonexistent").join("x")] {
+            let host = Host {
+                home: Some(home.clone()),
+                mount_of: &|_| Err("unused".into()),
+                drives: Vec::new(),
+                fs: &RealFs,
+            };
+            let refusal = open_root_on(Some(&project), &host).unwrap_err();
+            let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            assert_eq!(refusal.code, "path");
+            assert_eq!(
+                refusal.message,
+                format!(
+                    "cannot check the root against the home directory: {var} is `{}`, not a directory",
+                    home.display()
+                )
+            );
+            assert_eq!(
+                refusal.hint.as_deref(),
+                Some(format!("set {var} to your home directory").as_str())
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

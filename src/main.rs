@@ -123,9 +123,6 @@ fn subcommand(args: &[std::ffi::OsString]) -> Option<&str> {
     None
 }
 
-/// `vinex mcp` waits this long for each call by default.
-const MCP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// Exit codes (§14.4). Precedence: 2, then 1, then 3.
 fn combine(a: u8, b: u8) -> u8 {
     let rank = |c: u8| match c {
@@ -178,11 +175,7 @@ fn run() -> u8 {
             let msg = "--markdown applies to stdin (`-`) only; vinex mcp reads no file from stdin";
             return commands::usage_error(&mut Output::cli(), msg, None, false);
         }
-        let limits = Limits {
-            steps: cli.max_steps.unwrap_or(vinex::limits::DEFAULT_STEPS),
-            memory: cli.max_memory.unwrap_or(vinex::limits::DEFAULT_MEMORY),
-            timeout: Some(cli.timeout.unwrap_or(MCP_TIMEOUT)),
-        };
+        let limits = vinex::mcp::call_limits(cli.max_steps, cli.max_memory, cli.timeout);
         return cmd_mcp(root.as_deref(), limits);
     }
     if cli.markdown {

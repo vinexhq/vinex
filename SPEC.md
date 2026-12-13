@@ -3025,7 +3025,11 @@ start, exit 2, without `--root` (`error[usage]`), and with a root
 Directories are compared by identity, not by spelling, so another path to a
 refused directory is refused too. Everything else is served, other mount
 points included (a devcontainer's `/workspaces/<repo>`,
-`/mnt/c/Users/alice/projects/p`).
+`/mnt/c/Users/alice/projects/p`). A home directory that isn't a directory
+(`HOME=/etc/hosts`, or one that doesn't exist) is refused too (`error[path]`):
+the root can't be checked against it. With no home directory known at all
+(`HOME` unset or empty and none from the system), only the filesystem-root
+rule applies, and the server says so on stderr.
 
 ```console
 $ vinex mcp
@@ -3044,7 +3048,8 @@ When stdin closes, the server answers the calls it has received and exits 0:
 $ printf '%s\n' '<initialize request>' '<tools/call request>' | vinex mcp --root .
 ```
 
-prints both responses. When stdout is closed, it exits 0 at once.
+prints both responses. When stdout is closed, it exits 0 at its next
+response, which can't be written.
 
 ### 15.2 Protocol
 
@@ -3090,7 +3095,8 @@ has `io.modelcontextprotocol/protocolVersion`):
 
 A message without an `id` is a notification. Only the two above have an
 effect; any other, `tools/call` included, is ignored: never run, never
-answered. Ids are a text or an integer and are compared with their type:
+answered. Ids are a text or an integer (written without a fraction or an
+exponent: `1.0` and `-0` are not ids) and are compared with their type:
 `"1"` is not `1`. **Protocol errors** are JSON-RPC errors; a notification
 never gets a response. When the request's `id` can't be read or isn't a text
 or an integer, the error has no `id`. Everything about a call's content,
@@ -3099,7 +3105,7 @@ including arguments that don't match a tool's schema, is a tool result
 
 | Code | When |
 |------|------|
-| `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128. No `id`. |
+| `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128; or a line holding, anywhere, a number beyond binary64's range (`1e400`). No `id`. |
 | `-32600` | Not a JSON object (batches aren't supported), `jsonrpc` not `"2.0"`, `method` not a text, an `id` that is neither a text nor an integer, a key repeated in any object, or a line over 1 MiB. |
 | `-32601` | A method not in the table above, or not in the request's revision. |
 | `-32602` | `params` not an object; `tools/call` without a text `name`, with a name that isn't a vinex tool, or with `arguments` that aren't an object (absent means `{}`); the revision rows above. |
