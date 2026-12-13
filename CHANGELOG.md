@@ -35,6 +35,8 @@ compare with the prototype first merged to `main`.
 - `set` on a file it couldn't read whole for lack of time or memory reported a
   misleading usage error (`error[usage]: no table t`); it is now `error[resource]`, as
   for `get` and `eval`.
+- `--timeout` is checked after every built-in's work on a long text: a run of them (on
+  texts of millions of characters) could overshoot it many times over.
 
 ## [0.1.0-alpha.1] - 2026-12-12
 

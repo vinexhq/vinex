@@ -183,7 +183,9 @@ pub fn step(n: u64) -> bool {
             b.exceeded.set(Some(Exceeded::Steps(max)));
             return false;
         }
-        within(b)
+        // Many steps at once are work already done (a built-in's long
+        // text): read the clock now, not only every `TICKS` checks.
+        within(b) && (n < u64::from(TICKS) || clock(b))
     })
 }
 
@@ -371,6 +373,25 @@ mod tests {
             Exceeded::Cancelled.message("`m.vx`", crate::commands::Surface::Mcp),
             "`m.vx` was cancelled"
         );
+    }
+
+    #[test]
+    fn a_large_charge_of_steps_reads_the_clock() {
+        // A built-in's work on a long text is charged in one call (one step
+        // per 100 bytes): it is not one cheap step of many, so the clock is
+        // read then, not only every `TICKS` checks.
+        set(Limits {
+            timeout: Some(std::time::Duration::from_millis(1)),
+            ..Limits::default()
+        });
+        assert!(step(1));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(!step(100_000));
+        assert_eq!(
+            exceeded(),
+            Some(Exceeded::Time(std::time::Duration::from_millis(1)))
+        );
+        set(Limits::default());
     }
 
     #[test]
