@@ -811,7 +811,9 @@ mod tests {
                 refusal.message,
                 format!(
                     "cannot check the root against the home directory: {var} is `{}`, not a directory",
-                    home.display()
+                    // The scratch directory is canonical: `\\?\` on Windows,
+                    // which messages don't show.
+                    display_path(&home)
                 )
             );
             assert_eq!(
