@@ -56,6 +56,21 @@ impl Output {
         matches!(self, Output::Buffer { .. })
     }
 
+    /// How many bytes a report may take: unbounded on the CLI.
+    pub fn room(&self) -> usize {
+        match self {
+            Output::Streams => usize::MAX,
+            Output::Buffer { json, limit, .. } => limit.saturating_sub(json.len()),
+        }
+    }
+
+    /// Notes that the report is larger than the limit, before writing it.
+    pub fn overflow(&mut self) {
+        if let Output::Buffer { overflowed, .. } = self {
+            *overflowed = true;
+        }
+    }
+
     /// Whether the report was larger than the buffer's limit.
     pub fn overflowed(&self) -> bool {
         matches!(
@@ -549,11 +564,12 @@ pub fn value_json(ev: &Evaluator, v: &Value, file: Option<&str>) -> Json {
     crate::value::to_json_at(v, &ev.reg, &|o| at.at(o))
 }
 
-/// [`value_json`] as text, written without building the tree.
-pub fn value_json_text(ev: &Evaluator, v: &Value, file: Option<&str>) -> String {
+/// [`value_json`] as text, written without building the tree; past
+/// `budget` bytes, cut short (longer than `budget`).
+pub fn value_json_text(ev: &Evaluator, v: &Value, file: Option<&str>, budget: usize) -> String {
     ev.load_cells(v);
     let at = Locator::new(ev, file);
-    crate::value::json_text_at(v, &ev.reg, &|o| at.at(o))
+    crate::value::json_text_at(v, &ev.reg, &|o| at.at(o), budget)
 }
 
 /// Standard output for JSON text, written in parts as it goes, with every
@@ -1044,7 +1060,7 @@ pub fn eval(
     let report = if json {
         let file = loaded.as_ref().map(|f| f.display.as_str());
         let errors = errors_json(&errors, &ev, file);
-        Some((errors, value_json_text(&ev, &v, file)))
+        Some((errors, value_json_text(&ev, &v, file, out.room())))
     } else {
         if !v.is_error() {
             text = show_value(&v, &ev, None);
@@ -1062,6 +1078,11 @@ pub fn eval(
         json,
     ) {
         return code;
+    }
+    if report.as_ref().is_some_and(|(_, v)| v.len() > out.room()) {
+        // Larger than `--max-output`: cut short, never sent.
+        out.overflow();
+        return 2;
     }
     let (stale, warning) = match &loaded {
         Some(f) => stale_warnings(surface, f, &doc, &ev),
@@ -1120,6 +1141,9 @@ pub fn get(out: &mut Output, surface: Surface, arg: FileArg, names: &[String], j
     let mut own = Vec::new();
     // What is printed, in order: (to stdout, text).
     let mut printed: Vec<(bool, String)> = Vec::new();
+    // The bytes the values may still take (`--max-output`).
+    let mut room = out.room();
+    let mut too_large = false;
     for (n, name) in names.iter().enumerate() {
         // A name is shown as its NFKC form (§4.3); an expression as typed.
         let normal = crate::text::ident(name).map(|n| n.into_owned());
@@ -1146,7 +1170,14 @@ pub fn get(out: &mut Output, surface: Surface, arg: FileArg, names: &[String], j
                     errors.push(e);
                 }
             }
-            values.insert(name.clone(), value_json_text(&ev, &v, Some(&file.display)));
+            let text = value_json_text(&ev, &v, Some(&file.display), room);
+            too_large = text.len() > room;
+            room = room.saturating_sub(text.len());
+            values.insert(name.clone(), text);
+            if too_large {
+                // Cut short: nothing more is built.
+                break;
+            }
         } else {
             if !v.is_error() {
                 let label = (names.len() > 1).then_some(name.as_str());
@@ -1182,6 +1213,10 @@ pub fn get(out: &mut Output, surface: Surface, arg: FileArg, names: &[String], j
     }
     if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
+    }
+    if too_large {
+        out.overflow();
+        return 2;
     }
     // Checking the file's annotations evaluates all of it: if that runs out
     // of a resource, the values asked for are still right; say what wasn't
@@ -1581,7 +1616,9 @@ pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u
         .collect();
     // The inputs' errors not reported yet, for text.
     let mut new_errors = Vec::new();
-    let mut items = Vec::new();
+    // The inputs' JSON array, as text, while it fits (`--max-output`).
+    let mut items = String::from("[");
+    let room = out.room();
     let mut errors: Vec<std::rc::Rc<str>> = statics
         .iter()
         .map(|d| {
@@ -1623,15 +1660,28 @@ pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u
             }
         }
         if json {
-            items.push(json!({
+            if items.len() > room {
+                // Too large to send: nothing more is built.
+                continue;
+            }
+            let head = json!({
                 "name": d.name,
                 "file": file.display,
                 "line": d.line + 1,
                 "col": doc.file_col(d.line, 0),
                 "section": d.section.as_deref().map(esc),
                 "description": if d.desc.is_empty() { Json::Null } else { json!(esc(&d.desc.join(" "))) },
-                "value": value_json(&ev, &v, at),
-            }));
+            })
+            .to_string();
+            if items.len() > 1 {
+                items.push(',');
+            }
+            // `value` sorts last, as serde_json writes the keys.
+            items.push_str(&head[..head.len() - 1]);
+            items.push_str(",\"value\":");
+            let left = room.saturating_sub(items.len());
+            items.push_str(&value_json_text(&ev, &v, at, left));
+            items.push('}');
             continue;
         }
         if d.section.as_ref() != section {
@@ -1650,10 +1700,14 @@ pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u
     if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
     }
+    if json && items.len() > room {
+        out.overflow();
+        return 2;
+    }
     let (warnings, warning) = stale_warnings(surface, &file, &doc, &ev);
     if json {
-        let inputs = Json::from(items).to_string();
-        print_envelope(out, &errors, &warnings, &[("inputs", vec![&inputs])]);
+        items.push(']');
+        print_envelope(out, &errors, &warnings, &[("inputs", vec![&items])]);
     } else {
         err.push_str(&errors_text(
             &new_errors,

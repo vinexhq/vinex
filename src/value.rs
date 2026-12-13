@@ -1301,16 +1301,28 @@ fn scalar_json(v: &Value, reg: &Registry, at: Locate) -> Json {
 /// take gigabytes as a `serde_json::Value`). Keys are in serde_json's
 /// order (sorted). Stops early once a resource limit is exceeded (§14.6).
 pub fn json_text(v: &Value, reg: &Registry) -> String {
-    json_text_at(v, reg, &nowhere)
+    json_text_at(v, reg, &nowhere, usize::MAX)
 }
 
-/// [`json_text`], with error values located by `at`.
-pub fn json_text_at(v: &Value, reg: &Registry, at: Locate) -> String {
+/// [`json_text`], with error values located by `at`. Past `budget` bytes
+/// it stops: the text is then longer than `budget`, and incomplete (the
+/// report it was for is too large to send, SPEC §15.6).
+pub fn json_text_at(v: &Value, reg: &Registry, at: Locate, budget: usize) -> String {
     let mut around = Vec::new();
-    let shown = displays(v, reg, 0, &mut around);
+    let mut room = budget;
+    let shown = displays(v, reg, 0, &mut around, &mut room);
     let mut out = String::new();
-    write_json(&mut out, v, reg, at, 0, &mut around, &shown);
+    let cx = Writing { reg, at, budget };
+    write_json(&mut out, v, &cx, 0, &mut around, &shown);
     out
+}
+
+/// What [`write_json`] writes with.
+struct Writing<'a> {
+    reg: &'a Registry,
+    at: Locate<'a>,
+    /// Past this many bytes, nothing more is written.
+    budget: usize,
 }
 
 /// The displays of a value's lists, rows and tables (`kids`: those among
@@ -1350,13 +1362,28 @@ fn items_of(v: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
     }
 }
 
-fn displays(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) -> Displays {
+/// `room`: the bytes of display text still worth making; at 0 the rest is
+/// left empty (the text written is longer than the budget by then).
+fn displays(
+    v: &Value,
+    reg: &Registry,
+    depth: usize,
+    around: &mut Vec<usize>,
+    room: &mut usize,
+) -> Displays {
+    if *room == 0 {
+        return Displays {
+            text: String::new(),
+            kids: Vec::new(),
+        };
+    }
     if !is_nested(v) || json_short(v, depth, around) || !crate::limits::check() {
         let text = if depth >= SHOWN_DEPTH && is_nested(v) {
             "…".to_string()
         } else {
             display_around(v, reg, around)
         };
+        *room = room.saturating_sub(text.len());
         return Displays {
             text,
             kids: Vec::new(),
@@ -1372,7 +1399,10 @@ fn displays(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) ->
         _ => 0,
     };
     for (i, x) in items_of(v).enumerate() {
-        let kid = is_nested(x).then(|| displays(x, reg, depth + 1, around));
+        if *room == 0 {
+            break;
+        }
+        let kid = is_nested(x).then(|| displays(x, reg, depth + 1, around, room));
         if i < take {
             shown.push(match &kid {
                 Some(k) => k.text.clone(),
@@ -1404,6 +1434,7 @@ fn displays(v: &Value, reg: &Registry, depth: usize, around: &mut Vec<usize>) ->
         }
         _ => display_around(v, reg, around),
     };
+    *room = room.saturating_sub(text.len());
     Displays { text, kids }
 }
 
@@ -1415,13 +1446,12 @@ fn json_str(out: &mut String, s: &str) {
 fn write_json(
     out: &mut String,
     v: &Value,
-    reg: &Registry,
-    at: Locate,
+    cx: &Writing,
     depth: usize,
     around: &mut Vec<usize>,
     shown: &Displays,
 ) {
-    if !crate::limits::check() {
+    if !crate::limits::check() || out.len() > cx.budget {
         return;
     }
     let columns = |out: &mut String, cols: &[String]| {
@@ -1440,7 +1470,7 @@ fn write_json(
         _ => None,
     };
     if !is_nested(v) {
-        out.push_str(&scalar_json(v, reg, at).to_string());
+        out.push_str(&scalar_json(v, cx.reg, cx.at).to_string());
         return;
     }
     out.push('{');
@@ -1464,12 +1494,15 @@ fn write_json(
             kids: Vec::new(),
         };
         let kid = if is_nested(x) { kids.next() } else { None };
-        write_json(out, x, reg, at, depth + 1, around, kid.unwrap_or(&none));
+        write_json(out, x, cx, depth + 1, around, kid.unwrap_or(&none));
     };
     match v {
         Value::List(items) => {
             out.push_str(",\"items\":[");
             for (i, x) in items.iter().enumerate() {
+                if out.len() > cx.budget {
+                    break;
+                }
                 if i > 0 {
                     out.push(',');
                 }
@@ -1490,6 +1523,9 @@ fn write_json(
         Value::Table(t) => {
             out.push_str(",\"rows\":[");
             for (i, row) in t.loaded().iter().enumerate() {
+                if out.len() > cx.budget {
+                    break;
+                }
                 if i > 0 {
                     out.push(',');
                 }
@@ -1783,7 +1819,7 @@ mod tests {
                    "message": "division by zero\\u{202e}", "hint": null, "file": "f.vx",
                    "line": 4, "col": 7}})
         );
-        assert_eq!(json_text_at(&v, &reg, &at), j.to_string());
+        assert_eq!(json_text_at(&v, &reg, &at, usize::MAX), j.to_string());
         e.origin = None;
         let j = to_json_at(&Value::Error(Rc::new(e)), &reg, &at);
         assert_eq!(j["error"]["line"], Json::Null);

@@ -1296,6 +1296,57 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "max-output-before-memory",
+            run: |cx| {
+                // Evaluating the 50,000 rows needs about 56M (vinex's own
+                // count); writing them all out needed about 80M more. Past
+                // `--max-output` nothing more is written, so 64M answers
+                // "ask for less", not "raise --max-memory".
+                let mut rows = String::from("table t\n| v | w = v * 2 |\n|---|---|\n");
+                for i in 1..=50_000 {
+                    rows.push_str(&format!("| {i} | |\n"));
+                }
+                cx.write("big.vx", vx(&rows));
+                let mut m = cx.session(&["--max-output", "1K", "--max-memory", "64M"])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_get",
+                    json!({"file": "big.vx", "names": ["sum(t.w)"]}),
+                ));
+                let (s, _) = tool_result(&r)?;
+                check(s["ok"] == true, || format!("evaluation fits: {r}"))?;
+                let r = m.call(tool_call(
+                    2,
+                    "vinex_get",
+                    json!({"file": "big.vx", "names": ["t"]}),
+                ));
+                let (s, is_error) = tool_result(&r)?;
+                let too_large = "the result is larger than 1K; ask for less (one value, a filtered table) or restart vinex mcp with a higher --max-output";
+                let expected = request_error("resource", Some("big.vx"), too_large, None);
+                check(is_error && s == expected, || {
+                    format!("expected {expected}: {r}")
+                })?;
+                // The same for `vinex_inputs`: a 100,000-item list needs
+                // about 32M; listing it needed about 96M.
+                let items: Vec<String> = (1..=100_000).map(|i| i.to_string()).collect();
+                cx.write("list.vx", vx(&format!("xs = [{}]\n", items.join(", "))));
+                let mut m = cx.session(&["--max-output", "1K", "--max-memory", "40M"])?;
+                let r = m.call(tool_call(
+                    1,
+                    "vinex_get",
+                    json!({"file": "list.vx", "names": ["count(xs)"]}),
+                ));
+                let (s, _) = tool_result(&r)?;
+                check(s["ok"] == true, || format!("evaluation fits: {r}"))?;
+                let r = m.call(tool_call(2, "vinex_inputs", json!({"file": "list.vx"})));
+                let (s, is_error) = tool_result(&r)?;
+                let expected = request_error("resource", Some("list.vx"), too_large, None);
+                check(is_error && s == expected, || {
+                    format!("expected {expected}: {r}")
+                })
+            },
+        },
+        Case {
             id: "max-output-usage",
             run: |cx| {
                 let root = cx.root();
