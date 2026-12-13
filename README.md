@@ -386,8 +386,11 @@ Implemented from the spec:
   `DATE` year rule, text ordering, and Excel mode's coercions (`TRUE`/`FALSE`,
   dates as serials on Excel's calendar, the reference rule)
 - agents (milestone M5): `vinex mcp --root <dir>` serves `eval`, `get`, `set`,
-  `check`, `calc` and `inputs` as MCP tools, confined to one directory;
-  `vinex agent-instructions`; npm packages
+  `check`, `calc` and `inputs` as MCP tools, confined to one directory (every
+  path walked from it); each call bounded in steps, time (`--timeout`, 30s by
+  default), memory and output (`--max-output`, 4M), and cancellable;
+  `vinex agent-instructions`; `calc` and `set --write` refuse to write a file
+  that changed since vinex read it; npm packages and a Homebrew tap
 
 Not built yet:
 
