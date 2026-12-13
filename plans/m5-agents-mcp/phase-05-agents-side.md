@@ -737,14 +737,14 @@ case still fails passes vacuously. Don't delete it.
 3. `vinex agent-instructions extra` → exit 2, `error[usage]`.
 
 **Acceptance criteria:**
-- [ ] `vinex agent-instructions`' stdout equals the snippet held as a literal in the
+- [x] `vinex agent-instructions`' stdout equals the snippet held as a literal in the
       test (not read from `src/`, so a change to the constant fails the test).
-- [ ] `vinex agent-instructions --json` validates against `$defs/agent-instructions` of
+- [x] `vinex agent-instructions --json` validates against `$defs/agent-instructions` of
       the closed overlay; `vinex --json agent-instructions` gives the same bytes.
-- [ ] `vinex agent-instructions extra` exits 2 with `error[usage]`.
-- [ ] The `initialize` and `server/discover` results' `instructions` (phase 1's cases 5a
+- [x] `vinex agent-instructions extra` exits 2 with `error[usage]`.
+- [x] The `initialize` and `server/discover` results' `instructions` (phase 1's cases 5a
       and 6a) still pass, now reading `tools::INSTRUCTIONS`.
-- [ ] Each test was seen failing first; the gate passes.
+- [x] Each test was seen failing first; the gate passes.
 
 ### Task 2: SPEC §15.3, §15.7, §15.8 and drift tests 1–4 (cases 5c, 6c)
 
@@ -765,24 +765,24 @@ The SPEC section parser:
 - fails with a message naming the section if it finds no block or more than one.
 
 **Acceptance criteria:**
-- [ ] Drift test 1 fails when one word of the SPEC §15.7 block changes (tried, then
+- [x] Drift test 1 fails when one word of the SPEC §15.7 block changes (tried, then
       reverted); passes on the real text.
-- [ ] Drift test 2 fails when one `description` in a SPEC §15.3 block changes, and when
+- [x] Drift test 2 fails when one `description` in a SPEC §15.3 block changes, and when
       a block is removed (each tried, then reverted).
-- [ ] Drift test 3 fails when the instructions mention `vinex_query` (tried on a local
+- [x] Drift test 3 fails when the instructions mention `vinex_query` (tried on a local
       edit of `INSTRUCTIONS`, reverted).
-- [ ] Drift test 4 fails when `` (`vinex set --get`) `` is removed from the
+- [x] Drift test 4 fails when `` (`vinex set --get`) `` is removed from the
       instructions (tried, reverted).
-- [ ] Cases 5c and 6c pass and are out of `PENDING`.
-- [ ] `grep -c 'vinex_explain\|vinex_add_row\|The project ships this snippet' SPEC.md`
+- [x] Cases 5c and 6c pass and are out of `PENDING`.
+- [x] `grep -c 'vinex_explain\|vinex_add_row\|The project ships this snippet' SPEC.md`
       prints `0`.
-- [ ] `cargo run -q -- calc --check SPEC.md` exits 0; its time before and after this
+- [x] `cargo run -q -- calc --check SPEC.md` exits 0; its time before and after this
       task is recorded (the ```` ```json ```` and ```` ```markdown ```` blocks aren't
       evaluated; expect no change beyond noise).
-- [ ] `spec_md_holds_no_raw_dangerous_or_invisible_characters` passes (the schemas'
+- [x] `spec_md_holds_no_raw_dangerous_or_invisible_characters` passes (the schemas'
       `→` is an ordinary character).
-- [ ] Drift tests 1–4 together run in under 3 s (debug); time recorded.
-- [ ] The gate passes.
+- [x] Drift tests 1–4 together run in under 3 s (debug); time recorded.
+- [x] The gate passes.
 
 ### Task 3: SPEC §12.1, §14, §14.1, §14.3, §14.4, §14.6
 
@@ -799,16 +799,16 @@ The direction is help → spec only: §14.1 also lists commands not built yet (`
 `query`, …).
 
 **Acceptance criteria:**
-- [ ] The conformance test was seen failing on `agent-instructions`, then passes.
-- [ ] For each of edits 1–8, `grep -F` on a distinctive phrase finds it once: "accepts it
+- [x] The conformance test was seen failing on `agent-instructions`, then passes.
+- [x] For each of edits 1–8, `grep -F` on a distinctive phrase finds it once: "accepts it
       and ignores it", "`vinex agent-instructions` | Print the instructions",
       "`agent-instructions`, and `request-error`", "present only when above 0",
       "at most 1,000 errors and 1,000 `names` each", "For `vinex mcp`, the project root
       is its `--root`", "Size of an MCP result's JSON", "checked just before writing",
       "an MCP tool's arguments that don't match its schema", "or the size of an MCP
       result". The Handover says which were already present.
-- [ ] `grep -n 'or `--root` when given' SPEC.md` prints nothing.
-- [ ] `calc --check SPEC.md` exits 0; the gate passes.
+- [x] `grep -n 'or `--root` when given' SPEC.md` prints nothing.
+- [x] `calc --check SPEC.md` exits 0; the gate passes.
 
 ### Task 4: Version `0.1.0-alpha.2` and its CHANGELOG section
 
@@ -826,17 +826,17 @@ and `the_readme_installs_the_crates_version`, fail. Then write the CHANGELOG sec
 ("Version and CHANGELOG") and the README install lines.
 
 **Acceptance criteria:**
-- [ ] `vinex --version` prints `vinex 0.1.0-alpha.2`.
-- [ ] After the bump alone, both the new test and `the_readme_installs_the_crates_version`
+- [x] `vinex --version` prints `vinex 0.1.0-alpha.2`.
+- [x] After the bump alone, both the new test and `the_readme_installs_the_crates_version`
       were seen failing; both pass after the CHANGELOG and README edits.
-- [ ] `sh scripts/release-check.sh --ref refs/heads/main --version 0.1.0-alpha.2
+- [x] `sh scripts/release-check.sh --ref refs/heads/main --version 0.1.0-alpha.2
       --changelog CHANGELOG.md --remote https://github.com/vinexhq/vinex.git` prints
       `release-check: ok v0.1.0-alpha.2` (a read-only `git ls-remote`; the tag doesn't
       exist yet).
-- [ ] `grep -c '^## \[Unreleased\]' CHANGELOG.md` prints `1`, and that section is empty.
-- [ ] `grep -n 'alpha\.1' README.md` lists no install command (prose about the past
+- [x] `grep -c '^## \[Unreleased\]' CHANGELOG.md` prints `1`, and that section is empty.
+- [x] `grep -n 'alpha\.1' README.md` lists no install command (prose about the past
       alpha may remain).
-- [ ] The gate passes. `npm-check` and the install checks on the next push use
+- [x] The gate passes. `npm-check` and the install checks on the next push use
       `0.1.0-alpha.2` (seen in the run's logs, recorded).
 
 ### Task 5: README "Agents (MCP)", case 27, and the U3 check for Claude Code
@@ -867,17 +867,17 @@ and `the_readme_installs_the_crates_version`, fail. Then write the CHANGELOG sec
    the U3 check saw working; plus the "Prototype status" edits.
 
 **Acceptance criteria:**
-- [ ] Case 27 was seen failing, then passes; it is out of `PENDING`, and **`PENDING` is
+- [x] Case 27 was seen failing, then passes; it is out of `PENDING`, and **`PENDING` is
       empty**.
-- [ ] Case 27 fails when a project-file block gets `"/Users/alice/p"` as its root, when
+- [x] Case 27 fails when a project-file block gets `"/Users/alice/p"` as its root, when
       one `vinex@0.1.0-alpha.1` is written, and when one `args` drops `--root` (each
       tried, reverted).
-- [ ] The Handover records the U3 results: working directory and expanded root for each
+- [x] The Handover records the U3 results: working directory and expanded root for each
       form, from `proj/` and `proj/sub/`.
-- [ ] Every JSON block in the README section parses (`python3 -I -m json.tool` on each,
+- [x] Every JSON block in the README section parses (`python3 -I -m json.tool` on each,
       or a check in case 27).
-- [ ] The README says nothing about Homebrew yet (phase 6).
-- [ ] Case 27 runs in under 1 s; the gate passes.
+- [x] The README says nothing about Homebrew yet (phase 6).
+- [x] Case 27 runs in under 1 s; the gate passes.
 
 ### Task 6: The `mcp` fuzz target, its dictionary, and the call budget
 
@@ -903,16 +903,16 @@ and `the_readme_installs_the_crates_version`, fail. Then write the CHANGELOG sec
 3. **The dictionary** with the tokens listed.
 
 **Acceptance criteria:**
-- [ ] The budget's unit test was seen failing, then passes; `serve_stdio` sets no budget
+- [x] The budget's unit test was seen failing, then passes; `serve_stdio` sets no budget
       (case 19's 16-waiting behaviour unchanged).
-- [ ] `cargo +nightly fuzz build mcp` succeeds. If nightly isn't installed locally, say
+- [x] `cargo +nightly fuzz build mcp` succeeds. If nightly isn't installed locally, say
       so; CI is then the first build.
-- [ ] `cargo +nightly fuzz run mcp -- -max_total_time=120 -timeout=10 -rss_limit_mb=2048
+- [x] `cargo +nightly fuzz run mcp -- -max_total_time=120 -timeout=10 -rss_limit_mb=2048
       -max_len=4096 -dict=fuzz/mcp.dict` finds nothing; its `exec/s` and final coverage
       are recorded. Any finding is fixed with a regression test in `tests/mcp.rs` or
       `src/mcp.rs`, or recorded in `fuzz/KNOWN.md` with a skip predicate and an owning
       milestone.
-- [ ] **Per-input timing (the N × M shape: 16 calls × each call's budget of 10⁶ steps
+- [x] **Per-input timing (the N × M shape: 16 calls × each call's budget of 10⁶ steps
       or 200 ms):** find the most expensive `vinex_eval` expression that fits in about
       240 bytes, so that 17 calls fit in CI's 4,096-byte `-max_len`. Ideally each call
       ends in `error[resource]`. `SEQUENCE` and `REPT` aren't built-ins yet; a long
@@ -920,8 +920,8 @@ and `the_readme_installs_the_crates_version`, fail. Then write the CHANGELOG sec
       candidates. Record the expression. An input of 16 such calls plus a 17th runs
       with `cargo +nightly fuzz run mcp <that file>` in **under 4 s** (sanitizer build),
       and the 17th call gets `-32603`. Record the time.
-- [ ] The planted faults of point 2 each failed the target; recorded.
-- [ ] The gate passes (the fuzz crate isn't part of it; `src/mcp.rs` is).
+- [x] The planted faults of point 2 each failed the target; recorded.
+- [x] The gate passes (the fuzz crate isn't part of it; `src/mcp.rs` is).
 
 ### Task 7: Seeds, CI, the red run, and `CLAUDE.md`
 
@@ -961,33 +961,33 @@ and `the_readme_installs_the_crates_version`, fail. Then write the CHANGELOG sec
    - The next run is green.
 
 **Acceptance criteria:**
-- [ ] Each seed parses as UTF-8 lines; `cargo +nightly fuzz run mcp fuzz/seeds/mcp/<f>`
+- [x] Each seed parses as UTF-8 lines; `cargo +nightly fuzz run mcp fuzz/seeds/mcp/<f>`
       (run once over each file) passes all assertions; each seed file is under 4,096
       bytes.
-- [ ] The fuzz job on the pull request lists `mcp` among its groups and is green; run
+- [x] The fuzz job on the pull request lists `mcp` among its groups and is green; run
       URL recorded.
-- [ ] The red run's URL and its log line `fuzz targets with findings: mcp` are in the
+- [x] The red run's URL and its log line `fuzz targets with findings: mcp` are in the
       Handover; the planted commit is not on the branch afterwards
       (`git log --oneline <base>..HEAD | grep -c planted` prints `0`).
-- [ ] `grep -n 'mcp' CLAUDE.md` shows the fuzz row.
-- [ ] The design's §6 text is updated for the seeds' location (a plans-only commit, no
+- [x] `grep -n 'mcp' CLAUDE.md` shows the fuzz row.
+- [x] The design's §6 text is updated for the seeds' location (a plans-only commit, no
       gate), and the deviation is in the Handover.
-- [ ] The gate passes on the code commits.
+- [x] The gate passes on the code commits.
 
 ## Phase acceptance
 
-- [ ] `PENDING` in `tests/mcp.rs` is empty; every case of the E2E table passes.
-- [ ] Drift tests 1–5 pass; each was seen failing on a planted difference.
-- [ ] `cargo run -q -- calc --check SPEC.md` exits 0.
-- [ ] `vinex --version` prints `vinex 0.1.0-alpha.2`; CHANGELOG has its section.
-- [ ] The fuzz job is green with the `mcp` target, and was red once for it (URLs
+- [x] `PENDING` in `tests/mcp.rs` is empty; every case of the E2E table passes.
+- [x] Drift tests 1–5 pass; each was seen failing on a planted difference.
+- [x] `cargo run -q -- calc --check SPEC.md` exits 0.
+- [x] `vinex --version` prints `vinex 0.1.0-alpha.2`; CHANGELOG has its section.
+- [x] The fuzz job is green with the `mcp` target, and was red once for it (URLs
       recorded).
-- [ ] Gate green on every commit (`git rebase --exec '<gate>' <phase base>`), with the
+- [x] Gate green on every commit (`git rebase --exec '<gate>' <phase base>`), with the
       test count; every commit signed off.
-- [ ] The pull request's CI run on the phase's last commit is green; URL recorded.
+- [x] The pull request's CI run on the phase's last commit is green; URL recorded.
 - [ ] Adversarial review in `reviews/m5-agents-mcp/phase-05-agents-side.md`, all
       blockers and should-fix items resolved.
-- [ ] User-visible deviations from this plan listed for the human in one message.
+- [x] User-visible deviations from this plan listed for the human in one message.
 
 ## After the phase: HUMAN GATE H3 (client checks)
 
@@ -1038,3 +1038,179 @@ paths are this machine's):
 
 ## Handover
 
+**Commits** (base `45d05d5`), every one signed off:
+
+| Commit | Task | Gate (`git rebase --exec /private/tmp/m5p5/gate.sh 45d05d5`) | Tests |
+|---|---|---|---|
+| `706be78` feat(cli): vinex agent-instructions prints the instructions for agents | 1 | PASS | 883 |
+| `41c272f` docs(spec): §15.3's input schemas, §15.7 and §15.8; drift tests 1-4 | 2 | PASS | 887 |
+| `6eb6c1b` docs(spec): §14.1 and §14.3 name agent-instructions and --max-output | 3 | PASS | 888 |
+| `54e7fc7` chore(release): version 0.1.0-alpha.2 and its CHANGELOG section | 4 | PASS | 889 |
+| `82573ee` docs(readme): agents (MCP), with each client's configuration | 5 | PASS | 890 |
+| `bc4cb92` fix(limits): read the clock after a large charge of steps | 6 (finding) | PASS | 891 |
+| `d740791` test(fuzz): the mcp target, its dictionary, and a call budget | 6 | PASS | 892 |
+| `14006d9` ci(fuzz): committed seeds for the mcp target, read as a second corpus | 7 | PASS | 892 |
+| `5fbf3d7` docs(plans): design §6 and §14.2 for phase 5's seeds, steps and U3 | 7 | PASS (plans only) | 892 |
+
+The gate is the full one: nextest, clippy, fmt, `calc --check SPEC.md`, the oracle, and
+clippy for `x86_64-pc-windows-msvc`, chained with `&&` under `set -euo pipefail`, each run
+logged to its own file. It was seen to exit 101 without `PASS` with a planted dead
+function (clippy step). `calc_keeps_acls_and_extended_attributes` (the known macOS flake)
+passed on every commit. **`PENDING` is `[]`**; the test that each pending case still fails
+passes vacuously and stays.
+
+**Seen failing** (tdd.md):
+- Task 1: `agent_instructions_prints_the_snippet` (unrecognized subcommand);
+  `agent_instructions_json_holds_the_snippet` (no schema for the command, then text);
+  `agent_instructions_takes_no_argument` passed at once (clap refuses extras) and was seen
+  red with the subcommand made to accept extra arguments.
+- Task 2: drift 1 passed at once (SPEC §15.7's block was already there) and was seen red
+  with "head" changed to "mind" in it. Drift 2 was red on phase 4's SPEC ("0 blocks for
+  `vinex_eval`"), then red with one `description` changed ("Also list each…") and with
+  `vinex_calc`'s block removed. Drift 3 red with `` `vinex_query` `` added to
+  `INSTRUCTIONS`; drift 4 red with `` (`vinex set --get`) `` removed. All reverted.
+- Task 3: the §14.1 test was red on `agent-instructions`.
+- Task 4: the CHANGELOG test passed at alpha.1; after the bump alone it and
+  `the_readme_installs_the_crates_version` were red.
+- Task 5: case 27 (also `drift_5_readme_configurations`) red with no `mcpServers` block;
+  then red with `"/Users/alice/p"` as the `.mcp.json` root, with one `vinex@0.1.0-alpha.1`,
+  with `--root` dropped from one `args`, and with `--rooot` in the `claude mcp add` line.
+- Task 6: the budget's unit test failed to compile, then failed on behaviour (call 3 ran)
+  with `set_call_budget` a no-op. `a_large_charge_of_steps_reads_the_clock` was red before
+  the limits fix (`!step(100_000)`).
+
+**Timings** (debug, macOS arm64):
+- Drift tests 1–4 together: 0.56 s (nextest), 0.75 s wall; 1–5: 0.70 s, 0.90 s wall
+  (target 3 s). Case 27 alone: 0.02 s (target 1 s).
+- `calc --check` on SPEC.md before and after §15.3/§15.7/§15.8: 0.06 s both (warm, 3
+  runs each).
+
+**SPEC edits outside §15** (Task 3): already there from phases 1–4: 1 (§14 intro), 4
+(§14.4), 5 (§14.6 first bullet), 6 (§14.6 table), 7 (§14.6 writing; wrapped across a line
+break, so a one-line `grep -F "checked just before writing"` misses it) and 8 (§12.1:
+`usage` and `resource` word for word; `path` with the same three additions in its own
+words). Made here: 2 (§14.1's `mcp` row and the `agent-instructions` row) and 3 (§14.3's
+list and `instructions` row; the omitted-counts sentence, already there, now reads
+"present only when above 0"). `grep -n 'or `--root` when given' SPEC.md`: nothing.
+`grep -c 'vinex_explain\|vinex_add_row\|The project ships this snippet' SPEC.md`: 0.
+
+**Version:** `vinex --version` prints `vinex 0.1.0-alpha.2`. `sh scripts/release-check.sh
+--ref refs/heads/main --version 0.1.0-alpha.2 --changelog CHANGELOG.md --remote
+https://github.com/vinexhq/vinex.git` prints `release-check: ok v0.1.0-alpha.2`. One
+`## [Unreleased]`, empty. Release run
+[49109007193](https://github.com/vinexhq/vinex/actions/runs/49109007193): `npm-check`
+published and ran `@vinexhq/vinex-*@0.1.0-alpha.2` (`vinex 0.1.0-alpha.2`), and
+`install-check` downloaded `vinex 0.1.0-alpha.2` through `v0.1.0-alpha.2/vinex-installer.sh`.
+
+**U3 (Claude Code 2.1.339)**, in `/private/tmp/m5-u3` (removed), with a scratch `HOME`
+and `CLAUDE_CONFIG_DIR` (no credentials; the scratch project trusted and `vinex` enabled
+there, as phase 1 did), `record.sh` logging `pwd` and the arguments. No model call.
+
+| Form | From | Connected | Working directory | `--root` received |
+|---|---|---|---|---|
+| `"--root", "."` | `proj/` | yes | `proj` | `.` |
+| `"--root", "."` | `proj/sub/` | yes (`.mcp.json` found in the parent) | `proj/sub` | `.` |
+| `"--root", "${CLAUDE_PROJECT_DIR:-.}"` | `proj/` | yes | `proj` | `.` |
+| `"--root", "${CLAUDE_PROJECT_DIR:-.}"` | `proj/sub/` | yes | `proj/sub` | `.` |
+
+`CLAUDE_PROJECT_DIR` isn't set for MCP servers, in `claude mcp list` or in an interactive
+session (started in a pty for 15 s, "Not logged in", no prompt typed,
+`ANTHROPIC_BASE_URL=http://127.0.0.1:9` so no request could leave): `proj/sub` again gave
+`--root .` with `pwd` `proj/sub`. `claude mcp add --scope project vinex -- npx -y
+vinex@0.1.0-alpha.2 mcp --root .` writes that `.mcp.json` (with `"env": {}`); with
+`--root '${CLAUDE_PROJECT_DIR:-.}'` it keeps the variable literally, and the server
+connected. So the root is the directory Claude Code started in; the README says so, and
+keeps the variable form (it is no worse, and the design chose it). `npx -y
+vinex@0.1.0-alpha.2` itself can't run before the H6 publish; `record.sh` stood in for it.
+
+**Fuzz target `mcp`** (`cargo +nightly fuzz`, sanitizer build, macOS arm64, one process):
+- Seeds: `cargo +nightly fuzz run mcp fuzz/seeds/mcp/<f>`: all three pass (11, 34, 51 ms);
+  sizes 1,042, 1,083 and 1,087 bytes. With an empty corpus and the seeds as the second
+  directory, `#6 INITED … corp: 3/3212b`: every seed ran.
+- Planted faults (in `src/mcp.rs`, restored from a copy, never committed): `"id":null`
+  for id 9 → "\"id\":null" (assertion 2); a write to `a.vx` on every line without a
+  response → "a line without a response changed a file" (2a); a raw `\n` inserted in
+  every response → "a control character" (4).
+- 120 s, `-timeout=10 -rss_limit_mb=2048 -max_len=4096 -dict=fuzz/mcp.dict`: no finding.
+  With 10⁶ steps, from the seeds: 32,784 runs, 270 exec/s, `cov: 12884 ft: 46866`. The
+  final target (10⁵ steps), from that corpus: 29,567 runs, 244 exec/s, `cov: 13068 ft:
+  49006`, RSS 677 MB.
+- **Per-input timing.** The costliest expression found, 116 bytes:
+  `LEN(UPPER(LOWER(UPPER(LOWER(UPPER(SUBSTITUTE(SUBSTITUTE(TEXT(1e999,"0"),"0",TEXT(1e999,"0")),"0","0000000000")))))))`:
+  a 9,981,010-character text, then five passes over it. Numbers (`(1+1/7)^9999` and the
+  like) are cheap, being rounded. An `initialize` line and 17 such calls: 4,030 bytes.
+  - With the plan's 10⁶ steps: **26.9 s** for the input. `--timeout` was read every 1,024
+    checks, whatever each charged, so one call ran all five passes (CLI, debug: 1.35 s
+    under `--timeout 200ms`, ending on the step limit). That is a bug on the CLI and over
+    MCP: fixed in `bc4cb92` (a charge of 1,024 steps or more reads the clock; CLI now
+    0.39–0.42 s), CHANGELOG "Fixed".
+  - After the fix, still 10⁶ steps: 8.6 s (a call is 200 ms plus one pass), too near CI's
+    10 s. **With 10⁵ steps: 2.58 s**; the 17th call gets `-32603` "16 calls are already
+    waiting; send the next one when one is answered" (printed by a temporary line, not
+    committed), the 16th `error[resource]`.
+- The world directory (`$TMPDIR/vinex-fuzz-mcp-<pid>`) is left at exit (fuzz/KNOWN.md);
+  the local ones were removed.
+
+**CI:**
+- `14006d9`, run [49109007177](https://github.com/vinexhq/vinex/actions/runs/49109007177):
+  green (gates on Ubuntu, macOS and Windows, fuzz, dco, package). The fuzz job's `mcp`
+  group: `#4 INITED cov: 10610 ft: 15616 corp: 3/3212b`, `#11460 DONE cov: 11829 ft: 41109
+  corp: 761/686Kb … exec/s: 94`. Release 49109007193, Dependencies 49109007187 and npm
+  alpha.1 49109007175 green.
+- **Red run** for the new check: `3a45b76` "test(fuzz): plant a panic for the red run
+  (dropped)" (`panic!("planted")` in `handle_line` on `"vinex_inputs"`), run
+  [49110687350](https://github.com/vinexhq/vinex/actions/runs/49110687350). Fuzz job
+  [151069513410](https://github.com/vinexhq/vinex/actions/runs/49110687350/job/151069513410):
+  the six older targets passed, then `fuzz mcp`: `planted`, `ERROR: libFuzzer: deadly
+  signal`, `Test unit written to …/fuzz/artifacts/mcp/crash-c86b3a1b9…`,
+  `##[error]fuzz targets with findings: mcp`; artifact `fuzz-artifacts` (453 bytes). The
+  three `gates` jobs failed on the same plant (`planted` in `cargo test`), as expected.
+  Dropped with `git reset --hard HEAD~1` and `git push --force-with-lease`;
+  `git log --oneline 45d05d5..HEAD | grep -c planted` prints `0`.
+- `5fbf3d7` after the drop (the phase's last commit before this Handover): CI
+  [49112173813](https://github.com/vinexhq/vinex/actions/runs/49112173813) green (gates on
+  Ubuntu, macOS and Windows, fuzz with `mcp`, dco, package); Release 49112173849,
+  Dependencies 49112173890 and npm alpha.1 49112173903 green.
+
+**Deviations from this plan.** Marked **(user-visible)** where a user or agent sees them.
+- **(user-visible)** `--timeout` now reads the clock after every charge of 1,024 steps or
+  more (a built-in's work on a long text): a fix to `src/limits.rs`, found by Task 6's
+  timing, with a unit test and a CHANGELOG "Fixed" line. Results never change; a
+  timeout is reached sooner.
+- **(user-visible)** README, VS Code: its user-level `mcp.json` (**MCP: Open User
+  Configuration**) names servers under `servers`, not `mcpServers` (VS Code's MCP
+  configuration reference, read 2026-12-13), so that block uses `servers`. The same page
+  says `chat.mcp.workspaceRootConfig.enabled` makes **MCP: Add Server** offer a
+  workspace-root `.mcp.json`, and an existing one is read either way; the README says
+  that, not "only with the setting". Case 27 checks `servers` blocks too.
+- **(user-visible)** README, Claude Code: the root is the directory Claude Code started in
+  (U3); the README says so, and its `claude mcp add` line passes
+  `--root '${CLAUDE_PROJECT_DIR:-.}'` (quoted) so it writes the same file as the block.
+  Whether to recommend plain `--root .` instead is for the human.
+- **(user-visible)** CHANGELOG 0.1.0-alpha.2 also lists phase 4's review fixes (`set
+  --write` saves before it prints; `set` out of time or memory is `error[resource]`) and
+  the `--timeout` fix.
+- **(user-visible)** `initialize`'s and `server/discover`'s `instructions` lose their final
+  newline (phases 1–4 sent the snippet with one); the plan defines the constant without.
+- SPEC §15.3 keeps phase 4's sentence on `assignments`/`rates` ("nothing to set: give
+  assignments or rates") after the plan's text.
+- The snippet is 17 lines, not 19; the text is the plan's.
+- The fuzz target's calls get **10⁵ steps**, not 10⁶ (above); design §6 updated.
+- Seeds in `fuzz/seeds/mcp/`, committed, as the plan foresaw; design §6 updated.
+- `fuzz/Cargo.toml` names `serde_json` (already in the fuzz crate's graph through vinex;
+  no new crate). `fuzz/Cargo.lock` is committed as the build re-resolves it: it was stale
+  (`vinex 0.1.0`, without `mimalloc` and `serde_core`); CI builds it unlocked anyway.
+- The call budget is applied in `Server::step`, so `serve` would honour it too if set;
+  `serve_stdio` sets none.
+- The fuzz oracle checks ids only when it can read them as the server does: a line whose
+  raw bytes hold `"id"` twice **or any `\u` escape** (which can spell a key) gets only the
+  general checks; a JSON value that isn't an object, and an `id` that is an object or an
+  array, expect a response without `id` (SPEC §15.2).
+- Case 27 also runs as `drift_5_readme_configurations`, and checks every README `json`
+  block parses.
+- The plan's own gate omits the oracle; the coordinator's (with it) was used.
+- The README's npm example for Claude Desktop names `/opt/homebrew/bin/npx` (the plan's
+  block); nothing else mentions Homebrew.
+
+**For the human (H3)** — see the reply that handed this phase over: the steps are paths
+on this machine, so they aren't committed.
