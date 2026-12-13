@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
 const PENDING: &[&str] = &[
-    "5b", "5c", "6b", "6c", "9", "10", "11", "12", "13", "14", "15", "16", "17", "17a", "18", "19",
-    "20", "20b", "20c", "23a", "23b", "24", "25", "26", "27",
+    "5b", "5c", "6b", "6c", "9", "11", "13", "14", "15", "16", "17", "17a", "18", "19", "20",
+    "20b", "20c", "23a", "23b", "24", "25", "26", "27",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -843,10 +843,10 @@ fn cases() -> Vec<Case> {
                         json!({"file": file, "names": ["x"]}),
                     ));
                     all.push_str(&raw);
-                    let e = tool_error(&r, "path")?;
-                    let expected = format!("`{file}` is outside the root `{root}`");
-                    check(e["message"] == expected.as_str(), || {
-                        format!("expected {expected:?}: {r}")
+                    let (s, is_error) = tool_result(&r)?;
+                    let message = format!("`{file}` is outside the root `{root}`");
+                    check(is_error && s == path_refusal(file, &message), || {
+                        format!("expected {message:?}: {r}")
                     })?;
                 }
                 let out = cx.close(m);
@@ -924,21 +924,31 @@ fn cases() -> Vec<Case> {
                     files.push("in/hard.vx");
                 }
                 let mut m = cx.session(&[])?;
-                for (k, file) in files.iter().enumerate() {
+                let get = |m: &mut Mcp, id: u64, file: &str| {
                     let r = m.call(tool_call(
-                        k as u64 + 1,
+                        id,
                         "vinex_get",
-                        json!({"file": file, "names": ["ltv"]}),
+                        json!({"file": file, "names": ["ltv", "nosuch"]}),
                     ));
-                    let (s, _) = tool_result(&r)?;
-                    check(s["values"]["ltv"]["display"] == "725 USD", || {
-                        format!("{file}: {r}")
+                    tool_result(&r).map(|(s, _)| s)
+                };
+                let plain = get(&mut m, 1, "pricing.vx")?;
+                for (k, file) in files.iter().enumerate() {
+                    let s = get(&mut m, k as u64 + 2, file)?;
+                    check(s["values"]["ltv"] == plain["values"]["ltv"], || {
+                        format!("{file}: {s}")
+                    })?;
+                    // An unknown name is located in the request, not the
+                    // file (as on the CLI): the file is named by the
+                    // file's own diagnostics.
+                    check(s["errors"][0]["code"] == "unknown-name", || {
+                        format!("{file}: {s}")
                     })?;
                     let stale = s["warnings"]
                         .as_array()
                         .and_then(|w| w.iter().find(|w| w["code"] == "stale-annotation"))
-                        .ok_or_else(|| format!("{file}: no stale-annotation warning: {r}"))?;
-                    check(stale["file"] == *file, || format!("`file` as given: {r}"))?;
+                        .ok_or_else(|| format!("{file}: no stale-annotation warning: {s}"))?;
+                    check(stale["file"] == *file, || format!("`file` as given: {s}"))?;
                 }
                 Ok(())
             },
@@ -947,40 +957,51 @@ fn cases() -> Vec<Case> {
             id: "13",
             run: |cx| {
                 let mut m = cx.session(&[])?;
-                let mut files = vec!["-".to_string()];
+                let missing = cx.path("missing.vx");
+                let not_found = std::fs::metadata(&missing).unwrap_err().to_string();
+                let mut rows = vec![(
+                    "-".to_string(),
+                    "`-` is stdin, which carries the protocol; give a file under the root"
+                        .to_string(),
+                )];
                 if cfg!(windows) {
-                    files.extend(
-                        [r"\\localhost\c$\x.vx", "C:x.vx", "pricing.vx:s.vx"].map(String::from),
-                    );
-                    files.push(cx.path("missing.vx").display().to_string());
+                    let device = |f: &str| {
+                        format!("`{f}` is a network or device path; vinex mcp reads only files under the root")
+                    };
+                    for f in [r"\\localhost\c$\x.vx", r"\\.\c:\x.vx", r"\\?\c:\x.vx"] {
+                        rows.push((f.to_string(), device(f)));
+                    }
+                    for f in ["C:x.vx", r"\x.vx"] {
+                        rows.push((f.to_string(), format!("`{f}` is relative to a drive or to its root; give a path relative to the root, or a full path")));
+                    }
+                    rows.push((
+                        "pricing.vx:s.vx".into(),
+                        "`pricing.vx:s.vx` names an alternate data stream (`:`)".into(),
+                    ));
+                    let f = shown(&cx.root()) + r"\missing.vx";
+                    rows.push((f.clone(), format!("cannot read `{f}`: {not_found}")));
                 }
-                for (k, file) in files.iter().enumerate() {
-                    let r = m.call(tool_call(
+                let odd = "a\u{202e}b.vx";
+                rows.push((
+                    odd.to_string(),
+                    format!("cannot read `a\\u{{202e}}b.vx`: {not_found}"),
+                ));
+                for (k, (file, message)) in rows.iter().enumerate() {
+                    let (r, raw) = m.call_raw(tool_call(
                         k as u64 + 1,
                         "vinex_get",
                         json!({"file": file, "names": ["x"]}),
                     ));
                     let e = tool_error(&r, "path")?;
                     check(
-                        !e["message"].as_str().unwrap_or("").contains(r"\\?\"),
-                        || format!("a message with \\\\?\\: {r}"),
+                        e["message"] == message.as_str() && e["file"] == file.as_str(),
+                        || format!("expected {message:?}: {r}"),
                     )?;
+                    check(!raw.contains(r"\\\\?\\"), || {
+                        format!("a \\\\?\\ path: {raw}")
+                    })?;
                 }
-                let odd = "a\u{202e}b.vx";
-                let r = m.call(tool_call(
-                    99,
-                    "vinex_get",
-                    json!({"file": odd, "names": ["x"]}),
-                ));
-                let e = tool_error(&r, "path")?;
-                check(
-                    e["message"]
-                        .as_str()
-                        .unwrap_or("")
-                        .contains(r"a\u{202e}b.vx")
-                        && e["file"] == odd,
-                    || format!("U+202E: {r}"),
-                )
+                Ok(())
             },
         },
         Case {
@@ -1596,7 +1617,153 @@ fn cases() -> Vec<Case> {
                 Ok(())
             },
         },
+        // Phase 3's further tests (plans/m5-agents-mcp/phase-03-reading-tools.md).
+        Case {
+            id: "get-is-the-cli",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let (r, raw) = m.call_raw(tool_call(
+                    1,
+                    "vinex_get",
+                    json!({"file": "pricing.vx", "names": ["ltv"]}),
+                ));
+                let (_, is_error) = tool_result(&r)?;
+                check(!is_error, || format!("expected no error: {r}"))?;
+                same_report(&raw, &cx.vinex(&["get", "pricing.vx", "ltv", "--json"]))
+            },
+        },
+        Case {
+            id: "eval-file-is-the-cli",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let (r, raw) = m.call_raw(tool_call(
+                    1,
+                    "vinex_eval",
+                    json!({"expr": "ltv * 2", "file": "pricing.vx"}),
+                ));
+                let (s, is_error) = tool_result(&r)?;
+                check(!is_error && s["value"]["display"] == "1,450 USD", || {
+                    format!("ltv * 2: {r}")
+                })?;
+                let cli = cx.vinex(&["eval", "ltv * 2", "-f", "pricing.vx", "--json"]);
+                same_report(&raw, &cli)?;
+                let (r, raw) = m.call_raw(tool_call(
+                    2,
+                    "vinex_get",
+                    json!({"file": "pricing.vx", "names": ["nosuch"]}),
+                ));
+                let e = tool_error(&r, "unknown-name")?;
+                check(e["file"].is_null(), || format!("nosuch: {r}"))?;
+                same_report(&raw, &cx.vinex(&["get", "pricing.vx", "nosuch", "--json"]))
+            },
+        },
+        Case {
+            id: "argument-errors",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let get_types = "its arguments are file (text) and names (a list of text)";
+                let rows = [
+                    (
+                        "vinex_get",
+                        json!({"names": ["x"]}),
+                        "vinex_get needs `file`",
+                        get_types,
+                    ),
+                    (
+                        "vinex_get",
+                        json!({"file": "p.vx", "names": []}),
+                        "`names` is empty",
+                        "give at least one name or expression",
+                    ),
+                    (
+                        "vinex_get",
+                        json!({"file": "p.vx", "names": "ltv"}),
+                        "`names` must be a list of text, not a text",
+                        get_types,
+                    ),
+                    (
+                        "vinex_eval",
+                        json!({}),
+                        "vinex_eval needs `expr`",
+                        "its arguments are expr (text) and file (text)",
+                    ),
+                ];
+                for (k, (tool, args, message, hint)) in rows.into_iter().enumerate() {
+                    let r = m.call(tool_call(k as u64 + 1, tool, args));
+                    let (s, is_error) = tool_result(&r)?;
+                    let expected = json!({"schema": 1, "ok": false, "errors": [{"cause": [],
+                        "cause_omitted": 0, "code": "usage", "col": null, "file": null,
+                        "hint": hint, "line": null, "message": message, "names": [],
+                        "severity": "error"}], "warnings": []});
+                    check(is_error && s == expected, || {
+                        format!("expected {message:?}, {hint:?}: {r}")
+                    })?;
+                }
+                Ok(())
+            },
+        },
+        Case {
+            id: "tools-listed",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let r = m.call(request(1, "tools/list", None));
+                read_tools(result_of(&r)?)?;
+                let r = m.call(request(2, "tools/list", Some(json!({"_meta": meta()}))));
+                read_tools(result_of(&r)?)
+            },
+        },
     ]
+}
+
+/// The reading tools phase 3 serves, in order.
+const READ_TOOLS: [&str; 2] = ["vinex_eval", "vinex_get"];
+
+/// `tools/list` lists [`READ_TOOLS`] in order, each with its `inputSchema`
+/// (SPEC §15.3), `readOnlyHint` and the envelope `outputSchema`.
+fn read_tools(list: &Json) -> Outcome {
+    check(tool_names(list) == READ_TOOLS, || format!("tools: {list}"))?;
+    let schemas = [
+        eval_input_schema(),
+        json!({"type": "object",
+               "properties": {
+                   "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+                   "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                             "description": "Values, cells or expressions: \"ltv\", \"customers[2].mrr\", \"ltv * 2\""}},
+               "required": ["file", "names"],
+               "additionalProperties": false}),
+    ];
+    for (name, schema) in READ_TOOLS.iter().zip(schemas) {
+        let t = listed(list, name)?;
+        check(t["inputSchema"] == schema, || format!("{name}: {t}"))?;
+        let a = &t["annotations"];
+        check(
+            a == &json!({"readOnlyHint": true, "openWorldHint": false}),
+            || format!("{name}'s annotations: {t}"),
+        )?;
+        check(
+            t["outputSchema"]["required"] == json!(["schema", "ok", "errors", "warnings"]),
+            || format!("{name}'s outputSchema: {t}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// The report of a `path` refusal of `file` (SPEC §15.5).
+fn path_refusal(file: &str, message: &str) -> Json {
+    json!({"schema": 1, "ok": false, "errors": [{"cause": [], "cause_omitted": 0,
+        "code": "path", "col": null, "file": file,
+        "hint": "give a path under the root, relative to it or absolute", "line": null,
+        "message": message, "names": [], "severity": "error"}], "warnings": []})
+}
+
+/// A response's `structuredContent` is, byte for byte, the report a CLI
+/// run printed.
+fn same_report(raw: &str, cli: &Out) -> Outcome {
+    let report = cli.stdout.trim_end_matches('\n');
+    check(
+        !report.is_empty() && raw.contains(&format!("\"structuredContent\":{report},")),
+        || format!("CLI {report}\nMCP {raw}"),
+    )
 }
 
 /// The fenced code blocks of a Markdown text, each with the paragraph

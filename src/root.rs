@@ -90,6 +90,16 @@ impl Root {
     pub fn notes(&self) -> &[String] {
         &self.notes
     }
+
+    /// A root on a scratch directory `dir` (canonical), unchecked.
+    #[cfg(test)]
+    pub(crate) fn scratch(dir: &Path) -> Root {
+        Root {
+            path: dir.to_path_buf(),
+            id: file_id(dir).expect("a scratch root"),
+            notes: Vec::new(),
+        }
+    }
 }
 
 /// Why a root isn't served: a `usage` or `path` error, exit 2.
@@ -242,6 +252,53 @@ pub fn display_path(p: &Path) -> String {
         return format!(r"\\{rest}");
     }
     s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_string)
+}
+
+/// A request's `file`, resolved inside the root (SPEC §15.5).
+#[derive(Clone, Debug)]
+pub struct RequestPath {
+    /// The file, every symlink and `..` resolved.
+    pub resolved: PathBuf,
+    /// The path as given, as reports name it.
+    pub display: String,
+}
+
+/// Why a request's `file` isn't read: a `path` error.
+#[derive(Debug)]
+pub enum PathRefusal {
+    /// Refused, with this message (SPEC §15.5).
+    Refused(String),
+    /// Inside the root, but it can't be read: the OS's reason.
+    Unreadable(std::io::Error),
+}
+
+/// Resolves a request's `file` under `root` (SPEC §15.5): joined to the
+/// root when relative, resolved fully, and inside the root by identity.
+pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal> {
+    let joined = root.path.join(given);
+    let outside = || {
+        PathRefusal::Refused(format!(
+            "`{given}` is outside the root `{}`",
+            root.display()
+        ))
+    };
+    let resolved = std::fs::canonicalize(&joined).map_err(|_| outside())?;
+    if !inside(root, &resolved) {
+        return Err(outside());
+    }
+    Ok(RequestPath {
+        resolved,
+        display: given.to_string(),
+    })
+}
+
+/// Whether `resolved` (a canonical path) is in the root: one of its
+/// ancestors has the root's identity.
+fn inside(root: &Root, resolved: &Path) -> bool {
+    resolved
+        .ancestors()
+        .skip(1)
+        .any(|a| file_id(a).is_ok_and(|id| id == root.id))
 }
 
 /// The file system as it is.

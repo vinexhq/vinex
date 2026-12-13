@@ -1,7 +1,9 @@
 //! The MCP tools `vinex mcp` serves (SPEC §15.3): one table for their names,
 //! schemas and annotations, and the agent instructions (SPEC §15.7).
 
-use crate::commands::{Output, Surface};
+use crate::commands::{self, FileArg, Output, Surface};
+use crate::files::FileError;
+use crate::root::{PathRefusal, RequestPath, Root};
 use serde_json::{json, Map, Value as Json};
 
 /// The agent instructions: `instructions` of `initialize` and
@@ -25,24 +27,30 @@ you have them, otherwise the `vinex` command.
   read each error's `message` and `hint`: the hint holds corrected code.
 ";
 
-/// A tool: what `tools/list` says of it.
+/// A tool: what `tools/list` says of it, the command it runs, and how.
 pub struct Tool {
     pub name: &'static str,
     pub title: &'static str,
     pub description: &'static str,
-    /// Its `inputSchema`, a JSON literal (JSON Schema 2020-12).
+    /// Its `inputSchema`, a JSON literal (JSON Schema 2020-12). It also
+    /// drives the argument checks.
     pub input_schema: &'static str,
     pub read_only: bool,
     pub destructive: bool,
     pub idempotent: bool,
+    /// The command it runs, as SPEC §15.3 writes it.
+    pub cli: &'static str,
+    /// Runs it on arguments already checked against `input_schema`.
+    run: fn(&mut Output, &Root, &Map<String, Json>),
 }
 
 /// The tools, in SPEC §15.3's order.
-pub const TOOLS: &[Tool] = &[Tool {
-    name: "vinex_eval",
-    title: "Evaluate an expression",
-    description: "Evaluate a vinex expression exactly: arithmetic, units, currencies, percentages and dates. Give `file` to use the names of a .vx or Markdown file under the root. Returns vinex's JSON report (schema 1).",
-    input_schema: r#"{
+pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "vinex_eval",
+        title: "Evaluate an expression",
+        description: "Evaluate a vinex expression exactly: arithmetic, units, currencies, percentages and dates. Give `file` to use the names of a .vx or Markdown file under the root. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
   "type": "object",
   "properties": {
     "expr": {"type": "string", "description": "A vinex expression: \"1250 * 1.07^12\", \"(42 km/h * 3 h) to mi\""},
@@ -50,10 +58,32 @@ pub const TOOLS: &[Tool] = &[Tool {
   },
   "required": ["expr"],
   "additionalProperties": false}"#,
-    read_only: true,
-    destructive: false,
-    idempotent: true,
-}];
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex eval <expr> [-f <file>]",
+        run: run_eval,
+    },
+    Tool {
+        name: "vinex_get",
+        title: "Read values from a file",
+        description: "Read values, table cells or expressions from a .vx or Markdown file under the root, computed exactly. Returns vinex's JSON report (schema 1); quote each value's `display`.",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+              "description": "Values, cells or expressions: \"ltv\", \"customers[2].mrr\", \"ltv * 2\""}
+  },
+  "required": ["file", "names"],
+  "additionalProperties": false}"#,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex get <file> <name>…",
+        run: run_get,
+    },
+];
 
 /// Every tool's `outputSchema`: the report envelope (schema 1).
 fn output_schema() -> Json {
@@ -65,13 +95,10 @@ fn output_schema() -> Json {
 }
 
 impl Tool {
-    /// The names of its arguments, from its `inputSchema`.
-    fn arguments(&self) -> Vec<String> {
-        let schema: Json = serde_json::from_str(self.input_schema).unwrap_or(Json::Null);
-        match &schema["properties"] {
-            Json::Object(p) => p.keys().cloned().collect(),
-            _ => Vec::new(),
-        }
+    /// Its `inputSchema`, parsed (a literal of this file, checked by a
+    /// test).
+    fn schema(&self) -> Json {
+        serde_json::from_str(self.input_schema).unwrap_or(Json::Null)
     }
 }
 
@@ -90,10 +117,8 @@ pub fn tools_list_json() -> Json {
                 annotations["destructiveHint"] = json!(t.destructive);
                 annotations["idempotentHint"] = json!(t.idempotent);
             }
-            // The schemas are literals of this file, checked by a test.
-            let input: Json = serde_json::from_str(t.input_schema).unwrap_or(Json::Null);
             json!({"name": t.name, "title": t.title, "description": t.description,
-                   "inputSchema": input, "outputSchema": output_schema(),
+                   "inputSchema": t.schema(), "outputSchema": output_schema(),
                    "annotations": annotations})
         })
         .collect()
@@ -105,13 +130,13 @@ thread_local! {
     pub(crate) static PANIC_NEXT_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Checks the arguments of the tool `name` and runs it: the report's bytes
-/// (at most `out_limit`), and whether its `ok` is false. `None`: no such
-/// tool.
+/// Checks the arguments of the tool `name` and runs it on `root`: the
+/// report's bytes (at most `out_limit`), and whether its `ok` is false.
+/// `None`: no such tool.
 pub fn call(
     name: &str,
     args: &Map<String, Json>,
-    surface: Surface,
+    root: &Root,
     out_limit: usize,
 ) -> Option<(Vec<u8>, bool)> {
     let t = tool(name)?;
@@ -120,49 +145,185 @@ pub fn call(
         panic!("a test panic");
     }
     let mut out = Output::buffer(out_limit);
-    let names = t.arguments();
-    if let Some(other) = args.keys().find(|k| !names.contains(k)) {
-        usage(
-            &mut out,
-            &format!("{name} has no argument `{other}`"),
-            Some(&format!("its arguments are {}", names.join(" and "))),
-        );
-    } else if args.get("expr").is_none() {
-        usage(&mut out, &format!("{name} needs `expr`"), Some(TYPES));
-    } else if let Some((key, v)) = args.iter().find(|(_, v)| !v.is_string()) {
-        let (kind, hint) = match v {
-            // Only an integer is shown exactly; another number's value may
-            // already be rounded.
-            Json::Number(n) if n.is_i64() || n.is_u64() => {
-                ("a number", format!("write it as text: \"{n}\""))
-            }
-            Json::Number(_) => ("a number", "write the number as text, in quotes".into()),
-            Json::Bool(true) => ("true", TYPES.to_string()),
-            Json::Bool(false) => ("false", TYPES.to_string()),
-            Json::Array(_) => ("a list", TYPES.to_string()),
-            Json::Object(_) => ("an object", TYPES.to_string()),
-            _ => ("null", TYPES.to_string()),
-        };
-        usage(
-            &mut out,
-            &format!("`{key}` must be text, not {kind}"),
-            Some(&hint),
-        );
-    } else if args.contains_key("file") {
-        // Temporary: phase 3 resolves `file` under the root.
-        usage(&mut out, "`file` is not supported yet", None);
-    } else if let Some(Json::String(expr)) = args.get("expr") {
-        crate::commands::eval(&mut out, surface, expr, None, true);
+    match check_arguments(t, args) {
+        Err((message, hint)) => {
+            commands::usage_error(&mut out, &message, Some(&hint), true);
+        }
+        Ok(()) => (t.run)(&mut out, root, args),
     }
     Some(report(out))
 }
 
-/// The hint of an argument missing or of the wrong type.
-const TYPES: &str = "its arguments are expr (text) and file (text)";
+/// Checks `args` against the tool's `inputSchema` (SPEC §15.4), in this
+/// order: an unknown argument, a missing one, a wrong type, an empty list.
+/// `Err`: the `usage` error's message and hint.
+fn check_arguments(t: &Tool, args: &Map<String, Json>) -> Result<(), (String, String)> {
+    let schema = t.schema();
+    let empty = Map::new();
+    let props = schema["properties"].as_object().unwrap_or(&empty);
+    let listed: Vec<String> = props
+        .iter()
+        .map(|(k, p)| format!("{k} ({})", kind_wanted(p)))
+        .collect();
+    let types = format!("its arguments are {}", and_list(&listed));
+    if let Some(k) = args.keys().find(|k| !props.contains_key(*k)) {
+        return Err((format!("{} has no argument `{k}`", t.name), types));
+    }
+    let required = schema["required"].as_array().map_or(&[][..], Vec::as_slice);
+    if let Some(k) = required
+        .iter()
+        .filter_map(Json::as_str)
+        .find(|k| !args.contains_key(*k))
+    {
+        return Err((format!("{} needs `{k}`", t.name), types));
+    }
+    for (k, v) in args {
+        check_type(k, &props[k], v, &types)?;
+    }
+    for (k, v) in args {
+        let min = props[k]["minItems"].as_u64().unwrap_or(0);
+        if v.as_array().is_some_and(|a| (a.len() as u64) < min) {
+            return Err((
+                format!("`{k}` is empty"),
+                "give at least one name or expression".into(),
+            ));
+        }
+    }
+    Ok(())
+}
 
-/// A `usage` tool result: the CLI's `usage_error` report.
-fn usage(out: &mut Output, message: &str, hint: Option<&str>) {
-    crate::commands::usage_error(out, message, hint, true);
+/// Whether `v` is the type `p` wants; `Err`: the message and hint.
+fn check_type(k: &str, p: &Json, v: &Json, types: &str) -> Result<(), (String, String)> {
+    let wanted = p["type"].as_str().unwrap_or_default();
+    let fits = |v: &Json, wanted: &str| match wanted {
+        "string" => v.is_string(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => true,
+    };
+    // A text given as a number: how to write it.
+    let hint = |v: &Json| match v {
+        Json::Number(n) if wanted != "boolean" && (n.is_i64() || n.is_u64()) => {
+            format!("write it as text: \"{n}\"")
+        }
+        Json::Number(_) if wanted != "boolean" => "write the number as text, in quotes".into(),
+        _ => types.to_string(),
+    };
+    if !fits(v, wanted) {
+        let message = format!("`{k}` must be {}, not {}", kind_wanted(p), kind(v));
+        let hint = if wanted == "string" {
+            hint(v)
+        } else {
+            types.to_string()
+        };
+        return Err((message, hint));
+    }
+    let items = p["items"]["type"].as_str().unwrap_or_default();
+    if let Some(bad) = v
+        .as_array()
+        .and_then(|a| a.iter().find(|i| !fits(i, items)))
+    {
+        let message = format!(
+            "`{k}` must be {}, not a list holding {}",
+            kind_wanted(p),
+            kind(bad)
+        );
+        return Err((message, hint(bad)));
+    }
+    Ok(())
+}
+
+/// The type a property wants, as messages say it.
+fn kind_wanted(p: &Json) -> String {
+    match p["type"].as_str() {
+        Some("string") => "text".into(),
+        Some("boolean") => "true or false".into(),
+        Some("object") => "an object".into(),
+        Some("array") => format!("a list of {}", kind_wanted(&p["items"])),
+        _ => "a value".into(),
+    }
+}
+
+/// The type of a JSON value given, as messages say it.
+fn kind(v: &Json) -> &'static str {
+    match v {
+        Json::Number(_) => "a number",
+        Json::String(_) => "a text",
+        Json::Bool(true) => "true",
+        Json::Bool(false) => "false",
+        Json::Array(_) => "a list",
+        Json::Object(_) => "an object",
+        Json::Null => "null",
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The text argument `k` (checked already).
+fn text<'a>(args: &'a Map<String, Json>, k: &str) -> Option<&'a str> {
+    args.get(k).and_then(Json::as_str)
+}
+
+/// A test's `file` that panics when it is resolved: it proves a refused
+/// call read nothing.
+#[cfg(test)]
+const PANIC_IF_READ: &str = "panic-if-read.vx";
+
+/// The hint of a `path` refusal (SPEC §15.5).
+const PATH_HINT: &str = "give a path under the root, relative to it or absolute";
+
+/// A request's `file`, resolved under the root; `None` when refused, the
+/// `path` error written.
+fn resolve(out: &mut Output, root: &Root, given: &str) -> Option<RequestPath> {
+    #[cfg(test)]
+    assert_ne!(given, PANIC_IF_READ, "read");
+    match crate::root::request_path(root, given) {
+        Ok(r) => Some(r),
+        Err(PathRefusal::Refused(message)) => {
+            let e =
+                commands::diagnostic("path", &message, Some(PATH_HINT), Some(given), None, None);
+            commands::print_envelope(out, &[e], &[], &[]);
+            None
+        }
+        Err(PathRefusal::Unreadable(e)) => {
+            commands::load_failed(out, given, FileError::Io(e), true);
+            None
+        }
+    }
+}
+
+fn run_eval(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+    let expr = text(args, "expr").unwrap_or_default();
+    let file = match text(args, "file") {
+        None => None,
+        Some(f) => match resolve(out, root, f) {
+            Some(r) => Some(r),
+            None => return,
+        },
+    };
+    let file = file.as_ref().map(FileArg::Request);
+    commands::eval(out, Surface::Mcp, expr, file, true);
+}
+
+fn run_get(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let names: Vec<String> = args["names"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().map(str::to_string))
+        .collect();
+    commands::get(out, Surface::Mcp, FileArg::Request(&file), &names, true);
 }
 
 /// A report's bytes and whether its `ok` is false.
@@ -176,11 +337,38 @@ fn report(out: Output) -> (Vec<u8>, bool) {
 mod tests {
     use super::*;
 
-    /// `vinex_eval`'s report for `args`, parsed, and its `isError`.
-    fn eval(args: Json) -> (Json, bool) {
+    /// A scratch root holding `pricing.vx`, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch() -> Scratch {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vinex-tools-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pricing = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pricing.vx");
+        std::fs::copy(pricing, dir.join("pricing.vx")).unwrap();
+        Scratch(std::fs::canonicalize(&dir).unwrap())
+    }
+
+    /// `name`'s report for `args`, parsed, and its `isError`.
+    fn run(name: &str, args: Json) -> (Json, bool) {
+        let s = scratch();
         let args = args.as_object().unwrap().clone();
-        let (bytes, is_error) = call("vinex_eval", &args, Surface::Mcp, usize::MAX).unwrap();
+        let root = Root::scratch(&s.0);
+        let (bytes, is_error) = call(name, &args, &root, usize::MAX).unwrap();
         (serde_json::from_slice(&bytes).unwrap(), is_error)
+    }
+
+    fn eval(args: Json) -> (Json, bool) {
+        run("vinex_eval", args)
     }
 
     /// The one `usage` error of a report: its message and hint.
@@ -226,7 +414,7 @@ mod tests {
             usage(&r),
             (
                 "vinex_eval has no argument `wrte`",
-                Some("its arguments are expr and file")
+                Some("its arguments are expr (text) and file (text)")
             )
         );
     }
@@ -262,10 +450,26 @@ mod tests {
     }
 
     #[test]
-    fn file_is_not_supported_yet() {
-        let (r, is_error) = eval(json!({"expr": "1", "file": "p.vx"}));
-        assert!(is_error);
-        assert_eq!(usage(&r), ("`file` is not supported yet", None));
+    fn arguments_are_checked_before_any_file_is_read() {
+        for args in [
+            json!({"file": PANIC_IF_READ, "names": []}),
+            json!({"file": PANIC_IF_READ, "names": "ltv"}),
+            json!({"file": PANIC_IF_READ, "names": ["ltv"], "nmes": ["x"]}),
+            json!({"file": PANIC_IF_READ}),
+            json!({"file": PANIC_IF_READ, "names": ["ltv", 7]}),
+        ] {
+            let (r, is_error) = run("vinex_get", args.clone());
+            assert!(is_error, "{args}");
+            usage(&r);
+        }
+        let (r, _) = run("vinex_eval", json!({"expr": 1, "file": PANIC_IF_READ}));
+        usage(&r);
+    }
+
+    #[test]
+    #[should_panic(expected = "read")]
+    fn the_panic_path_panics_when_resolved() {
+        run("vinex_get", json!({"file": PANIC_IF_READ, "names": ["x"]}));
     }
 
     #[test]

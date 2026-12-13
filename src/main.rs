@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use vinex::ast::{Expr, Node};
 use vinex::commands::{
     self, diagnostic, errors_json, errors_text, esc, esc_lines, eval_text, relabel,
-    request_warnings, shown_errors, stale_warnings, value_json, Locator, Output, Surface,
+    request_warnings, shown_errors, stale_warnings, value_json, FileArg, Locator, Output, Surface,
 };
 use vinex::doc::{self, CellContent, Doc, Sev, Source};
 use vinex::eval::{Evaluator, WarnScope};
@@ -192,12 +192,16 @@ fn run() -> u8 {
             &mut Output::cli(),
             Surface::Cli,
             &expr,
-            file.as_deref(),
+            file.as_deref().map(FileArg::Path),
             json,
         ),
-        Cmd::Get { file, names } => {
-            commands::get(&mut Output::cli(), Surface::Cli, &file, &names, json)
-        }
+        Cmd::Get { file, names } => commands::get(
+            &mut Output::cli(),
+            Surface::Cli,
+            FileArg::Path(&file),
+            &names,
+            json,
+        ),
         Cmd::Set {
             file,
             assignments,
@@ -209,7 +213,7 @@ fn run() -> u8 {
         Cmd::Check { files, overrides } => commands::check(
             &mut Output::cli(),
             Surface::Cli,
-            &files,
+            &files.iter().map(|f| FileArg::Path(f)).collect::<Vec<_>>(),
             json,
             None,
             overrides,
@@ -217,12 +221,14 @@ fn run() -> u8 {
         Cmd::Calc { files, check } => commands::check(
             &mut Output::cli(),
             Surface::Cli,
-            &files,
+            &files.iter().map(|f| FileArg::Path(f)).collect::<Vec<_>>(),
             json,
             Some(check),
             false,
         ),
-        Cmd::Inputs { file } => commands::inputs(&mut Output::cli(), Surface::Cli, &file, json),
+        Cmd::Inputs { file } => {
+            commands::inputs(&mut Output::cli(), Surface::Cli, FileArg::Path(&file), json)
+        }
         Cmd::Mcp { .. } => 2,
     };
     code
@@ -365,13 +371,13 @@ fn cmd_set(
     force: bool,
     json: bool,
 ) -> u8 {
-    let file = match commands::load(&mut Output::cli(), path, json) {
+    let file = match commands::load(&mut Output::cli(), FileArg::Path(path), json) {
         Ok(f) => f,
         Err(c) => return c,
     };
     if write && path.as_os_str() != "-" {
         if let Err(e) = files::check_writable(path) {
-            return commands::load_failed(&mut Output::cli(), path, e, json);
+            return commands::load_failed(&mut Output::cli(), &path.display().to_string(), e, json);
         }
     }
     let doc = match commands::main_doc(&mut Output::cli(), &file, json) {
@@ -934,7 +940,7 @@ fn cmd_set(
             Err(m) => {
                 return commands::load_failed(
                     &mut Output::cli(),
-                    &file.path,
+                    &file.display,
                     FileError::Internal(m),
                     json,
                 )
@@ -993,7 +999,7 @@ fn cmd_set(
         }
     } else if let (true, Some(text)) = (!edits.is_empty(), &new_text) {
         if let Err(e) = files::save(&file.path, text) {
-            return commands::load_failed(&mut Output::cli(), &file.path, e, json);
+            return commands::load_failed(&mut Output::cli(), &file.display, e, json);
         }
         if !json {
             eprintln!(

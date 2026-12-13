@@ -12,7 +12,7 @@ use crate::value::{display, escape_controls, table_markdown, Origin, Value};
 use crate::value::{Frame, VxError};
 use serde_json::json;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type Json = serde_json::Value;
@@ -114,14 +114,52 @@ pub fn usage_error(out: &mut Output, msg: &str, hint: Option<&str>, json: bool) 
     2
 }
 
-pub fn load(out: &mut Output, path: &Path, json: bool) -> Result<File, u8> {
-    files::load(path, stdin_markdown()).map_err(|e| load_failed(out, path, e, json))
+/// A command's file argument: a path from the command line, or an MCP
+/// request's `file`, resolved under the root (SPEC §15.5).
+#[derive(Clone, Copy)]
+pub enum FileArg<'a> {
+    Path(&'a Path),
+    Request(&'a crate::root::RequestPath),
+}
+
+impl FileArg<'_> {
+    /// The path read: as given on the command line, or resolved.
+    pub fn path(&self) -> &Path {
+        match self {
+            FileArg::Path(p) => p,
+            FileArg::Request(r) => &r.resolved,
+        }
+    }
+
+    /// The file as reports name it: as given.
+    pub fn display(&self) -> String {
+        match self {
+            FileArg::Path(p) => p.display().to_string(),
+            FileArg::Request(r) => r.display.clone(),
+        }
+    }
+
+    /// Loads it, named as given.
+    pub fn load(&self) -> Result<File, FileError> {
+        match self {
+            FileArg::Path(p) => files::load(p, stdin_markdown()),
+            FileArg::Request(r) => files::load(&r.resolved, false).map(|mut f| {
+                f.display = r.display.clone();
+                f
+            }),
+        }
+    }
+}
+
+pub fn load(out: &mut Output, arg: FileArg, json: bool) -> Result<File, u8> {
+    arg.load()
+        .map_err(|e| load_failed(out, &arg.display(), e, json))
 }
 
 /// A file that couldn't be read or written: its exit code, its JSON error
 /// (§14.3) and its text.
-pub fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) {
-    let file = path.display().to_string();
+pub fn file_error(file: &str, e: FileError) -> (u8, serde_json::Value, String) {
+    let file = file.to_string();
     let mut hint = None;
     let (code, exit, msg, at) = match e {
         FileError::Path(msg) => ("path", 2, msg, None),
@@ -159,8 +197,8 @@ pub fn file_error(path: &Path, e: FileError) -> (u8, serde_json::Value, String) 
 }
 
 /// Reports why `path` couldn't be read or written; returns the exit code.
-pub fn load_failed(out: &mut Output, path: &Path, e: FileError, json: bool) -> u8 {
-    let (exit, j, text) = file_error(path, e);
+pub fn load_failed(out: &mut Output, file: &str, e: FileError, json: bool) -> u8 {
+    let (exit, j, text) = file_error(file, e);
     if json {
         print_envelope(out, &[j], &[], &[]);
     } else {
@@ -172,10 +210,6 @@ pub fn load_failed(out: &mut Output, path: &Path, e: FileError, json: bool) -> u
 /// Text from a file or the command line, safe to print (SPEC §14.6).
 pub fn esc(s: &str) -> std::borrow::Cow<'_, str> {
     escape_controls(s)
-}
-
-pub fn esc_path(p: &Path) -> String {
-    escape_controls(&p.display().to_string()).into_owned()
 }
 
 /// Like `esc`, line by line.
@@ -942,7 +976,7 @@ pub fn eval(
     out: &mut Output,
     _surface: Surface,
     expr: &str,
-    file: Option<&Path>,
+    file: Option<FileArg>,
     json: bool,
 ) -> u8 {
     let loaded = match file.map(|f| load(out, f, json)).transpose() {
@@ -1016,8 +1050,8 @@ pub fn combine(a: u8, b: u8) -> u8 {
 }
 
 /// `vinex get <file> <name>…`; returns the exit code (0–2, §14.4).
-pub fn get(out: &mut Output, _surface: Surface, path: &Path, names: &[String], json: bool) -> u8 {
-    let file = match load(out, path, json) {
+pub fn get(out: &mut Output, _surface: Surface, arg: FileArg, names: &[String], json: bool) -> u8 {
+    let file = match load(out, arg, json) {
         Ok(f) => f,
         Err(c) => return c,
     };
@@ -1138,7 +1172,7 @@ pub fn get(out: &mut Output, _surface: Surface, path: &Path, names: &[String], j
 pub fn check(
     out: &mut Output,
     _surface: Surface,
-    paths: &[PathBuf],
+    args: &[FileArg],
     json: bool,
     calc: Option<bool>,
     list_overrides: bool,
@@ -1153,7 +1187,8 @@ pub fn check(
     // A file that failed before its work was done: its entry, unwritten.
     let failed_entry =
         |file: &str| json!({"file": file, "ok": false, "written": false, "changes": []});
-    for path in paths {
+    for arg in args {
+        let path = arg.path();
         // A file that can't be read (or, for `calc`, written) gets an entry
         // and that one error; the other files are still processed.
         let refused = |out: &mut Output,
@@ -1161,20 +1196,20 @@ pub fn check(
                        reports: &mut Vec<Json>,
                        errors: &mut Vec<Json>|
          -> u8 {
-            let (exit, j, text) = file_error(path, e);
+            let (exit, j, text) = file_error(&arg.display(), e);
             if json {
-                reports.push(failed_entry(&path.display().to_string()));
+                reports.push(failed_entry(&arg.display()));
                 errors.push(j);
             } else {
                 out.eprint(&format!("{text}\n"));
                 if exit == 1 {
-                    out.eprint(&format!("{}: failed, 1 error(s)\n", esc_path(path)));
+                    out.eprint(&format!("{}: failed, 1 error(s)\n", esc(&arg.display())));
                 }
             }
             exit
         };
         crate::limits::start_file();
-        let file = match files::load(path, stdin_markdown()) {
+        let file = match arg.load() {
             Ok(f) => f,
             Err(e) => {
                 code = combine(code, refused(out, e, &mut reports, &mut all_errors));
@@ -1333,7 +1368,7 @@ pub fn check(
                     changed = !edits.is_empty();
                 }
                 Err(m) => {
-                    let (exit, j, text) = file_error(&file.path, FileError::Internal(m));
+                    let (exit, j, text) = file_error(&file.display, FileError::Internal(m));
                     file_code = exit;
                     errors.push(j);
                     text_out.push_str(&text);
@@ -1350,7 +1385,7 @@ pub fn check(
                         changed = true;
                     }
                     Err(e) => {
-                        let (exit, j, text) = file_error(&file.path, e);
+                        let (exit, j, text) = file_error(&file.display, e);
                         file_code = exit;
                         errors.push(j);
                         text_out.push_str(&text);
@@ -1431,8 +1466,8 @@ pub fn check(
 }
 
 /// `vinex inputs <file>`; returns the exit code (0–2, §14.4).
-pub fn inputs(out: &mut Output, _surface: Surface, path: &Path, json: bool) -> u8 {
-    let file = match load(out, path, json) {
+pub fn inputs(out: &mut Output, _surface: Surface, arg: FileArg, json: bool) -> u8 {
+    let file = match load(out, arg, json) {
         Ok(f) => f,
         Err(c) => return c,
     };

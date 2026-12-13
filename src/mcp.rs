@@ -2,7 +2,7 @@
 //! `plans/m5-agents-mcp.md` §2). One JSON-RPC message per line; calls run
 //! inline, one at a time, on the thread reading stdin.
 
-use crate::commands::{Output, Surface};
+use crate::commands::Output;
 use crate::root::Root;
 use serde_json::{json, Map, Value as Json};
 use std::io::{BufRead, Write};
@@ -498,7 +498,7 @@ impl Server {
         crate::limits::set(self.config.limits);
         let max = self.config.max_output;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::tools::call(name, &args, Surface::Mcp, max)
+            crate::tools::call(name, &args, &self.config.root, max)
         }));
         let (report, is_error) = match ran {
             Ok(Some(r)) => r,
