@@ -985,7 +985,7 @@ and `the_readme_installs_the_crates_version`, fail. Then write the CHANGELOG sec
 - [x] Gate green on every commit (`git rebase --exec '<gate>' <phase base>`), with the
       test count; every commit signed off.
 - [x] The pull request's CI run on the phase's last commit is green; URL recorded.
-- [ ] Adversarial review in `reviews/m5-agents-mcp/phase-05-agents-side.md`, all
+- [x] Adversarial review in `reviews/m5-agents-mcp/phase-05-agents-side.md`, all
       blockers and should-fix items resolved.
 - [x] User-visible deviations from this plan listed for the human in one message.
 
@@ -1024,8 +1024,9 @@ paths are this machine's):
 - Quit Claude Desktop, add the block, and **launch it from the Dock**, not from a
   terminal.
 - Try the prompts and report what they saw.
-- Optionally do the same in Cursor (`~/.cursor/mcp.json`) and VS Code (user-level MCP
-  configuration), and in Windows' Claude Desktop with the `.exe` path.
+- Optionally do the same in Cursor (`~/.cursor/mcp.json`, with `"type": "stdio"`) and
+  VS Code (`~/.copilot/mcp-config.json`, `mcpServers`; say whether VS Code's chat lists
+  the six tools from that file), and in Windows' Claude Desktop with the `.exe` path.
 - If Claude Desktop's server log is present
   (`~/Library/Logs/Claude/mcp-server-vinex.log`), say whether the first request was
   `initialize` or `server/discover` (U1).
@@ -1113,13 +1114,16 @@ there, as phase 1 did), `record.sh` logging `pwd` and the arguments. No model ca
 | `"--root", "${CLAUDE_PROJECT_DIR:-.}"` | `proj/` | yes | `proj` | `.` |
 | `"--root", "${CLAUDE_PROJECT_DIR:-.}"` | `proj/sub/` | yes | `proj/sub` | `.` |
 
-`CLAUDE_PROJECT_DIR` isn't set for MCP servers, in `claude mcp list` or in an interactive
+`CLAUDE_PROJECT_DIR` isn't expanded in `args`, in `claude mcp list` or in an interactive
 session (started in a pty for 15 s, "Not logged in", no prompt typed,
 `ANTHROPIC_BASE_URL=http://127.0.0.1:9` so no request could leave): `proj/sub` again gave
 `--root .` with `pwd` `proj/sub`. `claude mcp add --scope project vinex -- npx -y
 vinex@0.1.0-alpha.2 mcp --root .` writes that `.mcp.json` (with `"env": {}`); with
 `--root '${CLAUDE_PROJECT_DIR:-.}'` it keeps the variable literally, and the server
-connected. So the root is the directory Claude Code started in; the README says so, and
+connected. A re-run for review S2 (`/private/tmp/m5-u3b`, removed) logged the server's
+environment as well: `CLAUDE_PROJECT_DIR` is set there (`…/proj` from `proj/`,
+`…/proj/sub` from `proj/sub/`) while `args` still carry `.`. So the root is the directory
+Claude Code started in; the README says so, and
 keeps the variable form (it is no worse, and the design chose it). `npx -y
 vinex@0.1.0-alpha.2` itself can't run before the H6 publish; `record.sh` stood in for it.
 
@@ -1149,7 +1153,8 @@ vinex@0.1.0-alpha.2` itself can't run before the H6 publish; `record.sh` stood i
     waiting; send the next one when one is answered" (printed by a temporary line, not
     committed), the 16th `error[resource]`.
 - The world directory (`$TMPDIR/vinex-fuzz-mcp-<pid>`) is left at exit (fuzz/KNOWN.md);
-  the local ones were removed.
+  the local ones were removed. Since `18d966a` (review N6) a process replaces one left
+  with its own id.
 
 **CI:**
 - `14006d9`, run [49109007177](https://github.com/vinexhq/vinex/actions/runs/49109007177):
@@ -1177,14 +1182,18 @@ vinex@0.1.0-alpha.2` itself can't run before the H6 publish; `record.sh` stood i
   more (a built-in's work on a long text): a fix to `src/limits.rs`, found by Task 6's
   timing, with a unit test and a CHANGELOG "Fixed" line. Results never change; a
   timeout is reached sooner.
-- **(user-visible)** README, VS Code: its user-level `mcp.json` (**MCP: Open User
-  Configuration**) names servers under `servers`, not `mcpServers` (VS Code's MCP
-  configuration reference, read 2026-12-13), so that block uses `servers`. The same page
-  says `chat.mcp.workspaceRootConfig.enabled` makes **MCP: Add Server** offer a
-  workspace-root `.mcp.json`, and an existing one is read either way; the README says
-  that, not "only with the setting". Case 27 checks `servers` blocks too.
+- **(user-visible)** README, VS Code (after review S1): the per-user Copilot file
+  `~/.copilot/mcp-config.json` with `mcpServers` and `"type": "stdio"`, as VS Code's MCP
+  configuration reference recommends; its editor-managed `servers` format is deprecated
+  (removal due February 2027). Unverified, an optional H3 check. A workspace-root
+  `.mcp.json` "may be read too", but where VS Code starts the server isn't documented, so
+  the README no longer says one committed file serves both clients.
+- **(user-visible)** README, Cursor (after review S3): its own block with `"type":
+  "stdio"`, which Cursor's docs require. Unverified.
 - **(user-visible)** README, Claude Code: the root is the directory Claude Code started in
-  (U3); the README says so, and its `claude mcp add` line passes
+  (U3). `CLAUDE_PROJECT_DIR` is in the server's environment but isn't expanded in `args`
+  (review S2, re-checked), so `${CLAUDE_PROJECT_DIR:-.}` is always `.`. The README says so,
+  and its `claude mcp add` line passes
   `--root '${CLAUDE_PROJECT_DIR:-.}'` (quoted) so it writes the same file as the block.
   Whether to recommend plain `--root .` instead is for the human.
 - **(user-visible)** CHANGELOG 0.1.0-alpha.2 also lists phase 4's review fixes (`set
@@ -1211,6 +1220,21 @@ vinex@0.1.0-alpha.2` itself can't run before the H6 publish; `record.sh` stood i
 - The plan's own gate omits the oracle; the coordinator's (with it) was used.
 - The README's npm example for Claude Desktop names `/opt/homebrew/bin/npx` (the plan's
   block); nothing else mentions Homebrew.
+
+**Review fixes** (review in `reviews/m5-agents-mcp/phase-05-agents-side.md`: 0 blockers,
+3 should-fix, 7 nits), every one signed off:
+
+| Commit | Findings | Gate (`git rebase --exec /private/tmp/m5p5/gate.sh fa1e8f4`) | Tests |
+|---|---|---|---|
+| `2667fab` docs(readme): VS Code's per-user Copilot file, Cursor's own block, CLAUDE_PROJECT_DIR | S1, S2, S3 | PASS | 892 |
+| `c544d98` test(mcp): the README names exactly the tools; §15.3's Runs are their commands | N4 | PASS | 892 |
+| `4380455` test(limits): the large-charge test gives the first step 50 ms | N1 | PASS | 892 |
+| `0ed9c88` docs(spec): SPEC's --version example names alpha.2; CHANGELOG's npm tarballs | N3, N7 | PASS | 892 |
+| `18d966a` test(fuzz): a seed write that changes a.vx; the mcp target replaces a stale world | N5, N6 | PASS | 892 |
+
+N2 is recorded, not fixed (pre-existing, bounded; see the review's Resolution).
+Seen red: N4's checks with a plant each, and N1's test without the large-charge clock
+read. `calc_keeps_acls_and_extended_attributes` passed on every commit.
 
 **For the human (H3)** — see the reply that handed this phase over: the steps are paths
 on this machine, so they aren't committed.
