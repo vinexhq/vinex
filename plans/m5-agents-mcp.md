@@ -416,6 +416,9 @@ no effect.
   `serde_json` refuses it, so the line is unreadable: `-32700` without `id`. Its `id`
   isn't recovered (a parser that half-reads a refused line is a second parser to fuzz);
   the client sees the error and times the call out. Documented in SPEC §15.2.
+- A number beyond binary64's range (`1e400`) anywhere in a line, an `id`, an argument or
+  `_meta`, is refused by `serde_json` the same way: `-32700` without `id` (phase 1
+  review, finding 3). No client that goes through binary64 can send one.
 
 ### 2.3 Protocol errors versus tool errors
 
@@ -424,7 +427,7 @@ JSON-RPC errors; "input validation errors" are tool results with `isError: true`
 
 | JSON-RPC error | When |
 |---|---|
-| `-32700` | not JSON: invalid UTF-8, malformed, a lone surrogate, nested deeper than 128 — no `id` |
+| `-32700` | not JSON: invalid UTF-8, malformed, a lone surrogate, nested deeper than 128, a number beyond binary64 anywhere — no `id` |
 | `-32600` | not an object (a batch included), `jsonrpc` ≠ `"2.0"`, `method` not text, `id` neither text nor integer (no `id`), **a key repeated in any object** (no `id` if the key is `id`), a line over 1 MiB (no `id`) |
 | `-32601` | a method not in SPEC §15.2's table; `initialize` or `ping` with modern `_meta` |
 | `-32602` | `params` not an object; `tools/call` without a text `name`, naming no vinex tool, or with `arguments` not an object (absent is `{}`); modern `_meta` with a version that isn't text or without an object `clientCapabilities`; `server/discover` without modern `_meta`; `tools/*` without modern `_meta` before `initialize` |
@@ -1168,7 +1171,8 @@ most one `--timeout` in total, then cancels what is left and exits 0
 $ printf '%s\n' '<initialize request>' '<tools/call request>' | vinex mcp --root .
 ```
 
-prints both responses. When stdout is closed, it exits 0 at once.
+prints both responses. When stdout is closed, it exits 0 at its next
+response, which can't be written.
 
 ### 15.2 Protocol
 
@@ -1226,7 +1230,7 @@ match a tool's schema, is a tool result ([§15.4](#154-results)).
 
 | Code | When |
 |------|------|
-| `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128. No `id`. |
+| `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128; or a line holding, anywhere, a number beyond binary64's range (`1e400`). No `id`. |
 | `-32600` | Not a JSON object (batches aren't supported), `jsonrpc` not `"2.0"`, `method` not a text, an `id` that is neither a text nor an integer, a key repeated in any object, or a line over 1 MiB. |
 | `-32601` | A method not in the table above, or not in the request's revision. |
 | `-32602` | `params` not an object; `tools/call` without a text `name`, with a name that isn't a vinex tool, or with `arguments` that aren't an object (absent means `{}`); the revision rows above. |

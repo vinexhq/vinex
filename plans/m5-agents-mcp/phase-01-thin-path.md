@@ -206,8 +206,11 @@ In this phase `--root` is only checked at start; request paths (`file`) and the
   - a text holding a lone surrogate (`"\ud800"`) is refused by `serde_json` → `-32700`
     without `id` (the `id` isn't recovered: a half-reading second parser is a second
     thing to fuzz).
+  - a number beyond binary64's range (`1e400`) anywhere in the line is refused by
+    `serde_json` the same way → `-32700` without `id` (review finding 3);
 - **Ids** are a text or an integer (a JSON number that is an `i64` or `u64`); anything
-  else (`1.5`, `1e400`, `null`, `true`, an object) is an invalid id. Ids are compared by
+  else (`1.5`, `1.0`, `-0`, `null`, `true`, an object) is an invalid id (`1e400` makes the
+  whole line `-32700`, above). Ids are compared by
   type and value (`"1"` ≠ `1`). A response echoes the id exactly as read.
 - A message with **no `id` member** is a notification: never answered, even when
   malformed; only `notifications/initialized` and `notifications/cancelled` have a name
@@ -304,7 +307,7 @@ limit) is a tool result (R5, R7).
 
 | Code | When (phase 1) | `id` |
 |---|---|---|
-| `-32700` | not UTF-8; not JSON (truncated, malformed); a lone surrogate; nesting deeper than 128 | none |
+| `-32700` | not UTF-8; not JSON (truncated, malformed); a lone surrogate; nesting deeper than 128; a number beyond binary64 anywhere | none |
 | `-32600` | not an object (`batches are not supported; send one message per line` for an array) | none for an array or a non-object |
 | `-32600` | `jsonrpc` not `"2.0"`; `method` missing or not a text; a key repeated in any object | the request's, if readable and valid |
 | `-32600` | `id` present but neither a text nor an integer; the `id` key repeated; a line over 1 MiB | none |
@@ -562,7 +565,8 @@ When stdin closes, the server answers the calls it has received and exits 0:
 $ printf '%s\n' '<initialize request>' '<tools/call request>' | vinex mcp --root .
 ```
 
-prints both responses. When stdout is closed, it exits 0 at once.
+prints both responses. When stdout is closed, it exits 0 at its next
+response, which can't be written.
 
 ### 15.2 Protocol
 
@@ -617,7 +621,7 @@ including arguments that don't match a tool's schema, is a tool result
 
 | Code | When |
 |------|------|
-| `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128. No `id`. |
+| `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128; or a line holding, anywhere, a number beyond binary64's range (`1e400`). No `id`. |
 | `-32600` | Not a JSON object (batches aren't supported), `jsonrpc` not `"2.0"`, `method` not a text, an `id` that is neither a text nor an integer, a key repeated in any object, or a line over 1 MiB. |
 | `-32601` | A method not in the table above, or not in the request's revision. |
 | `-32602` | `params` not an object; `tools/call` without a text `name`, with a name that isn't a vinex tool, or with `arguments` that aren't an object (absent means `{}`); the revision rows above. |
@@ -1029,10 +1033,10 @@ text), §14 intro, §14.1 row, §14.6 first bullet and resource table, §12.1 `u
 - [x] Timings recorded (tasks 1, 2, 3, 5, 6).
 - [x] **New CI checks: none.** No push in this phase; the draft pull request opens in
   phase 2, where these tests first run on Linux and Windows.
-- [ ] Adversarial review in `reviews/m5-agents-mcp/phase-01-thin-path.md` (a fresh
+- [x] Adversarial review in `reviews/m5-agents-mcp/phase-01-thin-path.md` (a fresh
   reviewer, given `git diff <first>^..<last>`, this file and SPEC §12.1, §14, §15); all
   blockers and should-fix findings resolved; fix re-review if there were blockers.
-- [ ] User-visible deviations from this plan listed for the human.
+- [x] User-visible deviations from this plan listed for the human.
 
 ## Handover
 
@@ -1155,3 +1159,14 @@ Internal:
    approval", not started).
 
 ### Review
+
+`reviews/m5-agents-mcp/phase-01-thin-path.md`: 0 blockers, 3 should-fix, 5 nits. All
+fixed or worded in `fd0a558` (gate PASS, 805 tests) and the docs commit after it; no
+re-review (no blockers). User-visible changes from the fixes:
+- a `HOME` (`USERPROFILE`) that isn't a directory now refuses to start (`error[path]`,
+  exit 2);
+- a number argument's hint quotes it only when it is an exact integer, otherwise
+  `write the number as text, in quotes`;
+- SPEC §15.1/§15.2 now say: a closed stdout ends the server at its next response; ids
+  are written without a fraction or an exponent; a number beyond binary64 anywhere makes
+  the line `-32700`.
