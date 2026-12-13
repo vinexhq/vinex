@@ -906,17 +906,21 @@ Vec<String>`, the synchronous core the stdio loop wraps (calls run inline; no th
 
 - **Input:** bytes split at `\n`, each a line, through one `Server` per input. **At most
   16 `tools/call` lines per input** are run; later ones are answered `-32603` as if the
-  queue were full (S16). With 200 ms and 10⁶ steps per call, one input runs at most
-  about 3.2 s of calls, under CI's `-timeout=10` even in a sanitizer build. A
+  queue were full (S16). With 200 ms and 10⁵ steps per call, one input runs at most
+  about 3 s of calls, under CI's `-timeout=10` even in a sanitizer build. (Phase 5: 10⁶
+  steps let a call pass its 200 ms by a built-in's work on a 10,000,000-character text;
+  16 such calls took 8.6 s in the sanitizer build, 2.6 s at 10⁵.) A
   dictionary `fuzz/mcp.dict` (methods, tool names, argument keys, `_meta` keys, versions,
-  `../`, `link-out.vx`) and seeds in `fuzz/corpus/mcp/` from §11's requests.
+  `../`, `link-out.vx`) and seeds committed in `fuzz/seeds/mcp/` (phase 5: `fuzz/corpus/`
+  is ignored by git and cached in CI, so CI passes `fuzz/seeds/<target>` as a second
+  corpus).
 - **World:** built once per process in a temporary directory: `root/` with `a.vx` (the
   pricing example), `b.md` (a shared block), `sub/c.vx`, `link-in.vx → a.vx`, and on Unix
   `link-out.vx → ../outside.vx`; `outside.vx` beside the root holds the marker
   `SENTINEL_6b1f`. After each input, every file under `root/` is compared **by content**
   with its original and restored if it differs (N15: a same-length `calc` edit within the
   mtime granularity would escape a length-or-mtime check), and anything new under
-  `root/` is removed, so every input starts from the same world. Server limits: 10⁶
+  `root/` is removed, so every input starts from the same world. Server limits: 10⁵
   steps, 256 MiB, 200 ms, 64K output.
 - **Asserts:**
   1. no panic, no hang (CI's `-timeout=10`);
@@ -1709,7 +1713,7 @@ containment (§4.2) doesn't depend on either.
 |---|---|---|
 | U1 | Which revision each client speaks (Claude Code, Claude Desktop, Cursor, VS Code) | Doesn't change the design (D1 serves both). Recorded: phase 1 by `claude mcp list` in a scratch project; the others at H3 |
 | U2 | ~~The exact 2026-07-28 result fields~~ | **Closed in draft 2** (B2): read from the published `schema.json` of all three revisions. `DiscoverResult` and `ListToolsResult` require `ttlMs` and `cacheScope`; every 2026 `Result` requires `resultType`; `serverInfo` goes in `_meta` of every result (SHOULD); `JSONRPCErrorResponse.id` is optional and never `null` (2025-06-18's `JSONRPCError` requires it). §1.2, §2.2–2.3 and SPEC §15.2 follow; phase 1 vendors the three schemas and validates every message against them |
-| U3 | Each client's working directory for a stdio server and its variable forms (`${CLAUDE_PROJECT_DIR:-.}`, `${workspaceFolder}`) | Claude Code: phase 5, `claude mcp list` with each form. Cursor, VS Code: H3. The README shows only forms seen working; otherwise absolute paths |
+| U3 | Each client's working directory for a stdio server and its variable forms (`${CLAUDE_PROJECT_DIR:-.}`, `${workspaceFolder}`) | Claude Code: phase 5, `claude mcp list` with each form. Cursor, VS Code: H3. The README shows only forms seen working; otherwise absolute paths. **Claude Code 2.1.339 (phase 5):** the server's working directory is the one Claude Code started in, and `CLAUDE_PROJECT_DIR` isn't set for MCP servers (in `claude mcp list` or an interactive session), so `${CLAUDE_PROJECT_DIR:-.}` is `.`: from a subdirectory, the subdirectory. Both forms connected; the README keeps `${CLAUDE_PROJECT_DIR:-.}` and says what it resolves to |
 | U4 | Whether npmjs sets `latest` on a package's first `--tag alpha` publish | Seen at H2; nothing depends on it (configs pin) |
 | U5 | Windows GUI clients and `npx` (`npx.cmd`) | D13 avoids it (the `.exe` by path); H3 records it if the human checks on Windows |
 | U6 | Homebrew on GitHub's `ubuntu-22.04` image | Phase 6 CI; fallback: install Homebrew in the job from its pinned installer, or macOS only |
