@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
-const PENDING: &[&str] = &["5c", "6c", "27"];
+const PENDING: &[&str] = &["27"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(120);
@@ -728,8 +728,9 @@ fn cases() -> Vec<Case> {
                 printed.exit(0)?;
                 let mut m = cx.start(&[]);
                 let r = m.call(initialize_request(1, "2025-11-25"));
+                m.notify(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
                 check(
-                    result_of(&r)?["instructions"] == printed.stdout.as_str(),
+                    result_of(&r)?["instructions"].as_str() == printed.stdout.strip_suffix('\n'),
                     || format!("instructions differ from `vinex agent-instructions`: {r}"),
                 )?;
                 let r = m.call(request(2, "tools/list", None));
@@ -814,7 +815,7 @@ fn cases() -> Vec<Case> {
                     Some(json!({"_meta": meta()})),
                 ));
                 check(
-                    result_of(&r)?["instructions"] == printed.stdout.as_str(),
+                    result_of(&r)?["instructions"].as_str() == printed.stdout.strip_suffix('\n'),
                     || format!("instructions differ from `vinex agent-instructions`: {r}"),
                 )
             },
@@ -2937,36 +2938,80 @@ fn fenced_blocks(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// SPEC §15.3's `inputSchema` blocks: one ```json block per tool, each
-/// `{"name": …, "inputSchema": …}`.
+/// SPEC §15.3's `inputSchema` blocks, in order: each the ```json block
+/// that follows (after one blank line) a line `` `vinex_<x>`: ``.
 fn spec_input_schemas() -> Result<Vec<(String, Json)>, String> {
-    let spec = std::fs::read_to_string(manifest().join("SPEC.md")).map_err(|e| e.to_string())?;
-    let start = spec.find("### 15.3 Tools").ok_or("no §15.3")?;
-    let end = spec[start..]
-        .find("### 15.4")
-        .map_or(spec.len(), |k| start + k);
+    let section = spec_section("### 15.3 Tools")?;
+    let lines: Vec<&str> = section.lines().collect();
     let mut out = Vec::new();
-    let mut block: Option<String> = None;
-    for line in spec[start..end].lines() {
-        match &mut block {
-            Some(b) if line.starts_with("```") => {
-                let j: Json = serde_json::from_str(b).map_err(|e| format!("§15.3 block: {e}"))?;
-                let name = j["name"]
-                    .as_str()
-                    .ok_or("a block without name")?
-                    .to_string();
-                out.push((name, j["inputSchema"].clone()));
-                block = None;
-            }
-            Some(b) => {
-                b.push_str(line);
-                b.push('\n');
-            }
-            None if line.starts_with("```json") => block = Some(String::new()),
-            None => {}
+    for (i, line) in lines.iter().enumerate() {
+        let Some(name) = line
+            .strip_prefix('`')
+            .and_then(|l| l.strip_suffix("`:"))
+            .filter(|n| n.starts_with("vinex_"))
+        else {
+            continue;
+        };
+        if lines.get(i + 1) != Some(&"") || lines.get(i + 2) != Some(&"```json") {
+            return Err(format!(
+                "SPEC §15.3: `{name}`: is not followed by a ```json block"
+            ));
+        }
+        let body: Vec<&str> = lines[i + 3..]
+            .iter()
+            .take_while(|l| !l.starts_with("```"))
+            .copied()
+            .collect();
+        let schema = serde_json::from_str(&body.join("\n"))
+            .map_err(|e| format!("SPEC §15.3: `{name}`'s block: {e}"))?;
+        out.push((name.to_string(), schema));
+    }
+    let blocks = blocks_fenced(&section, "```json").len();
+    if blocks != out.len() {
+        return Err(format!(
+            "SPEC §15.3 has {blocks} ```json blocks, {} of them after a tool's name",
+            out.len()
+        ));
+    }
+    for name in SIX {
+        let n = out.iter().filter(|(t, _)| t == name).count();
+        if n != 1 {
+            return Err(format!("SPEC §15.3 has {n} blocks for `{name}`"));
         }
     }
     Ok(out)
+}
+
+/// A case directory for a test outside the acceptance table.
+fn scratch(id: &'static str) -> Cx {
+    Cx {
+        dir: case_dir(id),
+        limit: NO_HANG,
+        crashes: RefCell::new(Vec::new()),
+        timed_out: Cell::new(false),
+    }
+}
+
+/// Drift test 2: SPEC §15.3's input schemas are `tools/list`'s, for the six
+/// tools in order.
+#[test]
+fn drift_2_spec_schemas_are_tools_lists() {
+    let spec = spec_input_schemas().unwrap();
+    let names: Vec<&str> = spec.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, SIX, "SPEC §15.3's blocks");
+    let cx = scratch("drift-2");
+    let mut m = cx.session(&[]).unwrap();
+    let r = m.call(request(2, "tools/list", None));
+    cx.close(m);
+    remove_case_dir(&cx.dir);
+    let list = result_of(&r).unwrap();
+    for (name, schema) in spec {
+        let tool = listed(list, &name).unwrap();
+        assert_eq!(
+            tool["inputSchema"], schema,
+            "{name}: SPEC §15.3 against tools/list"
+        );
+    }
 }
 
 /// What running a case came to.
@@ -3144,6 +3189,132 @@ fn m5_acceptance() {
     results.sort_by_key(|(i, _)| *i);
     let failures: Vec<String> = results.into_iter().filter_map(|(_, o)| o.err()).collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+/// SPEC.md's section under `heading`, up to the next `## ` or `### `
+/// heading outside a fenced block.
+fn spec_section(heading: &str) -> Result<String, String> {
+    let spec = std::fs::read_to_string(manifest().join("SPEC.md")).map_err(|e| e.to_string())?;
+    let mut lines = spec.lines().skip_while(|l| *l != heading);
+    lines
+        .next()
+        .ok_or_else(|| format!("SPEC.md has no `{heading}`"))?;
+    let mut out = String::new();
+    let mut fenced = false;
+    for line in lines {
+        if line.starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced && (line.starts_with("## ") || line.starts_with("### ")) {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The contents of the fenced blocks opened by exactly `fence` in `text`,
+/// each its lines joined with `\n` plus a final `\n`.
+fn blocks_fenced(text: &str, fence: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    // `Some(None)`: inside another block; `Some(Some(b))`: inside one kept.
+    let mut block: Option<Option<String>> = None;
+    for line in text.lines() {
+        match &mut block {
+            Some(b) if line.starts_with("```") => {
+                out.extend(b.take());
+                block = None;
+            }
+            Some(Some(b)) => {
+                b.push_str(line);
+                b.push('\n');
+            }
+            Some(None) => {}
+            None if line.starts_with("```") => {
+                block = Some((line == fence).then(String::new));
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// `vinex agent-instructions`' stdout.
+fn printed_instructions() -> Result<String, String> {
+    let out = common::vinex(["agent-instructions"]).run();
+    if out.code != Some(0) {
+        return Err(format!("agent-instructions: {}", out.describe()));
+    }
+    Ok(out.stdout)
+}
+
+/// Drift test 1: SPEC §15.7's snippet is what `vinex agent-instructions`
+/// prints.
+#[test]
+fn drift_1_spec_instructions_are_the_commands() {
+    let section = spec_section("### 15.7 Agent instructions").unwrap();
+    let blocks = blocks_fenced(&section, "```markdown");
+    assert_eq!(
+        blocks.len(),
+        1,
+        "SPEC §15.7 needs exactly one ```markdown block, has {}",
+        blocks.len()
+    );
+    assert_eq!(blocks[0], printed_instructions().unwrap());
+}
+
+/// Every match of `vinex_[a-z_]+` in `text`.
+fn tool_like_names(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (k, _) in text.match_indices("vinex_") {
+        let rest = &text[k + 6..];
+        let n = rest
+            .find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+            .unwrap_or(rest.len());
+        if n > 0 {
+            out.push(&text[k..k + 6 + n]);
+        }
+    }
+    out
+}
+
+/// Drift test 3: the instructions name every tool, and only tools.
+#[test]
+fn drift_3_instructions_name_the_tools() {
+    let text = printed_instructions().unwrap();
+    for t in vinex::tools::TOOLS {
+        assert!(
+            text.contains(&format!("`{}`", t.name)),
+            "the instructions don't name `{}`",
+            t.name
+        );
+    }
+    for name in tool_like_names(&text) {
+        assert!(
+            vinex::tools::tool(name).is_some(),
+            "the instructions name `{name}`, which isn't a tool"
+        );
+    }
+}
+
+/// Drift test 4: after each tool's first mention, before the next tool's,
+/// the instructions give its command: `` (`vinex <command word>``.
+#[test]
+fn drift_4_instructions_give_each_tools_command() {
+    let text = printed_instructions().unwrap();
+    for t in vinex::tools::TOOLS {
+        let word = t.cli.split_whitespace().nth(1).unwrap();
+        let at = text
+            .find(&format!("`{}`", t.name))
+            .unwrap_or_else(|| panic!("the instructions don't name `{}`", t.name));
+        let after = &text[at + t.name.len() + 2..];
+        let span = &after[..after.find("`vinex_").unwrap_or(after.len())];
+        assert!(
+            span.contains(&format!("(`vinex {word}")),
+            "`{}` isn't followed by (`vinex {word}…`) before the next tool: {span:?}",
+            t.name
+        );
+    }
 }
 
 /// The validator `Mcp` checks every line with: MCP's own schemas.

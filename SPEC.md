@@ -3142,10 +3142,101 @@ including arguments that don't match a tool's schema, is a tool result
 | `vinex_inputs` | `vinex inputs <file>` | never |
 
 Annotations: `vinex_eval`, `vinex_get`, `vinex_check` and `vinex_inputs` are
-`readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint: true`
-(they replace text: `calc` rewrites and removes `# =>` results and computed
-cells) and `idempotentHint: true`; every tool is `openWorldHint: false`. Each tool's `outputSchema` is the report envelope
-(`schema`, `ok`, `errors`, `warnings`).
+`readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint:
+true` (they replace text: `calc` rewrites and removes `# =>` results and
+computed cells) and `idempotentHint: true`; every tool is `openWorldHint:
+false`. Each tool's `outputSchema` is the report envelope (`schema`, `ok`,
+`errors`, `warnings`). Each `inputSchema` (JSON Schema 2020-12) is exactly
+the following; property descriptions are not part of the contract.
+
+`vinex_eval`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "expr": {"type": "string", "description": "A vinex expression: \"1250 * 1.07^12\", \"(42 km/h * 3 h) to mi\""},
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root whose names the expression may use"}
+  },
+  "required": ["expr"],
+  "additionalProperties": false
+}
+```
+
+`vinex_get`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+              "description": "Values, cells or expressions: \"ltv\", \"customers[2].mrr\", \"ltv * 2\""}
+  },
+  "required": ["file", "names"],
+  "additionalProperties": false
+}
+```
+
+`vinex_set`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "assignments": {"type": "object", "additionalProperties": {"type": "string"},
+                    "description": "Target → value, both text: {\"churn\": \"3%/month\", \"customers[2].seats\": \"14\"}"},
+    "rates": {"type": "object", "additionalProperties": {"type": "string"},
+              "description": "Currency → rate: {\"EUR\": \"1.10 USD\"}"},
+    "get": {"type": "array", "items": {"type": "string"},
+            "description": "Values or expressions to show after the change, with what they were"},
+    "write": {"type": "boolean", "default": false, "description": "Save the change to the file"},
+    "force": {"type": "boolean", "default": false, "description": "Allow overriding formulas and computed cells"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+`vinex_check`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "overrides": {"type": "boolean", "default": false, "description": "Also list every per-row override"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+`vinex_calc`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "check": {"type": "boolean", "default": false, "description": "Write nothing; list what would change"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+`vinex_inputs`:
+
+```json
+{
+  "type": "object",
+  "properties": {"file": {"type": "string", "description": "A .vx or Markdown file under the root"}},
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
 
 Values are text: a JSON number where a text is expected is refused, so no
 value passes through binary floating point. `vinex_set`'s `assignments`
@@ -3251,8 +3342,9 @@ read: `nothing to set: give assignments or rates`.
 
 ### 15.7 Agent instructions
 
-`vinex mcp` gives this snippet as its `instructions`; it is also written for
-`CLAUDE.md`, `AGENTS.md`, system prompts and skill files.
+`vinex agent-instructions` prints this snippet for `CLAUDE.md`, `AGENTS.md`,
+system prompts and skill files (with `--json`, as `instructions`). It is also
+the server's `instructions`.
 
 ```markdown
 ## Calculations
@@ -3273,6 +3365,16 @@ you have them, otherwise the `vinex` command.
 - Quote results verbatim (the `display` field). When a result has `"ok": false`,
   read each error's `message` and `hint`: the hint holds corrected code.
 ```
+
+### 15.8 Client configuration
+
+Every configuration pins a version and names the root
+(`npx -y vinex@<version> mcp --root <dir>`). Applications started from a
+desktop (Claude Desktop, Cursor, VS Code) don't inherit the shell's `PATH`:
+give the vinex binary, and the root, as absolute paths, in the
+application's user-level configuration (an absolute path from one machine
+doesn't belong in a file committed to a project). The README lists
+configurations for Claude Code, Claude Desktop, Cursor and VS Code.
 
 ---
 
