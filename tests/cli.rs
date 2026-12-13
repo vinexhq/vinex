@@ -1808,11 +1808,23 @@ fn a_table_whose_cells_run_out_of_a_resource_while_shown_is_a_resource_error() {
         args.extend(["--max-steps", "5"]);
         let (code, out, err) = vinex(&args);
         assert_eq!(code, 2, "{args:?}: {out}{err}");
-        assert!(!err.contains("panicked"), "{args:?}: {err}");
-        assert!(
-            err.starts_with("error[resource]: ") || out.contains("\"code\":\"resource\""),
-            "{args:?}: {out}{err}"
-        );
+        // Only the error: nothing built from the cells left unread.
+        if args.contains(&"--json") {
+            let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let keys: Vec<&String> = j.as_object().unwrap().keys().collect();
+            assert_eq!(
+                keys,
+                ["errors", "ok", "schema", "warnings"],
+                "{args:?}: {out}"
+            );
+            assert_eq!(j["errors"].as_array().unwrap().len(), 1, "{args:?}: {out}");
+            assert_eq!(j["errors"][0]["code"], "resource", "{args:?}: {out}");
+            assert_eq!(err, "", "{args:?}");
+        } else {
+            assert_eq!(out, "", "{args:?}: {err}");
+            assert!(err.starts_with("error[resource]: "), "{args:?}: {err}");
+            assert_eq!(err.lines().count(), 1, "{args:?}: {err}");
+        }
     }
 }
 
