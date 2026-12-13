@@ -2,6 +2,7 @@
 //! `plans/m5-agents-mcp.md` §2). One JSON-RPC message per line; calls run
 //! inline, one at a time, on the thread reading stdin.
 
+use crate::commands::{Output, Surface};
 use crate::root::Root;
 use serde_json::{json, Map, Value as Json};
 use std::io::{BufRead, Write};
@@ -33,7 +34,6 @@ pub struct Config {
 
 /// The protocol state of one connection.
 pub struct Server {
-    #[allow(dead_code)] // the root and limits are read by `tools/call` (task 6)
     config: Config,
     /// The revision `initialize` negotiated; `None` before any.
     negotiated: Option<&'static str>,
@@ -204,9 +204,28 @@ fn line(id: Option<&Json>, body: &str) -> String {
     }
     text.push_str(body);
     text.push('}');
-    let mut out = crate::commands::Output::buffer(usize::MAX);
+    let mut out = Output::buffer(usize::MAX);
     crate::commands::JsonOut::new(&mut out).part(&text);
     String::from_utf8(out.into_json()).unwrap_or_default()
+}
+
+/// A result line whose body is already escaped (a tool's report): only
+/// the id is.
+fn escaped_line(id: &Json, result: &str) -> String {
+    let mut text = line(Some(id), "\"result\":");
+    // `line` closed the object; the result goes before the brace.
+    text.pop();
+    text.reserve(result.len() + 1);
+    text.push_str(result);
+    text.push('}');
+    text
+}
+
+/// What a request answers: a result's JSON text, to be escaped, or one
+/// already escaped (a tool's report, megabytes long, isn't scanned twice).
+enum Reply {
+    Text(String),
+    Escaped(String),
 }
 
 fn error_line(id: Option<&Json>, f: Failure) -> String {
@@ -220,12 +239,24 @@ fn error_line(id: Option<&Json>, f: Failure) -> String {
 /// `fields` (an object's members as JSON text, without braces) as a result
 /// of `era`.
 fn framed(era: Era, fields: &str) -> String {
+    let (open, close) = frame(era);
+    if fields.is_empty() {
+        format!("{open}{}", close.trim_start_matches(','))
+    } else {
+        format!("{open}{fields}{close}")
+    }
+}
+
+/// What goes before and after a result's members (at least one) in `era`.
+fn frame(era: Era) -> (&'static str, String) {
     match era {
-        Era::Initialized => format!("{{{fields}}}"),
+        Era::Initialized => ("{", "}".into()),
         Era::Modern => {
-            let sep = if fields.is_empty() { "" } else { "," };
             let info = json!({"io.modelcontextprotocol/serverInfo": server_info()});
-            format!("{{\"resultType\":\"complete\",{fields}{sep}\"_meta\":{info}}}")
+            (
+                "{\"resultType\":\"complete\",",
+                format!(",\"_meta\":{info}}}"),
+            )
         }
     }
 }
@@ -305,7 +336,8 @@ impl Server {
         }
         let result = self.request(&reading.repeated, &message);
         Some(match result {
-            Ok(body) => line(Some(id), &format!("\"result\":{body}")),
+            Ok(Reply::Text(body)) => line(Some(id), &format!("\"result\":{body}")),
+            Ok(Reply::Escaped(body)) => escaped_line(id, &body),
             Err(f) => error_line(Some(id), f),
         })
     }
@@ -315,7 +347,7 @@ impl Server {
         &mut self,
         repeated: &Option<String>,
         message: &Map<String, Json>,
-    ) -> Result<String, Failure> {
+    ) -> Result<Reply, Failure> {
         if let Some(k) = repeated {
             return Err(fail(
                 -32600,
@@ -378,8 +410,8 @@ impl Server {
                 ));
             }
             _ if modern => Era::Modern,
-            "initialize" => return self.initialize(params),
-            "ping" => return Ok("{}".into()),
+            "initialize" => return self.initialize(params).map(Reply::Text),
+            "ping" => return Ok(Reply::Text("{}".into())),
             "server/discover" => {
                 let m = format!("server/discover needs {PROTOCOL_VERSION} in _meta");
                 return Err(fail(-32602, m));
@@ -391,23 +423,23 @@ impl Server {
             }
         };
         match method {
-            "server/discover" => Ok(framed(
+            "server/discover" => Ok(Reply::Text(framed(
                 era,
                 &members(
                     json!({"supportedVersions": [MODERN], "capabilities": {"tools": {}},
                                 "instructions": crate::tools::INSTRUCTIONS,
                                 "ttlMs": 3_600_000, "cacheScope": "public"}),
                 ),
-            )),
+            ))),
             "tools/list" => {
                 let mut list = json!({"tools": crate::tools::tools_list_json()});
                 if era == Era::Modern {
                     list["ttlMs"] = json!(3_600_000);
                     list["cacheScope"] = json!("public");
                 }
-                Ok(framed(era, &members(list)))
+                Ok(Reply::Text(framed(era, &members(list))))
             }
-            _ => self.tools_call(era, params),
+            _ => self.tools_call(era, params).map(Reply::Escaped),
         }
     }
 
@@ -429,7 +461,9 @@ impl Server {
         .to_string())
     }
 
-    /// `tools/call`: `name` and `arguments` checked; the tool run.
+    /// `tools/call`: `name` and `arguments` checked; the tool run. The
+    /// result is escaped already: the report is, by `JsonOut`, and so is
+    /// its encoding as a JSON string.
     fn tools_call(&mut self, era: Era, params: &Map<String, Json>) -> Result<String, Failure> {
         let Some(name) = params.get("name").and_then(Json::as_str) else {
             return Err(fail(-32602, "tools/call needs a text `name`"));
@@ -439,13 +473,72 @@ impl Server {
             let m = format!("unknown tool `{name}`; the tools are {}", names.join(", "));
             return Err(fail(-32602, m));
         }
-        match params.get("arguments") {
-            None | Some(Json::Object(_)) => {}
+        let args = match params.get("arguments") {
+            None => Map::new(),
+            Some(Json::Object(a)) => a.clone(),
             Some(_) => return Err(fail(-32602, "`arguments` must be an object")),
-        }
-        let _ = era;
-        Err(fail(-32603, format!("{name} is not served yet")))
+        };
+        crate::limits::set(self.config.limits);
+        let max = self.config.max_output;
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::tools::call(name, &args, Surface::Mcp, max)
+        }));
+        let (report, is_error) = match ran {
+            Ok(Some(r)) => r,
+            Ok(None) => return Err(fail(-32603, format!("no tool `{name}` to run"))),
+            Err(panic) => internal(panic.as_ref()),
+        };
+        let report = String::from_utf8(report)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        let text = string_body(&report);
+        // `framed`, written in place: the report can be megabytes.
+        let (open, close) = frame(era);
+        let mut result = String::with_capacity(report.len() + text.len() + 300);
+        result.push_str(open);
+        result.push_str("\"content\":[{\"type\":\"text\",\"text\":\"");
+        result.push_str(&text);
+        drop(text);
+        result.push_str("\"}],\"structuredContent\":");
+        result.push_str(&report);
+        drop(report);
+        result.push_str(&format!(",\"isError\":{is_error}{close}"));
+        Ok(result)
     }
+}
+
+/// `json` (compact JSON, so without a control character) as the inside of
+/// a JSON string: only `\` and `"` change. A plain loop: reports run to
+/// megabytes, and this is several times faster than `str::replace` in a
+/// debug build.
+fn string_body(json: &str) -> String {
+    let bytes = json.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'"' || b == b'\\' {
+            out.extend_from_slice(&bytes[start..i]);
+            out.push(b'\\');
+            start = i;
+        }
+    }
+    out.extend_from_slice(&bytes[start..]);
+    // Only ASCII was inserted, before ASCII characters.
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// The `internal` report of a tool that panicked (none on user input is
+/// the rule): nothing was written, and the server goes on.
+fn internal(panic: &(dyn std::any::Any + Send)) -> (Vec<u8>, bool) {
+    let what = panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".to_string());
+    let message = format!("internal error: {what}; nothing was written (please report this)");
+    let mut out = Output::buffer(usize::MAX);
+    let error = crate::commands::diagnostic("internal", &message, None, None, None, None);
+    crate::commands::print_envelope(&mut out, &[error], &[], &[]);
+    (out.into_json(), true)
 }
 
 /// Serves the lines of `input` (SPEC §15.2): each response is written to
@@ -789,5 +882,67 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn a_call_answers_the_report_in_both_eras() {
+        let mut s = server();
+        let init = json!({"protocolVersion": "2025-11-25"});
+        one(&mut s, &request(1, "initialize", Some(init)));
+        let call = json!({"name": "vinex_eval", "arguments": {"expr": "1 + 1"}});
+        let raw = s
+            .handle_line(request(2, "tools/call", Some(call.clone())).as_bytes())
+            .remove(0);
+        let r: Json = serde_json::from_str(&raw).unwrap();
+        let result = &r["result"];
+        assert_eq!(result["isError"], false, "{r}");
+        assert_eq!(result["structuredContent"]["value"]["display"], "2", "{r}");
+        assert_eq!(result["content"][0]["type"], "text", "{r}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        // The report is spliced in as the CLI wrote it.
+        assert!(
+            raw.contains(&format!(r#""structuredContent":{text}"#)),
+            "{raw}"
+        );
+        let mut call = call;
+        call["_meta"] = meta(json!(MODERN));
+        call["arguments"]["expr"] = json!("29 USD + 7%");
+        let raw = s
+            .handle_line(request(3, "tools/call", Some(call)).as_bytes())
+            .remove(0);
+        assert!(
+            raw.contains(r#""result":{"resultType":"complete","#),
+            "{raw}"
+        );
+        let r: Json = serde_json::from_str(&raw).unwrap();
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let code = &r["result"]["structuredContent"]["errors"][0]["code"];
+        assert_eq!(code, "unit-mismatch", "{r}");
+        assert!(r["result"]["_meta"].is_object(), "{r}");
+    }
+
+    #[test]
+    fn a_panic_in_a_tool_is_an_internal_result_and_the_server_goes_on() {
+        let mut s = server();
+        let call = json!({"_meta": meta(json!(MODERN)), "name": "vinex_eval",
+                          "arguments": {"expr": "1 + 1"}});
+        crate::tools::PANIC_NEXT_CALL.set(true);
+        let r = one(&mut s, &request(1, "tools/call", Some(call.clone())));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let e = &r["result"]["structuredContent"]["errors"][0];
+        assert_eq!(e["code"], "internal", "{r}");
+        assert_eq!(
+            e["message"],
+            "internal error: a test panic; nothing was written (please report this)"
+        );
+        let r = one(&mut s, &request(2, "tools/call", Some(call)));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+    }
+
+    #[test]
+    fn a_report_is_encoded_as_a_json_string() {
+        let report = r#"{"a":"x\\y \"q\" é"}"#;
+        let text = format!("\"{}\"", string_body(report));
+        assert_eq!(serde_json::from_str::<String>(&text).unwrap(), report);
     }
 }

@@ -1,7 +1,8 @@
 //! The MCP tools `vinex mcp` serves (SPEC §15.3): one table for their names,
 //! schemas and annotations, and the agent instructions (SPEC §15.7).
 
-use serde_json::{json, Value as Json};
+use crate::commands::{Output, Surface};
+use serde_json::{json, Map, Value as Json};
 
 /// The agent instructions: `instructions` of `initialize` and
 /// `server/discover` (SPEC §15.7).
@@ -63,6 +64,17 @@ fn output_schema() -> Json {
            "required": ["schema", "ok", "errors", "warnings"]})
 }
 
+impl Tool {
+    /// The names of its arguments, from its `inputSchema`.
+    fn arguments(&self) -> Vec<String> {
+        let schema: Json = serde_json::from_str(self.input_schema).unwrap_or(Json::Null);
+        match &schema["properties"] {
+            Json::Object(p) => p.keys().cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The tool named `name`.
 pub fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
@@ -88,8 +100,109 @@ pub fn tools_list_json() -> Json {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Makes the next [`call`] panic, for the server's backstop's test.
+    pub(crate) static PANIC_NEXT_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Checks the arguments of the tool `name` and runs it: the report's bytes
+/// (at most `out_limit`), and whether its `ok` is false. `None`: no such
+/// tool.
+pub fn call(
+    name: &str,
+    args: &Map<String, Json>,
+    surface: Surface,
+    out_limit: usize,
+) -> Option<(Vec<u8>, bool)> {
+    let t = tool(name)?;
+    #[cfg(test)]
+    if PANIC_NEXT_CALL.take() {
+        panic!("a test panic");
+    }
+    let mut out = Output::buffer(out_limit);
+    let names = t.arguments();
+    if let Some(other) = args.keys().find(|k| !names.contains(k)) {
+        usage(
+            &mut out,
+            &format!("{name} has no argument `{other}`"),
+            Some(&format!("its arguments are {}", names.join(" and "))),
+        );
+    } else if args.get("expr").is_none() {
+        usage(&mut out, &format!("{name} needs `expr`"), Some(TYPES));
+    } else if let Some((key, v)) = args.iter().find(|(_, v)| !v.is_string()) {
+        let (kind, hint) = match v {
+            Json::Number(n) => ("a number", format!("write it as text: \"{n}\"")),
+            Json::Bool(true) => ("true", TYPES.to_string()),
+            Json::Bool(false) => ("false", TYPES.to_string()),
+            Json::Array(_) => ("a list", TYPES.to_string()),
+            Json::Object(_) => ("an object", TYPES.to_string()),
+            _ => ("null", TYPES.to_string()),
+        };
+        usage(
+            &mut out,
+            &format!("`{key}` must be text, not {kind}"),
+            Some(&hint),
+        );
+    } else if args.contains_key("file") {
+        // Temporary: phase 3 resolves `file` under the root.
+        usage(&mut out, "`file` is not supported yet", None);
+    } else if let Some(Json::String(expr)) = args.get("expr") {
+        crate::commands::eval(&mut out, surface, expr, None, true);
+    }
+    Some(report(out))
+}
+
+/// The hint of an argument missing or of the wrong type.
+const TYPES: &str = "its arguments are expr (text) and file (text)";
+
+/// A `usage` tool result: the CLI's `usage_error` report.
+fn usage(out: &mut Output, message: &str, hint: Option<&str>) {
+    crate::commands::usage_error(out, message, hint, true);
+}
+
+/// A report's bytes and whether its `ok` is false.
+fn report(out: Output) -> (Vec<u8>, bool) {
+    let bytes = out.into_json();
+    let is_error = !bytes.starts_with(br#"{"schema":1,"ok":true"#);
+    (bytes, is_error)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `vinex_eval`'s report for `args`, parsed, and its `isError`.
+    fn eval(args: Json) -> (Json, bool) {
+        let args = args.as_object().unwrap().clone();
+        let (bytes, is_error) = call("vinex_eval", &args, Surface::Mcp, usize::MAX).unwrap();
+        (serde_json::from_slice(&bytes).unwrap(), is_error)
+    }
+
+    /// The one `usage` error of a report: its message and hint.
+    fn usage(report: &Json) -> (&str, Option<&str>) {
+        let errors = report["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{report}");
+        let e = &errors[0];
+        assert_eq!(
+            (&e["code"], &e["file"], report["ok"].as_bool()),
+            (&json!("usage"), &Json::Null, Some(false)),
+            "{report}"
+        );
+        (e["message"].as_str().unwrap(), e["hint"].as_str())
+    }
+
+    #[test]
+    fn vinex_eval_needs_expr() {
+        let (r, is_error) = eval(json!({}));
+        assert!(is_error);
+        assert_eq!(
+            usage(&r),
+            (
+                "vinex_eval needs `expr`",
+                Some("its arguments are expr (text) and file (text)")
+            )
+        );
+    }
 
     #[test]
     fn every_input_schema_is_json() {
@@ -98,5 +211,65 @@ mod tests {
             assert_eq!(j["type"], "object", "{}", t.name);
             assert_eq!(j["additionalProperties"], false, "{}", t.name);
         }
+    }
+
+    #[test]
+    fn vinex_eval_has_no_other_argument() {
+        let (r, is_error) = eval(json!({"expr": "1", "wrte": true}));
+        assert!(is_error);
+        assert_eq!(
+            usage(&r),
+            (
+                "vinex_eval has no argument `wrte`",
+                Some("its arguments are expr and file")
+            )
+        );
+    }
+
+    #[test]
+    fn a_number_is_not_text() {
+        let (r, is_error) = eval(json!({"expr": 12}));
+        assert!(is_error);
+        assert_eq!(
+            usage(&r),
+            (
+                "`expr` must be text, not a number",
+                Some(r#"write it as text: "12""#)
+            )
+        );
+    }
+
+    #[test]
+    fn other_values_are_not_text() {
+        let hint = Some("its arguments are expr (text) and file (text)");
+        for (v, kind) in [
+            (json!(true), "true"),
+            (json!(false), "false"),
+            (json!([]), "a list"),
+            (json!({}), "an object"),
+            (Json::Null, "null"),
+        ] {
+            let (r, is_error) = eval(json!({"expr": v}));
+            assert!(is_error);
+            let message = format!("`expr` must be text, not {kind}");
+            assert_eq!(usage(&r), (message.as_str(), hint));
+        }
+    }
+
+    #[test]
+    fn file_is_not_supported_yet() {
+        let (r, is_error) = eval(json!({"expr": "1", "file": "p.vx"}));
+        assert!(is_error);
+        assert_eq!(usage(&r), ("`file` is not supported yet", None));
+    }
+
+    #[test]
+    fn vinex_eval_runs_eval() {
+        let (r, is_error) = eval(json!({"expr": "1 + 1"}));
+        assert!(!is_error, "{r}");
+        assert_eq!(r["value"]["display"], "2", "{r}");
+        let (r, is_error) = eval(json!({"expr": "29 USD + 7%"}));
+        assert!(is_error, "{r}");
+        assert_eq!(r["errors"][0]["code"], "unit-mismatch", "{r}");
     }
 }
