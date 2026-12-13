@@ -352,7 +352,9 @@ pub fn open_root_on(given: Option<&Path>, host: &Host) -> Result<Root, Refusal> 
                         "cannot check the root against the home directory: {HOME_VAR} is `{}`, not a directory",
                         display_path(h)
                     ),
-                    hint: Some(format!("set {HOME_VAR} to your home directory")),
+                    hint: Some(format!(
+                        "set {HOME_VAR} to an existing directory: your home directory, or any directory for a user without one"
+                    )),
                 })
             }
         },
@@ -818,7 +820,7 @@ mod tests {
             );
             assert_eq!(
                 refusal.hint.as_deref(),
-                Some(format!("set {var} to your home directory").as_str())
+                Some(format!("set {var} to an existing directory: your home directory, or any directory for a user without one").as_str())
             );
         }
         let _ = std::fs::remove_dir_all(&dir);

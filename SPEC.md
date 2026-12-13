@@ -3027,7 +3027,8 @@ refused directory is refused too. Everything else is served, other mount
 points included (a devcontainer's `/workspaces/<repo>`,
 `/mnt/c/Users/alice/projects/p`). A home directory that isn't a directory
 (`HOME=/etc/hosts`, or one that doesn't exist) is refused too (`error[path]`):
-the root can't be checked against it. With no home directory known at all
+the root can't be checked against it. The hint asks for an existing directory: a
+service user without a home (`HOME=/nonexistent`) can set any directory. With no home directory known at all
 (`HOME` unset or empty and none from the system), only the filesystem-root
 rule applies, and the server says so on stderr.
 
