@@ -2960,16 +2960,12 @@ fn readme_configurations() -> Outcome {
     for b in fenced_blocks(&readme).iter().filter(|b| b.info == "json") {
         let j: Json = serde_json::from_str(&b.body)
             .map_err(|e| format!("a README json block doesn't parse ({e}):\n{}", b.body))?;
-        // Claude's and Cursor's `mcpServers`, VS Code's `servers`.
-        for (key, all) in ["mcpServers", "servers"]
-            .iter()
-            .filter_map(|k| j[*k].as_object().map(|a| (k, a)))
-        {
+        if let Some(all) = j["mcpServers"].as_object() {
             for (name, server) in all {
                 servers += 1;
                 let args = server["args"].as_array().cloned().unwrap_or_default();
                 check(args.contains(&json!("--root")), || {
-                    format!("{key}.{name} has no --root in its args:\n{}", b.body)
+                    format!("mcpServers.{name} has no --root in its args:\n{}", b.body)
                 })?;
             }
         }

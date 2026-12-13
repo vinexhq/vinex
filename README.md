@@ -235,10 +235,11 @@ Claude Code is started from a terminal and inherits its `PATH`. The project's
 or, to write that file, `claude mcp add --scope project vinex -- npx -y vinex@0.1.0-alpha.2 mcp --root '${CLAUDE_PROJECT_DIR:-.}'`.
 Claude Code asks you to approve a project's server the first time.
 
-The root is the directory Claude Code was started in: Claude Code 2.1.339 doesn't
-set `CLAUDE_PROJECT_DIR` for MCP servers, so `${CLAUDE_PROJECT_DIR:-.}` is `.`,
-the server's working directory. Start Claude Code at the project's top
-directory. Started in a subdirectory, vinex serves only that subdirectory;
+The root is the directory Claude Code was started in. Claude Code sets
+`CLAUDE_PROJECT_DIR` in the server's environment but doesn't expand it in `args`,
+so `${CLAUDE_PROJECT_DIR:-.}` is always `.`: the server's working directory, which
+is where Claude Code started (seen with Claude Code 2.1.339). Start Claude Code at
+the project's top directory. Started in a subdirectory, vinex serves only that subdirectory;
 started in `~/src`, every repository under it. `/` and the home directory are
 refused.
 
@@ -283,16 +284,14 @@ and paste what it prints (the installer puts vinex in `~/.local/bin`); add the
 Quit Claude Desktop and start it again after editing the file. Not yet checked by
 hand with 0.1.0-alpha.2.
 
-### Cursor and VS Code
+### Cursor
 
-Not yet checked by hand. Cursor reads `~/.cursor/mcp.json`, the same
-`mcpServers` object as Claude Desktop's, with the absolute binary path and an
-absolute `--root`. In VS Code, run **MCP: Open User Configuration**; that file
-names its servers under `servers`:
+Not yet checked by hand. Cursor's per-user file is `~/.cursor/mcp.json`; its
+servers need `"type": "stdio"`. Absolute paths, as for Claude Desktop:
 
 ```json
 {
-  "servers": {
+  "mcpServers": {
     "vinex": {
       "type": "stdio",
       "command": "/Users/alice/.local/bin/vinex",
@@ -302,11 +301,16 @@ names its servers under `servers`:
 }
 ```
 
-Keep absolute paths in these per-user files, never in a file committed to a
-project. VS Code also reads a workspace-root `.mcp.json` (offered by
-**MCP: Add Server** with the experimental setting
-`chat.mcp.workspaceRootConfig.enabled`): it is Claude Code's project file above,
-so one committed file can serve both.
+### VS Code
+
+Not yet checked by hand. VS Code's Copilot reads MCP servers from the per-user
+`~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when that is set),
+with the same block as Cursor's above, absolute paths included. VS Code's
+editor-managed `mcp.json` (its `servers` format) is deprecated. A workspace-root
+`.mcp.json`, Claude Code's project file, may be read too, but where VS Code then
+starts the server isn't documented: from the Dock that could be `/`, which vinex
+refuses as a root. Keep absolute paths in per-user files, never in a file
+committed to a project.
 
 ## Prototype status
 
