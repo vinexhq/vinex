@@ -1,0 +1,15 @@
+# The registry npm-check publishes the run's packages to (scripts/npm-check.sh,
+# which copies this file into its scratch directory). Local only: it listens
+# on 127.0.0.1 and has no uplink, so nothing is fetched from the internet.
+storage: ./storage
+auth:
+  htpasswd:
+    file: ./htpasswd
+    max_users: 1
+uplinks: {}
+packages:
+  "**":
+    access: $all
+    publish: $authenticated
+listen: 127.0.0.1:4873
+log: {type: stdout, format: pretty, level: warn}

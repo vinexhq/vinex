@@ -1,0 +1,9 @@
+{
+  "name": "vinex-npm-check-registry",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The local npm registry npm-check publishes vinex's packages to (scripts/npm-check.sh); pinned with its lock file, installed with npm ci --ignore-scripts.",
+  "dependencies": {
+    "verdaccio": "7.2.0"
+  }
+}
