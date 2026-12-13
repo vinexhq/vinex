@@ -3125,11 +3125,24 @@ fn m5_acceptance() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), cases.len(), "case ids repeat");
-    let results: Vec<Outcome> = std::thread::scope(|s| {
-        let handles: Vec<_> = cases.iter().map(|c| s.spawn(move || judge(c))).collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    // As many cases at a time as there are CPUs: every case at once
+    // overloaded CI's runners, and their time bounds failed in turn.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().max(2));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(c) = cases.get(i) else { break };
+                let outcome = judge(c);
+                results.lock().unwrap().push((i, outcome));
+            });
+        }
     });
-    let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(i, _)| *i);
+    let failures: Vec<String> = results.into_iter().filter_map(|(_, o)| o.err()).collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
 }
 
