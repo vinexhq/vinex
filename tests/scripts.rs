@@ -4487,3 +4487,514 @@ fn brew_check_exits_2_on_a_usage_error() {
     }
     assert_eq!(fixture.calls(), Vec::<String>::new());
 }
+
+/// A tap-update test's scratch directory (M5 phase 6 task 4): `release/`
+/// (what the `gh` stub serves for `release download`: the `vinex.rb` and
+/// `sha256.sum` of release 0.1.0-alpha.2, made by `homebrew-formula.sh`),
+/// `bin/` (the `gh` and `brew` stubs), their logs, `out/`, and a scratch
+/// `HOME` and `TMPDIR`.
+struct TapFixture {
+    dir: std::path::PathBuf,
+}
+
+impl TapFixture {
+    fn new(name: &str) -> TapFixture {
+        let fixture = TapFixture {
+            dir: scratch(&format!("tap-{name}")),
+        };
+        for sub in ["release", "bin", "home", "tmp", "root", "work"] {
+            std::fs::create_dir_all(fixture.dir.join(sub)).unwrap();
+        }
+        let release = fixture.dir.join("release");
+        std::fs::write(release.join("sha256.sum"), brew_sums(&BREW_SUMMED)).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out = Command::new("sh")
+            .arg(root.join("scripts/homebrew-formula.sh"))
+            .arg("0.1.0-alpha.2")
+            .arg(release.join("sha256.sum"))
+            .output()
+            .expect("sh runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::write(release.join("vinex.rb"), out.stdout).unwrap();
+        for (stub, text) in [("gh", GH_STUB), ("brew", BREW_STUB)] {
+            std::fs::write(fixture.dir.join("bin").join(stub), text).unwrap();
+            let chmod = Command::new("chmod")
+                .arg("+x")
+                .arg(fixture.dir.join("bin").join(stub))
+                .status()
+                .expect("chmod runs");
+            assert!(chmod.success());
+        }
+        for log in ["gh.log", "brew.log"] {
+            std::fs::write(fixture.dir.join(log), "").unwrap();
+        }
+        fixture
+    }
+
+    /// `sh packaging/homebrew-tap/update.sh <args>` run in `cwd` with the
+    /// stubs first on `PATH`; `{dir}` in an argument is the fixture's
+    /// directory.
+    fn run_in(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String, String) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let dir = self.dir.display().to_string();
+        let mut command = isolated("sh");
+        command
+            .arg(root.join("packaging/homebrew-tap/update.sh"))
+            .args(args.iter().map(|a| a.replace("{dir}", &dir)))
+            .current_dir(cwd)
+            .env("PATH", path)
+            .env("HOME", self.dir.join("home"))
+            .env("TMPDIR", self.dir.join("tmp"))
+            .env("GH_STUB_LOG", self.dir.join("gh.log"))
+            .env("GH_STUB_STORE", self.dir.join("release"))
+            .env("BREW_STUB_LOG", self.dir.join("brew.log"))
+            .env("BREW_STUB_ROOT", self.dir.join("root"));
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let out = command.output().expect("sh runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// `update.sh <args>` run in `work/`.
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        self.run_in(&self.dir.join("work"), args, env)
+    }
+
+    /// The calls a stub (`gh` or `brew`) logged, one line each.
+    fn calls(&self, stub: &str) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join(format!("{stub}.log")))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl Drop for TapFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The flags of the tap's `gh attestation verify`: made by vinex's
+/// release.yml, run on main.
+const TAP_ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
+    --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main";
+
+/// M5 phase 6 (brew-4): `fetch` downloads the release's `vinex.rb` and
+/// `sha256.sum`, verifies both attestations, then checks the formula's
+/// digests, URLs and version against the release.
+#[test]
+fn tap_update_fetch_verifies_both_attestations_then_the_digests() {
+    let fixture = TapFixture::new("fetch");
+    let (code, out, err) = fixture.run(&["fetch", "0.1.0-alpha.2", "out"], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let work = fixture.dir.join("work");
+    assert_eq!(
+        fixture.calls("gh"),
+        [
+            "release download v0.1.0-alpha.2 --repo vinexhq/vinex --pattern vinex.rb \
+             --pattern sha256.sum --dir out"
+                .to_string(),
+            format!("attestation verify out/vinex.rb {TAP_ATTESTATION_FLAGS}"),
+            format!("attestation verify out/sha256.sum {TAP_ATTESTATION_FLAGS}"),
+        ]
+    );
+    assert_eq!(
+        std::fs::read(work.join("out/vinex.rb")).unwrap(),
+        std::fs::read(fixture.dir.join("release/vinex.rb")).unwrap()
+    );
+    assert!(
+        out.ends_with("update: vinex.rb agrees with release v0.1.0-alpha.2's sha256.sum\n"),
+        "{out}"
+    );
+    assert_eq!(files_under(&work), ["out/sha256.sum", "out/vinex.rb"]);
+}
+
+/// M5 phase 6 (brew-4): a formula whose digest for an archive differs from
+/// `sha256.sum`'s is refused, naming the archive.
+#[test]
+fn tap_update_fetch_refuses_a_sha256_that_differs_from_sha256_sum() {
+    let fixture = TapFixture::new("fetch-digest");
+    let formula = fixture.dir.join("release/vinex.rb");
+    let digest = brew_digest("vinex-x86_64-unknown-linux-musl.tar.gz");
+    let text = std::fs::read_to_string(&formula).unwrap();
+    std::fs::write(&formula, text.replace(&digest, &"0".repeat(64))).unwrap();
+    let (code, out, err) = fixture.run(&["fetch", "0.1.0-alpha.2", "out"], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        "update: vinex.rb: sha256 for vinex-x86_64-unknown-linux-musl.tar.gz is not sha256.sum's\n"
+    );
+    assert!(!out.contains("agrees"), "{out}");
+}
+
+/// M5 phase 6 (brew-4): a formula whose attestation doesn't verify is
+/// refused before anything else is checked or reported as passed.
+#[test]
+fn tap_update_fetch_refuses_a_formula_whose_attestation_fails() {
+    let fixture = TapFixture::new("fetch-attestation");
+    let (code, out, err) = fixture.run(
+        &["fetch", "0.1.0-alpha.2", "out"],
+        &[("GH_STUB_ATTEST_FAIL", "vinex.rb")],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("update: the attestation of vinex.rb does not verify\n"),
+        "{err}"
+    );
+    assert_eq!(out, "");
+    assert_eq!(fixture.calls("gh").len(), 2, "{:?}", fixture.calls("gh"));
+
+    let fixture = TapFixture::new("fetch-attestation-sums");
+    let (code, out, err) = fixture.run(
+        &["fetch", "0.1.0-alpha.2", "out"],
+        &[("GH_STUB_ATTEST_FAIL", "sha256.sum")],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.ends_with("update: the attestation of sha256.sum does not verify\n"),
+        "{err}"
+    );
+    assert_eq!(out, "");
+}
+
+/// M5 phase 6 (brew-4): a formula of another release (alpha.1's URLs and
+/// `version`, digests equal to this release's `sha256.sum`), and one whose
+/// only fault is its `version` line, are refused, naming each fault.
+#[test]
+fn tap_update_fetch_refuses_urls_or_a_version_for_another_release() {
+    let fixture = TapFixture::new("fetch-other-release");
+    let formula = fixture.dir.join("release/vinex.rb");
+    let text = std::fs::read_to_string(&formula).unwrap();
+    std::fs::write(&formula, text.replace("0.1.0-alpha.2", "0.1.0-alpha.1")).unwrap();
+    let (code, out, err) = fixture.run(&["fetch", "0.1.0-alpha.2", "out"], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    for archive in &BREW_SUMMED[..4] {
+        let line = format!(
+            "update: vinex.rb: url https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/{archive} is not in release v0.1.0-alpha.2\n"
+        );
+        assert!(err.contains(&line), "{line} in:\n{err}");
+    }
+    assert!(
+        err.contains("update: vinex.rb: version 0.1.0-alpha.1, not 0.1.0-alpha.2\n"),
+        "{err}"
+    );
+    assert!(!out.contains("agrees"), "{out}");
+
+    let fixture = TapFixture::new("fetch-other-version");
+    let formula = fixture.dir.join("release/vinex.rb");
+    let text = std::fs::read_to_string(&formula).unwrap();
+    std::fs::write(
+        &formula,
+        text.replace("  version \"0.1.0-alpha.2\"\n", "  version \"0.1.0\"\n"),
+    )
+    .unwrap();
+    let (code, out, err) = fixture.run(&["fetch", "0.1.0-alpha.2", "out"], &[]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(err, "update: vinex.rb: version 0.1.0, not 0.1.0-alpha.2\n");
+}
+
+/// M5 phase 6 (brew-4): a version that isn't `X.Y.Z[-pre]` (the workflow's
+/// input, typed by a person) is a usage error, before any `gh` call.
+#[test]
+fn tap_update_fetch_exits_2_on_a_bad_version() {
+    let fixture = TapFixture::new("fetch-usage");
+    for args in [
+        &["fetch", "latest", "out"][..],
+        &["fetch", "v0.1.0", "out"],
+        &["fetch", "0.1.0;rm -rf /", "out"],
+        &["fetch", "0.1.0\n0.1.0", "out"],
+        &["fetch", "", "out"],
+        &["fetch", "0.1.0"],
+        &["fetch", "0.1.0", ""],
+        &["publish", "0.1.0", "out"],
+        &[],
+    ] {
+        let (code, out, err) = fixture.run(args, &[]);
+        assert_eq!(code, Some(2), "{args:?}: stdout:\n{out}\nstderr:\n{err}");
+        assert!(err.starts_with("usage: "), "{args:?}: {err}");
+    }
+    assert_eq!(fixture.calls("gh"), Vec::<String>::new());
+}
+
+/// M5 phase 6 (brew-4): `test` puts the formula in a local tap, installs it
+/// (from the public release's URLs), tests and audits it, then uninstalls
+/// it and removes the tap.
+#[test]
+fn tap_update_test_installs_tests_and_audits_in_a_local_tap() {
+    let fixture = TapFixture::new("test");
+    let (code, out, err) = fixture.run(&["test", "{dir}/release/vinex.rb"], &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        fixture.calls("brew"),
+        [
+            "tap-new --no-git vinexhq-update/tap",
+            "--repository vinexhq-update/tap",
+            "install --formula vinexhq-update/tap/vinex",
+            "test vinexhq-update/tap/vinex",
+            "audit --strict --formula vinexhq-update/tap/vinex",
+            "uninstall --formula vinexhq-update/tap/vinex",
+            "untap vinexhq-update/tap",
+        ]
+    );
+
+    // A tap that can't be removed fails the step; the formula tested was
+    // the one given.
+    let fixture = TapFixture::new("test-untap");
+    let (code, out, err) = fixture.run(
+        &["test", "{dir}/release/vinex.rb"],
+        &[("BREW_STUB_FAIL", "untap")],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    let tapped = fixture
+        .dir
+        .join("root/Library/Taps/vinexhq-update/homebrew-tap/Formula/vinex.rb");
+    assert_eq!(
+        std::fs::read(tapped).unwrap(),
+        std::fs::read(fixture.dir.join("release/vinex.rb")).unwrap()
+    );
+}
+
+/// M5 phase 6 (brew-4): a failing `brew test` fails `test`: no audit runs,
+/// and the local tap is still removed.
+#[test]
+fn tap_update_test_stops_at_the_first_failing_brew_step() {
+    let fixture = TapFixture::new("test-fails");
+    let (code, out, err) = fixture.run(
+        &["test", "{dir}/release/vinex.rb"],
+        &[("BREW_STUB_FAIL", "test")],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    let calls = fixture.calls("brew");
+    assert!(!calls.iter().any(|c| c.starts_with("audit")), "{calls:?}");
+    assert_eq!(calls.last().unwrap(), "untap vinexhq-update/tap");
+    assert!(!out.contains("passes"), "{out}");
+}
+
+impl TapFixture {
+    /// `git <args>` in `dir`, isolated; its trimmed stdout.
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = isolated("git")
+            .args([
+                "-c",
+                "user.name=Maintainer",
+                "-c",
+                "user.email=m@example.com",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", self.dir.join("home"))
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A bare `origin.git` whose `main` has one commit (the tap's README),
+    /// cloned as `work/tap`, as update.yml's checkout leaves it.
+    fn tap_repo(&self) -> std::path::PathBuf {
+        let origin = self.dir.join("origin.git");
+        let seed = self.dir.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        self.git(
+            &self.dir,
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        self.git(&seed, &["init", "-q", "-b", "main"]);
+        std::fs::write(seed.join("README.md"), "# vinex's Homebrew tap\n").unwrap();
+        self.git(&seed, &["add", "README.md"]);
+        self.git(&seed, &["commit", "-q", "-m", "the tap"]);
+        self.git(&seed, &["push", "-q", origin.to_str().unwrap(), "main"]);
+        let work = self.dir.join("work");
+        self.git(&work, &["clone", "-q", origin.to_str().unwrap(), "tap"]);
+        work.join("tap")
+    }
+
+    /// `origin`'s `main`: `<subject>|<author name> <author email>` per commit,
+    /// newest first.
+    fn origin_log(&self) -> Vec<String> {
+        self.git(
+            &self.dir.join("origin.git"),
+            &["log", "--format=%s|%an <%ae>", "main"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    }
+}
+
+/// M5 phase 6 (brew-4): a formula the tap doesn't have yet (the first
+/// release) is committed by github-actions[bot] as `vinex <version>` and
+/// pushed to `main`; the commit changes only `Formula/vinex.rb`.
+#[test]
+fn tap_update_commit_commits_and_pushes_a_new_formula() {
+    let fixture = TapFixture::new("commit");
+    let tap = fixture.tap_repo();
+    let (code, out, err) = fixture.run_in(
+        &tap,
+        &["commit", "{dir}/release/vinex.rb", "0.1.0-alpha.2"],
+        &[],
+    );
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        fixture.origin_log(),
+        [
+            "vinex 0.1.0-alpha.2|github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
+            "the tap|Maintainer <m@example.com>",
+        ]
+    );
+    let origin = fixture.dir.join("origin.git");
+    assert_eq!(
+        fixture.git(&origin, &["show", "--format=", "--name-status", "main"]),
+        "A\tFormula/vinex.rb"
+    );
+    assert_eq!(
+        fixture.git(&origin, &["show", "main:Formula/vinex.rb"]),
+        std::fs::read_to_string(fixture.dir.join("release/vinex.rb"))
+            .unwrap()
+            .trim()
+    );
+}
+
+/// M5 phase 6 (brew-4): re-dispatching for the version the tap already has
+/// (a `commit` job re-run after its push) commits and pushes nothing.
+#[test]
+fn tap_update_commit_skips_an_unchanged_formula() {
+    let fixture = TapFixture::new("commit-same");
+    let tap = fixture.tap_repo();
+    let args = ["commit", "{dir}/release/vinex.rb", "0.1.0-alpha.2"];
+    let (code, out, err) = fixture.run_in(&tap, &args, &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let before = fixture.origin_log();
+    let head = fixture.git(&tap, &["rev-parse", "HEAD"]);
+    let (code, out, err) = fixture.run_in(&tap, &args, &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        out,
+        "update: Formula/vinex.rb is already vinex 0.1.0-alpha.2\n"
+    );
+    assert_eq!(fixture.origin_log(), before);
+    assert_eq!(fixture.git(&tap, &["rev-parse", "HEAD"]), head);
+}
+
+/// M5 phase 6 (brew-4): a push that fails (origin gone) fails `commit`; a
+/// bad version is a usage error before the tap is touched.
+#[test]
+fn tap_update_commit_fails_when_git_fails() {
+    let fixture = TapFixture::new("commit-push");
+    let tap = fixture.tap_repo();
+    std::fs::rename(fixture.dir.join("origin.git"), fixture.dir.join("gone.git")).unwrap();
+    let (code, out, err) = fixture.run_in(
+        &tap,
+        &["commit", "{dir}/release/vinex.rb", "0.1.0-alpha.2"],
+        &[],
+    );
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.ends_with("update: git push failed\n"), "{err}");
+
+    let fixture = TapFixture::new("commit-usage");
+    let tap = fixture.tap_repo();
+    for args in [
+        &["commit", "{dir}/release/vinex.rb", "latest"][..],
+        &["commit", "{dir}/release/vinex.rb"],
+        &["commit", "", "0.1.0-alpha.2"],
+    ] {
+        let (code, out, err) = fixture.run_in(&tap, args, &[]);
+        assert_eq!(code, Some(2), "{args:?}: stdout:\n{out}\nstderr:\n{err}");
+    }
+    assert!(!tap.join("Formula").exists());
+}
+
+/// The lines of job `name` in a workflow (from `  <name>:` to the next job
+/// or the end).
+fn workflow_job<'a>(workflow: &'a str, name: &str) -> Vec<&'a str> {
+    let mut lines = workflow
+        .lines()
+        .skip_while(|l| *l != "jobs:")
+        .skip_while(|l| *l != format!("  {name}:"));
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("no job {name}:\n{workflow}"));
+    std::iter::once(first)
+        .chain(lines.take_while(|l| {
+            l.is_empty() || l.starts_with("   ") || l.trim_start().starts_with('#')
+        }))
+        .collect()
+}
+
+/// M5 phase 6 (brew-4, design S15): the tap's update.yml commits only after
+/// the formula passed its tests on both runners; only `commit` can write;
+/// the typed version reaches the scripts through `env:`, never interpolated
+/// into a `run:` block.
+#[test]
+fn tap_update_yml_commits_only_after_both_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow =
+        std::fs::read_to_string(root.join("packaging/homebrew-tap/.github/workflows/update.yml"))
+            .unwrap();
+    let commit = workflow_job(&workflow, "commit");
+    let needs: Vec<&str> = commit
+        .iter()
+        .filter(|l| l.trim_start().starts_with("needs:"))
+        .copied()
+        .collect();
+    assert_eq!(needs, ["    needs: [fetch, test]"], "{commit:#?}");
+    for job in ["fetch", "test", "commit"] {
+        let writes = workflow_job(&workflow, job)
+            .iter()
+            .any(|l| l.trim() == "contents: write");
+        assert_eq!(writes, job == "commit", "{job}");
+    }
+    assert_eq!(workflow.matches("contents: write").count(), 1);
+    let test = workflow_job(&workflow, "test");
+    assert!(
+        test.iter()
+            .any(|l| l.trim() == "runner: [macos-15, ubuntu-22.04]"),
+        "{test:#?}"
+    );
+    // A `run:` block: its line and the more indented lines after it.
+    let lines: Vec<&str> = workflow.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(at) = line.find("run:") else {
+            continue;
+        };
+        let indent = line.len() - line.trim_start().len();
+        let mut block = vec![&line[at..]];
+        block.extend(
+            lines[i + 1..]
+                .iter()
+                .take_while(|l| l.trim().is_empty() || l.len() - l.trim_start().len() > indent),
+        );
+        for l in block {
+            assert!(!l.contains("${{"), "an expression in a run: block: {l}");
+        }
+    }
+    assert!(
+        workflow.contains("VERSION: ${{ inputs.version }}"),
+        "{workflow}"
+    );
+}

@@ -1,0 +1,179 @@
+#!/bin/sh
+# Publishes a vinex release's formula in this tap. update.yml runs it, from
+# the tap's root, one subcommand per job:
+#
+#   sh update.sh fetch  <version> <out-dir>
+#   sh update.sh test   <formula>
+#   sh update.sh commit <formula> <version>
+#
+# fetch: downloads the release's vinex.rb and sha256.sum into <out-dir>,
+#   verifies both were made by vinex's release.yml on main (their
+#   attestations), then checks vinex.rb agrees with the release.
+# test: puts <formula> in a local tap (vinexhq-update/tap, never this one),
+#   installs it (from the release's URLs), runs its test block and
+#   `brew audit --strict`; stops at the first failure. Then uninstalls it
+#   and removes the local tap, whatever happened.
+# commit: copies <formula> to Formula/vinex.rb, commits it as
+#   github-actions[bot] ("vinex <version>") and pushes to main; an
+#   unchanged formula (a re-run) is left as it is.
+#
+# Exits 1 when a step fails, 2 on a usage error. Needs gh (GH_TOKEN) for
+# fetch, brew for test, git (with push access) for commit.
+# The tap's files are written in vinex's repository (packaging/homebrew-tap/),
+# where tests/scripts.rs runs this script against stubs.
+
+set -u
+# No globbing: file names are data.
+set -f
+
+usage() {
+    echo "usage: sh $0 fetch <version> <out-dir>" >&2
+    echo "       sh $0 test <formula>" >&2
+    echo "       sh $0 commit <formula> <version>" >&2
+    exit 2
+}
+
+fail() {
+    echo "update: $*" >&2
+    exit 1
+}
+
+repo=vinexhq/vinex
+
+# check_version <v>: X.Y.Z or X.Y.Z-<pre>, as vinex's release tags are
+# (without the v).
+check_version() {
+    case "$1" in
+    "" | *[!0-9A-Za-z.-]*) usage ;;
+    esac
+    # Matched in awk, without a pipe into `grep -q`. The version is ARGV[1],
+    # read in BEGIN: no file is opened.
+    awk 'BEGIN { exit !(ARGV[1] ~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/) }' "$1" || usage
+}
+
+# agrees <sha256.sum> <vinex.rb> <version>: vinex.rb is release <version>'s
+# formula: each of the four Unix archives has one `url`, in that release,
+# and its `sha256` is sha256.sum's; its `version` is <version>. Names each
+# fault.
+agrees() {
+    awk -v version="$3" -v base="https://github.com/$repo/releases/download/v$3/" '
+    BEGIN {
+        n = split("vinex-aarch64-apple-darwin.tar.gz vinex-x86_64-apple-darwin.tar.gz " \
+            "vinex-aarch64-unknown-linux-musl.tar.gz vinex-x86_64-unknown-linux-musl.tar.gz", want, " ")
+    }
+    # The value of a `key "value"` line.
+    function value(s) {
+        sub(/^ *[a-z0-9]+ "/, "", s)
+        sub(/" *$/, "", s)
+        return s
+    }
+    # sha256.sum: `<64 lowercase hex digits> *<name>` lines.
+    FNR == NR {
+        digest = substr($0, 1, 64)
+        if (length($0) > 66 && substr($0, 65, 1) == " " && substr($0, 66, 1) ~ /[ *]/ &&
+            digest !~ /[^0123456789abcdef]/) {
+            name = substr($0, 67)
+            sums[name] = (name in sums) ? "repeated" : digest
+        }
+        next
+    }
+    /^ *url "[^"]*" *$/ {
+        url = value($0)
+        current = url
+        sub(/.*\//, "", current)
+        urls[current]++
+        if (url != base current) {
+            print "update: vinex.rb: url " url " is not in release v" version > "/dev/stderr"
+            status = 1
+        }
+        next
+    }
+    /^ *version "[^"]*" *$/ {
+        versions = versions (versions == "" ? "" : " ") value($0)
+        next
+    }
+    /^ *sha256 "[^"]*" *$/ {
+        if (current != "") {
+            got[current] = (current in got) ? "repeated" : value($0)
+            current = ""
+        }
+        next
+    }
+    END {
+        for (i = 1; i <= n; i++) {
+            name = want[i]
+            if (urls[name] != 1 || got[name] == "" || got[name] != sums[name] || sums[name] == "repeated") {
+                print "update: vinex.rb: sha256 for " name " is not sha256.sum'"'"'s" > "/dev/stderr"
+                status = 1
+            }
+        }
+        if (versions != version) {
+            print "update: vinex.rb: version " (versions == "" ? "missing" : versions) ", not " version > "/dev/stderr"
+            status = 1
+        }
+        exit status
+    }' "$1" "$2"
+}
+
+[ $# -ge 1 ] || usage
+command=$1
+shift
+
+case "$command" in
+fetch)
+    [ $# -eq 2 ] && [ -n "$2" ] || usage
+    version=$1
+    out=$2
+    check_version "$version"
+    gh release download "v$version" --repo "$repo" --pattern vinex.rb --pattern sha256.sum \
+        --dir "$out" || fail "cannot download vinex.rb and sha256.sum of release v$version"
+    for f in vinex.rb sha256.sum; do
+        gh attestation verify "$out/$f" --repo "$repo" \
+            --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main ||
+            fail "the attestation of $f does not verify"
+    done
+    agrees "$out/sha256.sum" "$out/vinex.rb" "$version" || exit 1
+    echo "update: vinex.rb agrees with release v$version's sha256.sum"
+    ;;
+test)
+    [ $# -eq 1 ] && [ -n "$1" ] || usage
+    formula=$1
+    tap=vinexhq-update/tap
+    status=0
+    brew tap-new --no-git "$tap" || fail "brew tap-new $tap failed"
+    if repository=$(brew --repository "$tap") &&
+        cp "$formula" "$repository/Formula/vinex.rb" &&
+        brew install --formula "$tap/vinex" &&
+        brew test "$tap/vinex" &&
+        brew audit --strict --formula "$tap/vinex"; then
+        echo "update: $formula installs, passes its test and its audit"
+    else
+        echo "update: $formula failed (above)" >&2
+        status=1
+    fi
+    brew uninstall --formula "$tap/vinex" || true
+    brew untap "$tap" || status=1
+    exit "$status"
+    ;;
+commit)
+    [ $# -eq 2 ] && [ -n "$1" ] || usage
+    formula=$1
+    version=$2
+    check_version "$version"
+    if ! mkdir -p Formula || ! cp "$formula" Formula/vinex.rb; then
+        fail "cannot copy $formula to Formula/vinex.rb"
+    fi
+    git add Formula/vinex.rb || fail "git add failed"
+    # Staged, so a formula the tap doesn't have yet counts as a change.
+    if git diff --cached --quiet -- Formula/vinex.rb; then
+        echo "update: Formula/vinex.rb is already vinex $version"
+        exit 0
+    fi
+    git -c user.name='github-actions[bot]' \
+        -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+        commit -q -m "vinex $version" || fail "git commit failed"
+    git push origin HEAD:main || fail "git push failed"
+    echo "update: Formula/vinex.rb is vinex $version"
+    ;;
+*) usage ;;
+esac
