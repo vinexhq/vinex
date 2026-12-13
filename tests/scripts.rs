@@ -3152,3 +3152,29 @@ fn npm_packages_says_alpha1_has_no_mcp_server() {
         }
     }
 }
+
+/// M5 phase 2 (review S4): a relative directory (`out`, no slash) reaches
+/// `npm publish` as an absolute path. npm reads `out/npm-vinex.tgz` as the
+/// GitHub repository `out/npm-vinex.tgz`, not as a file.
+#[test]
+fn npm_publish_passes_npm_an_absolute_tarball_path() {
+    let fixture = NpmFixture::tarballs("publish-relative");
+    let (code, out, err) = fixture.script(
+        "npm-publish.sh",
+        &["out".as_ref(), ALPHA.as_ref(), "alpha".as_ref()],
+        &[("NPM_PUBLISH_INTERVAL_S", "0")],
+    );
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let published = fixture.published();
+    assert_eq!(published.len(), 7, "{published:#?}");
+    let out_dir = std::fs::canonicalize(fixture.out()).unwrap();
+    for call in &published {
+        let tarball = Path::new(call.split(' ').next().unwrap());
+        assert!(tarball.is_absolute(), "{call}");
+        assert_eq!(
+            std::fs::canonicalize(tarball.parent().unwrap()).unwrap(),
+            out_dir,
+            "{call}"
+        );
+    }
+}

@@ -66,6 +66,10 @@ case "$tries$interval" in
 *[!0-9]*) usage ;;
 esac
 
+# An absolute directory: npm reads `out/npm-vinex.tgz` as the GitHub
+# repository out/npm-vinex.tgz, not as a file (review S4).
+dir=$(CDPATH='' cd -- "$dir" && pwd) || fail "no directory $1"
+
 python=python3
 if ! command -v python3 >/dev/null 2>&1; then python=python; fi
 
