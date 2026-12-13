@@ -2188,6 +2188,56 @@ impl NpmFixture {
         )
     }
 
+    /// A fixture whose stub `gh` serves the six archives as release
+    /// `v0.1.0-alpha.1`'s, with their `sha256.sum` (dist's `<digest>
+    /// *<name>` lines, and a line for an archive not downloaded).
+    fn released(name: &str) -> NpmFixture {
+        let fixture = NpmFixture::new(name);
+        let store = fixture.dir.join("gh-store");
+        std::fs::create_dir(&store).unwrap();
+        let mut sums = String::new();
+        for (target, kind, _) in NPM_TARGETS {
+            let archive = format!("vinex-{target}.{kind}");
+            std::fs::copy(fixture.distrib().join(&archive), store.join(&archive)).unwrap();
+            sums.push_str(&format!("{} *{archive}\n", sha256(&store.join(&archive))));
+        }
+        sums.push_str(&format!("{} *source.tar.gz\n\n", "0".repeat(64)));
+        std::fs::write(store.join("sha256.sum"), sums).unwrap();
+        std::fs::remove_dir_all(fixture.distrib()).unwrap();
+        let gh = fixture.dir.join("bin").join("gh");
+        std::fs::write(&gh, GH_STUB).unwrap();
+        let chmod = Command::new("chmod")
+            .arg("+x")
+            .arg(&gh)
+            .status()
+            .expect("chmod runs");
+        assert!(chmod.success());
+        fixture
+    }
+
+    /// `sh scripts/npm-packages.sh --release v0.1.0-alpha.1 <out>`.
+    fn release(&self, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let out = self.out();
+        self.script(
+            "npm-packages.sh",
+            &[
+                "--release".as_ref(),
+                "v0.1.0-alpha.1".as_ref(),
+                out.as_os_str(),
+            ],
+            env,
+        )
+    }
+
+    /// The stub `gh`'s calls, one line each.
+    fn gh_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("gh.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The stub `npm`'s calls, one line each.
     fn npm_calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("npm.log"))
@@ -2874,4 +2924,112 @@ fn mcp_smoke_waits_before_closing() {
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert!(out.starts_with("mcp-smoke: ok (1 tools)"), "{out}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// M5 phase 2: `--release` downloads a release's archives, checks them
+/// against its sha256.sum and verifies each one's attestation, then builds
+/// the packages at the tag's version.
+#[test]
+fn npm_packages_release_verifies_before_staging() {
+    let fixture = NpmFixture::released("release-ok");
+    let (code, out, err) = fixture.release(&[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let calls = fixture.gh_calls();
+    assert_eq!(calls.len(), 7, "{calls:#?}");
+    assert!(
+        calls[0].starts_with("release download v0.1.0-alpha.1 --repo vinexhq/vinex "),
+        "{}",
+        calls[0]
+    );
+    let mut verified: Vec<String> = Vec::new();
+    for call in &calls[1..] {
+        let rest = call.strip_prefix("attestation verify ").expect(call);
+        let (file, flags) = rest.split_once(' ').unwrap();
+        assert_eq!(
+            flags,
+            "--repo vinexhq/vinex --signer-workflow vinexhq/vinex/.github/workflows/release.yml \
+             --source-ref refs/heads/main"
+        );
+        verified.push(
+            Path::new(file)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    verified.sort();
+    let mut archives: Vec<String> = NPM_TARGETS
+        .iter()
+        .map(|(t, k, _)| format!("vinex-{t}.{k}"))
+        .collect();
+    archives.sort();
+    assert_eq!(verified, archives);
+    let packs = fixture.npm_calls();
+    assert_eq!(
+        packs.iter().filter(|c| c.contains(": pack ")).count(),
+        7,
+        "{packs:#?}"
+    );
+    for key in ["vinex", "linux-x64"] {
+        let manifest = std::fs::read_to_string(fixture.staged(key).join("package.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert_eq!(manifest["version"], ALPHA);
+    }
+    assert_eq!(
+        std::fs::read_to_string(fixture.staged("linux-x64").join("bin/vinex")).unwrap(),
+        "binary of x86_64-unknown-linux-musl\n"
+    );
+}
+
+/// M5 phase 2: an archive whose attestation doesn't verify stops `--release`
+/// before anything is packed; every archive is still checked.
+#[test]
+fn npm_packages_release_stops_on_a_failed_attestation() {
+    let fixture = NpmFixture::released("release-attest");
+    let archive = "vinex-x86_64-pc-windows-msvc.zip";
+    let (code, out, err) = fixture.release(&[("GH_STUB_ATTEST_FAIL", archive)]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.contains(&format!(
+            "npm-packages: the attestation of {archive} does not verify\n"
+        )),
+        "{err}"
+    );
+    assert_eq!(fixture.gh_calls().len(), 7, "{:#?}", fixture.gh_calls());
+    assert!(fixture.npm_calls().is_empty(), "{:#?}", fixture.npm_calls());
+    assert!(!fixture.out().join("staging").exists());
+}
+
+/// M5 phase 2: an archive that isn't the one sha256.sum names stops
+/// `--release` before any attestation or `npm pack`.
+#[test]
+fn npm_packages_release_stops_on_a_checksum_mismatch() {
+    let fixture = NpmFixture::released("release-sum");
+    let archive = "vinex-aarch64-unknown-linux-musl.tar.gz";
+    let (code, out, err) = fixture.release(&[("GH_STUB_CORRUPT", archive)]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert_eq!(
+        err,
+        format!("npm-packages: {archive} does not match release v0.1.0-alpha.1's sha256.sum\n")
+    );
+    assert_eq!(fixture.gh_calls().len(), 1, "{:#?}", fixture.gh_calls());
+    assert!(fixture.npm_calls().is_empty(), "{:#?}", fixture.npm_calls());
+    assert!(!fixture.out().join("staging").exists());
+}
+
+/// M5 phase 2: `--release` takes a release tag.
+#[test]
+fn npm_packages_release_exits_2_on_a_malformed_tag() {
+    let fixture = NpmFixture::released("release-usage");
+    for tag in ["0.1.0-alpha.1", "v1", "v0.1.0;x", "v"] {
+        let (code, _, err) = fixture.script(
+            "npm-packages.sh",
+            &["--release".as_ref(), tag.as_ref(), "out".as_ref()],
+            &[],
+        );
+        assert_eq!(code, Some(2), "{tag}: {err}");
+        assert!(err.starts_with("usage: sh "), "{err}");
+    }
+    assert!(fixture.gh_calls().is_empty());
 }

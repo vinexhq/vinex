@@ -5,6 +5,7 @@
 # No package has an install script.
 #
 #   sh scripts/npm-packages.sh <distrib> <version> <out>
+#   sh scripts/npm-packages.sh --release <tag> <out>
 #
 # <distrib> holds the six archives (vinex-<target>.tar.gz or .zip). Each
 # package is staged in <out>/staging/<key>/ (`vinex` for the launcher's) and
@@ -13,8 +14,15 @@
 # one `<asset> <integrity>` line each (npm's dist.integrity, sha512-<base64>),
 # sorted by name.
 #
+# The --release form builds them from a published release's archives instead:
+# `gh release download <tag> --repo vinexhq/vinex` of the six and sha256.sum,
+# each archive checked against sha256.sum, then `gh attestation verify` (made
+# by release.yml, run on main), at <tag>'s version (without the `v`). Any
+# failed check exits 1 before anything is staged.
+#
 # Exits 1 on a missing archive (naming it, before anything is staged) or a
-# failed step; 2 on a usage error. Needs npm, tar, unzip and python3.
+# failed step; 2 on a usage error. Needs npm, tar, unzip and python3 (and gh
+# for --release).
 
 set -u
 # No globbing: file names are data.
@@ -22,6 +30,7 @@ set -f
 
 usage() {
     echo "usage: sh $0 <distrib> <version> <out>" >&2
+    echo "       sh $0 --release <tag> <out>" >&2
     exit 2
 }
 
@@ -31,8 +40,19 @@ fail() {
 }
 
 [ $# -eq 3 ] || usage
-distrib=$1
-version=$2
+release=""
+if [ "$1" = --release ]; then
+    release=$2
+    case "$release" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) usage ;;
+    esac
+    version=${release#v}
+    distrib=""
+else
+    distrib=$1
+    version=$2
+fi
 out=$3
 # The version goes into JSON and a JavaScript string as it is.
 case "$version" in
@@ -52,6 +72,35 @@ aarch64-pc-windows-msvc zip win32-arm64 win32 arm64 Windows vinex.exe"
 python=python3
 if ! command -v python3 >/dev/null 2>&1; then python=python; fi
 
+scratch=$(mktemp -d) || exit 1
+# shellcheck disable=SC2329 # called by the EXIT trap
+cleanup() {
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# The SHA-256 of a file (macOS has shasum, not always sha256sum).
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
+repo=vinexhq/vinex
+if [ -n "$release" ]; then
+    distrib="$scratch/release"
+    set -- release download "$release" --repo "$repo" --dir "$distrib" --pattern sha256.sum
+    while read -r target kind _; do
+        set -- "$@" --pattern "vinex-$target.$kind"
+    done <<EOF
+$targets
+EOF
+    gh "$@" || fail "cannot download release $release's archives"
+fi
+
 # Every archive first: nothing is staged when one is missing.
 missing=0
 while read -r target kind _; do
@@ -64,13 +113,34 @@ $targets
 EOF
 [ "$missing" -eq 0 ] || exit 1
 
-scratch=$(mktemp -d) || exit 1
-# shellcheck disable=SC2329 # called by the EXIT trap
-cleanup() {
-    rm -rf "$scratch"
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+# A release's archives: each is the one sha256.sum names, and was made by
+# release.yml, run on main. Every archive is checked; any failure stops here.
+if [ -n "$release" ]; then
+    [ -f "$distrib/sha256.sum" ] || fail "release $release has no sha256.sum"
+    bad=0
+    while read -r target kind _; do
+        archive="vinex-$target.$kind"
+        want=$(awk -v n="*$archive" '$2 == n { print $1 }' "$distrib/sha256.sum")
+        if [ -z "$want" ] || [ "$want" != "$(sha256 "$distrib/$archive")" ]; then
+            echo "npm-packages: $archive does not match release $release's sha256.sum" >&2
+            bad=1
+        fi
+    done <<EOF
+$targets
+EOF
+    [ "$bad" -eq 0 ] || exit 1
+    while read -r target kind _; do
+        archive="vinex-$target.$kind"
+        if ! gh attestation verify "$distrib/$archive" --repo "$repo" \
+            --signer-workflow "$repo/.github/workflows/release.yml" --source-ref refs/heads/main; then
+            echo "npm-packages: the attestation of $archive does not verify" >&2
+            bad=1
+        fi
+    done <<EOF
+$targets
+EOF
+    [ "$bad" -eq 0 ] || exit 1
+fi
 
 mkdir -p "$out/staging" || exit 1
 
