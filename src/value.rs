@@ -375,10 +375,11 @@ impl TableVal {
     }
 
     /// The cells once read; none before (the evaluator reads them before
-    /// anything that shows or computes with them).
+    /// anything that shows or computes with them, unless a resource limit
+    /// stopped it: then what is built is dropped for the `resource` error).
     pub fn loaded(&self) -> &[Vec<Value>] {
         debug_assert!(
-            self.cells.get().is_some(),
+            self.cells.get().is_some() || crate::limits::exceeded().is_some(),
             "table cells used before reading"
         );
         self.cells.get().map(Vec::as_slice).unwrap_or_default()
@@ -400,7 +401,10 @@ pub struct RowVal {
 impl RowVal {
     /// The cells once read (see [`TableVal::loaded`]).
     pub fn loaded(&self) -> &[Value] {
-        debug_assert!(self.vals.get().is_some(), "row cells used before reading");
+        debug_assert!(
+            self.vals.get().is_some() || crate::limits::exceeded().is_some(),
+            "row cells used before reading"
+        );
         self.vals.get().map(Vec::as_slice).unwrap_or_default()
     }
 }

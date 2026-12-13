@@ -1708,6 +1708,34 @@ fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
 }
 
 #[test]
+fn a_table_whose_cells_run_out_of_a_resource_while_shown_is_a_resource_error() {
+    // The limit runs out while the table's cells are read for display, after
+    // the table itself was found: once a panic in debug builds ("table cells
+    // used before reading"), as with a 200,000-row table under 128M.
+    let f = temp_copy(
+        "cells_out_of_steps.vx",
+        "# vinex 0.1\ntable t\n| v | w = v * 2 |\n| - | - |\n| 1 |  |\n| 2 |  |\n| 3 |  |\n",
+    );
+    let p = f.to_str().unwrap();
+    for args in [
+        &["get", p, "t"][..],
+        &["get", p, "t", "--json"],
+        &["eval", "t", "--file", p],
+        &["eval", "t", "--file", p, "--json"],
+    ] {
+        let mut args = args.to_vec();
+        args.extend(["--max-steps", "5"]);
+        let (code, out, err) = vinex(&args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+        assert!(!err.contains("panicked"), "{args:?}: {err}");
+        assert!(
+            err.starts_with("error[resource]: ") || out.contains("\"code\":\"resource\""),
+            "{args:?}: {out}{err}"
+        );
+    }
+}
+
+#[test]
 fn a_command_that_takes_longer_than_its_timeout_stops_and_every_file_left_fails() {
     // A 200,000-row running balance: seconds of work in a debug build.
     let mut text =
