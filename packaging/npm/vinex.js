@@ -57,11 +57,21 @@ if (result.error) {
   }
   fail(`cannot run ${binary}: ${result.error.message}`, `npm install vinex@${VERSION} --include=optional`);
 }
+// Signals whose default action in Node ends the process. Not SIGUSR1, which
+// opens Node's inspector, nor SIGPIPE, which Node ignores.
+const ENDING = ["SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE",
+  "SIGKILL", "SIGSEGV", "SIGTERM", "SIGALRM", "SIGUSR2", "SIGXCPU", "SIGXFSZ", "SIGVTALRM",
+  "SIGPROF", "SIGSYS"];
 if (result.signal) {
-  // The child was killed by a signal: so is the launcher, as a shell shows it.
-  process.kill(process.pid, result.signal);
-  // Should the signal be caught or ignored, the shell's convention.
-  setTimeout(() => process.exit(128 + (os.constants.signals[result.signal] || 0)), 1000);
+  const code = 128 + (os.constants.signals[result.signal] || 0);
+  if (ENDING.includes(result.signal)) {
+    // The child was killed by a signal: so is the launcher, as a shell shows it.
+    process.kill(process.pid, result.signal);
+    // Should the signal be caught or ignored, the shell's convention.
+    setTimeout(() => process.exit(code), 1000);
+  } else {
+    process.exit(code);
+  }
 } else {
   process.exit(result.status);
 }

@@ -3264,3 +3264,31 @@ fn npm_publish_refuses_a_misnamed_tarball_before_any_publish() {
     );
     assert!(fixture.npm_calls().is_empty(), "{:#?}", fixture.npm_calls());
 }
+
+/// M5 phase 2 (review N1): a binary ended by SIGUSR1 doesn't make the
+/// launcher raise it on itself, which would open Node's inspector; the
+/// launcher exits 128 + the signal's number at once.
+#[test]
+fn npm_launcher_exits_at_once_after_sigusr1() {
+    let fixture = NpmFixture::new("launcher-usr1");
+    let launcher = fixture.installed(Some("#!/bin/sh\nkill -USR1 $$\n"));
+    let usr1 = Command::new("sh")
+        .args(["-c", "kill -l USR1 2>/dev/null || echo 10"])
+        .output()
+        .unwrap();
+    let number: i32 = String::from_utf8_lossy(&usr1.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(10);
+    let start = std::time::Instant::now();
+    let out = Command::new("node")
+        .arg(&launcher)
+        .arg("--version")
+        .output()
+        .unwrap();
+    let took = start.elapsed();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("Debugger"), "{stderr}");
+    assert_eq!(out.status.code(), Some(128 + number), "{stderr}");
+    assert!(took < std::time::Duration::from_millis(900), "{took:?}");
+}
