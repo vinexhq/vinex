@@ -447,14 +447,14 @@ jobs:
 
   # M5 design §9 (brew-2): the run's Homebrew formula, generated for a
   # local server holding the run's archives, installed from a local tap,
-  # tested and audited, on Apple silicon and Intel macOS and on x86_64
-  # Linux. An Intel Mac can't run an arm64 binary, so a swapped
-  # on_arm/on_intel block fails there (Apple silicon would run the x86_64
-  # one); Linux arm64 has no runner with Homebrew. The published vinex.rb
-  # differs from it only in its URL prefix (the equivalence step, S14), and
-  # is the file audited. Each check is its own step, so each can fail on
-  # its own; scripts/brew-check.sh holds their logic. Homebrew is the
-  # runner's own: without it the job fails, it never skips (U6).
+  # tested and audited on a runner for each of its four branches: macOS and
+  # Linux, arm64 and x86_64. (An Intel Mac can't run an arm64 binary, so a
+  # swapped on_arm/on_intel block fails its test there; the audit also
+  # names a binary for another CPU.) The published vinex.rb differs from it
+  # only in its URL prefix (the equivalence step, S14), and is the file
+  # audited. Each check is its own step, so each can fail on its own;
+  # scripts/brew-check.sh holds their logic. Homebrew is the runner's own:
+  # without it the job fails, it never skips (U6).
   brew-check:
     name: brew-check (${{ matrix.runner }})
     needs: global
@@ -465,7 +465,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel, ubuntu-22.04]
+        runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_ANALYTICS: 1

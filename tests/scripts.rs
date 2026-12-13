@@ -5161,13 +5161,14 @@ fn workflow_job<'a>(workflow: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// M5 phase 6 review N2: the formula is installed on Intel and Apple
-/// silicon Macs and on x86_64 Linux, the same three wherever it is
-/// installed: vinex's brew-check and the tap's update.yml and test.yml. An
-/// Intel leg runs a binary of the wrong CPU from a swapped `on_arm`/
-/// `on_intel` block, which Apple silicon (Rosetta) would run.
+/// M5 phase 6 review N2: each of the formula's four branches is installed
+/// on a runner of its OS and CPU, the same four wherever it is installed:
+/// vinex's brew-check and the tap's update.yml and test.yml. An Intel Mac
+/// can't run an arm64 binary from a swapped `on_arm`/`on_intel` block
+/// (Apple silicon would, through Rosetta), and the Linux arm64 branch is
+/// installed nowhere else.
 #[test]
-fn brew_installs_run_on_both_mac_cpus_and_linux() {
+fn brew_installs_run_on_every_branch_of_the_formula() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, job) in [
         (".github/workflows/release.yml", "brew-check"),
@@ -5186,7 +5187,7 @@ fn brew_installs_run_on_both_mac_cpus_and_linux() {
             .collect();
         assert_eq!(
             runners,
-            ["runner: [macos-15, macos-15-intel, ubuntu-22.04]"],
+            ["runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]"],
             "{file} {job}"
         );
     }

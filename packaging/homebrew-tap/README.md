@@ -37,8 +37,8 @@ refuses a version older than the tap's formula, and a run from another branch; t
 1. downloads the release's `vinex.rb` and `sha256.sum`, checks both were made by vinex's
    release workflow on `main` (`gh attestation verify`), and that the formula's
    digests, URLs and version are the release's;
-2. installs that file, runs its test and `brew audit --strict` on Apple silicon and
-   Intel macOS and on Linux;
+2. installs that file, runs its test and `brew audit --strict` on macOS and Linux,
+   arm64 and x86_64;
 3. only then commits it as `Formula/vinex.rb`.
 
 A person's push or pull request changing the formula runs the same tests (`test.yml`).

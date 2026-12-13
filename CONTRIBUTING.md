@@ -276,7 +276,7 @@ A push of these files alone starts no workflow in the tap (`test.yml` runs on ch
    from `main`, with the version just released, without the `v`. Watch `fetch`
    (refuses a version older than the tap's; then the release's `vinex.rb` and
    `sha256.sum`, their attestations, the formula's digests, URLs and version), `test`
-   on Apple silicon and Intel macOS and on Linux (installed from the release, its test
+   on macOS and Linux, arm64 and x86_64 (installed from the release, its test
    block, `brew audit --strict`) and `commit` (runs only if every `test` job passed;
    refuses a run from another branch; pushes `Formula/vinex.rb`).
 
