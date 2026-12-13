@@ -1,7 +1,7 @@
 //! The MCP tools `vinex mcp` serves (SPEC §15.3): one table for their names,
 //! schemas and annotations, and the agent instructions (SPEC §15.7).
 
-use crate::commands::{self, FileArg, Output, Surface};
+use crate::commands::{self, Assign, FileArg, Output, SetArgs, Surface};
 use crate::files::FileError;
 use crate::root::{PathRefusal, RequestPath, Root};
 use serde_json::{json, Map, Value as Json};
@@ -40,8 +40,9 @@ pub struct Tool {
     pub idempotent: bool,
     /// The command it runs, as SPEC §15.3 writes it.
     pub cli: &'static str,
-    /// Runs it on arguments already checked against `input_schema`.
-    run: fn(&mut Output, &Root, &Map<String, Json>),
+    /// Runs it on arguments already checked against `input_schema`, with
+    /// the order of their keys ([`Order`]).
+    run: fn(&mut Output, &Root, &Map<String, Json>, &Order),
 }
 
 /// The tools, in SPEC §15.3's order.
@@ -82,6 +83,30 @@ pub const TOOLS: &[Tool] = &[
         idempotent: true,
         cli: "vinex get <file> <name>…",
         run: run_get,
+    },
+    Tool {
+        name: "vinex_set",
+        title: "Set inputs (what-if)",
+        description: "Change inputs, table cells or currency rates of a .vx or Markdown file under the root and see what follows, computed exactly: each value asked for in `get`, with what it was. Nothing is saved. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "assignments": {"type": "object", "additionalProperties": {"type": "string"},
+                    "description": "Target → value, both text: {\"churn\": \"3%/month\", \"customers[2].seats\": \"14\"}"},
+    "rates": {"type": "object", "additionalProperties": {"type": "string"},
+              "description": "Currency → rate: {\"EUR\": \"1.10 USD\"}"},
+    "get": {"type": "array", "items": {"type": "string"},
+            "description": "Values or expressions to show after the change, with what they were"},
+    "force": {"type": "boolean", "default": false, "description": "Allow overriding formulas and computed cells"}
+  },
+  "required": ["file"],
+  "additionalProperties": false}"#,
+        read_only: false,
+        destructive: true,
+        idempotent: true,
+        cli: "vinex set <file> <target>=<value>… [--rate \"<C>=<rate>\"]… [--get <get>]… [--force]",
+        run: run_set,
     },
     Tool {
         name: "vinex_check",
@@ -165,12 +190,18 @@ thread_local! {
     pub(crate) static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Each argument's name and, when its value is an object, that object's
+/// keys, in the order the request wrote them ([`crate::mcp::ordered_keys`]).
+/// Empty when unknown: then keys are taken in sorted order.
+pub type Order = Vec<(String, Vec<String>)>;
+
 /// Checks the arguments of the tool `name` and runs it on `root`: the
 /// report's bytes (at most `out_limit`), and whether its `ok` is false.
 /// `None`: no such tool.
 pub fn call(
     name: &str,
     args: &Map<String, Json>,
+    order: &Order,
     root: &Root,
     out_limit: usize,
 ) -> Option<(Vec<u8>, bool)> {
@@ -186,7 +217,7 @@ pub fn call(
         Err((message, hint)) => {
             commands::usage_error(&mut out, &message, Some(&hint), true);
         }
-        Ok(()) => (t.run)(&mut out, root, args),
+        Ok(()) => (t.run)(&mut out, root, args, order),
     }
     if out.overflowed() {
         // The partial report is dropped; this one is short, so unbounded.
@@ -209,9 +240,10 @@ fn check_arguments(t: &Tool, args: &Map<String, Json>) -> Result<(), (String, St
     let schema = t.schema();
     let empty = Map::new();
     let props = schema["properties"].as_object().unwrap_or(&empty);
-    let listed: Vec<String> = props
+    // In the schema's order.
+    let listed: Vec<String> = crate::mcp::ordered_keys(t.input_schema, &["properties"])
         .iter()
-        .map(|(k, p)| format!("{k} ({})", kind_wanted(p)))
+        .map(|(k, _)| format!("{k} ({})", kind_wanted(&props[k])))
         .collect();
     let types = format!("its arguments are {}", and_list(&listed));
     if let Some(k) = args.keys().find(|k| !props.contains_key(*k)) {
@@ -266,6 +298,18 @@ fn check_type(k: &str, p: &Json, v: &Json, types: &str) -> Result<(), (String, S
             types.to_string()
         };
         return Err((message, hint));
+    }
+    // An object's values: `assignments.seats`.
+    let values = &p["additionalProperties"];
+    if let (Some(o), Some(wanted)) = (v.as_object(), values["type"].as_str()) {
+        if let Some((key, bad)) = o.iter().find(|(_, x)| !fits(x, wanted)) {
+            let message = format!(
+                "`{k}.{key}` must be {}, not {}",
+                kind_wanted(values),
+                kind(bad)
+            );
+            return Err((message, hint(bad)));
+        }
     }
     let items = p["items"]["type"].as_str().unwrap_or_default();
     if let Some(bad) = v
@@ -355,7 +399,7 @@ fn walk_error(given: &str, e: std::io::Error) -> FileError {
     crate::files::read_error(given, e)
 }
 
-fn run_eval(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+fn run_eval(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
     let expr = text(args, "expr").unwrap_or_default();
     let file = match text(args, "file") {
         None => None,
@@ -368,20 +412,67 @@ fn run_eval(out: &mut Output, root: &Root, args: &Map<String, Json>) {
     commands::eval(out, Surface::Mcp, expr, file, true);
 }
 
-fn run_get(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+fn run_get(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
     let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
         return;
     };
-    let names: Vec<String> = args["names"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|n| n.as_str().map(str::to_string))
-        .collect();
+    let names = texts(args, "names");
     commands::get(out, Surface::Mcp, FileArg::Request(&file), &names, true);
 }
 
-fn run_check(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+/// The list of texts `k` (checked already); empty when absent.
+fn texts(args: &Map<String, Json>, k: &str) -> Vec<String> {
+    args.get(k)
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The object of texts `k` (checked already) as target and value pairs,
+/// in the order the request wrote them.
+fn pairs(args: &Map<String, Json>, order: &Order, k: &str) -> Vec<Assign> {
+    let Some(o) = args.get(k).and_then(Json::as_object) else {
+        return Vec::new();
+    };
+    let keys: Vec<&String> = match order.iter().find(|(name, _)| name == k) {
+        Some((_, keys)) if keys.len() == o.len() => keys.iter().collect(),
+        _ => o.keys().collect(),
+    };
+    keys.into_iter()
+        .filter_map(|key| {
+            let value = o.get(key)?.as_str()?;
+            Some(Assign::Pair(key.clone(), value.to_string()))
+        })
+        .collect()
+}
+
+fn run_set(out: &mut Output, root: &Root, args: &Map<String, Json>, order: &Order) {
+    let assignments = pairs(args, order, "assignments");
+    let rates = pairs(args, order, "rates");
+    // Before anything is read, as the other argument errors are.
+    if assignments.is_empty() && rates.is_empty() {
+        let msg = "nothing to set: give assignments or rates";
+        commands::usage_error(out, msg, None, true);
+        return;
+    }
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let get = texts(args, "get");
+    let flag = |k: &str| args.get(k).and_then(Json::as_bool).unwrap_or(false);
+    let set = SetArgs {
+        assignments: &assignments,
+        get: &get,
+        rates: &rates,
+        write: false,
+        force: flag("force"),
+    };
+    commands::set(out, Surface::Mcp, FileArg::Request(&file), &set, true);
+}
+
+fn run_check(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
     let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
         return;
     };
@@ -393,7 +484,7 @@ fn run_check(out: &mut Output, root: &Root, args: &Map<String, Json>) {
     commands::check(out, Surface::Mcp, &files, true, None, overrides);
 }
 
-fn run_inputs(out: &mut Output, root: &Root, args: &Map<String, Json>) {
+fn run_inputs(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
     let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
         return;
     };
@@ -437,7 +528,7 @@ mod tests {
         let s = scratch();
         let args = args.as_object().unwrap().clone();
         let root = Root::scratch(&s.0);
-        let (bytes, is_error) = call(name, &args, &root, usize::MAX).unwrap();
+        let (bytes, is_error) = call(name, &args, &Order::new(), &root, usize::MAX).unwrap();
         (serde_json::from_slice(&bytes).unwrap(), is_error)
     }
 
@@ -531,7 +622,7 @@ mod tests {
         let root = Root::scratch(&s.0);
         let code = |name: &str, args: Json| {
             let args = args.as_object().unwrap().clone();
-            let (bytes, _) = call(name, &args, &root, 1024).unwrap();
+            let (bytes, _) = call(name, &args, &Order::new(), &root, 1024).unwrap();
             let r: Json = serde_json::from_slice(&bytes).unwrap();
             r["errors"][0]["code"].as_str().unwrap().to_string()
         };
@@ -560,6 +651,42 @@ mod tests {
         assert!(matches!(walk_error("sub/a.vx", einval), FileError::Path(m) if m == changed));
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         assert!(matches!(walk_error("sub/a.vx", missing), FileError::Io(_)));
+    }
+
+    #[test]
+    fn an_object_of_texts_holds_only_texts() {
+        let (r, is_error) = run(
+            "vinex_set",
+            json!({"file": PANIC_IF_READ, "assignments": {"churn": "3%", "seats": 14}}),
+        );
+        assert!(is_error);
+        let expected = (
+            "`assignments.seats` must be text, not a number",
+            Some(r#"write it as text: "14""#),
+        );
+        assert_eq!(usage(&r), expected);
+    }
+
+    #[test]
+    fn the_hint_lists_the_arguments_in_the_schemas_order() {
+        let (r, _) = run("vinex_set", json!({"file": PANIC_IF_READ, "wrte": true}));
+        let hint = "its arguments are file (text), assignments (an object), rates (an object), \
+                    get (a list of text) and force (true or false)";
+        assert_eq!(usage(&r), ("vinex_set has no argument `wrte`", Some(hint)));
+    }
+
+    #[test]
+    fn nothing_to_set_is_refused_before_the_file_is_read() {
+        for args in [
+            json!({"file": PANIC_IF_READ}),
+            json!({"file": PANIC_IF_READ, "assignments": {}, "rates": {}, "get": ["ltv"]}),
+        ] {
+            let (r, _) = run("vinex_set", args);
+            assert_eq!(
+                usage(&r),
+                ("nothing to set: give assignments or rates", None)
+            );
+        }
     }
 
     #[test]

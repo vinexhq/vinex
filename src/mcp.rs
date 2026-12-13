@@ -192,6 +192,100 @@ impl<'de> serde_core::de::Visitor<'de> for Seed<'_> {
     }
 }
 
+/// The keys of the object at `path` in the JSON `text`, in the order they
+/// are written, each with the keys of its value, if that is an object (a
+/// `Map` keeps keys sorted). Empty when there is no such object. For
+/// `tools/call`'s arguments (`assignments` applied in the order written)
+/// and the tools' schemas (their properties listed in order).
+pub(crate) fn ordered_keys(text: &str, path: &[&str]) -> Vec<(String, Vec<String>)> {
+    use serde_core::de::DeserializeSeed;
+    let mut de = serde_json::Deserializer::from_str(text);
+    // Nesting was bounded when the line was first read.
+    de.disable_recursion_limit();
+    Find(path)
+        .deserialize(&mut de)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Finds the object at a path of keys: its keys and theirs.
+struct Find<'p>(&'p [&'p str]);
+
+type Keys = Vec<(String, Vec<String>)>;
+
+impl<'de> serde_core::de::DeserializeSeed<'de> for Find<'_> {
+    type Value = Option<Keys>;
+
+    fn deserialize<D: serde_core::Deserializer<'de>>(self, d: D) -> Result<Option<Keys>, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> serde_core::de::Visitor<'de> for Find<'_> {
+    type Value = Option<Keys>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Option<Keys>, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Option<Keys>, E> {
+        Ok(None)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Option<Keys>, E> {
+        Ok(None)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Option<Keys>, E> {
+        Ok(None)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Option<Keys>, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E>(self) -> Result<Option<Keys>, E> {
+        Ok(None)
+    }
+
+    fn visit_seq<A: serde_core::de::SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> Result<Option<Keys>, A::Error> {
+        while seq.next_element::<serde_core::de::IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+
+    fn visit_map<A: serde_core::de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> Result<Option<Keys>, A::Error> {
+        let mut found = None;
+        let mut keys = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            match self.0.split_first() {
+                // The object asked for: its keys, and each value's.
+                None => {
+                    let inner = map.next_value_seed(Find(&[]))?.unwrap_or_default();
+                    keys.push((key, inner.into_iter().map(|(k, _)| k).collect()));
+                }
+                Some((first, rest)) if found.is_none() && key == *first => {
+                    found = map.next_value_seed(Find(rest))?;
+                }
+                Some(_) => {
+                    map.next_value::<serde_core::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(if self.0.is_empty() { Some(keys) } else { found })
+    }
+}
+
 /// Which framing a result gets.
 #[derive(Clone, Copy, PartialEq)]
 enum Era {
@@ -371,7 +465,7 @@ impl Server {
             let m = "`id` must be a text or an integer";
             return self.without_id(fail(-32600, m));
         }
-        let result = self.request(&reading.repeated, &message);
+        let result = self.request(&reading.repeated, &message, text);
         Some(match result {
             Ok(Reply::Text(body)) => line(Some(id), &format!("\"result\":{body}")),
             Ok(Reply::Escaped(body)) => escaped_line(id, &body),
@@ -384,6 +478,7 @@ impl Server {
         &mut self,
         repeated: &Option<String>,
         message: &Map<String, Json>,
+        line: &str,
     ) -> Result<Reply, Failure> {
         if let Some(k) = repeated {
             return Err(fail(
@@ -476,7 +571,7 @@ impl Server {
                 }
                 Ok(Reply::Text(framed(era, &members(list))))
             }
-            _ => self.tools_call(era, params).map(Reply::Escaped),
+            _ => self.tools_call(era, params, line).map(Reply::Escaped),
         }
     }
 
@@ -501,7 +596,13 @@ impl Server {
     /// `tools/call`: `name` and `arguments` checked; the tool run. The
     /// result is escaped already: the report is, by `JsonOut`, and so is
     /// its encoding as a JSON string.
-    fn tools_call(&mut self, era: Era, params: &Map<String, Json>) -> Result<String, Failure> {
+    /// `line` is the request's text: the order of the arguments' keys.
+    fn tools_call(
+        &mut self,
+        era: Era,
+        params: &Map<String, Json>,
+        line: &str,
+    ) -> Result<String, Failure> {
         let Some(name) = params.get("name").and_then(Json::as_str) else {
             return Err(fail(-32602, "tools/call needs a text `name`"));
         };
@@ -515,10 +616,11 @@ impl Server {
             Some(Json::Object(a)) => a.clone(),
             Some(_) => return Err(fail(-32602, "`arguments` must be an object")),
         };
+        let order = ordered_keys(line, &["params", "arguments"]);
         crate::limits::set(self.config.limits);
         let max = self.config.max_output;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::tools::call(name, &args, &self.config.root, max)
+            crate::tools::call(name, &args, &order, &self.config.root, max)
         }));
         let (report, is_error) = match ran {
             Ok(Some(r)) => r,
@@ -1045,6 +1147,21 @@ mod tests {
         );
         let r = one(&mut s, &request(2, "tools/call", Some(call)));
         assert_eq!(r["result"]["isError"], false, "{r}");
+    }
+
+    #[test]
+    fn ordered_keys_reads_an_objects_keys_in_the_order_written() {
+        let line = r#"{"id":1,"params":{"x":[{"arguments":{}}],"arguments":{"b":1,"a":{"z":1,"y":[2],"x":{"w":0}},"c":"t"}}}"#;
+        let keys = ordered_keys(line, &["params", "arguments"]);
+        let expected: Vec<(String, Vec<String>)> = vec![
+            ("b".into(), vec![]),
+            ("a".into(), vec!["z".into(), "y".into(), "x".into()]),
+            ("c".into(), vec![]),
+        ];
+        assert_eq!(keys, expected);
+        assert!(ordered_keys(line, &["params", "nothing"]).is_empty());
+        assert!(ordered_keys(r#"{"params":7}"#, &["params", "arguments"]).is_empty());
+        assert!(ordered_keys("not json", &["params"]).is_empty());
     }
 
     #[test]

@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
 const PENDING: &[&str] = &[
-    "5b", "5c", "6b", "6c", "9", "14", "15", "17a", "18", "19", "20", "20b", "20c", "23b", "24",
-    "25", "26", "27",
+    "5b", "5c", "6b", "6c", "14", "15", "17a", "18", "19", "20", "20b", "20c", "23b", "24", "25",
+    "26", "27",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -797,7 +797,7 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let before = cx.read("pricing.vx");
                 let mut m = cx.session(&[])?;
-                let r = m.call(tool_call(
+                let (r, raw) = m.call_raw(tool_call(
                     1,
                     "vinex_set",
                     json!({"file": "pricing.vx", "assignments": {"churn": "3%/month"},
@@ -805,11 +805,9 @@ fn cases() -> Vec<Case> {
                 ));
                 let (s, is_error) = tool_result(&r)?;
                 check(!is_error, || format!("expected no error: {r}"))?;
-                let ltv = &s["values"]["ltv"];
+                let expected = r#"{"schema":1,"ok":true,"errors":[],"warnings":[],"values":{"ltv":{"value":{"display":"966.67 USD","display_hint":null,"exact":true,"fraction":"2900/3","type":"number","unit":"USD","value":"966.6666666666666666666666666666667"},"was":{"display":"725 USD","display_hint":null,"exact":true,"fraction":"725/1","type":"number","unit":"USD","value":"725"}}},"written":false}"#;
                 check(
-                    ltv["value"]["display"] == "966.67 USD"
-                        && ltv["was"]["display"] == "725 USD"
-                        && s["written"] == false,
+                    raw.contains(&format!("\"structuredContent\":{expected},")),
                     || format!("set: {s}"),
                 )?;
                 check(cx.read("pricing.vx") == before, || {
@@ -1813,39 +1811,60 @@ fn cases() -> Vec<Case> {
             id: "24",
             run: |cx| {
                 let mut m = cx.session(&[])?;
+                let set_args = "its arguments are file (text), assignments (an object), \
+                                rates (an object), get (a list of text), write (true or false) \
+                                and force (true or false)";
                 let rows = [
                     (
                         "vinex_get",
                         json!({"names": ["x"]}),
                         "vinex_get needs `file`",
+                        Some("its arguments are file (text) and names (a list of text)"),
                     ),
                     (
                         "vinex_set",
                         json!({"file": "p.vx", "assignments": {"churn": "3%"}, "wrte": true}),
                         "vinex_set has no argument `wrte`",
+                        Some(set_args),
                     ),
                     (
                         "vinex_set",
                         json!({"file": "p.vx", "assignments": {"seats": 14}}),
                         "`assignments.seats` must be text, not a number",
+                        Some("write it as text: \"14\""),
                     ),
                     (
                         "vinex_get",
                         json!({"file": "p.vx", "names": []}),
                         "`names` is empty",
+                        Some("give at least one name or expression"),
                     ),
                     (
                         "vinex_set",
                         json!({"file": "p.vx"}),
                         "nothing to set: give assignments or rates",
+                        None,
+                    ),
+                    (
+                        "vinex_set",
+                        json!({"file": "p.vx", "assignments": {}}),
+                        "nothing to set: give assignments or rates",
+                        None,
+                    ),
+                    (
+                        "vinex_calc",
+                        json!({"file": "p.vx", "check": "yes"}),
+                        "`check` must be true or false, not a text",
+                        Some("its arguments are file (text) and check (true or false)"),
                     ),
                 ];
-                for (k, (tool, args, message)) in rows.into_iter().enumerate() {
+                for (k, (tool, args, message, hint)) in rows.into_iter().enumerate() {
                     let r = m.call(tool_call(k as u64 + 1, tool, args));
                     let e = tool_error(&r, "usage")?;
-                    check(e["message"] == message && e["file"].is_null(), || {
-                        format!("expected {message:?}: {r}")
-                    })?;
+                    check(
+                        e["message"] == message && e["file"].is_null() && e["hint"] == json!(hint),
+                        || format!("expected {message:?} and {hint:?}: {r}"),
+                    )?;
                 }
                 Ok(())
             },
@@ -1999,6 +2018,51 @@ fn cases() -> Vec<Case> {
                     }
                 }
                 Ok(())
+            },
+        },
+        // Phase 4's further tests (plans/m5-agents-mcp/phase-04-writing-tools.md).
+        Case {
+            id: "set-wording",
+            run: |cx| {
+                let mut m = cx.session(&[])?;
+                let rows = [
+                    (
+                        json!({"ltv": "1"}),
+                        json!({}),
+                        "`ltv` is a formula, not an input; set \"force\": true to override it",
+                    ),
+                    (
+                        json!({"customers[1].mrr": "1 USD/month"}),
+                        json!({}),
+                        "`customers.mrr` is a computed column; set \"force\": true to write a per-row override",
+                    ),
+                    (
+                        json!({}),
+                        json!({"EUR": "1.10"}),
+                        "rates expects {\"EUR\": \"1.10 USD\"}, got `{\"EUR\": \"1.10\"}`",
+                    ),
+                ];
+                for (k, (assignments, rates, message)) in rows.into_iter().enumerate() {
+                    let args = json!({"file": "pricing.vx", "assignments": assignments,
+                                      "rates": rates});
+                    let r = m.call(tool_call(k as u64 + 1, "vinex_set", args));
+                    let e = tool_error(&r, "usage")?;
+                    check(e["message"] == message, || {
+                        format!("expected {message:?}: {r}")
+                    })?;
+                }
+                // Applied in the order written (`json!` would sort the keys):
+                // the second names the first.
+                m.send_raw(
+                    br#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"vinex_set","arguments":{"file":"pricing.vx","assignments":{"customers[2].seats":"1","customers[-2].seats":"2"}}}}"#,
+                );
+                m.send_raw(b"\n");
+                let r = m.next_line(Duration::from_secs(10)).ok_or("no answer")?;
+                let e = tool_error(&r, "usage")?;
+                let message = "`customers[-2].seats` and `customers[2].seats` are the same cell";
+                check(e["message"] == message, || {
+                    format!("expected {message:?}: {r}")
+                })
             },
         },
         // Phase 3's further tests (plans/m5-agents-mcp/phase-03-reading-tools.md).
@@ -2292,7 +2356,12 @@ const READ_TOOLS: [&str; 4] = ["vinex_eval", "vinex_get", "vinex_check", "vinex_
 /// `tools/list` lists [`READ_TOOLS`] in order, each with its `inputSchema`
 /// (SPEC §15.3), `readOnlyHint` and the envelope `outputSchema`.
 fn read_tools(list: &Json) -> Outcome {
-    check(tool_names(list) == READ_TOOLS, || format!("tools: {list}"))?;
+    let names = tool_names(list);
+    let reading: Vec<&String> = names
+        .iter()
+        .filter(|n| READ_TOOLS.contains(&n.as_str()))
+        .collect();
+    check(reading == READ_TOOLS, || format!("tools: {list}"))?;
     let schemas = [
         eval_input_schema(),
         json!({"type": "object",

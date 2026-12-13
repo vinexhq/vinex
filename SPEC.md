@@ -3130,16 +3130,20 @@ including arguments that don't match a tool's schema, is a tool result
 |------|------|--------|
 | `vinex_eval` | `vinex eval <expr> [-f <file>]` | never |
 | `vinex_get` | `vinex get <file> <name>…` | never |
+| `vinex_set` | `vinex set <file> <target>=<value>… [--rate "<C>=<rate>"]… [--get <get>]… [--force]`, in the order the object lists them | never |
 | `vinex_check` | `vinex check <file> [--overrides]` | never |
 | `vinex_inputs` | `vinex inputs <file>` | never |
 
 Annotations: `vinex_eval`, `vinex_get`, `vinex_check` and `vinex_inputs` are
-`readOnlyHint: true`; every tool is
-`openWorldHint: false`. Each tool's `outputSchema` is the report envelope
+`readOnlyHint: true`; `vinex_set` is `destructiveHint: true` and
+`idempotentHint: true`; every tool is `openWorldHint: false`. Each tool's `outputSchema` is the report envelope
 (`schema`, `ok`, `errors`, `warnings`).
 
 Values are text: a JSON number where a text is expected is refused, so no
-value passes through binary floating point.
+value passes through binary floating point. `vinex_set`'s `assignments`
+(target → value) and `rates` (currency → rate) are objects of text, applied in
+the order written; with neither, the call is refused before the file is
+read: `nothing to set: give assignments or rates`.
 
 ### 15.4 Results
 
