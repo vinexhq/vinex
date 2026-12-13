@@ -1008,15 +1008,17 @@ two jobs to the workflow that runs `npm-check`, for as long as H2 hasn't happene
   its hint, is the branch's). The smoke step is left out because alpha.1 has no `mcp`
   command (D9); the branch's own tarballs run it in `npm-check`.
 
-The Handover records the run's URL and `integrities.txt`. At H2 the human downloads that
-artifact (`gh run download <run> -n npm-v0.1.0-alpha.1 -D out/`), checks
-`out/integrities.txt` equals the Handover's, and publishes `out/` with
-`npm-publish.sh --expect out/integrities.txt`, which refuses any tarball whose integrity
-differs: the first real npm publish is the very files CI ran, and nothing is rebuilt on
-the human's machine. If the artifact has expired, the human re-runs the job (agents
-never dispatch), the new integrities replace the old in the Handover, and
-`npm-check-alpha1` runs on them first. After H2, phase 6's last commit removes both jobs
-(kept if H2 hasn't happened yet, noted in the PR).
+The Handover records the run's URL, and `integrities.txt` is committed as
+`packaging/npm/alpha1-integrities.txt` (phase 2 review S3). At H2 the human downloads
+that artifact (`gh run download <run> -n npm-v0.1.0-alpha.1 -D out/`), checks
+`out/integrities.txt` equals the committed `packaging/npm/alpha1-integrities.txt`, and
+publishes `out/` with `npm-publish.sh --expect packaging/npm/alpha1-integrities.txt`,
+which refuses any tarball whose integrity differs: the first real npm publish is the very
+files CI ran, and nothing is rebuilt on the human's machine. If the artifact has expired,
+the human re-runs the job (agents never dispatch), `npm-check-alpha1` runs on the new
+tarballs first, and the new integrities replace the committed file in a new commit. After
+H2, phase 6's last commit removes both jobs (kept if H2 hasn't happened yet, noted in the
+PR).
 
 ### 8.3 Publish order
 
@@ -1746,7 +1748,7 @@ repositories or tokens, dispatch workflows or approve environments.
 | # | When | Step |
 |---|---|---|
 | H1 | ~~now~~ **done 2026-12-12** | Sign off this design (D1–D15). |
-| H2 | after phase 2, under D9 (a) | Prerequisites: 2FA on for the npm account, npm ≥ 11.15.0, no granular token with bypass-2FA. On your machine, from a checkout of the branch: `gh run download <phase 2's run> -n npm-v0.1.0-alpha.1 -D out/` (the tarballs CI built and checked; nothing is rebuilt), `npm login`, read `out/integrities.txt` and check it equals the Handover's copy, `scripts/npm-publish.sh --expect out/integrities.txt out/ 0.1.0-alpha.1 alpha` (refuses any tarball other than those `npm-check-alpha1` ran; 2FA prompts). Then for each of the seven packages `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish` (or its web page). Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass, deployment refs `main` and tags `v*`, no secrets. Record U4. |
+| H2 | after phase 2, under D9 (a) | Prerequisites: 2FA on for the npm account, npm ≥ 11.15.0, no granular token with bypass-2FA. On your machine, from a checkout of the branch: `gh run download <phase 2's run> -n npm-v0.1.0-alpha.1 -D out/` (the tarballs CI built and checked; nothing is rebuilt), `npm login`, `diff packaging/npm/alpha1-integrities.txt out/integrities.txt` (the committed list, not the download, is the anchor: phase 2 review S3), `scripts/npm-publish.sh --expect packaging/npm/alpha1-integrities.txt out 0.1.0-alpha.1 alpha` (refuses any tarball other than those `npm-check-alpha1` ran, and publishes nothing if the unscoped `vinex` exists and isn't yours: review S5; 2FA prompts). The exact steps are in `plans/m5-agents-mcp/phase-02-npm.md`, "HUMAN GATE H2". Then for each of the seven packages `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish` (or its web page). Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass, deployment refs `main` and tags `v*`, no secrets. Record U4. |
 | H3 | after phase 5 | Client checks with a binary built from the branch (`cargo build --release`, absolute path): **Claude Desktop launched from the Dock** (roadmap): the six tools listed, `vinex_eval` of `29 USD + 7%` shows the error and hint, a `vinex_get` outside the root refused. Optionally Cursor and VS Code with §1.3's configs (U3). Report what you saw. |
 | H4 | before phase 6 ends | Create the public repository `vinexhq/homebrew-tap` and push `packaging/homebrew-tap/`'s files to it yourself (agents never push to a repository's default branch); Actions permissions: `contents: write` for its workflows. |
 | H5 | after phase 6 | Add `npm-check` and `brew-check` to `main`'s required checks; review and merge the PR. |

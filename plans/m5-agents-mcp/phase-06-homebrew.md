@@ -496,12 +496,22 @@ line.
 - `draft-release`: `vinex.rb` joins `subject-path`.
 - The scripts' lists gain `vinex.rb`.
 - `verify-assets.sh` gains the three `vinex.rb` checks ("Reference material").
+- `verify-assets.sh` also binds each `npm-*.tgz` to its name (phase 2 review N4: an
+  attestation binds no name, and the seven tarballs aren't in `sha256.sum`): it reads
+  `package/package.json` from each and checks `name` is the asset's package
+  (`npm-vinex.tgz` → `vinex`, `npm-vinex-<key>.tgz` → `@vinexhq/vinex-<key>`) and
+  `version` is the release's. `npm-publish.sh` checks the same before any npm call, so
+  this moves the refusal to `verify-attestations`, before the `npm` environment's
+  approval.
 
 **Acceptance criteria:**
 - [ ] `release_file_lists_agree`: the 26 names in `release.yml`'s `subject-path`,
       `draft-release.sh`'s `files` and `verify-assets.sh --list` are the same set, with
       no duplicates. Seen failing with one list lacking `vinex.rb`.
 - [ ] The existing `draft_release_*` and `verify_assets_*` tests pass with 26 files.
+- [ ] `verify_assets_fails_when_npm_tarballs_are_swapped`: the fixture's
+      `npm-vinex-linux-x64.tgz` and `npm-vinex-linux-arm64.tgz` swapped → exit 1, stderr
+      `npm-vinex-linux-arm64.tgz is @vinexhq/vinex-linux-x64, not @vinexhq/vinex-linux-arm64`.
 - [ ] `verify_assets_fails_when_vinex_rb_is_missing`: stderr `missing asset vinex.rb`,
       exit 1.
 - [ ] `verify_assets_fails_when_vinex_rb_disagrees_with_sha256_sum`: one digest changed

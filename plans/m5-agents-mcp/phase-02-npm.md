@@ -722,7 +722,7 @@ happened; otherwise it stays, and the PR description says so.
 - [x] The Handover holds: the run URL and ID with the `npm-v0.1.0-alpha.1` artifact,
       `integrities.txt` verbatim, the red runs, the six `npm-check` durations, the
       setup-node SHA and Verdaccio version.
-- [ ] Adversarial review in `reviews/m5-agents-mcp/phase-02-npm.md`, blockers and
+- [x] Adversarial review in `reviews/m5-agents-mcp/phase-02-npm.md`, blockers and
       should-fix resolved; fixes pushed and their run recorded.
 - [x] User-visible deviations from this plan listed for the human.
 
@@ -730,39 +730,78 @@ happened; otherwise it stays, and the PR description says so.
 
 Under design D9 (a), the human publishes alpha.1's seven packages by hand, which reserves
 the names with the real alpha and lets trusted publishing be configured (npm requires a
-package to exist before its trust can be set). **Agents only prepare it:** the run URL
-and ID, and `integrities.txt`, in this file's Handover. Agents never publish, never log
-in to npm, never configure trust, never create the environment. **Phase 3 starts without
-waiting for H2.**
+package to exist before its trust can be set). **Agents only prepare it:** the run whose
+artifact is published, and its integrities committed as
+`packaging/npm/alpha1-integrities.txt`. Agents never publish, never log in to npm, never
+configure trust, never create the environment. **Phase 3 starts without waiting for H2.**
 
-The human's steps:
+**The artifact:** run **49062639914** (workflow "npm alpha.1", commit `f08b548`), artifact
+**`npm-v0.1.0-alpha.1`**, id 16654741401, expires 2027-03-13. `npm-check-alpha1` ran
+these seven tarballs green on the six runners in that run. It is the only
+`npm-v0.1.0-alpha.1` artifact kept on the repository; the plant runs' and the
+superseded ones were deleted.
 
-1. **Prerequisites:** 2FA on for the npm account; npm ≥ 11.15.0 (`npm trust` needs it);
-   no granular access token with bypass-2FA.
-2. On your machine, from a checkout of the branch:
-   `gh run download <phase 2's run ID> -n npm-v0.1.0-alpha.1 -D out/` — the tarballs CI
-   built and checked; nothing is rebuilt.
-3. `npm login`.
-4. Read `out/integrities.txt` and check it equals the Handover's copy.
-5. `sh scripts/npm-publish.sh --expect out/integrities.txt out/ 0.1.0-alpha.1 alpha` —
-   refuses any tarball other than those `npm-check-alpha1` ran; 2FA prompts.
-6. For each of the seven packages (`vinex`, `@vinexhq/vinex-darwin-arm64`,
-   `@vinexhq/vinex-darwin-x64`, `@vinexhq/vinex-linux-x64`, `@vinexhq/vinex-linux-arm64`,
-   `@vinexhq/vinex-win32-x64`, `@vinexhq/vinex-win32-arm64`):
-   `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish`
-   (or its web page). At least one permission flag is required; `--allow-publish`
-   defaults to false.
-7. Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass,
-   deployment refs `main` and tags `v*`, no secrets.
-8. Record whether npmjs set `latest` on the first `--tag alpha` publish (unknown U4;
-   nothing depends on it, configurations pin a version).
+The human's steps, in a shell at the root of a checkout of `feat/mcp-server` (or of
+`main` once #10 is merged: the scripts and the committed list are the same):
 
-**If the artifact has expired** (90 days): you re-run `npm-pack-alpha1` (agents never
-dispatch or re-run), the new integrities replace the old in the Handover, and
-`npm-check-alpha1` must be green on them first. **Known gap, accepted:** alpha.1 on npm
-has no provenance (published by hand); provenance starts with alpha.2, published by
-`publish.yml`. alpha.1's npm packages have no `mcp` command; the README points at
-alpha.2.
+1. **Prerequisites.**
+   - 2FA on for the npm account ("authorization and writes").
+   - `npm --version` is 11.15.0 or later (`npm trust` needs it).
+   - No granular access token with "bypass 2FA" exists on the account.
+   - The account is an owner of the npm org `vinexhq`, so it can publish `@vinexhq/*`.
+2. **Download the tarballs CI built and checked; nothing is rebuilt.**
+   ```
+   rm -rf out
+   gh run download 49062639914 -R vinexhq/vinex -n npm-v0.1.0-alpha.1 -D out
+   ```
+   `out/` then holds seven `npm-*.tgz` and `integrities.txt`.
+3. **Compare with the committed list.** It must print nothing and exit 0; if it prints
+   anything, stop.
+   ```
+   diff packaging/npm/alpha1-integrities.txt out/integrities.txt
+   ```
+4. **Log in:** `npm login` (2FA prompts).
+5. **Check the unscoped name.** `npm view vinex name` must fail with `E404` (no such
+   package), or print `vinex` with `npm owner ls vinex` listing you. Anything else: stop,
+   the name isn't ours. (Step 6 checks this too and publishes nothing if it fails.)
+6. **Publish** against the committed list, not the downloaded one:
+   ```
+   sh scripts/npm-publish.sh --expect packaging/npm/alpha1-integrities.txt out 0.1.0-alpha.1 alpha
+   ```
+   It refuses, before any publish, a tarball that isn't the one `npm-check-alpha1` ran (or
+   is misnamed, or another version), and an unscoped `vinex` that exists without you as
+   an owner. Expected output: `vinex is not on the registry yet`, then
+   `published @vinexhq/vinex-<key>@0.1.0-alpha.1` for the six platform packages (one 2FA
+   prompt each), then `published vinex@0.1.0-alpha.1`; exit 0. If it stops part-way, run
+   the same command again: what's published is skipped (`skip …`).
+7. **Trusted publishing**, for each of the seven packages:
+   ```
+   npm trust github vinex --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   npm trust github @vinexhq/vinex-darwin-arm64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   npm trust github @vinexhq/vinex-darwin-x64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   npm trust github @vinexhq/vinex-linux-x64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   npm trust github @vinexhq/vinex-linux-arm64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   npm trust github @vinexhq/vinex-win32-x64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   npm trust github @vinexhq/vinex-win32-arm64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   ```
+   (or each package's settings page). At least one permission flag is required;
+   `--allow-publish` defaults to false.
+8. **Create the GitHub environment `npm`** (repository settings → Environments): required
+   reviewer you, "allow administrators to bypass" off, deployment branches and tags
+   `main` and `v*`, no secrets.
+9. **Record U4:** whether `npm view vinex dist-tags` shows `latest` after the first
+   `--tag alpha` publish (nothing depends on it; configurations pin a version).
+10. `rm -rf out`.
+
+**If the artifact has expired** (90 days) before H2: you re-run the "npm alpha.1"
+workflow (agents never dispatch or re-run); its `npm-check-alpha1` must be green; an
+agent then replaces `packaging/npm/alpha1-integrities.txt` with the new run's
+`integrities.txt` in a new commit, and the steps above use the new run ID. `npm pack` has
+been reproducible across runs, so the list is expected to stay the same.
+
+**Known gap, accepted:** alpha.1 on npm has no provenance (published by hand);
+provenance starts with alpha.2, published by `publish.yml`. alpha.1's npm packages have
+no `mcp` command: their description and README say the MCP server arrives in alpha.2.
 
 ## Handover
 
@@ -867,27 +906,25 @@ Dependencies 49057854545: 42 checks pass, `draft-release` and `release-check` sk
 
 ### For H2: the artifact
 
-**Run ID 49052102083** (npm alpha.1, commit `2737a3a`, before any plant), artifact
-**`npm-v0.1.0-alpha.1`** (id 16649796888, eight files, expires 2027-03-13):
-`gh run download 49052102083 -n npm-v0.1.0-alpha.1 -D out/`. `npm-check-alpha1` ran
-these files green on the six runners in that run. Downloaded and checked here: the
-integrities match the files, and `npm-vinex.tgz`'s launcher carries no plant.
-`integrities.txt`, verbatim:
+**Run ID 49062639914** (npm alpha.1, commit `f08b548`, after the review fixes S1 and S2
+and before any plant), artifact **`npm-v0.1.0-alpha.1`** (id 16654741401, eight files,
+expires 2027-03-13): `gh run download 49062639914 -R vinexhq/vinex -n npm-v0.1.0-alpha.1
+-D out`. `npm-check-alpha1` ran these files green on the six runners in that run,
+including the new `npx-recovery` step. Downloaded and checked here: each integrity
+matches its file; `npm-vinex.tgz`'s launcher carries the new hint and no plant; its
+`package.json` description and README say the MCP server arrives in 0.1.0-alpha.2.
+`integrities.txt` is committed verbatim as **`packaging/npm/alpha1-integrities.txt`**
+(`66981bc`); H2 diffs the download against it and passes it to `--expect`. The six
+platform tarballs' integrities are the same as the first build's (run 49052102083):
+only `npm-vinex.tgz` changed.
 
-```
-npm-vinex-darwin-arm64.tgz sha512-uzcgYlPbTf9aK0uuet6o9s118WkM8pt5pgVWB0l6dzNgs1XAwUWMLqHDJ1PiansdPylDsHQj6swQt/yCwnmYbQ==
-npm-vinex-darwin-x64.tgz sha512-k7FADcDqp0Qq6pMtFFA9B8KvwlOqSAdgkN5eTDT1rZdPWmsoMqXnv86p23LQO5eUs2DHbJk3OH/WDT0X9yi7Xw==
-npm-vinex-linux-arm64.tgz sha512-P046NGWcWuVxcOr9JRVDpckXLL5DqFsMdp4InwyAJbUL82V2CjYUSzyjH+3hj+Z5B1FiyZai3EsdaJcMCzDo2g==
-npm-vinex-linux-x64.tgz sha512-1/GeQIRf3c8GV+3B43UeAboLSF9ZpcpGsWVPSmTDPAT3kE3cP7o2VavZWIhRStoQsTWwLcMbgfe1HsxWzx7wdA==
-npm-vinex-win32-arm64.tgz sha512-EhNco1Hv69jKh+HqvB8qd8l8B5uH/7oJNsJ9Qd8oalOs0xlTP1P+CVb7B59vBIM6jQztWhvMPv1eYWGM/mZ5dQ==
-npm-vinex-win32-x64.tgz sha512-6wd1DfmNYr/pHgtCgh/BB3jFCa9pwUQr/jdPDSGd6g1kqeDnv2CSOnHFzP7nXKjPoTNkv4s1xHRKVy0qgqBYDA==
-npm-vinex.tgz sha512-bUnKjKigsAp+rUpbXpz3prFYSWeRNylZA9hEW0t9GUBkijWxtqBZ86apVTENk+FUwsv1kZ8uMEqikNkOrmlneQ==
-```
-
-Runs 49049967851 and 49054495655 (whose plant didn't touch the packages) listed the
-same integrities, as did a local `--release` build: `npm pack` was reproducible. Other
-plant runs built theirs from a planted launcher or script: use run 49052102083's
-artifact, never a plant run's.
+Run 49052102083's artifact (the first clean build, superseded: old hint, MCP claim) and
+every plant run's were deleted (`gh api -X DELETE
+repos/vinexhq/vinex/actions/artifacts/<id>`: 16648383287, 16649796888, 16649820254,
+16650970200, 16650991849, 16651195653, 16651696003, 16651750286, 16652190641,
+16652619180, 16652741010, 16654986544). Later runs of the branch build their own
+`npm-v0.1.0-alpha.1`; those are deleted too, so 16654741401 stays the only one (see
+"Review fixes").
 
 ### Red runs (Task 7)
 
@@ -935,3 +972,98 @@ asset` for the other six before the list gained them).
 - The local run used a hand-built host archive (no `dist` here), as described above.
 - User-visible, from the phase 1 fixes (already reported): a `HOME` (or `USERPROFILE`)
   that isn't a directory is refused with a message.
+
+### Review fixes
+
+The review (`reviews/m5-agents-mcp/phase-02-npm.md`: 0 blockers, 5 should-fix, 5 nits)
+was answered in `b2d8786..66981bc`:
+
+| Commit | Finding |
+|---|---|
+| `0d50ca4` fix(npm): a missing-package hint that works on npm 10, 11 and 12 | S1 |
+| `54e2252` fix(npm): alpha.1's package says its MCP server arrives in alpha.2 | S2 |
+| `bd811b5` fix(npm): npm-publish.sh gives npm absolute tarball paths | S4 |
+| `42a8e33` fix(npm): npm-publish.sh checks the name vinex is free or ours first | S5 |
+| `bafef1f` fix(npm): npm-publish.sh checks every tarball's name before any npm call | N2 |
+| `e2ac192` fix(npm): the launcher doesn't raise SIGUSR1 on itself | N1 |
+| `f08b548` fix(mcp): the home refusal's hint works for a user without a home | N5 |
+| `66981bc` feat(npm): alpha.1's tarball integrities, committed for H2 | S3 |
+
+N3 and N4 are recorded, not fixed (Resolution in the review file; N4 is carried to
+phase 6's task 2).
+
+**Gate.** Each commit gated at commit (`<gate> && git commit -s`); then
+`git rebase --exec <gate> b2d8786` over `0d50ca4..f08b548`: PASS on all seven (834, 835,
+836, 838, 839, 840, 840 tests). `66981bc` gated at commit: PASS, 841. The first gate of
+`0d50ca4` failed once on `calc_keeps_acls_and_extended_attributes` (macOS showed the ACL
+entry's UUID instead of `user:nobody`, an environment hiccup: the test passed on the
+re-run and in every gate since, and the commit doesn't touch that code). **Tests at the
+tip: 841.** Every new test seen failing first: `npm_launcher_names_the_missing_package`,
+`npm_packages_says_alpha1_has_no_mcp_server`,
+`npm_publish_passes_npm_an_absolute_tarball_path`,
+`npm_publish_refuses_a_vinex_owned_by_someone_else`,
+`npm_publish_goes_on_when_vinex_is_ours`,
+`npm_publish_refuses_a_misnamed_tarball_before_any_publish`,
+`npm_launcher_exits_at_once_after_sigusr1`, `alpha1_integrities_are_committed_for_h2`. `shellcheck` clean on the changed scripts; `actionlint` on both
+workflows.
+
+**S1, the hint, tried for real.** Local Verdaccio 7.2.0 on macOS arm64, Node 24.24.0
+(SHASUMS-checked download: npm 12 needs Node ≥ 24.15), scratch `HOME`, npm config and
+cache, alpha.1's seven tarballs published to it. For npm 10.9.11, 11.5.2, 11.21.3 and
+12.2.3: `npx -y vinex@0.1.0-alpha.1 --version` with `npm_config_omit=optional` → exit 2,
+the launcher's two lines; again → exit 2 (npx reuses the broken install in `_npx`);
+`rm -rf "$(npm config get cache)/_npx"` and again without `omit` → `vinex
+0.1.0-alpha.1`, exit 0. The same with the default cache (`~/.npm`) on 10.9.11 and
+12.2.3. The review's `npm cache npx rm` exits 1 on all four. npm 12 also prints `npm
+notice run npx …` on stderr (not npm 11, the runners'). Verdaccio stopped, its storage
+deleted, nothing on port 4873 afterwards.
+
+In CI, the new step `npx-recovery` (`npm-check.sh npx-recovery`, in both `npm-check`
+and `npm-check-alpha1`, "npx recovery, the launcher's hint on npm 10, 11 and 12") does
+the same on each runner with the runner's npm 11, npm 10.9.11 and npm 12.2.3 (each
+installed from npmjs into the work directory with its own cache; on Windows the cache
+path from `npm config get cache` goes through `cygpath -u`). Green on all six runners
+(Linux, macOS, Windows; x64 and arm64) in npm alpha.1 run
+[49062639914](https://github.com/vinexhq/vinex/actions/runs/49062639914).
+
+**S5 against Verdaccio.** `npm view vinex name` on the empty registry failed with
+`E404` (the case the script reads as "not on the registry yet"); with the seven
+published, `npm-publish.sh` run with the relative `<dir>` `npm` (S4) printed
+`vinex exists; ci is one of its owners` and seven `skip` lines.
+
+**N1 under real node 24.24.0:** the launcher's exit for a child killed by TERM 143,
+INT 130, HUP 129, SEGV 139, USR1 158 (no inspector), USR2 159, PIPE 141.
+
+**Red run (the new CI step).** Plant `920e330` ("test(ci): plant — npx-recovery step, to
+be dropped"): `npm-check.sh` deletes `$cache/_cacache` instead of `$cache/_npx`.
+npm alpha.1 run 49063250038: the six `npm-check-alpha1` jobs red at "npx recovery…"
+only, log `npm-check: npx after deleting /d/a/_temp/vinex-npm-check/work-npx-recovery/cache-runner/_npx: expected exactly "vinex 0.1.0-alpha.1", exit 0`
+(windows-11-arm); Release run 49063250080: the six `npm-check` jobs red at the same
+step only, log `npm-check: npx after deleting /home/runner/work/_temp/vinex-npm-check/work-npx-recovery/cache-runner/_npx: expected exactly "vinex 0.1.0-alpha.1", exit 0`
+(ubuntu-22.04); the run was then cancelled by the drop's push (`perf` on Windows and
+`draft-release` were still pending). The plant run's artifact was deleted. Dropped (`git reset --hard HEAD~1`,
+`git push --force-with-lease`).
+
+**CI after the fixes.** The tip `66981bc` after the drop, green: Release
+[49063719405](https://github.com/vinexhq/vinex/actions/runs/49063719405) (`npm-check` ×6
+with the new `npx-recovery` step), npm alpha.1
+[49063719401](https://github.com/vinexhq/vinex/actions/runs/49063719401), CI
+[49063719394](https://github.com/vinexhq/vinex/actions/runs/49063719394) (with `fuzz`),
+Dependencies 49063719395: 42 checks pass, `draft-release` and `release-check` skipped.
+Its `npm-v0.1.0-alpha.1` artifact's `integrities.txt` equals
+`packaging/npm/alpha1-integrities.txt` byte for byte (`npm pack` reproducible again);
+the artifact was then deleted, leaving 16654741401. `git log origin/main..` holds no
+plant commit.
+
+**Deviations (this round).**
+- User-visible: the launcher's hint (S1), now
+  `npm install vinex@<version> --include=optional; with npx, delete the _npx directory in npm's cache (the directory `npm config get cache` prints), then run the npx command again`.
+- User-visible: alpha.1's npm description and README say the MCP server arrives in
+  0.1.0-alpha.2 (S2; what D9 asked for, which the first build missed).
+- User-visible: the HOME refusal's hint, "set HOME to an existing directory: your home
+  directory, or any directory for a user without one" (N5; SPEC §15.1).
+- `npm-publish.sh` gained the S5 preflight (`npm view vinex name`, `npm whoami`,
+  `npm owner ls vinex`), so it now needs a logged-in npm when `vinex` exists.
+- A new CI step, `npx-recovery`, in both workflows (installs npm 10 and 12 from npmjs).
+- The H2 artifact is run 49062639914's, not 49052102083's; its list is committed as
+  `packaging/npm/alpha1-integrities.txt`.
