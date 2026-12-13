@@ -4,9 +4,9 @@
 //! or removed, the document's blocks are read the same way afterwards, and
 //! a second calc changes nothing.
 //!
-//! The input goes to `from_text` as the CLI's reader would pass it, except
-//! that text the reader refuses (a NUL byte) is fuzzed too: these invariants
-//! don't rely on that refusal.
+//! The input goes to `from_text` as the CLI's reader passes it, except that
+//! text the reader refuses (a NUL byte) is fuzzed too: these invariants don't
+//! rely on that refusal.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -40,7 +40,10 @@ fn on_stack(work: impl FnOnce() + Send + 'static) {
 /// closed, exact, and the content lines' positions.
 type Shape = Vec<(usize, String, bool, bool, bool, Vec<(usize, usize)>)>;
 
+/// `src` is the whole input: like `files::from_text`, which gave `file` its
+/// lines, this skips one leading byte order mark before finding the blocks.
 fn shape(src: &str, file: &File) -> Shape {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     blocks(src, &file.lines, &file.endings)
         .into_iter()
         .map(|b| {

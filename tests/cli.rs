@@ -1581,6 +1581,35 @@ fn a_markdown_file_with_a_byte_order_mark_is_read_as_commonmark_reads_it() {
 }
 
 #[test]
+fn only_one_leading_byte_order_mark_is_skipped_in_markdown() {
+    // The second mark is text, as CommonMark reads it: the first fence is
+    // then a paragraph's inline code, not a vinex block, and the block after
+    // it keeps its own line numbers.
+    let md = "\u{feff}\u{feff}```vinex\nprice = 10 USD\n\n```vinex\nx = 1\ny = qty\n```\n";
+    let p = temp_copy("two_boms.md", md);
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["check", path]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(err.matches(": error[").count(), 1, "{err}");
+    assert!(
+        err.contains("two_boms.md:6:5: error[unknown-name]: unknown name `qty`"),
+        "{err}"
+    );
+    assert!(!err.contains("warning["), "{err}");
+    let (code, out, err) = vinex(&["get", path, "price"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("unknown name `price`"), "{err}");
+    // Once a panic (two refused characters mapped to one place).
+    let p = temp_copy(
+        "two_boms_refused.md",
+        "\u{feff}\u{feff}```vinex\nix\n\x01\n\x01",
+    );
+    let (code, out, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.ends_with("two_boms_refused.md: ok\n"), "{out}{err}");
+}
+
+#[test]
 fn a_table_or_row_with_error_cells_fails_get_and_eval() {
     let f = temp_copy(
         "broken_cells.vx",
