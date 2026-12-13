@@ -2505,7 +2505,7 @@ the tip and usage line); `--help` prints text and exits 0, and `vinex` alone
 prints the help and exits 2. `--version` (or `-V`) before the command
 (`vinex --version`, `vinex --json --version`) prints `vinex <version>` and a
 newline, and exits 0; `<version>` is the crate's version, which in a release
-build is the release's SemVer version (`vinex 0.1.0-alpha.1`). `--json` and the limits may come
+build is the release's SemVer version (`vinex 0.1.0-alpha.2` for the second alpha). `--json` and the limits may come
 before or after the command (`vinex --json check model.vx`).
 Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 

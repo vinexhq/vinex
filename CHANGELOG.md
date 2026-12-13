@@ -21,7 +21,8 @@ compare with the prototype first merged to `main`.
 - `vinex agent-instructions` prints the snippet to put in `CLAUDE.md` or `AGENTS.md`
   (`--json`: as `instructions`).
 - npm packages: `npx -y vinex@0.1.0-alpha.2 …` (`vinex` and six
-  `@vinexhq/vinex-<os>-<cpu>` packages, no install script).
+  `@vinexhq/vinex-<os>-<cpu>` packages, no install script). Their tarballs are also
+  attached to the GitHub release, with attestations.
 
 ### Changed
 
