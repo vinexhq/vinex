@@ -344,10 +344,15 @@ fn resolve(out: &mut Output, root: &Root, given: &str) -> Option<RequestPath> {
             None
         }
         Err(PathRefusal::Unreadable(e)) => {
-            commands::load_failed(out, given, FileError::Io(e), true);
+            commands::load_failed(out, given, walk_error(given, e), true);
             None
         }
     }
+}
+
+/// Why the walk to `given` failed, worded as when opening the file fails.
+fn walk_error(given: &str, e: std::io::Error) -> FileError {
+    crate::files::read_error(given, e)
 }
 
 fn run_eval(out: &mut Output, root: &Root, args: &Map<String, Json>) {
@@ -543,6 +548,18 @@ mod tests {
         let mut unknown = serde_json::Map::new();
         unknown.insert("zz".repeat(1000), json!(1));
         assert_eq!(code("vinex_get", Json::Object(unknown)), "usage");
+    }
+
+    /// A swap during the walk can make the OS say "invalid argument" (seen
+    /// on macOS): the file changing, worded as when the open sees it.
+    #[cfg(unix)]
+    #[test]
+    fn walk_errors_read_as_the_open_does() {
+        let einval = std::io::Error::from_raw_os_error(libc::EINVAL);
+        let changed = "`sub/a.vx` changed while vinex was reading it";
+        assert!(matches!(walk_error("sub/a.vx", einval), FileError::Path(m) if m == changed));
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(matches!(walk_error("sub/a.vx", missing), FileError::Io(_)));
     }
 
     #[test]

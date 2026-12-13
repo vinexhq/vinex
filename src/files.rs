@@ -637,7 +637,7 @@ fn changed(file: &str) -> FileError {
 /// A failed check or open while loading. A file renamed over at that moment
 /// can make the system say "invalid argument" (seen on macOS): that is the
 /// file changing, not an unreadable file.
-fn read_error(file: &str, e: std::io::Error) -> FileError {
+pub(crate) fn read_error(file: &str, e: std::io::Error) -> FileError {
     #[cfg(unix)]
     if e.raw_os_error() == Some(libc::EINVAL) {
         return changed(file);
