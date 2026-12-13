@@ -2527,7 +2527,8 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex import <file.xlsx\|csv> [-o out.vx] [--readable] [--report]` | [§16](#16-excel-import-and-export). |
 | `vinex export <file> -o out.xlsx\|csv` | [§16.6](#166-export). |
 | `vinex fx update <file> [--base USD] [--source …]` | Replace `rate` lines with current rates. This is the only command that uses the network. |
-| `vinex mcp --root <dir>` | Serve the commands as MCP tools on stdio ([§15](#15-mcp-server-and-agent-integration)). |
+| `vinex mcp --root <dir> [--max-output SIZE]` | Serve the commands as MCP tools on stdio ([§15](#15-mcp-server-and-agent-integration)). |
+| `vinex agent-instructions` | Print the instructions for agents ([§15.7](#157-agent-instructions)). |
 
 `calc -` and `set - --write` write the updated document to stdout, never to a
 file; status lines, values and diagnostics go to stderr. With `--json`, stdout
@@ -2626,7 +2627,7 @@ added row 4 to customers (mrr = 145 USD/month)
 With `--json`, every command prints one JSON object, described by the JSON
 Schema (2020-12) [`schema/v1.json`](schema/v1.json): its `$defs` hold the
 envelope of each command (`eval`, `get`, `set`, `check`, `calc`, `inputs`,
-and `request-error`) and the shapes below.
+`agent-instructions`, and `request-error`) and the shapes below.
 
 ```console
 $ vinex eval "1 + 1" --json
@@ -2648,6 +2649,7 @@ $ vinex eval "1 + 1" --json
 | `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row (its `parse` error when it doesn't parse) |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
+| `instructions` | `agent-instructions` | the instructions for agents ([§15.7](#157-agent-instructions)) |
 
 When an error stops `eval`, `get`, `set` or `inputs` before it produces its
 result, its own fields are absent: a request-level error (`path`,
@@ -2731,8 +2733,9 @@ the file are not reported by `get` (only `check` sees the whole file).
 - `errors_omitted`, `warnings_omitted` (in the envelope), `names_omitted`
   (in a diagnostic) and `changes_omitted` (in a file entry) are optional
   integers, each after the list it counts: the items left out after a long
-  list's first 1,000. They appear only in `vinex mcp` results, and only when
-  above 0 ([§15.4](#154-results)); the command line never cuts a list.
+  list's first 1,000. They appear only in `vinex mcp` results, and are
+  present only when above 0 ([§15.4](#154-results)); the command line never
+  cuts a list.
 
 **Value**: every value has `type` and `display`:
 

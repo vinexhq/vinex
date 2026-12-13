@@ -4014,3 +4014,32 @@ fn agent_instructions_takes_no_argument() {
     assert_eq!(code, 2);
     assert!(out.contains("\"code\":\"usage\""), "{out}");
 }
+
+#[test]
+fn every_command_in_help_has_a_row_in_spec_14_1() {
+    let (code, help, _) = vinex(&["--help"]);
+    assert_eq!(code, 0);
+    let commands: Vec<&str> = help
+        .lines()
+        .skip_while(|l| *l != "Commands:")
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|c| *c != "help")
+        .collect();
+    assert!(commands.contains(&"eval"), "{help}");
+    let spec = std::fs::read_to_string(root().join("SPEC.md")).unwrap();
+    let rows: Vec<&str> = spec
+        .lines()
+        .skip_while(|l| *l != "### 14.1 Commands")
+        .take_while(|l| !l.starts_with("### 14.2"))
+        .filter_map(|l| l.strip_prefix("| `vinex "))
+        .filter_map(|l| l.split([' ', '`']).next())
+        .collect();
+    for c in commands {
+        assert!(
+            rows.contains(&c),
+            "SPEC §14.1 has no row for `vinex {c}`: {rows:?}"
+        );
+    }
+}
