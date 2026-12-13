@@ -3136,11 +3136,13 @@ including arguments that don't match a tool's schema, is a tool result
 | `vinex_get` | `vinex get <file> <name>…` | never |
 | `vinex_set` | `vinex set <file> <target>=<value>… [--rate "<C>=<rate>"]… [--get <get>]… [--force]`, in the order the object lists them | never |
 | `vinex_check` | `vinex check <file> [--overrides]` | never |
+| `vinex_calc` | `vinex calc <file> [--check]` | unless `check` is true |
 | `vinex_inputs` | `vinex inputs <file>` | never |
 
 Annotations: `vinex_eval`, `vinex_get`, `vinex_check` and `vinex_inputs` are
-`readOnlyHint: true`; `vinex_set` is `destructiveHint: true` and
-`idempotentHint: true`; every tool is `openWorldHint: false`. Each tool's `outputSchema` is the report envelope
+`readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint: true`
+(they replace text: `calc` rewrites and removes `# =>` results and computed
+cells) and `idempotentHint: true`; every tool is `openWorldHint: false`. Each tool's `outputSchema` is the report envelope
 (`schema`, `ok`, `errors`, `warnings`).
 
 Values are text: a JSON number where a text is expected is refused, so no
@@ -3169,6 +3171,8 @@ read: `nothing to set: give assignments or rates`.
   call asks for is never cut (values, `vinex_inputs`' `inputs`,
   `vinex_check`'s `overrides`): one too large for `--max-output` is
   `error[resource]`.
+- `vinex_calc` with `check` and stale results (exit 3 on the command line) is
+  not an error; its `changes` list them.
 
 ### 15.5 Files
 

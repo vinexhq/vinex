@@ -528,9 +528,9 @@ serialise the 100,000 entries). The 1,000-entry cap is a truncation, O(1) beyond
 list the command already built.
 
 **Acceptance criteria:**
-- [ ] case 5b and 6b: six tools in order, annotations and the two schemas exact
+- [x] case 5b and 6b: six tools in order, annotations and the two schemas exact
 - [ ] case 14 (with task 1's `set`, `write: true` if available; otherwise the file is made stale by the test writing `churn = 3%/month` itself, and task 4 re-runs case 14 as written)
-- [ ] case 15: the `check` result and the symlink refusal, file byte-identical
+- [x] case 15: the `check` result and the symlink refusal, file byte-identical
 - [ ] case 17a: 1,000 changes, `changes_omitted` `99000`, response < 64 KB, `calc --check` exit 0 afterwards
 - [ ] case 18: `resource` within 2 s with the MCP-worded `--timeout` message, file unchanged
 - [ ] case 24 all six rows (including `vinex_calc` `"check":"yes"`)

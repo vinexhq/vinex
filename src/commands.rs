@@ -80,6 +80,17 @@ impl Output {
         }
     }
 
+    /// Drops what was written, to write the report again.
+    pub fn reset(&mut self) {
+        if let Output::Buffer {
+            json, overflowed, ..
+        } = self
+        {
+            json.clear();
+            *overflowed = false;
+        }
+    }
+
     /// Whether the report was larger than the buffer's limit.
     pub fn overflowed(&self) -> bool {
         matches!(
@@ -173,7 +184,7 @@ impl FileArg<'_> {
     pub fn writable(&self) -> Result<Dest, FileError> {
         let dest = match self {
             FileArg::Path(p) => Dest::path(p)?,
-            FileArg::Request(r) => Dest::path(&r.resolved)?,
+            FileArg::Request(r) => r.dest()?,
         };
         files::check_writable(&dest)?;
         Ok(dest)
@@ -186,6 +197,14 @@ impl FileArg<'_> {
             FileArg::Request(r) => files::load_request(r),
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once the next MCP report is built, before its last check of the
+    /// limits: for a test that runs out of time there.
+    pub(crate) static BEFORE_LAST_CHECK: std::cell::Cell<Option<fn()>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Held while a file is written, so the process never exits (or another
@@ -1319,6 +1338,9 @@ pub fn check(
     // A file that failed before its work was done: its entry, unwritten.
     let failed_entry =
         |file: &str| json!({"file": file, "ok": false, "written": false, "changes": []});
+    // For MCP, the writes wait until the report is built (SPEC §15.6): each
+    // file's entry in `reports`, where it goes, its text, and what was read.
+    let mut writes: Vec<(usize, Dest, String, File)> = Vec::new();
     for arg in args {
         let path = arg.path();
         // A file that can't be read (or, for `calc`, written) gets an entry
@@ -1524,6 +1546,8 @@ pub fn check(
         // or on stdout).
         let mut wrote = false;
         let mut changed = false;
+        // MCP: the text to write, once the report is built.
+        let mut write = None;
         // `calc -` writes the document to stdout instead of a file.
         let mut document = None;
         match calc {
@@ -1546,8 +1570,13 @@ pub fn check(
             Some(false) if !edits.is_empty() => {
                 let saved = files::apply(&file, &edits)
                     .map_err(FileError::Internal)
-                    .and_then(|text| match &dest {
-                        Some(dest) => save(dest, &file, &text),
+                    .and_then(|text| match dest.take() {
+                        // Written once the report is built.
+                        Some(d) if caps => {
+                            write = Some((d, text));
+                            Ok(())
+                        }
+                        Some(d) => save(&d, &file, &text),
                         None => Err(FileError::Internal("no file to write".into())),
                     });
                 match saved {
@@ -1587,6 +1616,9 @@ pub fn check(
                 report["stdout"] = json!(true);
             }
             reports.push(report);
+            if let Some((dest, text)) = write {
+                writes.push((reports.len() - 1, dest, text, file));
+            }
         } else {
             if let Some(d) = document {
                 out.print(&d);
@@ -1630,18 +1662,51 @@ pub fn check(
         }
     }
     if json {
-        let files = Json::from(reports).to_string();
         let overrides = Json::from(all_overrides).to_string();
-        let mut fields = vec![("files", vec![files.as_str()])];
-        if list_overrides {
-            fields.push(("overrides", vec![overrides.as_str()]));
+        let print = |out: &mut Output, reports: &[Json], all_errors: &[Json]| {
+            let files = Json::from(reports).to_string();
+            let mut fields = vec![("files", vec![files.as_str()])];
+            if list_overrides {
+                fields.push(("overrides", vec![overrides.as_str()]));
+            }
+            print_report(
+                out,
+                (all_errors, errors_left),
+                (&all_warnings, warnings_left),
+                &fields,
+            );
+        };
+        print(out, &reports, &all_errors);
+        // MCP: the report fits; now the files are written, unless the call
+        // ran out of time meanwhile. A write that fails is reported.
+        if !writes.is_empty() && !out.overflowed() {
+            #[cfg(test)]
+            if let Some(f) = BEFORE_LAST_CHECK.take() {
+                f();
+            }
+            crate::limits::check();
+            let mut failed = false;
+            for (i, dest, text, file) in writes {
+                if let Some(x) = crate::limits::exceeded() {
+                    let msg = x.message(&format!("`{}`", file.display), surface);
+                    reports[i] = failed_entry(&file.display);
+                    all_errors.push(resource_json(&msg, Some(&file.display)));
+                    code = combine(code, 2);
+                    failed = true;
+                } else if let Err(e) = save(&dest, &file, &text) {
+                    let (exit, j, _) = file_error(&file.display, e);
+                    reports[i]["written"] = json!(false);
+                    reports[i]["ok"] = json!(false);
+                    all_errors.push(j);
+                    code = combine(code, exit);
+                    failed = true;
+                }
+            }
+            if failed {
+                out.reset();
+                print(out, &reports, &all_errors);
+            }
         }
-        print_report(
-            out,
-            (&all_errors, errors_left),
-            (&all_warnings, warnings_left),
-            &fields,
-        );
     }
     code
 }
@@ -2709,6 +2774,44 @@ mod tests {
         j.end();
         assert!(!large.overflowed());
         assert_eq!(large.into_json(), report.as_bytes());
+    }
+
+    #[test]
+    fn a_call_out_of_time_once_its_report_is_built_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("vinex-last-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stale.vx");
+        let stale = "# vinex 0.1\nx = 1 + 1  # => 3\n";
+        std::fs::write(&path, stale).unwrap();
+        crate::limits::set(crate::limits::Limits {
+            timeout: Some(std::time::Duration::from_millis(200)),
+            ..Default::default()
+        });
+        BEFORE_LAST_CHECK.set(Some(|| {
+            std::thread::sleep(std::time::Duration::from_millis(400))
+        }));
+        let mut out = Output::buffer(usize::MAX);
+        let code = check(
+            &mut out,
+            Surface::Mcp,
+            &[FileArg::Path(&path)],
+            true,
+            Some(false),
+            false,
+        );
+        crate::limits::set(crate::limits::Limits::default());
+        let report: Json = serde_json::from_slice(&out.into_json()).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(code, 2);
+        assert_eq!(written, stale);
+        assert_eq!(report["files"][0]["written"], false, "{report}");
+        let msg = format!(
+            "`{}` took longer than 200ms; restart vinex mcp with a higher --timeout",
+            path.display()
+        );
+        assert_eq!(report["errors"][0]["code"], "resource", "{report}");
+        assert_eq!(report["errors"][0]["message"], msg.as_str(), "{report}");
     }
 
     fn doc_of(src: &str) -> Doc {

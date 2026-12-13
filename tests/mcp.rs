@@ -19,8 +19,7 @@ use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
 const PENDING: &[&str] = &[
-    "5b", "5c", "6b", "6c", "14", "15", "17a", "18", "19", "20", "20b", "20c", "23b", "24", "25",
-    "26", "27",
+    "5c", "6c", "14", "17a", "19", "20", "20c", "23b", "24", "26", "27",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.
@@ -1345,6 +1344,29 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "calc-result-first",
+            run: |cx| {
+                // `vinex_calc` builds its result before writing: one too
+                // large for `--max-output` is `resource`, and nothing is
+                // written.
+                let mut rows = String::from("table t\n| v | w = v * 2 |\n|---|---|\n");
+                for i in 1..=200 {
+                    rows.push_str(&format!("| {i} | |\n"));
+                }
+                cx.write("big.vx", vx(&rows));
+                let before = cx.read("big.vx");
+                let mut m = cx.session(&["--max-output", "1K"])?;
+                let r = m.call(tool_call(1, "vinex_calc", json!({"file": "big.vx"})));
+                let (s, is_error) = tool_result(&r)?;
+                let too_large = "the result is larger than 1K; ask for less (one value, a filtered table) or restart vinex mcp with a higher --max-output";
+                let expected = request_error("resource", Some("big.vx"), too_large, None);
+                check(is_error && s == expected, || {
+                    format!("expected {expected}: {r}")
+                })?;
+                check(cx.read("big.vx") == before, || "big.vx was written".into())
+            },
+        },
+        Case {
             id: "max-output-usage",
             run: |cx| {
                 let root = cx.root();
@@ -1874,51 +1896,62 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let pause = [("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", "1000")];
                 let other = vx("x = 2  # changed by another program\n");
-                // The command line.
-                cx.write("a.vx", vx("x = 1 + 1  # => 3\n"));
-                let path = cx.path("a.vx");
-                let rewriter = {
-                    let (path, other) = (path.clone(), other.clone());
+                let stale = vx("x = 1 + 1  # => 3\n");
+                // Another program writes `other` to `name` 400 ms from now.
+                let rewrite = |name: &str| {
+                    let (path, other) = (cx.path(name), other.clone());
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(400));
                         std::fs::write(path, other).unwrap();
                     })
                 };
-                let home = cx.home();
-                let out = common::vinex(["calc", "a.vx", "--json"])
-                    .dir(cx.root())
-                    .env("HOME", &home)
-                    .env(pause[0].0, pause[0].1)
-                    .limit(cx.limit)
-                    .run();
-                cx.note(&out, &["calc"]);
-                rewriter.join().unwrap();
+                // A launch can be slow under load: if vinex read the file
+                // only after the other write, it saw nothing change (and had
+                // nothing to write); then the run is tried again.
+                let late = |said: &str| !said.contains("changed since vinex read it");
+                // The command line.
+                let mut out = None;
+                for _ in 0..3 {
+                    cx.write("a.vx", &stale);
+                    let rewriter = rewrite("a.vx");
+                    let home = cx.home();
+                    let o = common::vinex(["calc", "a.vx", "--json"])
+                        .dir(cx.root())
+                        .env("HOME", &home)
+                        .env(pause[0].0, pause[0].1)
+                        .limit(cx.limit)
+                        .run();
+                    cx.note(&o, &["calc"]);
+                    rewriter.join().unwrap();
+                    let again = late(&o.stdout);
+                    out = Some(o);
+                    if !again {
+                        break;
+                    }
+                }
+                let out = out.unwrap();
                 out.exit(2)?;
-                check(out.stdout.contains("changed since vinex read it"), || {
-                    format!("calc: {}", out.describe())
-                })?;
+                check(!late(&out.stdout), || format!("calc: {}", out.describe()))?;
                 check(cx.read("a.vx") == other.as_bytes(), || {
                     "the other content was lost".into()
                 })?;
                 // The server.
-                cx.write("b.vx", vx("x = 1 + 1  # => 3\n"));
-                let path = cx.path("b.vx");
                 let mut m = cx.start_env(&[], &[(pause[0].0, OsStr::new(pause[0].1))]);
                 initialize(&mut m, "2025-11-25")?;
-                let rewriter = {
-                    let (path, other) = (path.clone(), other.clone());
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(400));
-                        std::fs::write(path, other).unwrap();
-                    })
-                };
-                let r = m.call(tool_call(1, "vinex_calc", json!({"file": "b.vx"})));
-                rewriter.join().unwrap();
+                let mut r = Json::Null;
+                for id in 1..=3 {
+                    cx.write("b.vx", &stale);
+                    let rewriter = rewrite("b.vx");
+                    r = m.call(tool_call(id, "vinex_calc", json!({"file": "b.vx"})));
+                    rewriter.join().unwrap();
+                    if !late(&r.to_string()) {
+                        break;
+                    }
+                }
                 let e = tool_error(&r, "path")?;
                 check(
-                    e["message"]
-                        .as_str()
-                        .is_some_and(|m| m.contains("changed since vinex read it")),
+                    e["message"] == "`b.vx` changed since vinex read it; nothing was written"
+                        && e["hint"] == "run the command again",
                     || format!("vinex_calc: {r}"),
                 )?;
                 check(cx.read("b.vx") == other.as_bytes(), || {

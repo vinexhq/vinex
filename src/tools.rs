@@ -127,6 +127,24 @@ pub const TOOLS: &[Tool] = &[
         run: run_check,
     },
     Tool {
+        name: "vinex_calc",
+        title: "Recompute results",
+        description: "Recompute the `# =>` results and computed cells of a .vx or Markdown file under the root and write them to the file; with `check`, write nothing and list what would change. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "check": {"type": "boolean", "default": false, "description": "Write nothing; list what would change"}
+  },
+  "required": ["file"],
+  "additionalProperties": false}"#,
+        read_only: false,
+        destructive: true,
+        idempotent: true,
+        cli: "vinex calc <file> [--check]",
+        run: run_calc,
+    },
+    Tool {
         name: "vinex_inputs",
         title: "List a file's inputs",
         description: "List the inputs of a .vx or Markdown file under the root: the values a model's results depend on, each with its value, section and description. Returns vinex's JSON report (schema 1).",
@@ -482,6 +500,15 @@ fn run_check(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order)
         .unwrap_or(false);
     let files = [FileArg::Request(&file)];
     commands::check(out, Surface::Mcp, &files, true, None, overrides);
+}
+
+fn run_calc(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let check = args.get("check").and_then(Json::as_bool).unwrap_or(false);
+    let files = [FileArg::Request(&file)];
+    commands::check(out, Surface::Mcp, &files, true, Some(check), false);
 }
 
 fn run_inputs(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {

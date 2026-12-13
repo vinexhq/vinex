@@ -287,6 +287,8 @@ pub struct RequestPath {
     name: std::ffi::OsString,
     /// The identity of the file the walk found, taken through `dirs`.
     id: FileId,
+    /// Whether the path's last name was a symlink (followed to `name`).
+    link: bool,
     root_id: FileId,
     root_display: String,
 }
@@ -348,6 +350,23 @@ impl RequestPath {
             "`{}` resolves outside the root `{}`",
             self.display, self.root_display
         )))
+    }
+
+    /// Where writing the file goes: its name in the directory the walk
+    /// holds, named as given.
+    pub fn dest(&self) -> Result<crate::files::Dest, crate::files::FileError> {
+        let dir = self.dirs.last().expect("the walk holds the root");
+        #[cfg(unix)]
+        {
+            let fd = dir.fd.try_clone().map_err(crate::files::FileError::Write)?;
+            crate::files::Dest::in_dir(self.display.clone(), self.link, fd, &self.name)
+        }
+        #[cfg(not(unix))]
+        Ok(crate::files::Dest::at(
+            self.display.clone(),
+            self.link,
+            dir.path.join(&self.name),
+        ))
     }
 
     /// Whether `f` is the file the walk found (the step-7 fallback).
@@ -651,6 +670,7 @@ pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal
         path: root.path.clone(),
         pending: names.into(),
         linked: false,
+        link: false,
     };
     walk.fold().map_err(|()| refused(false))?;
     let (mut links, mut retries) = (0, 0);
@@ -681,6 +701,8 @@ pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal
         let (entry, id) = dir.entry(&name).map_err(PathRefusal::Unreadable)?;
         match entry {
             Entry::Link => {
+                // The path's last name: what is read is a link's target.
+                walk.link |= walk.pending.is_empty();
                 links += 1;
                 if links > MAX_LINKS {
                     return Err(PathRefusal::Unreadable(std::io::Error::other(
@@ -710,6 +732,7 @@ pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal
                     dirs: walk.dirs,
                     name,
                     id,
+                    link: walk.link,
                     root_id: root.id,
                     root_display: shown,
                 });
@@ -743,6 +766,7 @@ pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal
         dirs: walk.dirs,
         name: ".".into(),
         id: root.id,
+        link: walk.link,
         root_id: root.id,
         root_display: shown,
     })
@@ -758,6 +782,8 @@ struct Walk {
     pending: std::collections::VecDeque<std::ffi::OsString>,
     /// Whether a link was followed (which message a refusal gets).
     linked: bool,
+    /// Whether the path's last name was a link.
+    link: bool,
 }
 
 impl Walk {

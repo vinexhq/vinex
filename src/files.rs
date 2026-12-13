@@ -190,6 +190,37 @@ pub struct Dest {
 }
 
 impl Dest {
+    /// The file `name` in the open directory `dir`, named `display`;
+    /// `link`: reached through a symlink, never written.
+    #[cfg(unix)]
+    pub(crate) fn in_dir(
+        display: String,
+        link: bool,
+        dir: std::os::fd::OwnedFd,
+        name: &std::ffi::OsStr,
+    ) -> Result<Dest, FileError> {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(name.as_bytes())
+            .map_err(|_| FileError::Write(std::io::ErrorKind::InvalidInput.into()))?;
+        Ok(Dest {
+            display,
+            link,
+            dir,
+            name,
+        })
+    }
+
+    /// The file at `path`, named `display`; `link`: reached through a
+    /// symlink, never written.
+    #[cfg(not(unix))]
+    pub(crate) fn at(display: String, link: bool, path: PathBuf) -> Dest {
+        Dest {
+            display,
+            link,
+            path,
+        }
+    }
+
     /// The file at `path`, a command-line argument (not stdin).
     pub fn path(path: &Path) -> Result<Dest, FileError> {
         let display = path.display().to_string();
