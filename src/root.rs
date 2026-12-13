@@ -79,7 +79,7 @@ pub fn handle_id(f: &std::fs::File) -> std::io::Result<FileId> {
 }
 
 /// A root being served.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Root {
     path: PathBuf,
     /// The path `--root` gave, made absolute and folded (not resolved).
@@ -289,8 +289,7 @@ pub struct RequestPath {
     id: FileId,
     /// Whether the path's last name was a symlink (followed to `name`).
     link: bool,
-    root_id: FileId,
-    root_display: String,
+    root: Root,
 }
 
 /// Why [`RequestPath::open`] didn't give a regular file.
@@ -343,12 +342,13 @@ impl RequestPath {
     /// found inside the root (a hard link's other name), its identity taken
     /// through the directories the walk holds.
     pub fn check_opened(&self, f: &std::fs::File) -> Result<(), crate::files::FileError> {
-        if opened_path(f).is_some_and(|p| within(self.root_id, &p)) || self.same_file(f) {
+        if opened_path(f).is_some_and(|p| within(self.root.id, &p)) || self.same_file(f) {
             return Ok(());
         }
         Err(crate::files::FileError::Path(format!(
             "`{}` resolves outside the root `{}`",
-            self.display, self.root_display
+            self.display,
+            self.root.display()
         )))
     }
 
@@ -367,6 +367,40 @@ impl RequestPath {
             self.link,
             dir.path.join(&self.name),
         ))
+    }
+
+    /// Before a write (SPEC §15.5): the root must still be the one served,
+    /// and the path, walked again from it, must still lead to the file read,
+    /// by the same name in the same directory.
+    pub fn recheck(&self) -> Result<(), crate::files::FileError> {
+        use crate::files::FileError;
+        let root_moved = || {
+            FileError::Path(format!(
+                "the root `{}` was moved or replaced; restart vinex mcp",
+                self.root.display()
+            ))
+        };
+        if !Dir::root(&self.root.path).is_ok_and(|(_, id)| id == self.root.id) {
+            return Err(root_moved());
+        }
+        let moved = || {
+            FileError::Changed(format!(
+                "`{}` was moved or replaced since vinex read it; nothing was written",
+                self.display
+            ))
+        };
+        let again = request_path(&self.root, &self.display).map_err(|_| moved())?;
+        let dir = |r: &RequestPath| r.dirs.last().and_then(|d| d.id().ok());
+        let same = again.id == self.id
+            && again.name == self.name
+            && again.link == self.link
+            && dir(&again).is_some()
+            && dir(&again) == dir(self);
+        if same {
+            Ok(())
+        } else {
+            Err(moved())
+        }
     }
 
     /// Whether `f` is the file the walk found (the step-7 fallback).
@@ -416,6 +450,11 @@ fn c_name(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
 
 #[cfg(unix)]
 impl Dir {
+    /// Its identity.
+    fn id(&self) -> std::io::Result<FileId> {
+        handle_id(&std::fs::File::from(self.fd.try_clone()?))
+    }
+
     fn root(path: &Path) -> std::io::Result<(Dir, FileId)> {
         use std::os::unix::fs::OpenOptionsExt;
         let f = std::fs::OpenOptions::new()
@@ -539,6 +578,11 @@ impl Dir {
             ));
         }
         Ok(Dir { handle, path })
+    }
+
+    /// Its identity.
+    fn id(&self) -> std::io::Result<FileId> {
+        handle_id(&self.handle)
     }
 
     fn root(path: &Path) -> std::io::Result<(Dir, FileId)> {
@@ -733,8 +777,7 @@ pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal
                     name,
                     id,
                     link: walk.link,
-                    root_id: root.id,
-                    root_display: shown,
+                    root: root.clone(),
                 });
             }
             // `x/..` with `x` a directory: where the walk is.
@@ -767,8 +810,7 @@ pub fn request_path(root: &Root, given: &str) -> Result<RequestPath, PathRefusal
         name: ".".into(),
         id: root.id,
         link: walk.link,
-        root_id: root.id,
-        root_display: shown,
+        root: root.clone(),
     })
 }
 

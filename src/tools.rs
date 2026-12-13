@@ -87,7 +87,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "vinex_set",
         title: "Set inputs (what-if)",
-        description: "Change inputs, table cells or currency rates of a .vx or Markdown file under the root and see what follows, computed exactly: each value asked for in `get`, with what it was. Nothing is saved. Returns vinex's JSON report (schema 1).",
+        description: "Change inputs, table cells or currency rates of a .vx or Markdown file under the root and see what follows, computed exactly: each value asked for in `get`, with what it was. With `write`, the change is saved to the file; then run `vinex_calc` to update its `# =>` results. Returns vinex's JSON report (schema 1).",
         input_schema: r#"{
   "type": "object",
   "properties": {
@@ -98,6 +98,7 @@ pub const TOOLS: &[Tool] = &[
               "description": "Currency → rate: {\"EUR\": \"1.10 USD\"}"},
     "get": {"type": "array", "items": {"type": "string"},
             "description": "Values or expressions to show after the change, with what they were"},
+    "write": {"type": "boolean", "default": false, "description": "Save the change to the file"},
     "force": {"type": "boolean", "default": false, "description": "Allow overriding formulas and computed cells"}
   },
   "required": ["file"],
@@ -105,7 +106,7 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: true,
         idempotent: true,
-        cli: "vinex set <file> <target>=<value>… [--rate \"<C>=<rate>\"]… [--get <get>]… [--force]",
+        cli: "vinex set <file> <target>=<value>… [--rate \"<C>=<rate>\"]… [--get <get>]… [--write] [--force]",
         run: run_set,
     },
     Tool {
@@ -484,7 +485,7 @@ fn run_set(out: &mut Output, root: &Root, args: &Map<String, Json>, order: &Orde
         assignments: &assignments,
         get: &get,
         rates: &rates,
-        write: false,
+        write: flag("write"),
         force: flag("force"),
     };
     commands::set(out, Surface::Mcp, FileArg::Request(&file), &set, true);
@@ -698,7 +699,7 @@ mod tests {
     fn the_hint_lists_the_arguments_in_the_schemas_order() {
         let (r, _) = run("vinex_set", json!({"file": PANIC_IF_READ, "wrte": true}));
         let hint = "its arguments are file (text), assignments (an object), rates (an object), \
-                    get (a list of text) and force (true or false)";
+                    get (a list of text), write (true or false) and force (true or false)";
         assert_eq!(usage(&r), ("vinex_set has no argument `wrte`", Some(hint)));
     }
 

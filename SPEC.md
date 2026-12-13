@@ -3134,7 +3134,7 @@ including arguments that don't match a tool's schema, is a tool result
 |------|------|--------|
 | `vinex_eval` | `vinex eval <expr> [-f <file>]` | never |
 | `vinex_get` | `vinex get <file> <name>…` | never |
-| `vinex_set` | `vinex set <file> <target>=<value>… [--rate "<C>=<rate>"]… [--get <get>]… [--force]`, in the order the object lists them | never |
+| `vinex_set` | `vinex set <file> <target>=<value>… [--rate "<C>=<rate>"]… [--get <get>]… [--write] [--force]`, in the order the object lists them | when `write` is true |
 | `vinex_check` | `vinex check <file> [--overrides]` | never |
 | `vinex_calc` | `vinex calc <file> [--check]` | unless `check` is true |
 | `vinex_inputs` | `vinex inputs <file>` | never |
@@ -3206,6 +3206,14 @@ read: `nothing to set: give assignments or rates`.
 - `file` in the report is the path as given.
 - If the root was moved or replaced while the server runs, a call fails with
   `path`.
+- A write (`vinex_set` with `write`, `vinex_calc`) goes through the directory
+  the walk holds. It is refused, with `path` and nothing written, when the
+  path's last name is a symlink (`` refusing to write through the symlink
+  `in/link.vx`; run vinex on its target ``), and when, just before writing,
+  the path walked again no longer leads to the file read, by the same name in
+  the same directory: `` `x.vx` was moved or replaced since vinex read it;
+  nothing was written ``. A directory renamed inside the root in the instant
+  between that check and the write can still redirect that one write.
 - Results carry text from the file (descriptions, sections, quoted source
   lines). vinex escapes control characters
   ([§14.6](#146-limits-and-safety)) but doesn't judge prose: a client treats

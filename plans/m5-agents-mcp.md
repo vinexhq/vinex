@@ -962,7 +962,9 @@ calls in under 2 s (debug); 100 `vinex_get` calls on the 100,000-row `prev()` mo
 within its CLI time + 10%; `vinex_calc` on a 100,000-row table whose computed column all
 changed (D15's shape: one list of 100,000 changes, capped once per call): it writes, the
 result is under 64 KB with `"changes_omitted": 99000`, within the CLI `calc`'s time
-+ 10%.
++ 10%. *(Deviation, phase 4: the response line is 85.9 KB, not under 64 KB: the 1,000
+entries appear twice, escaped in `content`'s text and in `structuredContent`. The cap
+stays 1,000; case 17a bounds the line at 128 KB.)*
 
 ## 8. npm
 

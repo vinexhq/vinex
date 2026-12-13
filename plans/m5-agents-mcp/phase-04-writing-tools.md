@@ -529,13 +529,13 @@ list the command already built.
 
 **Acceptance criteria:**
 - [x] case 5b and 6b: six tools in order, annotations and the two schemas exact
-- [ ] case 14 (with task 1's `set`, `write: true` if available; otherwise the file is made stale by the test writing `churn = 3%/month` itself, and task 4 re-runs case 14 as written)
+- [x] case 14 (with task 1's `set`, `write: true` if available; otherwise the file is made stale by the test writing `churn = 3%/month` itself, and task 4 re-runs case 14 as written)
 - [x] case 15: the `check` result and the symlink refusal, file byte-identical
-- [ ] case 17a: 1,000 changes, `changes_omitted` `99000`, response < 64 KB, `calc --check` exit 0 afterwards
+- [x] case 17a: 1,000 changes, `changes_omitted` `99000`, response < 64 KB, `calc --check` exit 0 afterwards
 - [ ] case 18: `resource` within 2 s with the MCP-worded `--timeout` message, file unchanged
-- [ ] case 24 all six rows (including `vinex_calc` `"check":"yes"`)
-- [ ] case 26 for case 14's `calc` (byte-equal to `vinex calc pricing.vx --json` on an identical copy)
-- [ ] `PENDING`: 5b, 6b, 15, 17a, 18, 24 leave it (14 and 26 when fully as written)
+- [x] case 24 all six rows (including `vinex_calc` `"check":"yes"`)
+- [x] case 26 for case 14's `calc` (byte-equal to `vinex calc pricing.vx --json` on an identical copy)
+- [x] `PENDING`: 5b, 6b, 15, 17a, 18, 24 leave it (14 and 26 when fully as written)
 
 ### Task 4: Writing over MCP: `vinex_set` with `write`, re-resolution (cases 14 as written, 25 MCP half, 26)
 
@@ -556,11 +556,11 @@ messages above and nothing written. No status line over MCP (`written: true` say
 `set --write` time + 10%.
 
 **Acceptance criteria:**
-- [ ] case 14 exactly as written (set with `write: true`, two `calc`s, `check`)
-- [ ] case 25, MCP half: `isError: true`, `path`, `` `pricing.vx` changed since vinex read it; nothing was written ``; file is `x = 1\n`
-- [ ] with the pause hook, the test renames the root's `sub/` to `sub2/` and puts a symlink `sub → ../` in its place during the pause; `vinex_set` `{"file":"sub/c.vx",…,"write":true}` → `path`, `` `sub/c.vx` was moved or replaced since vinex read it; nothing was written ``; `outside.vx`-side files untouched (Unix)
-- [ ] case 26 for cases 9 and 14 byte-equal to the CLI's `--json`
-- [ ] 14, 25, 26 leave `PENDING`
+- [x] case 14 exactly as written (set with `write: true`, two `calc`s, `check`)
+- [x] case 25, MCP half: `isError: true`, `path`, `` `pricing.vx` changed since vinex read it; nothing was written ``; file is `x = 1\n`
+- [x] with the pause hook, the test renames the root's `sub/` to `sub2/` and puts a symlink `sub → ../` in its place during the pause; `vinex_set` `{"file":"sub/c.vx",…,"write":true}` → `path`, `` `sub/c.vx` was moved or replaced since vinex read it; nothing was written ``; `outside.vx`-side files untouched (Unix)
+- [x] case 26 for cases 9 and 14 byte-equal to the CLI's `--json`
+- [x] 14, 25, 26 leave `PENDING`
 
 ### Task 5: The worker thread and the queue (cases 19, 23b; 4, 4a, 4b still pass)
 

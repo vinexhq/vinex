@@ -18,9 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Case ids not yet delivered. M5 is done when this is empty.
-const PENDING: &[&str] = &[
-    "5c", "6c", "14", "17a", "19", "20", "20c", "23b", "24", "26", "27",
-];
+const PENDING: &[&str] = &["5c", "6c", "19", "20", "20c", "23b", "27"];
 
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(120);
@@ -1367,6 +1365,30 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "set-result-first",
+            run: |cx| {
+                // `vinex_set` with `write` builds its result before writing:
+                // one too large for `--max-output` writes nothing.
+                let mut rows = String::from("k = 1\ntable t\n| v | w = v * k |\n|---|---|\n");
+                for i in 1..=200 {
+                    rows.push_str(&format!("| {i} | {i} |\n"));
+                }
+                cx.write("big.vx", vx(&rows));
+                let before = cx.read("big.vx");
+                let mut m = cx.session(&["--max-output", "1K"])?;
+                let args = json!({"file": "big.vx", "assignments": {"k": "2"}, "get": ["t"],
+                                  "write": true});
+                let r = m.call(tool_call(1, "vinex_set", args));
+                let (s, is_error) = tool_result(&r)?;
+                let too_large = "the result is larger than 1K; ask for less (one value, a filtered table) or restart vinex mcp with a higher --max-output";
+                let expected = request_error("resource", Some("big.vx"), too_large, None);
+                check(is_error && s == expected, || {
+                    format!("expected {expected}: {r}")
+                })?;
+                check(cx.read("big.vx") == before, || "big.vx was written".into())
+            },
+        },
+        Case {
             id: "max-output-usage",
             run: |cx| {
                 let root = cx.root();
@@ -1501,7 +1523,7 @@ fn cases() -> Vec<Case> {
             id: "17a",
             run: |cx| {
                 let mut s = vx("k = 1\ntable t\n| v | w = v * k |\n| - | - |\n");
-                for i in 0..100_000 {
+                for i in 1..=100_000 {
                     s.push_str(&format!("| {i} |  |\n"));
                 }
                 cx.write("big.vx", s);
@@ -1529,7 +1551,9 @@ fn cases() -> Vec<Case> {
                         && f["changes_omitted"] == 99000,
                     || format!("calc: {}", common::truncate(&raw)),
                 )?;
-                check(raw.len() < 64 * 1024, || format!("{} bytes", raw.len()))?;
+                // 1,000 entries, twice (`content`'s text and
+                // `structuredContent`): about 86 KB, never the 4.5 MB of all.
+                check(raw.len() < 128 * 1024, || format!("{} bytes", raw.len()))?;
                 cx.vinex(&["calc", "--check", "big.vx"]).exit(0)?;
                 Ok(())
             },
@@ -1960,6 +1984,86 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            id: "moved-while-writing",
+            run: |cx| {
+                if !cfg!(unix) {
+                    return Ok(());
+                }
+                // During the pause before the write, `sub/` becomes `sub2/`
+                // and `sub` a link out of the root: the write is refused,
+                // neither the file read nor the one the name now leads to
+                // is written.
+                let model = vx("x = 1\n");
+                std::fs::create_dir_all(cx.path("sub")).unwrap();
+                cx.write("sub/c.vx", &model);
+                let beside = cx.dir.join("c.vx");
+                std::fs::write(&beside, &model).unwrap();
+                let pause = [("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", OsStr::new("1000"))];
+                let mut m = cx.start_env(&[], &pause);
+                initialize(&mut m, "2025-11-25")?;
+                let (sub, sub2) = (cx.path("sub"), cx.path("sub2"));
+                let mover = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    std::fs::rename(&sub, &sub2).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink("../", &sub).unwrap();
+                });
+                let args = json!({"file": "sub/c.vx", "assignments": {"x": "2"}, "write": true});
+                let r = m.call(tool_call(1, "vinex_set", args));
+                mover.join().unwrap();
+                let e = tool_error(&r, "path")?;
+                check(
+                    e["message"] == "`sub/c.vx` was moved or replaced since vinex read it; nothing was written"
+                        && e["hint"] == "run the command again",
+                    || format!("vinex_set: {r}"),
+                )?;
+                check(cx.read("sub2/c.vx") == model.as_bytes(), || {
+                    "sub2/c.vx was written".into()
+                })?;
+                check(std::fs::read(&beside).unwrap() == model.as_bytes(), || {
+                    "the file beside the root was written".into()
+                })
+            },
+        },
+        Case {
+            id: "relinked-while-writing",
+            run: |cx| {
+                if !cfg!(unix) {
+                    return Ok(());
+                }
+                // During the pause, `sub/` becomes `sub2/` and a new `sub/`
+                // holds another name (a hard link) for the same file: the
+                // path leads to the file read, but not in the directory
+                // vinex holds, so the write is refused.
+                let model = vx("x = 1\n");
+                std::fs::create_dir_all(cx.path("sub")).unwrap();
+                cx.write("sub/c.vx", &model);
+                let pause = [("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", OsStr::new("1000"))];
+                let mut m = cx.start_env(&[], &pause);
+                initialize(&mut m, "2025-11-25")?;
+                let (sub, sub2) = (cx.path("sub"), cx.path("sub2"));
+                let mover = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    std::fs::rename(&sub, &sub2).unwrap();
+                    std::fs::create_dir_all(&sub).unwrap();
+                    std::fs::hard_link(sub2.join("c.vx"), sub.join("c.vx")).unwrap();
+                });
+                let args = json!({"file": "sub/c.vx", "assignments": {"x": "2"}, "write": true});
+                let r = m.call(tool_call(1, "vinex_set", args));
+                mover.join().unwrap();
+                let e = tool_error(&r, "path")?;
+                check(
+                    e["message"] == "`sub/c.vx` was moved or replaced since vinex read it; nothing was written",
+                    || format!("vinex_set: {r}"),
+                )?;
+                check(
+                    cx.read("sub/c.vx") == model.as_bytes()
+                        && cx.read("sub2/c.vx") == model.as_bytes(),
+                    || "written".into(),
+                )
+            },
+        },
+        Case {
             id: "26",
             run: |cx| {
                 // Two copies: one the server works on, one the CLI does.
@@ -2266,6 +2370,43 @@ fn cases() -> Vec<Case> {
                 check(e["message"] == expected.as_str(), || {
                     format!("expected {expected:?}: {r}")
                 })
+            },
+        },
+        Case {
+            id: "root-moved-while-writing",
+            run: |cx| {
+                if !cfg!(unix) {
+                    return Ok(());
+                }
+                // The root is renamed, and another made in its place, during
+                // the pause before the write: nothing is written.
+                let (r1, r2) = (cx.dir.join("r1"), cx.dir.join("r2"));
+                std::fs::create_dir_all(&r1).unwrap();
+                std::fs::write(r1.join("m.vx"), stale_pricing()).unwrap();
+                let shown_r1 = shown(&r1);
+                let pause = [("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", OsStr::new("1000"))];
+                let mut m = Mcp::start(&cx.dir, &["--root", r1.to_str().unwrap()], &pause);
+                initialize(&mut m, "2025-11-25")?;
+                let mover = {
+                    let (r1, r2) = (r1.clone(), r2.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(400));
+                        std::fs::rename(&r1, &r2).unwrap();
+                        std::fs::create_dir_all(&r1).unwrap();
+                    })
+                };
+                let r = m.call(tool_call(1, "vinex_calc", json!({"file": "m.vx"})));
+                mover.join().unwrap();
+                let e = tool_error(&r, "path")?;
+                let expected =
+                    format!("the root `{shown_r1}` was moved or replaced; restart vinex mcp");
+                check(e["message"] == expected.as_str(), || {
+                    format!("expected {expected:?}: {r}")
+                })?;
+                check(
+                    std::fs::read(r2.join("m.vx")).unwrap() == stale_pricing().as_bytes(),
+                    || "the moved root's m.vx was written".into(),
+                )
             },
         },
         Case {

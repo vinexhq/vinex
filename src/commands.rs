@@ -207,13 +207,24 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// The last check of the limits before an MCP call writes, its report
+/// built: whether one is exceeded.
+fn last_check() -> bool {
+    #[cfg(test)]
+    if let Some(f) = BEFORE_LAST_CHECK.take() {
+        f();
+    }
+    !crate::limits::check()
+}
+
 /// Held while a file is written, so the process never exits (or another
 /// call writes) in the middle of a write.
 pub static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Writes `text` over `dest`, which `file` was read from: refused if the
-/// file changed since (D7, SPEC §14.6).
-pub fn save(dest: &Dest, file: &File, text: &str) -> Result<(), FileError> {
+/// Writes `text` over `dest`, which `file` was read from as `arg`: refused
+/// if the file changed since (D7, SPEC §14.6) or, for MCP, if its path no
+/// longer leads to it (SPEC §15.5).
+pub fn save(arg: FileArg, dest: &Dest, file: &File, text: &str) -> Result<(), FileError> {
     // Tests widen the window between reading and writing a file.
     #[cfg(debug_assertions)]
     if let Some(ms) = std::env::var("VINEX_TEST_PAUSE_BEFORE_SAVE_MS")
@@ -223,6 +234,9 @@ pub fn save(dest: &Dest, file: &File, text: &str) -> Result<(), FileError> {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    if let FileArg::Request(r) = arg {
+        r.recheck()?;
+    }
     files::save(dest, file, text)
 }
 
@@ -1340,7 +1354,7 @@ pub fn check(
         |file: &str| json!({"file": file, "ok": false, "written": false, "changes": []});
     // For MCP, the writes wait until the report is built (SPEC §15.6): each
     // file's entry in `reports`, where it goes, its text, and what was read.
-    let mut writes: Vec<(usize, Dest, String, File)> = Vec::new();
+    let mut writes: Vec<(usize, FileArg, Dest, String, File)> = Vec::new();
     for arg in args {
         let path = arg.path();
         // A file that can't be read (or, for `calc`, written) gets an entry
@@ -1576,7 +1590,7 @@ pub fn check(
                             write = Some((d, text));
                             Ok(())
                         }
-                        Some(d) => save(&d, &file, &text),
+                        Some(d) => save(*arg, &d, &file, &text),
                         None => Err(FileError::Internal("no file to write".into())),
                     });
                 match saved {
@@ -1617,7 +1631,7 @@ pub fn check(
             }
             reports.push(report);
             if let Some((dest, text)) = write {
-                writes.push((reports.len() - 1, dest, text, file));
+                writes.push((reports.len() - 1, *arg, dest, text, file));
             }
         } else {
             if let Some(d) = document {
@@ -1680,20 +1694,16 @@ pub fn check(
         // MCP: the report fits; now the files are written, unless the call
         // ran out of time meanwhile. A write that fails is reported.
         if !writes.is_empty() && !out.overflowed() {
-            #[cfg(test)]
-            if let Some(f) = BEFORE_LAST_CHECK.take() {
-                f();
-            }
-            crate::limits::check();
+            last_check();
             let mut failed = false;
-            for (i, dest, text, file) in writes {
+            for (i, arg, dest, text, file) in writes {
                 if let Some(x) = crate::limits::exceeded() {
                     let msg = x.message(&format!("`{}`", file.display), surface);
                     reports[i] = failed_entry(&file.display);
                     all_errors.push(resource_json(&msg, Some(&file.display)));
                     code = combine(code, 2);
                     failed = true;
-                } else if let Err(e) = save(&dest, &file, &text) {
+                } else if let Err(e) = save(arg, &dest, &file, &text) {
                     let (exit, j, _) = file_error(&file.display, e);
                     reports[i]["written"] = json!(false);
                     reports[i]["ok"] = json!(false);
@@ -2628,6 +2638,7 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         ("values", Json::from(values).to_string()),
         ("written", (write && !to_stdout).to_string()),
     ];
+    let mut later = None;
     if let (true, Some(text)) = (to_stdout, &new_text) {
         if json {
             fields.push(("content", Json::from(text.as_str()).to_string()));
@@ -2636,7 +2647,10 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
             out.print(text);
         }
     } else if let (true, Some(text), Some(dest)) = (!edits.is_empty(), &new_text, &dest) {
-        if let Err(e) = save(dest, &file, text) {
+        // MCP: written once the report is built (SPEC §15.6).
+        if out.caps() {
+            later = Some((dest, text));
+        } else if let Err(e) = save(arg, dest, &file, text) {
             return load_failed(out, &file.display, e, json);
         }
         if surface == Surface::Cli && !json {
@@ -2651,6 +2665,19 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         let fields: Vec<(&str, Vec<&str>)> =
             fields.iter().map(|(k, v)| (*k, vec![v.as_str()])).collect();
         print_envelope(out, &errors, &warnings, &fields);
+    }
+    if let Some((dest, text)) = later {
+        if out.overflowed() {
+            return code;
+        }
+        if last_check() {
+            out.reset();
+            return ran_out(out, surface, Some(&file.display), json).unwrap_or(2);
+        }
+        if let Err(e) = save(arg, dest, &file, text) {
+            out.reset();
+            return load_failed(out, &file.display, e, json);
+        }
     }
     code
 }
@@ -2812,6 +2839,44 @@ mod tests {
         );
         assert_eq!(report["errors"][0]["code"], "resource", "{report}");
         assert_eq!(report["errors"][0]["message"], msg.as_str(), "{report}");
+    }
+
+    #[test]
+    fn a_set_out_of_time_once_its_report_is_built_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("vinex-set-last-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.vx");
+        let model = "# vinex 0.1\nx = 1\n";
+        std::fs::write(&path, model).unwrap();
+        crate::limits::set(crate::limits::Limits {
+            timeout: Some(std::time::Duration::from_millis(200)),
+            ..Default::default()
+        });
+        BEFORE_LAST_CHECK.set(Some(|| {
+            std::thread::sleep(std::time::Duration::from_millis(400))
+        }));
+        let mut out = Output::buffer(usize::MAX);
+        let args = SetArgs {
+            assignments: &[Assign::Text("x=2".into())],
+            get: &[],
+            rates: &[],
+            write: true,
+            force: false,
+        };
+        let code = set(&mut out, Surface::Mcp, FileArg::Path(&path), &args, true);
+        crate::limits::set(crate::limits::Limits::default());
+        let report: Json = serde_json::from_slice(&out.into_json()).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(code, 2);
+        assert_eq!(written, model);
+        let msg = format!(
+            "`{}` took longer than 200ms; restart vinex mcp with a higher --timeout",
+            path.display()
+        );
+        assert_eq!(report["errors"][0]["code"], "resource", "{report}");
+        assert_eq!(report["errors"][0]["message"], msg.as_str(), "{report}");
+        assert!(report.get("written").is_none(), "{report}");
     }
 
     fn doc_of(src: &str) -> Doc {
