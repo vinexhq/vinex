@@ -42,7 +42,8 @@ request since phase 2):
 
 **Depends on:** phases 1–4 closed (reviewed, findings resolved).
 **Base:** the last commit of phase 4's review fixes.
-**After this phase:** **HUMAN GATE H3** (client checks; see "After the phase"). Phase 6
+**After this phase:** **HUMAN GATE H3** (client checks; see "After the phase"; done
+2026-12-17, see the Handover). Phase 6
 may start while H3 waits, unless the human says otherwise.
 
 ## Rules
@@ -991,6 +992,9 @@ and `the_readme_installs_the_crates_version`, fail. Then write the CHANGELOG sec
 
 ## After the phase: HUMAN GATE H3 (client checks)
 
+- [x] Done 2026-12-17 (Claude Desktop on macOS); the results are at the end of the
+      Handover. Cursor, VS Code and Windows weren't checked.
+
 Agents prepare, then stop. They never edit the human's application configuration.
 Phase 6 may proceed while H3 waits, unless the human says otherwise.
 
@@ -1251,3 +1255,20 @@ The fix belongs in the harness, not in vinex. It is on PR #11 (`fix/main-finding
 - `shape()` skips one mark, as `from_text` does.
 - A double-mark CLI test.
 - `Builder::drop_repeated` is hardened, with a unit test.
+
+**H3, done 2026-12-17 (the human).**
+- **Setup:** Claude Desktop, launched from the Dock, with the release build of the branch
+  (`vinex 0.1.0-alpha.2`) by absolute path and `--root …/examples`. It connected
+  straight away.
+- **U1:** Claude Desktop uses the legacy era: `initialize`, then
+  `notifications/initialized`, then `tools/list`, per
+  `~/Library/Logs/Claude/mcp-server-vinex.log`. Claude Code uses 2026-07-28 (phase 1).
+- **The six tools:**
+  - Listed, with descriptions matching the tool table.
+  - `vinex_eval` of `29 USD + 7%` gave `unit-mismatch` with the hint, and the corrected
+    form gave `31.03 USD`.
+  - `vinex_get` of `../README.md` was refused as outside the root, naming the root.
+  - `vinex_set` of `churn = 3%/month` gave `ltv` `966.67 USD`, was `725 USD`, and
+    `examples/pricing.vx` was unchanged (git clean).
+- **Not checked:** Cursor and VS Code (optional, U3). Windows' Claude Desktop (U5)
+  remains unverified.

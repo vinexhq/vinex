@@ -970,7 +970,7 @@ human renamed the main package (design D8, §18). The new H2 artifact:
 - **U4 answered.** After the first `--tag alpha` publish, `npm view @vinexhq/vinex
   dist-tags` is `{"latest":"0.1.0-alpha.1","alpha":"0.1.0-alpha.1"}`: npm sets `latest`
   on a package's first publish.
-- **Trusted publishing isn't set up yet.** npm refuses `npm trust` from a granular token
+- **Trusted publishing wasn't set up then** (it was later that day: below). npm refuses `npm trust` from a granular token
   that bypasses 2FA ("Granular access tokens that bypass two-factor authentication may
   not perform this action"). The human sets up the seven packages through npmjs.com, or
   runs `npm trust` with 2FA (step 7).
@@ -979,6 +979,16 @@ human renamed the main package (design D8, §18). The new H2 artifact:
   deployments are allowed from branch `main` and tags `v*`, and it holds no secrets.
 - **Artifacts.** Run 49062639914's artifact (16654741401) was deleted after H2;
   17118951320 is kept.
+
+**npm trusted publishing, done 2026-12-17.**
+- All seven packages (`@vinexhq/vinex` and the six `@vinexhq/vinex-<key>`) trust GitHub:
+  repository `vinexhq/vinex`, workflow `publish.yml`, environment `npm`. `npm trust
+  list` confirms each one.
+- npm reports their permissions as "publish, stage publish", although only
+  `--allow-publish` was passed.
+- The human ran `npm trust` (npm 11.21.3) once per package, after one browser 2FA
+  approval with the 5-minute skip. A granular token that bypasses 2FA gets a 403 from
+  `npm trust` (step 1).
 
 ### Red runs (Task 7)
 
