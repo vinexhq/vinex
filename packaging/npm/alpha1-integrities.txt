@@ -4,4 +4,4 @@ npm-vinex-linux-arm64.tgz sha512-P046NGWcWuVxcOr9JRVDpckXLL5DqFsMdp4InwyAJbUL82V
 npm-vinex-linux-x64.tgz sha512-1/GeQIRf3c8GV+3B43UeAboLSF9ZpcpGsWVPSmTDPAT3kE3cP7o2VavZWIhRStoQsTWwLcMbgfe1HsxWzx7wdA==
 npm-vinex-win32-arm64.tgz sha512-EhNco1Hv69jKh+HqvB8qd8l8B5uH/7oJNsJ9Qd8oalOs0xlTP1P+CVb7B59vBIM6jQztWhvMPv1eYWGM/mZ5dQ==
 npm-vinex-win32-x64.tgz sha512-6wd1DfmNYr/pHgtCgh/BB3jFCa9pwUQr/jdPDSGd6g1kqeDnv2CSOnHFzP7nXKjPoTNkv4s1xHRKVy0qgqBYDA==
-npm-vinex.tgz sha512-wiK6MspzWkv/9v0IRHHgNoRNllu1NtDMo57o0x8TiEh/riFNNn/1bxNjjtAIzuagafVyfqz4AkxHWD/CVqiRXg==
+npm-vinex.tgz sha512-TVHZ9Ro/vKU/cS9O+Ap+CSnFZ7ybPW6KnOSEHHKOQpJicivOtvq3Abyamtq3URebVs3WXZWOpJ3nh/rD6aXVdQ==
