@@ -2967,6 +2967,7 @@ fn readme_configurations() -> Outcome {
             format!("without --root: {line}")
         })?;
     }
+    claude_code_configuration(&readme)?;
     let mut servers = 0;
     for b in fenced_blocks(&readme).iter().filter(|b| b.info == "json") {
         let j: Json = serde_json::from_str(&b.body)
@@ -2993,6 +2994,52 @@ fn readme_configurations() -> Outcome {
         }
     }
     check(servers > 0, || "no mcpServers block in README.md".into())
+}
+
+/// README.md's Claude Code section: its one `.mcp.json` block roots the
+/// server at plain `.`, the directory Claude Code started in (design §18,
+/// 2026-12-17), and its `claude mcp add` runs the same command.
+fn claude_code_configuration(readme: &str) -> Outcome {
+    let section = readme
+        .split_once("\n### Claude Code\n")
+        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or(rest))
+        .map(|rest| rest.split("\n### ").next().unwrap_or(rest))
+        .ok_or_else(|| "README.md has no ### Claude Code".to_string())?;
+    let blocks: Vec<Json> = fenced_blocks(section)
+        .iter()
+        .filter(|b| b.info == "json")
+        .map(|b| serde_json::from_str(&b.body).map_err(|e| format!("{e}:\n{}", b.body)))
+        .collect::<Result<_, _>>()?;
+    check(blocks.len() == 1, || {
+        format!("Claude Code has {} json blocks, not 1", blocks.len())
+    })?;
+    let server = &blocks[0]["mcpServers"]["vinex"];
+    let words: Vec<&str> = std::iter::once(&server["command"])
+        .chain(server["args"].as_array().into_iter().flatten())
+        .map(|w| w.as_str().unwrap_or(""))
+        .collect();
+    let root = words.windows(2).find(|w| w[0] == "--root").map(|w| w[1]);
+    check(root == Some("."), || {
+        format!("Claude Code's root is {root:?}, not \".\": {words:?}")
+    })?;
+    let add: Vec<&str> = section
+        .lines()
+        .flat_map(backticked)
+        .filter(|t| t.starts_with("claude mcp add"))
+        .collect();
+    check(add.len() == 1, || {
+        format!(
+            "Claude Code has {} `claude mcp add` lines, not 1",
+            add.len()
+        )
+    })?;
+    let runs: Vec<&str> = add[0]
+        .split_once(" -- ")
+        .map(|(_, run)| run.split_whitespace().collect())
+        .unwrap_or_default();
+    check(runs == words, || {
+        format!("`{}` doesn't run the .mcp.json block's {words:?}", add[0])
+    })
 }
 
 /// Drift test 5, on its own (case 27 runs it in the acceptance table).

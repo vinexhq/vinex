@@ -242,22 +242,19 @@ Claude Code is started from a terminal and inherits its `PATH`. The project's
     "vinex": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "${CLAUDE_PROJECT_DIR:-.}"]
+      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "."]
     }
   }
 }
 ```
 
-or, to write that file, `claude mcp add --scope project vinex -- npx -y vinex@0.1.0-alpha.2 mcp --root '${CLAUDE_PROJECT_DIR:-.}'`.
+or, to write that file, `claude mcp add --scope project vinex -- npx -y vinex@0.1.0-alpha.2 mcp --root .`.
 Claude Code asks you to approve a project's server the first time.
 
-The root is the directory Claude Code was started in. Claude Code sets
-`CLAUDE_PROJECT_DIR` in the server's environment but doesn't expand it in `args`,
-so `${CLAUDE_PROJECT_DIR:-.}` is always `.`: the server's working directory, which
-is where Claude Code started (seen with Claude Code 2.1.339). Start Claude Code at
-the project's top directory. Started in a subdirectory, vinex serves only that subdirectory;
-started in `~/src`, every repository under it. `/` and the home directory are
-refused.
+The root is the directory Claude Code was started in. Start Claude Code at the
+project's top directory. Started in a subdirectory, vinex serves only that
+subdirectory; started in `~/src`, every repository under it. `/` and the home
+directory are refused.
 
 ### Claude Desktop
 

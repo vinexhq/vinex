@@ -186,7 +186,8 @@ version the release ships (a test keeps them equal to the crate's, §11 case 27)
 $ claude mcp add --scope project vinex -- npx -y vinex@0.1.0-alpha.2 mcp --root .
 ```
 
-or `.mcp.json` written by hand, root taken from Claude Code's environment:
+or `.mcp.json` written by hand, the same command (the root is the directory Claude Code
+was started in; §18, 2026-12-17):
 
 ```json
 {
@@ -194,7 +195,7 @@ or `.mcp.json` written by hand, root taken from Claude Code's environment:
     "vinex": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "${CLAUDE_PROJECT_DIR:-.}"]
+      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "."]
     }
   }
 }
@@ -894,7 +895,8 @@ literal), annotations, the command it runs and its CLI form, and the instruction
    the instructions is a tool.
 4. Every tool's CLI command appears in the instructions next to it.
 5. README: every `vinex@<version>` equals `CARGO_PKG_VERSION`, and every MCP config block
-   contains `--root` (case 27).
+   contains `--root` (case 27). Claude Code's `.mcp.json` block has `--root .`, and its
+   `claude mcp add` line runs the same command (§18, 2026-12-17).
 
 The instructions are written by hand (they read better than generated prose); tests 3–4
 keep them complete.
@@ -1500,7 +1502,7 @@ of `PENDING` (S9): phase 1 delivers 1–4b, 5a, 6a, 7, 7a, 8, 21–23; phase 3 1
 | 24 | 4 | §3.4's five argument errors | `isError: true`, `usage`, those messages |
 | 25 | 4 | a write while another process changes the file between read and write (a hook compiled only with `debug_assertions`: `VINEX_TEST_PAUSE_BEFORE_SAVE_MS` pauses after the last cancellation check and before `files::save`, and the test rewrites the file meanwhile; it executes nothing) — CLI `calc` and `vinex_calc` | `path`, `` changed since vinex read it ``; the other process's content kept |
 | 26 | 4 | for cases 8, 9, 14: the CLI equivalent with `--json` | `structuredContent` byte-equal to its stdout (MCP-worded hints excepted, none in these cases). Case 10 has no CLI equivalent: the CLI has no root (S9) |
-| 27 | 5 | README | every `vinex@<v>` equals `CARGO_PKG_VERSION` (`0.1.0-alpha.2` from phase 5); every `mcpServers` block and `claude mcp add` line contains `--root`; no absolute path in a block the README says to commit |
+| 27 | 5 | README | every `vinex@<v>` equals `CARGO_PKG_VERSION` (`0.1.0-alpha.2` from phase 5); every `mcpServers` block and `claude mcp add` line contains `--root`; Claude Code's block has `--root .` and its `claude mcp add` line runs the same command (§18, 2026-12-17); no absolute path in a block the README says to commit |
 
 Roadmap acceptance: its five bullets are cases 1, 5a and 5b, 8, 9 and 10.
 
@@ -1713,7 +1715,7 @@ containment (§4.2) doesn't depend on either.
 |---|---|---|
 | U1 | Which revision each client speaks (Claude Code, Claude Desktop, Cursor, VS Code) | Doesn't change the design (D1 serves both). Recorded: phase 1 by `claude mcp list` in a scratch project; the others at H3 |
 | U2 | ~~The exact 2026-07-28 result fields~~ | **Closed in draft 2** (B2): read from the published `schema.json` of all three revisions. `DiscoverResult` and `ListToolsResult` require `ttlMs` and `cacheScope`; every 2026 `Result` requires `resultType`; `serverInfo` goes in `_meta` of every result (SHOULD); `JSONRPCErrorResponse.id` is optional and never `null` (2025-06-18's `JSONRPCError` requires it). §1.2, §2.2–2.3 and SPEC §15.2 follow; phase 1 vendors the three schemas and validates every message against them |
-| U3 | Each client's working directory for a stdio server and its variable forms (`${CLAUDE_PROJECT_DIR:-.}`, `${workspaceFolder}`) | Claude Code: phase 5, `claude mcp list` with each form. Cursor, VS Code: H3. The README shows only forms seen working; otherwise absolute paths. **Claude Code 2.1.339 (phase 5):** the server's working directory is the one Claude Code started in, and `CLAUDE_PROJECT_DIR` isn't set for MCP servers (in `claude mcp list` or an interactive session), so `${CLAUDE_PROJECT_DIR:-.}` is `.`: from a subdirectory, the subdirectory. Both forms connected; the README keeps `${CLAUDE_PROJECT_DIR:-.}` and says what it resolves to |
+| U3 | Each client's working directory for a stdio server and its variable forms (`${CLAUDE_PROJECT_DIR:-.}`, `${workspaceFolder}`) | Claude Code: phase 5, `claude mcp list` with each form. Cursor, VS Code: H3. The README shows only forms seen working; otherwise absolute paths. **Claude Code 2.1.339 (phase 5):** the server's working directory is the one Claude Code started in, and `CLAUDE_PROJECT_DIR` isn't set for MCP servers (in `claude mcp list` or an interactive session), so `${CLAUDE_PROJECT_DIR:-.}` is `.`: from a subdirectory, the subdirectory. Both forms connected; the README kept `${CLAUDE_PROJECT_DIR:-.}` and said what it resolves to, until the human chose plain `--root .` on 2026-12-17 (§18) |
 | U4 | Whether npmjs sets `latest` on a package's first `--tag alpha` publish | Seen at H2; nothing depends on it (configs pin) |
 | U5 | Windows GUI clients and `npx` (`npx.cmd`) | D13 avoids it (the `.exe` by path); H3 records it if the human checks on Windows |
 | U6 | Homebrew on GitHub's `ubuntu-22.04` image | Phase 6 CI; fallback: install Homebrew in the job from its pinned installer, or macOS only |
@@ -1871,6 +1873,12 @@ each phase file's Handover, are not repeated here.
   - Cursor has its own block with `"type": "stdio"`.
   - Claude Code's root is the directory it started in, since `CLAUDE_PROJECT_DIR` isn't
     expanded in `args`.
+  - **2026-12-17, the human's decision:** Claude Code's configuration uses plain
+    `--root .`, in the README's `.mcp.json` block and its `claude mcp add` line, and
+    in §1.3. `${CLAUDE_PROJECT_DIR:-.}` is always `.` there, so it only looked as if it
+    could be the project's directory. The README keeps its one-line explanation: the
+    root is the directory Claude Code was started in. Case 27 checks the block's root
+    is `.` and that `claude mcp add` runs the same command.
   - The VS Code and Cursor setups are unverified (H3, optional).
 - `initialize`'s and `server/discover`'s `instructions` have no final newline.
 - §6: the fuzz target's calls get 10⁵ steps, not 10⁶, and its seeds are committed in
