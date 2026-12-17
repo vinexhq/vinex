@@ -187,12 +187,13 @@
 These are for the human to accept: agents don't edit the rule files on their own here.
 
 - **A value a person types into a gated job is tested with a plausible wrong value.**
+  Adopted 2026-12-17.
   `.claude/rules/design-and-planning.md`, "Phases are vertical slices", already says a
-  job that runs only at a human gate lives in a tested script. It would add: "and a
+  job that runs only at a human gate lives in a tested script. It now adds: "and a
   value a person types into it (a version, a tag, a branch) is tested with a plausible
   wrong one".
-- **A copy in another repository comes with its update path.** The same section would
-  add: "files kept in another repository come with an update procedure that re-runs
+- **A copy in another repository comes with its update path.** Adopted 2026-12-17.
+  The same section now adds: "files kept in another repository come with an update procedure that re-runs
   harmlessly, and a byte-for-byte check against the tested files".
 
 Everything else (one owner per check, red-once, offline stubs) worked as written.
