@@ -1093,6 +1093,26 @@ and bottles are a non-goal of the design (§14). The review's S2 settled whether
 README should say so: both READMEs now do, and point to the shell installer
 (`45eb3e0`).
 
+**Rebase.** Rebased on `f32b1ba` (PR #11, "fix: bugs found during M5") on 2026-12-17;
+SHAs above are pre-rebase. Tip `4c4f28c` → `c23aa93`.
+- One textual conflict: `tests/scripts.rs`, in `feat(npm): the launcher and
+  npm-packages.sh` (now `3e79f3a`). Both sides appended tests at the end; both kept.
+- PR #11's guard (`no_script_pipes_into_a_reader_that_stops_early`) refused two M5
+  lines. Each was rewritten in the commit that added it, so every commit passes the guard:
+  - `scripts/npm-publish.sh`'s owner check (`824c98f`, and the `8fa457e` conflict it
+    caused): `awk '($1 "") == ENVIRON["ME"] …'`, not `awk | grep -F -x -q`;
+  - `scripts/homebrew-formula.sh`'s `check_version` (`fe8e462`): the same ERE in
+    `awk 'BEGIN { … ARGV[1] ~ /…/ }'`, not `printf | grep -E -q -x`.
+- `packaging/homebrew-tap/update.sh` had the same version check. The guard doesn't scan
+  `packaging/`, but it was rewritten the same way (`d37a5f7`, and the `4c949e9` conflict
+  it caused). H4 copies these bytes.
+- `scripts/draft-release.sh`, `scripts/verify-assets.sh`, `publish.yml` and the fuzz
+  target's `shape()` merged without conflict: PR #11's `case` and `[[ =~ ]]` checks stand
+  beside M5's 26-asset, npm and brew checks.
+- Gates: the full gate (this phase's, as above) PASS on `c23aa93`, 936 tests. Nextest,
+  clippy and fmt PASS on each of the six commits above. `scripts/dco-check.sh`: 95
+  commits signed off.
+
 ### HUMAN GATE H4: the tap repository (the human's steps)
 
 Do this now: the review's fixes are pushed, so the tap's files are final for this pull
