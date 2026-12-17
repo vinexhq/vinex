@@ -3372,7 +3372,7 @@ you have them, otherwise the `vinex` command.
 ### 15.8 Client configuration
 
 Every configuration pins a version and names the root
-(`npx -y vinex@<version> mcp --root <dir>`). Applications started from a
+(`npx -y @vinexhq/vinex@<version> mcp --root <dir>`). Applications started from a
 desktop (Claude Desktop, Cursor, VS Code) don't inherit the shell's `PATH`:
 give the vinex binary, and the root, as absolute paths, in the
 application's user-level configuration (an absolute path from one machine

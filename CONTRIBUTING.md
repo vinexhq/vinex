@@ -160,8 +160,8 @@ exists.
 ### The first npm versions (once, before the first release with npm)
 
 npm's trusted publishing, like crates.io's, can't publish a package's first version, so
-`0.1.0-alpha.1`'s seven packages (`vinex` and `@vinexhq/vinex-<os>-<cpu>`) are published
-by hand, on your own machine, from the tarballs CI built and checked:
+`0.1.0-alpha.1`'s seven packages (`@vinexhq/vinex` and `@vinexhq/vinex-<os>-<cpu>`) are
+published by hand, on your own machine, from the tarballs CI built and checked:
 
 1. Prerequisites: 2FA on for your npm account ("authorization and writes"); npm 11.15.0
    or later (`npm trust` needs it); no granular access token with "bypass 2FA" on the
@@ -173,10 +173,10 @@ by hand, on your own machine, from the tarballs CI built and checked:
    prints anything, stop.
 4. `npm login`.
 5. `sh scripts/npm-publish.sh --expect packaging/npm/alpha1-integrities.txt out
-   0.1.0-alpha.1 alpha`. It publishes the six platform packages, then `vinex`, and
-   refuses (before any publish) a tarball other than those CI checked, or an unscoped
-   `vinex` that exists without you as an owner. If it stops part-way, run it again:
-   what's published is skipped.
+   0.1.0-alpha.1 alpha`. It publishes the six platform packages, then `@vinexhq/vinex`,
+   and refuses (before any publish) a tarball other than those CI checked, or an
+   `@vinexhq/vinex` that exists without you as an owner. If it stops part-way, run it
+   again: what's published is skipped.
 6. For each of the seven packages, trusted publishing:
    `npm trust github <package> --repo vinexhq/vinex --file publish.yml --env npm
    --allow-publish`.
@@ -267,7 +267,7 @@ A push of these files alone starts no workflow in the tap (`test.yml` runs on ch
 6. Watch `verify-crate` (case 29: the crate installs, reports the version, and was
    packaged from the tag's commit).
 7. Approve **`npm`**, then watch `publish-npm` (the seven tarballs, each attestation
-   verified first; the platform packages, then `vinex`) and `verify-npm` (on six
+   verified first; the platform packages, then `@vinexhq/vinex`) and `verify-npm` (on six
    runners, `npx` runs the version, and every package has a verified signature and
    attestation). A version already on npm with the same tarball is skipped.
 8. Once `verify-release` and `verify-attestations` are green (step 4), and the tap's
@@ -316,7 +316,7 @@ checks a tag that doesn't exist (`v0.1.0-alpha.99`), so a red one is always this
 - Either way, `crates-io` needs your approval again, and a version already on crates.io
   is skipped.
 
-**npm.** A wrong version on npm is deprecated (`npm deprecate vinex@<version> "<why>"`,
+**npm.** A wrong version on npm is deprecated (`npm deprecate @vinexhq/vinex@<version> "<why>"`,
 and the same for each `@vinexhq/vinex-<key>`), then the next version is released.
 Unpublishing is possible within 72 hours, but a version number can never be reused, so
 deprecate rather than unpublish. A red `verify-npm` with a good release (`npx` runs it

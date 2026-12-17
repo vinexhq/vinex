@@ -20,7 +20,7 @@ compare with the prototype first merged to `main`.
   memory and output size (`--max-output`, 4M), and can be cancelled.
 - `vinex agent-instructions` prints the snippet to put in `CLAUDE.md` or `AGENTS.md`
   (`--json`: as `instructions`).
-- npm packages: `npx -y vinex@0.1.0-alpha.2 …` (`vinex` and six
+- npm packages: `npx -y @vinexhq/vinex@0.1.0-alpha.2 …` (`@vinexhq/vinex` and six
   `@vinexhq/vinex-<os>-<cpu>` packages, no install script). Their tarballs are also
   attached to the GitHub release, with attestations.
 - Homebrew: `brew install vinexhq/tap/vinex` (macOS and Linux), from the release's

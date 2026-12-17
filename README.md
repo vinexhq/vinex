@@ -227,9 +227,9 @@ a tool reads or writes must be inside it ([SPEC §15](SPEC.md#15-mcp-server-and-
 vinex instead of in its head; paste it into `CLAUDE.md` or `AGENTS.md`. The
 server also gives it to clients as its instructions.
 
-Install for agents with npm (`npx -y vinex@0.1.0-alpha.2 …`, no install script),
-with the installer above, or with `cargo install`. Every configuration below pins
-the version and passes `--root`.
+Install for agents with npm (`npx -y @vinexhq/vinex@0.1.0-alpha.2 …`, no install
+script), with the installer above, or with `cargo install`. Every configuration below
+pins the version and passes `--root`.
 
 ### Claude Code
 
@@ -242,13 +242,13 @@ Claude Code is started from a terminal and inherits its `PATH`. The project's
     "vinex": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "."]
+      "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "."]
     }
   }
 }
 ```
 
-or, to write that file, `claude mcp add --scope project vinex -- npx -y vinex@0.1.0-alpha.2 mcp --root .`.
+or, to write that file, `claude mcp add --scope project vinex -- npx -y @vinexhq/vinex@0.1.0-alpha.2 mcp --root .`.
 Claude Code asks you to approve a project's server the first time.
 
 The root is the directory Claude Code was started in. Start Claude Code at the
@@ -284,7 +284,7 @@ and paste what it prints (the installer puts vinex in `~/.local/bin`); add the
     "mcpServers": {
       "vinex": {
         "command": "/opt/homebrew/bin/npx",
-        "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "/Users/alice/projects/pricing"],
+        "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "/Users/alice/projects/pricing"],
         "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin" }
       }
     }

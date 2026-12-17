@@ -2937,7 +2937,7 @@ fn absolute(s: &str) -> bool {
 }
 
 /// Drift test 5 (case 27): README.md's client configurations pin the
-/// crate's version and name a root; a file committed to a project (its
+/// crate's version of @vinexhq/vinex and name a root; a file committed to a project (its
 /// name, in backticks on the line before the block, starts with `.`)
 /// holds no absolute path.
 fn readme_configurations() -> Outcome {
@@ -2950,6 +2950,11 @@ fn readme_configurations() -> Outcome {
             .collect();
         let v = v.trim_end_matches('.');
         check(v == VERSION, || format!("vinex@{v} isn't vinex@{VERSION}"))?;
+        // The npm package is @vinexhq/vinex: npm refused the unscoped
+        // `vinex` (design D8, 2026-12-17).
+        check(readme[..k].ends_with("@vinexhq/"), || {
+            format!("vinex@{v} isn't @vinexhq/vinex@{VERSION}")
+        })?;
     }
     // The tools it names are the tools, all of them.
     for name in tool_like_names(&readme) {
