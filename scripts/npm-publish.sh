@@ -1,10 +1,11 @@
 #!/bin/sh
 # Publishes vinex's seven npm packages in an order that can't break an
 # install (plans/m5-agents-mcp.md §1.5): the six platform packages first,
-# then, only once all six are fetchable with the expected integrity, `vinex`,
-# which depends on them. npm installs `vinex` silently without a missing
-# optional dependency, and npx caches that broken install: `vinex` must never
-# be visible before its platform packages are.
+# then, only once all six are fetchable with the expected integrity, the
+# main package @vinexhq/vinex, which depends on them. npm installs it
+# silently without a missing optional dependency, and npx caches that broken
+# install: @vinexhq/vinex must never be visible before its platform packages
+# are.
 #
 #   sh scripts/npm-publish.sh [--expect <integrities-file>] [--owners-from <pkg>] <dir> <version> <dist-tag>
 #
@@ -15,11 +16,11 @@
 # 0. With --expect, every tarball in <dir> is listed in the file with the
 #    same integrity, and every listed one exists, or nothing is published
 #    (no npm call at all).
-#    Then the unscoped `vinex` must be free (E404) or list `npm whoami` among
-#    its owners (`npm owner ls vinex`), or nothing is published. With
-#    --owners-from, `vinex` must instead share an owner with <pkg>: trusted
-#    publishing has no login for `npm whoami` (npm's OIDC token is for
-#    publishing only), and the scope's packages are ours.
+#    Then @vinexhq/vinex must be free (E404) or list `npm whoami` among its
+#    owners (`npm owner ls @vinexhq/vinex`), or nothing is published. With
+#    --owners-from, @vinexhq/vinex must instead share an owner with <pkg>:
+#    trusted publishing has no login for `npm whoami` (npm's OIDC token is
+#    for publishing only), and the platform packages are ours.
 # 1. Each platform package: `npm view <pkg>@<version> dist.integrity`. The
 #    local tarball's integrity: skip (a re-run). Another one: fail, that
 #    version is burnt and never overwritten. Not published (empty output, or
@@ -28,7 +29,7 @@
 # 2. Waits until the six are fetchable with their integrity:
 #    NPM_PUBLISH_TRIES tries (default 60), NPM_PUBLISH_INTERVAL_S seconds apart
 #    (default 10). Giving up fails, naming the packages still missing.
-# 3. Then `vinex`, the same way, and waits for it too.
+# 3. Then @vinexhq/vinex, the same way, and waits for it too.
 #
 # Prints one line per package (skip, published, or the failure). Exits 1 when
 # a check fails, 2 on a usage error. A partial run leaves at most platform
@@ -88,6 +89,8 @@ python=python3
 if ! command -v python3 >/dev/null 2>&1; then python=python; fi
 
 keys="darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64 win32-arm64"
+# The main package, the launcher's; npm-vinex.tgz, key `vinex` below.
+main=@vinexhq/vinex
 
 asset() {
     if [ "$1" = vinex ]; then echo npm-vinex.tgz; else echo "npm-vinex-$1.tgz"; fi
@@ -135,7 +138,7 @@ info() {
 # anything else.
 for key in $keys vinex; do
     file=$(asset "$key")
-    if [ "$key" = vinex ]; then pkg=vinex; else pkg="@vinexhq/vinex-$key"; fi
+    if [ "$key" = vinex ]; then pkg=$main; else pkg="@vinexhq/vinex-$key"; fi
     [ -n "$(info "$file" 2)" ] || fail "missing tarball $file in $dir"
     got=$(info "$file" 4)
     [ "$got" != - ] || fail "cannot read $file's package.json"
@@ -224,7 +227,7 @@ wait_for() {
         if [ "$try" -ge "$tries" ]; then
             names=""
             for pair in $still; do names="$names ${pair%%=*}"; done
-            fail "not fetchable after $tries tries:$names; vinex was not published"
+            fail "not fetchable after $tries tries:$names; $main was not published"
         fi
         pending=$still
         try=$((try + 1))
@@ -232,15 +235,15 @@ wait_for() {
     done
 }
 
-# The unscoped name `vinex` is free, or its owners include whoever is
-# logged in: otherwise `vinex` couldn't follow its platform packages, whose
+# The main package @vinexhq/vinex is free, or its owners include whoever
+# is logged in: otherwise it couldn't follow its platform packages, whose
 # versions would be burnt for nothing (review S5). Asked before anything is
 # published.
 status=0
-npm view vinex name >"$scratch/name.out" 2>"$scratch/name.err" || status=$?
-if [ "$status" -eq 0 ] && [ "$(tr -d '\r\n' <"$scratch/name.out")" = vinex ]; then
-    npm owner ls vinex >"$scratch/owners" 2>"$scratch/owners.err" ||
-        fail "cannot list the owners of vinex: $(tr '\n' ' ' <"$scratch/owners.err")"
+npm view "$main" name >"$scratch/name.out" 2>"$scratch/name.err" || status=$?
+if [ "$status" -eq 0 ] && [ "$(tr -d '\r\n' <"$scratch/name.out")" = "$main" ]; then
+    npm owner ls "$main" >"$scratch/owners" 2>"$scratch/owners.err" ||
+        fail "cannot list the owners of $main: $(tr '\n' ' ' <"$scratch/owners.err")"
     owners=$(awk 'NF { printf "%s%s", sep, $1; sep = ", " }' "$scratch/owners")
     if [ -n "$owners_from" ]; then
         npm owner ls "$owners_from" >"$scratch/ours" 2>"$scratch/ours.err" ||
@@ -249,20 +252,20 @@ if [ "$status" -eq 0 ] && [ "$(tr -d '\r\n' <"$scratch/name.out")" = vinex ]; th
         me=$(awk 'NR == FNR { if (NF) owns[$1] = 1; next } NF && ($1 in owns) { print $1; exit }' \
             "$scratch/ours" "$scratch/owners")
         [ -n "$me" ] ||
-            fail "the package vinex exists and none of its owners ($owners) owns $owners_from ($ours); nothing was published"
+            fail "the package $main exists and none of its owners ($owners) owns $owners_from ($ours); nothing was published"
     else
         me=$(npm whoami 2>"$scratch/whoami.err") || fail "cannot tell who is logged in to npm: $(tr '\n' ' ' <"$scratch/whoami.err")"
         # One of the owners' names, matched in awk: no pipe into `grep -q`
         # (tests/scripts.rs), safe should this script ever use pipefail.
         if ! ME=$me awk '($1 "") == ENVIRON["ME"] { found = 1 } END { exit !found }' "$scratch/owners"; then
-            fail "the package vinex exists and $me is not one of its owners ($owners); nothing was published"
+            fail "the package $main exists and $me is not one of its owners ($owners); nothing was published"
         fi
     fi
-    echo "vinex exists; $me is one of its owners"
+    echo "$main exists; $me is one of its owners"
 elif [ "$status" -ne 0 ] && grep -q E404 "$scratch/name.err"; then
-    echo "vinex is not on the registry yet"
+    echo "$main is not on the registry yet"
 else
-    fail "cannot ask the registry about vinex: $(tr '\n' ' ' <"$scratch/name.err")"
+    fail "cannot ask the registry about $main: $(tr '\n' ' ' <"$scratch/name.err")"
 fi
 
 platforms=""
@@ -274,5 +277,5 @@ for key in $keys; do
 done
 # shellcheck disable=SC2086 # one word per package
 wait_for $platforms
-publish vinex npm-vinex.tgz
-wait_for vinex=npm-vinex.tgz
+publish "$main" npm-vinex.tgz
+wait_for "$main=npm-vinex.tgz"

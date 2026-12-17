@@ -5,13 +5,13 @@
 #
 #   sh scripts/verify-npm.sh <version>
 #
-# 1. In a scratch npm cache, `npx -y vinex@<version> --version` prints
+# 1. In a scratch npm cache, `npx -y @vinexhq/vinex@<version> --version` prints
 #    exactly `vinex <version>`.
 # 2. In a scratch project: `npm init -y`, `npm install --save-exact
-#    vinex@<version>`, then `npm audit signatures`, which must exit 0 and
-#    report every audited package (vinex and this runner's platform package:
-#    2 or more) with a verified registry signature and a verified
-#    attestation, and none missing or invalid.
+#    @vinexhq/vinex@<version>`, then `npm audit signatures`, which must exit
+#    0 and report every audited package (@vinexhq/vinex and this runner's
+#    platform package: 2 or more) with a verified registry signature and a
+#    verified attestation, and none missing or invalid.
 #
 # Exits 1 when a check fails, 2 on a usage error. Needs npm and npx.
 
@@ -51,16 +51,16 @@ export npm_config_cache
 mkdir "$scratch/cache" "$scratch/npx" "$scratch/project" || exit 1
 
 # 1. npx runs the version asked for.
-got=$(cd "$scratch/npx" && npx -y "vinex@$version" --version) ||
-    fail "npx -y vinex@$version --version failed"
+got=$(cd "$scratch/npx" && npx -y "@vinexhq/vinex@$version" --version) ||
+    fail "npx -y @vinexhq/vinex@$version --version failed"
 [ "$got" = "vinex $version" ] ||
-    fail "npx -y vinex@$version --version printed '$got', not 'vinex $version'"
-echo "npx vinex@$version: $got"
+    fail "npx -y @vinexhq/vinex@$version --version printed '$got', not 'vinex $version'"
+echo "npx @vinexhq/vinex@$version: $got"
 
 # 2. Every installed package's signature and attestation.
 cd "$scratch/project" || exit 1
 npm init -y >/dev/null || fail "npm init -y failed"
-npm install --save-exact "vinex@$version" >&2 || fail "npm install vinex@$version failed"
+npm install --save-exact "@vinexhq/vinex@$version" >&2 || fail "npm install @vinexhq/vinex@$version failed"
 status=0
 npm audit signatures >"$scratch/audit" 2>&1 || status=$?
 cat "$scratch/audit"
@@ -77,9 +77,9 @@ if grep -E -i -q 'missing|invalid' "$scratch/audit"; then
     fail "npm audit signatures reports a missing or invalid signature or attestation"
 fi
 [ -n "$audited" ] && [ "$audited" -ge 2 ] ||
-    fail "npm audit signatures audited ${audited:-no} packages; vinex and its platform package make 2"
+    fail "npm audit signatures audited ${audited:-no} packages; @vinexhq/vinex and its platform package make 2"
 [ "${signed:-0}" -eq "$audited" ] ||
     fail "${signed:-0} of $audited packages have a verified registry signature"
 [ "${attested:-0}" -eq "$audited" ] ||
     fail "${attested:-0} of $audited packages have a verified attestation"
-echo "vinex@$version: $audited packages, each signed and attested"
+echo "@vinexhq/vinex@$version: $audited packages, each signed and attested"

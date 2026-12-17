@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds vinex's seven npm packages from the six release archives
-# (plans/m5-agents-mcp.md §1.5): `vinex`, a Node launcher, and
+# (plans/m5-agents-mcp.md §1.5): @vinexhq/vinex, a Node launcher, and
 # @vinexhq/vinex-<os>-<cpu>, each holding its archive's binary byte for byte.
 # No package has an install script.
 #
@@ -147,6 +147,15 @@ mkdir -p "$out/staging" || exit 1
 repository='"homepage": "https://github.com/vinexhq/vinex",
   "repository": {"type": "git", "url": "git+https://github.com/vinexhq/vinex.git"},'
 
+# The main package the platform packages point to. alpha.1's six were
+# published naming the unscoped `vinex`, which npm then refused as too
+# similar to other names (design D8, 2026-12-17): their text stays as
+# published, byte for byte.
+case "$version" in
+0.1.0-alpha.1) main=vinex ;;
+*) main=@vinexhq/vinex ;;
+esac
+
 # The platform packages.
 while read -r target kind key os cpu shown exe; do
     extracted="$scratch/extract-$key"
@@ -171,7 +180,7 @@ while read -r target kind key os cpu shown exe; do
 {
   "name": "@vinexhq/vinex-$key",
   "version": "$version",
-  "description": "The vinex binary for $shown $cpu; installed by the vinex package",
+  "description": "The vinex binary for $shown $cpu; installed by the $main package",
   "license": "MIT OR Apache-2.0",
   $repository
   "os": ["$os"],
@@ -181,8 +190,8 @@ while read -r target kind key os cpu shown exe; do
 }
 EOF
     # shellcheck disable=SC2016 # the backticks are Markdown
-    printf '# @vinexhq/vinex-%s\n\nThe vinex binary for %s %s. Install `vinex` instead: https://github.com/vinexhq/vinex\n' \
-        "$key" "$shown" "$cpu" >"$stage/README.md"
+    printf '# @vinexhq/vinex-%s\n\nThe vinex binary for %s %s. Install `%s` instead: https://github.com/vinexhq/vinex\n' \
+        "$key" "$shown" "$cpu" "$main" >"$stage/README.md"
 done <<EOF
 $targets
 EOF
@@ -198,7 +207,7 @@ case "$version" in
     ;;
 *)
     description="$summary; a CLI and MCP server for agents"
-    mcp="The MCP server, for agents: \`npx -y vinex@$version mcp --root .\`"
+    mcp="The MCP server, for agents: \`npx -y @vinexhq/vinex@$version mcp --root .\`"
     ;;
 esac
 stage="$out/staging/vinex"
@@ -209,7 +218,7 @@ chmod 755 "$stage/bin/vinex.js" || exit 1
 cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$stage/" || exit 1
 cat >"$stage/package.json" <<EOF
 {
-  "name": "vinex",
+  "name": "@vinexhq/vinex",
   "version": "$version",
   "description": "$description",
   "license": "MIT OR Apache-2.0",
@@ -233,8 +242,8 @@ cat >"$stage/README.md" <<EOF
 Plain-text, reactive calculations that humans and agents can both read, write and
 trust: exact arithmetic, units and currencies.
 
-    npx -y vinex@$version eval "1 + 1"
-    npm install -g vinex@$version
+    npx -y @vinexhq/vinex@$version eval "1 + 1"
+    npm install -g @vinexhq/vinex@$version
 
 $mcp
 

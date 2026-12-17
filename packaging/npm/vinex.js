@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// The `vinex` command of the npm package (plans/m5-agents-mcp.md §1.5): runs
-// the binary of this platform's package, @vinexhq/vinex-<os>-<cpu>, with this
-// process's own stdin, stdout and stderr, and passes its exit code through.
+// The `vinex` command of the npm package @vinexhq/vinex (plans/m5-agents-mcp.md
+// §1.5): runs the binary of this platform's package, @vinexhq/vinex-<os>-<cpu>,
+// with this process's own stdin, stdout and stderr, and passes its exit code
+// through.
 // It writes nothing to stdout: stdout is vinex's, and for `vinex mcp` the MCP
 // protocol's. scripts/npm-packages.sh replaces the version below.
 "use strict";
@@ -28,12 +29,13 @@ if (!KEYS.includes(key)) {
 
 const pkg = `@vinexhq/vinex-${key}`;
 
-// npm installs `vinex` even when an optional dependency is missing (omitted
-// by configuration, or not yet on a mirror), and npx caches that install.
+// npm installs @vinexhq/vinex even when an optional dependency is missing
+// (omitted by configuration, or not yet on a mirror), and npx caches that
+// install.
 function missing() {
   fail(
     `the package ${pkg}@${VERSION} is missing; vinex needs it to run on this platform`,
-    `npm install vinex@${VERSION} --include=optional; with npx, delete the _npx directory in npm's cache (the directory \`npm config get cache\` prints), then run the npx command again`,
+    `npm install @vinexhq/vinex@${VERSION} --include=optional; with npx, delete the _npx directory in npm's cache (the directory \`npm config get cache\` prints), then run the npx command again`,
   );
 }
 
@@ -55,7 +57,7 @@ if (result.error) {
   if (result.error.code === "ENOENT") {
     missing();
   }
-  fail(`cannot run ${binary}: ${result.error.message}`, `npm install vinex@${VERSION} --include=optional`);
+  fail(`cannot run ${binary}: ${result.error.message}`, `npm install @vinexhq/vinex@${VERSION} --include=optional`);
 }
 // Signals whose default action in Node ends the process. Not SIGUSR1, which
 // opens Node's inspector, nor SIGPIPE, which Node ignores.

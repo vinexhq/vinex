@@ -2044,12 +2044,12 @@ const NPM_ASSETS: [&str; 7] = [
 /// public` stores the tarball's integrity under its name and version.
 /// `NPM_STUB_WITHHOLD=<pkg>` publishes that package but never shows it;
 /// `NPM_STUB_LAG=<n>` hides each published package from its next `n` views.
-/// `view vinex name` prints `vinex` when a version of it is stored or
+/// `view <pkg> name` prints `<pkg>` when a version of it is stored or
 /// `NPM_STUB_TAKEN` is set, else E404; `whoami` prints `ci`, or fails
 /// without a login when `NPM_STUB_NO_LOGIN` is set (trusted publishing has
-/// none); `owner ls <pkg>` prints `$NPM_STUB_OWNERS` (default `ci
-/// <ci@example.com>`), or for a scoped `<pkg>` `$NPM_STUB_SCOPE_OWNERS`
-/// (the same default).
+/// none); `owner ls @vinexhq/vinex` prints `$NPM_STUB_OWNERS` (default `ci
+/// <ci@example.com>`), and `owner ls` of any other package
+/// `$NPM_STUB_SCOPE_OWNERS` (the same default).
 const NPM_STUB: &str = r#"#!/bin/sh
 printf '%s: %s\n' "$(pwd)" "$*" >>"$NPM_STUB_LOG"
 store=${NPM_STUB_STORE:-/nonexistent}
@@ -2084,8 +2084,8 @@ whoami)
     ;;
 owner)
     case "$3" in
-    @*) printf '%s\n' "${NPM_STUB_SCOPE_OWNERS:-ci <ci@example.com>}" ;;
-    *) printf '%s\n' "${NPM_STUB_OWNERS:-ci <ci@example.com>}" ;;
+    @vinexhq/vinex) printf '%s\n' "${NPM_STUB_OWNERS:-ci <ci@example.com>}" ;;
+    *) printf '%s\n' "${NPM_STUB_SCOPE_OWNERS:-ci <ci@example.com>}" ;;
     esac
     ;;
 view)
@@ -2095,7 +2095,7 @@ view)
             echo "npm error code ETIMEDOUT" >&2
             exit 1
         fi
-        if [ -n "${NPM_STUB_TAKEN:-}" ] || ls "$store" 2>/dev/null | grep -q "^$spec@"; then
+        if [ -n "${NPM_STUB_TAKEN:-}" ] || ls "$store" 2>/dev/null | grep -q "^$(printf '%s' "$spec" | tr / _)@"; then
             echo "$spec"
             exit 0
         fi
@@ -2427,7 +2427,7 @@ fn npm_packages_writes_the_package_fields() {
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{key}: {e}\n{text}"))
     };
     let vinex = read("vinex");
-    assert_eq!(vinex["name"], "vinex");
+    assert_eq!(vinex["name"], "@vinexhq/vinex");
     assert_eq!(vinex["version"], ALPHA);
     assert_eq!(vinex["bin"], serde_json::json!({"vinex": "bin/vinex.js"}));
     assert_eq!(vinex["engines"]["node"], ">=18");
@@ -2595,7 +2595,7 @@ impl NpmFixture {
 fn npm_package(asset: &str) -> String {
     match asset.strip_prefix("npm-vinex-") {
         Some(key) => format!("@vinexhq/vinex-{}", key.strip_suffix(".tgz").unwrap()),
-        None => "vinex".into(),
+        None => "@vinexhq/vinex".into(),
     }
 }
 
@@ -2618,7 +2618,7 @@ const NPM_PLATFORMS: [&str; 6] = [
 ];
 
 /// M5 phase 2: an empty registry gets the six platform packages, then
-/// `vinex`, each with the dist-tag.
+/// @vinexhq/vinex, each with the dist-tag.
 #[test]
 fn npm_publish_publishes_platforms_then_vinex() {
     let fixture = NpmFixture::tarballs("publish-order");
@@ -2639,7 +2639,7 @@ fn npm_publish_publishes_platforms_then_vinex() {
         fixture.out().join("npm-vinex.tgz").display()
     ));
     assert_eq!(published, expected);
-    for pkg in NPM_PLATFORMS.iter().chain(&["vinex"]) {
+    for pkg in NPM_PLATFORMS.iter().chain(&["@vinexhq/vinex"]) {
         assert!(
             out.lines().any(|l| l == format!("published {pkg}@{ALPHA}")),
             "{pkg}:\n{out}"
@@ -2677,7 +2677,7 @@ fn npm_publish_skips_an_equal_integrity() {
 }
 
 /// M5 phase 2: a version published with another tarball is burnt: the
-/// script fails, and `vinex` is never published.
+/// script fails, and @vinexhq/vinex is never published.
 #[test]
 fn npm_publish_fails_on_another_integrity() {
     let fixture = NpmFixture::tarballs("publish-other");
@@ -2751,7 +2751,7 @@ fn npm_publish_waits_for_a_lagging_package() {
 }
 
 /// M5 phase 2: a platform package that never shows stops the script before
-/// `vinex`, quickly.
+/// @vinexhq/vinex, quickly.
 #[test]
 fn npm_publish_gives_up_without_publishing_vinex() {
     let fixture = NpmFixture::tarballs("publish-withhold");
@@ -3138,7 +3138,7 @@ fn npm_packages_release_exits_2_on_a_malformed_tag() {
 fn launcher_missing_lines(key: &str) -> String {
     format!(
         "error[path]: the package @vinexhq/vinex-{key}@{ALPHA} is missing; vinex needs it to run on this platform\n  \
-         hint: npm install vinex@{ALPHA} --include=optional; with npx, delete the _npx directory in npm's cache \
+         hint: npm install @vinexhq/vinex@{ALPHA} --include=optional; with npx, delete the _npx directory in npm's cache \
          (the directory `npm config get cache` prints), then run the npx command again\n"
     )
 }
@@ -3154,14 +3154,14 @@ fn node_key() -> String {
 }
 
 impl NpmFixture {
-    /// An install of the staged `vinex` under `<dir>/app/node_modules`, with
+    /// An install of the staged @vinexhq/vinex under `<dir>/app/node_modules`, with
     /// this host's platform package holding `binary` (a shell script) as its
     /// `bin/vinex`, or without it.
     fn installed(&self, binary: Option<&str>) -> std::path::PathBuf {
         let (code, out, err) = self.packages();
         assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
         let modules = self.dir.join("app").join("node_modules");
-        let vinex = modules.join("vinex");
+        let vinex = modules.join("@vinexhq").join("vinex");
         std::fs::create_dir_all(vinex.join("bin")).unwrap();
         for f in ["package.json", "bin/vinex.js"] {
             std::fs::copy(self.staged("vinex").join(f), vinex.join(f)).unwrap();
@@ -3208,8 +3208,8 @@ fn npm_launcher_names_the_missing_package() {
 }
 
 /// M5 phase 2 (review S2, design D9): alpha.1 has no `mcp` command, so its
-/// `vinex` package says the MCP server arrives in alpha.2; later versions
-/// name it.
+/// main package says the MCP server arrives in alpha.2; later versions name
+/// it.
 #[test]
 fn npm_packages_says_alpha1_has_no_mcp_server() {
     let fixture = NpmFixture::new("alpha1-text");
@@ -3226,13 +3226,21 @@ fn npm_packages_says_alpha1_has_no_mcp_server() {
         let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
         let description = manifest["description"].as_str().unwrap();
         let readme = std::fs::read_to_string(fixture.staged("vinex").join("README.md")).unwrap();
+        // Every npm spec names the main package as published (design D8).
+        for (k, _) in readme.match_indices("vinex@") {
+            assert!(readme[..k].ends_with("@vinexhq/"), "{readme}");
+        }
+        assert!(
+            readme.contains(&format!("npm install -g @vinexhq/vinex@{version}\n")),
+            "{readme}"
+        );
         if mcp {
             assert!(
                 description.ends_with("a CLI and MCP server for agents"),
                 "{description}"
             );
             assert!(
-                readme.contains(&format!("npx -y vinex@{version} mcp --root .")),
+                readme.contains(&format!("npx -y @vinexhq/vinex@{version} mcp --root .")),
                 "{readme}"
             );
             assert!(!readme.contains("alpha.2 adds"), "{readme}");
@@ -3249,6 +3257,45 @@ fn npm_packages_says_alpha1_has_no_mcp_server() {
             );
             assert!(!readme.contains(" mcp --root"), "{readme}");
         }
+    }
+}
+
+/// The main package is @vinexhq/vinex (design D8, 2026-12-17): from alpha.2
+/// the platform packages point to it. alpha.1's six are on npm already, so
+/// their text stays as published, byte for byte (the unscoped `vinex` they
+/// name was never published).
+#[test]
+fn npm_platform_packages_name_the_main_package_after_alpha1() {
+    let fixture = NpmFixture::new("platform-text");
+    let (distrib, out) = (fixture.distrib(), fixture.out());
+    for (version, main) in [(ALPHA, "`vinex`"), ("0.1.0-alpha.2", "`@vinexhq/vinex`")] {
+        let (code, stdout, err) = fixture.script(
+            "npm-packages.sh",
+            &[distrib.as_os_str(), version.as_ref(), out.as_os_str()],
+            &[],
+        );
+        assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{err}");
+        let package = if version == ALPHA {
+            "the vinex package"
+        } else {
+            "the @vinexhq/vinex package"
+        };
+        let manifest =
+            std::fs::read_to_string(fixture.staged("linux-arm64").join("package.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert_eq!(
+            manifest["description"],
+            format!("The vinex binary for Linux arm64; installed by {package}")
+        );
+        let readme =
+            std::fs::read_to_string(fixture.staged("linux-arm64").join("README.md")).unwrap();
+        assert_eq!(
+            readme,
+            format!(
+                "# @vinexhq/vinex-linux-arm64\n\nThe vinex binary for Linux arm64. \
+                 Install {main} instead: https://github.com/vinexhq/vinex\n"
+            )
+        );
     }
 }
 
@@ -3278,9 +3325,9 @@ fn npm_publish_passes_npm_an_absolute_tarball_path() {
     }
 }
 
-/// M5 phase 2 (review S5): the unscoped `vinex` taken by someone else stops
-/// the script before any publish: the six platform versions are never
-/// burnt for a `vinex` that can't follow.
+/// M5 phase 2 (review S5): @vinexhq/vinex taken by someone else stops the
+/// script before any publish: the six platform versions are never burnt
+/// for a main package that can't follow.
 #[test]
 fn npm_publish_refuses_a_vinex_owned_by_someone_else() {
     let fixture = NpmFixture::tarballs("publish-taken");
@@ -3296,12 +3343,12 @@ fn npm_publish_refuses_a_vinex_owned_by_someone_else() {
     assert!(fixture.published().is_empty(), "{:#?}", fixture.published());
     assert_eq!(
         err,
-        "npm-publish: the package vinex exists and ci is not one of its owners (mallory, mal2); nothing was published\n"
+        "npm-publish: the package @vinexhq/vinex exists and ci is not one of its owners (mallory, mal2); nothing was published\n"
     );
 }
 
-/// M5 phase 2 (review S5): `vinex` existing and ours (a re-run, or a later
-/// release) goes on.
+/// M5 phase 2 (review S5): @vinexhq/vinex existing and ours (a re-run, or a
+/// later release) goes on.
 #[test]
 fn npm_publish_goes_on_when_vinex_is_ours() {
     let fixture = NpmFixture::tarballs("publish-ours");
@@ -3316,8 +3363,21 @@ fn npm_publish_goes_on_when_vinex_is_ours() {
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert_eq!(fixture.published().len(), 7);
     assert!(
-        out.starts_with("vinex exists; ci is one of its owners\n"),
+        out.starts_with("@vinexhq/vinex exists; ci is one of its owners\n"),
         "{out}"
+    );
+    // The main package's name, asked about as it is published (design D8):
+    // never the unscoped `vinex`, which npm refuses as too similar to others.
+    let calls = fixture.npm_calls();
+    let asked: Vec<&str> = calls
+        .iter()
+        .filter_map(|c| c.split_once(": ").map(|(_, args)| args))
+        .filter(|args| args.ends_with(" name") || args.starts_with("owner ls "))
+        .collect();
+    assert_eq!(
+        asked,
+        ["view @vinexhq/vinex name", "owner ls @vinexhq/vinex"],
+        "{calls:#?}"
     );
 }
 
@@ -3479,7 +3539,7 @@ fn npm_release_publishes_with_the_alpha_tag_after_verifying_every_tarball() {
 }
 
 /// M5 phase 4: trusted publishing has no login (`npm whoami` fails): an
-/// existing `vinex` must share an owner with the platform packages instead,
+/// existing @vinexhq/vinex must share an owner with the platform packages instead,
 /// or nothing is published.
 #[test]
 fn npm_release_checks_the_owners_of_vinex_without_a_login() {
@@ -3677,7 +3737,7 @@ fn verify_npm_passes_when_version_signatures_and_attestations_check_out() {
         .find(|c| c.starts_with("npx "))
         .expect("npx ran");
     assert!(
-        npx.starts_with("npx -y vinex@0.1.0-alpha.2 --version (cache "),
+        npx.starts_with("npx -y @vinexhq/vinex@0.1.0-alpha.2 --version (cache "),
         "{npx}"
     );
     assert!(!npx.ends_with("(cache )"), "a scratch npm cache: {npx}");
@@ -3690,7 +3750,7 @@ fn verify_npm_passes_when_version_signatures_and_attestations_check_out() {
         npm,
         [
             "init -y",
-            "install --save-exact vinex@0.1.0-alpha.2",
+            "install --save-exact @vinexhq/vinex@0.1.0-alpha.2",
             "audit signatures"
         ]
     );
@@ -3733,7 +3793,7 @@ fn verify_npm_fails_when_npx_fails() {
     let (code, _, err, calls) = verify_npm("npx-fails", &["0.1.0-alpha.2"], &env);
     assert_eq!(code, Some(1), "{err}");
     assert!(
-        err.contains("npx -y vinex@0.1.0-alpha.2 --version failed"),
+        err.contains("npx -y @vinexhq/vinex@0.1.0-alpha.2 --version failed"),
         "{err}"
     );
     assert!(!calls.iter().any(|c| c.starts_with("npm ")), "{calls:?}");
@@ -4131,7 +4191,7 @@ fn verify_assets_fails_when_npm_tarballs_are_swapped() {
 
     // The right package at another version, and a file that isn't a tarball.
     let fixture = DraftFixture::new("verify-npm-version", true);
-    fixture.write_npm_tarball("npm-vinex.tgz", "vinex", "0.1.0-alpha.0");
+    fixture.write_npm_tarball("npm-vinex.tgz", "@vinexhq/vinex", "0.1.0-alpha.0");
     std::fs::write(fixture.dist().join("npm-vinex-win32-x64.tgz"), "x").unwrap();
     let (code, out, err) = fixture.verify(&[]);
     assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");

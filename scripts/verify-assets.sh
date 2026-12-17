@@ -168,7 +168,7 @@ import json, os, sys, tarfile
 d, version = sys.argv[1:]
 keys = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]
 problems = []
-for asset, want in [("npm-vinex.tgz", "vinex")] + [
+for asset, want in [("npm-vinex.tgz", "@vinexhq/vinex")] + [
         ("npm-vinex-%s.tgz" % k, "@vinexhq/vinex-%s" % k) for k in keys]:
     try:
         with tarfile.open(os.path.join(d, asset), "r:gz") as t:

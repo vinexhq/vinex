@@ -5,8 +5,11 @@ name: npm alpha.1
 # v0.1.0-alpha.1 archives, verified against the release's sha256.sum and their
 # attestations, and keeps them as the run artifact npm-v0.1.0-alpha.1;
 # npm-check-alpha1 runs them on the six runners. At H2 the human publishes
-# that artifact, byte for byte, with `npm-publish.sh --expect`. This workflow
-# exists until H2 is done; M5 phase 6 deletes it then.
+# that artifact, byte for byte, with `npm-publish.sh --expect`. The six
+# platform packages are published (run 49062639914's tarballs); the main
+# package became @vinexhq/vinex when npm refused the unscoped `vinex` (design
+# D8, 2026-12-17), so only npm-vinex.tgz differs from that run's. This
+# workflow exists until H2 is done; it is deleted then.
 on:
   pull_request:
 

@@ -12,9 +12,9 @@
 #   start           installs the pinned Verdaccio (packaging/verdaccio, npm ci
 #                   --ignore-scripts), starts it on 127.0.0.1:4873, creates its
 #                   one user, and publishes the seven with npm-publish.sh
-#   version         npx -y vinex@<version> --version prints `vinex <version>`
-#   eval            npx -y vinex@<version> eval "1 + 1" prints exactly `2`
-#   smoke           mcp-smoke.py passes through npx -y vinex@<version> mcp
+#   version         npx -y @vinexhq/vinex@<version> --version prints `vinex <version>`
+#   eval            npx -y @vinexhq/vinex@<version> eval "1 + 1" prints exactly `2`
+#   smoke           mcp-smoke.py passes through npx -y @vinexhq/vinex@<version> mcp
 #   install-global  npm install -g --prefix <scratch>; its vinex --version
 #   omit-optional   npm install --omit=optional, then npx vinex --version:
 #                   exit 2 and exactly the launcher's two lines on stderr
@@ -186,23 +186,23 @@ start)
     [ "$(grep -c '^published ' "$work/out")" -eq 7 ] || fail "not all seven packages were published"
     ;;
 version)
-    run npx -y "vinex@$version" --version
+    run npx -y "@vinexhq/vinex@$version" --version
     { [ "$code" -eq 0 ] && exactly "$work/out" "vinex $version\n"; } ||
-        fail "npx vinex@$version --version: expected exactly \"vinex $version\", exit 0"
+        fail "npx @vinexhq/vinex@$version --version: expected exactly \"vinex $version\", exit 0"
     ;;
 eval)
-    run npx -y "vinex@$version" eval "1 + 1"
+    run npx -y "@vinexhq/vinex@$version" eval "1 + 1"
     { [ "$code" -eq 0 ] && exactly "$work/out" '2\n' && [ ! -s "$work/err" ]; } ||
-        fail "npx vinex@$version eval \"1 + 1\": expected exactly \"2\", an empty stderr, exit 0"
+        fail "npx @vinexhq/vinex@$version eval \"1 + 1\": expected exactly \"2\", an empty stderr, exit 0"
     ;;
 smoke)
     mkdir -p "$work/root" || exit 1
-    run "$python" -I "$here/mcp-smoke.py" npx -y "vinex@$version" mcp --root "$work/root"
+    run "$python" -I "$here/mcp-smoke.py" npx -y "@vinexhq/vinex@$version" mcp --root "$work/root"
     { [ "$code" -eq 0 ] && grep -q '^mcp-smoke: ok' "$work/out"; } || fail "the MCP smoke check failed"
     ;;
 install-global)
-    run npm install -g --prefix "$work/global" --ignore-scripts "vinex@$version"
-    [ "$code" -eq 0 ] || fail "npm install -g vinex@$version failed"
+    run npm install -g --prefix "$work/global" --ignore-scripts "@vinexhq/vinex@$version"
+    [ "$code" -eq 0 ] || fail "npm install -g @vinexhq/vinex@$version failed"
     if [ -n "$windows" ]; then bin="$work/global/vinex.cmd"; else bin="$work/global/bin/vinex"; fi
     run "$bin" --version
     { [ "$code" -eq 0 ] && exactly "$work/out" "vinex $version\n"; } ||
@@ -210,12 +210,12 @@ install-global)
     ;;
 omit-optional)
     echo '{"private": true}' >"$work/package.json"
-    run npm install --omit=optional --ignore-scripts "vinex@$version"
-    [ "$code" -eq 0 ] || fail "npm install --omit=optional vinex@$version failed"
+    run npm install --omit=optional --ignore-scripts "@vinexhq/vinex@$version"
+    [ "$code" -eq 0 ] || fail "npm install --omit=optional @vinexhq/vinex@$version failed"
     key=$(node -p 'process.platform + "-" + process.arch') || exit 1
     run npx vinex --version
     # shellcheck disable=SC2016 # the backticks are the hint's own
-    printf 'error[path]: the package @vinexhq/vinex-%s@%s is missing; vinex needs it to run on this platform\n  hint: npm install vinex@%s --include=optional; with npx, delete the _npx directory in npm'\''s cache (the directory `npm config get cache` prints), then run the npx command again\n' \
+    printf 'error[path]: the package @vinexhq/vinex-%s@%s is missing; vinex needs it to run on this platform\n  hint: npm install @vinexhq/vinex@%s --include=optional; with npx, delete the _npx directory in npm'\''s cache (the directory `npm config get cache` prints), then run the npx command again\n' \
         "$key" "$version" "$version" >"$work/want-err"
     { [ "$code" -eq 2 ] && [ ! -s "$work/out" ] && cmp -s "$work/err" "$work/want-err"; } ||
         fail "npx vinex --version without @vinexhq/vinex-$key: expected exit 2, an empty stdout and exactly the launcher's two lines on stderr"
@@ -240,12 +240,12 @@ npx-recovery)
         # A broken install in npx's cache: optional dependencies omitted.
         npm_config_omit=optional
         export npm_config_omit
-        run "$npm_bin/npx" -y "vinex@$version" --version
+        run "$npm_bin/npx" -y "@vinexhq/vinex@$version" --version
         unset npm_config_omit
         { [ "$code" -eq 2 ] && grep -q 'is missing' "$work/err"; } ||
             fail "npx with omit=optional: expected the launcher's missing-package error"
         # npx keeps it: the case the hint is for.
-        run "$npm_bin/npx" -y "vinex@$version" --version
+        run "$npm_bin/npx" -y "@vinexhq/vinex@$version" --version
         { [ "$code" -eq 2 ] && grep -q 'is missing' "$work/err"; } ||
             fail "npx again: expected the cached broken install to fail as before"
         # The hint, as written.
@@ -254,7 +254,7 @@ npx-recovery)
         if command -v cygpath >/dev/null 2>&1; then cache=$(cygpath -u "$cache"); fi
         [ -d "$cache/_npx" ] || fail "no _npx directory in $cache, the directory npm config get cache prints"
         rm -rf "$cache/_npx"
-        run "$npm_bin/npx" -y "vinex@$version" --version
+        run "$npm_bin/npx" -y "@vinexhq/vinex@$version" --version
         { [ "$code" -eq 0 ] && exactly "$work/out" "vinex $version\n"; } ||
             fail "npx after deleting $cache/_npx: expected exactly \"vinex $version\", exit 0"
     done

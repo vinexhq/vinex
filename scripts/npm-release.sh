@@ -15,9 +15,9 @@
 # 4. npm is 11.5.1 or later: trusted publishing (the OIDC token, no npm
 #    token) needs it.
 # 5. scripts/npm-publish.sh --owners-from @vinexhq/vinex-linux-x64 <dir>
-#    <version> <dist-tag> publishes them: an existing `vinex` must share an
-#    owner with the scope's packages, since trusted publishing has no login
-#    for `npm whoami`.
+#    <version> <dist-tag> publishes them: an existing @vinexhq/vinex must
+#    share an owner with the platform packages, since trusted publishing has
+#    no login for `npm whoami`.
 #
 # Exits 1 when a check fails, 2 on a usage error.
 
