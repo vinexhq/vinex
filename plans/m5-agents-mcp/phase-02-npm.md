@@ -749,7 +749,10 @@ The human's steps, in a shell at the root of a checkout of `feat/mcp-server` (or
 1. **Prerequisites.**
    - 2FA on for the npm account ("authorization and writes").
    - `npm --version` is 11.15.0 or later (`npm trust` needs it).
-   - No granular access token with "bypass 2FA" exists on the account.
+   - A granular access token that bypasses 2FA can publish (step 6) but can't set up
+     trust (step 7): npm refuses `npm trust` from one with "Granular access tokens that
+     bypass two-factor authentication may not perform this action". Step 7 runs with
+     your 2FA, or through npmjs.com.
    - The account is an owner of the npm org `vinexhq`, so it can publish `@vinexhq/*`.
 2. **Download the tarballs CI built and checked; nothing is rebuilt.**
    ```
@@ -789,8 +792,9 @@ The human's steps, in a shell at the root of a checkout of `feat/mcp-server` (or
    npm trust github @vinexhq/vinex-win32-x64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
    npm trust github @vinexhq/vinex-win32-arm64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
    ```
-   (or each package's settings page). At least one permission flag is required;
-   `--allow-publish` defaults to false.
+   (or each package's settings page on npmjs.com). At least one permission flag is
+   required; `--allow-publish` defaults to false. Run them logged in with 2FA, not
+   with a granular token that bypasses 2FA, which npm refuses here (step 1).
 8. **Create the GitHub environment `npm`** (repository settings → Environments): required
    reviewer you, "allow administrators to bypass" off, deployment branches and tags
    `main` and `v*`, no secrets.
@@ -950,9 +954,31 @@ human renamed the main package (design D8, §18). The new H2 artifact:
   `npm-vinex.tgz` holds `"name": "@vinexhq/vinex"`, the hint `npm install
   @vinexhq/vinex@0.1.0-alpha.1 --include=optional; …`, and README lines `npx -y
   @vinexhq/vinex@0.1.0-alpha.1 eval "1 + 1"`. `npm view @vinexhq/vinex name`: E404.
-- Kept: 17118951320 and 16654741401 (run 49062639914's, published from; kept until the
-  human confirms H2). Every other `npm-v0.1.0-alpha.1` artifact, and those later runs
-  of the branch build, are deleted.
+- Kept: 17118951320. 16654741401 (run 49062639914's, published from) was kept until
+  the human confirmed H2, then deleted. Every other `npm-v0.1.0-alpha.1` artifact, and
+  those later runs of the branch build, are deleted.
+
+**H2's outcome (2026-12-17).**
+- **First attempt.** Run 49062639914's artifact published the six
+  `@vinexhq/vinex-<key>@0.1.0-alpha.1` platform packages. npm then refused the unscoped
+  `vinex` with E403 (name too similar to other packages). Those six platform versions
+  are spent.
+- **After the rename.** Run 50057314459's artifact matched the committed integrities.
+  `npm-publish.sh --expect` skipped the six platform packages and published
+  `@vinexhq/vinex@0.1.0-alpha.1`. A fresh `npx -y @vinexhq/vinex@0.1.0-alpha.1 eval
+  "29 USD * (1 + 7%)"` printed `31.03 USD`.
+- **U4 answered.** After the first `--tag alpha` publish, `npm view @vinexhq/vinex
+  dist-tags` is `{"latest":"0.1.0-alpha.1","alpha":"0.1.0-alpha.1"}`: npm sets `latest`
+  on a package's first publish.
+- **Trusted publishing isn't set up yet.** npm refuses `npm trust` from a granular token
+  that bypasses 2FA ("Granular access tokens that bypass two-factor authentication may
+  not perform this action"). The human sets up the seven packages through npmjs.com, or
+  runs `npm trust` with 2FA (step 7).
+- **The GitHub environment `npm`** was created by the agent with the human's approval:
+  the human (viniciusdacal) is its required reviewer, administrators can't bypass,
+  deployments are allowed from branch `main` and tags `v*`, and it holds no secrets.
+- **Artifacts.** Run 49062639914's artifact (16654741401) was deleted after H2;
+  17118951320 is kept.
 
 ### Red runs (Task 7)
 
