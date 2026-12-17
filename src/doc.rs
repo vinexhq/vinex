@@ -1075,14 +1075,26 @@ impl<'a> Builder<'a> {
         }
         let diags = std::mem::take(&mut self.doc.diags);
         let mut kept: Vec<Diag> = Vec::with_capacity(diags.len());
+        // Where each diagnostic went in `kept`, if it was kept. Only one
+        // reported before is dropped: two lines given the same place must
+        // not index past what is kept.
+        let mut at: Vec<Option<usize>> = Vec::with_capacity(diags.len());
         for (k, d) in diags.into_iter().enumerate() {
-            match refused.get(&(d.line, d.col)) {
-                Some(&first) if first != k && d.code == "parse" => {
-                    if kept[first].name.is_none() {
-                        kept[first].name = d.name;
+            let first = refused
+                .get(&(d.line, d.col))
+                .filter(|&&f| f < k && d.code == "parse")
+                .and_then(|&f| at[f]);
+            match first {
+                Some(i) => {
+                    if kept[i].name.is_none() {
+                        kept[i].name = d.name;
                     }
+                    at.push(None);
                 }
-                _ => kept.push(d),
+                None => {
+                    at.push(Some(kept.len()));
+                    kept.push(d);
+                }
             }
         }
         self.doc.diags = kept;
@@ -2608,6 +2620,20 @@ mod tests {
             assert_eq!(doc.file_col(0, col), col / 2 + 1);
         }
         assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn refused_characters_at_one_place_on_two_lines_do_not_panic() {
+        // No reader gives two lines one number today; a mis-mapped Markdown
+        // block once did (two leading byte order marks), and dropping the
+        // repeated parse errors indexed past the ones kept.
+        let doc = parse_doc(&[SrcLine::new(1, "\x01"), SrcLine::new(1, "\x01")]);
+        assert!(!doc.diags.is_empty());
+        assert!(
+            doc.diags.iter().all(|d| d.code == "parse"),
+            "{:?}",
+            doc.diags
+        );
     }
 
     #[test]

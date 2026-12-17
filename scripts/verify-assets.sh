@@ -68,10 +68,19 @@ for f in $files; do
     fi
 done
 for entry in $(cd "$dir" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort); do
-    if ! printf '%s\n' "$files" | grep -F -x -q -e "$entry"; then
+    # One of the lines of $files, matched in the shell. No pipe into
+    # `grep -q` (tests/scripts.rs), safe should this script ever use pipefail.
+    case "
+$files
+" in
+    *"
+$entry
+"*) ;;
+    *)
         echo "unexpected asset $entry" >&2
         status=1
-    fi
+        ;;
+    esac
 done
 [ "$status" -eq 0 ] || exit 1
 

@@ -32,7 +32,9 @@ pub struct Line {
 }
 
 /// The `vinex` blocks of `src`, whose lines are `lines` (without endings)
-/// ending with `endings`, as `files::from_text` split them.
+/// ending with `endings`, as `files::from_text` split them. `src` is the
+/// text `from_text` split: without the leading byte order mark it skips
+/// (§14.5). A second mark is text, as CommonMark reads it.
 pub fn blocks(src: &str, lines: &[String], endings: &[&str]) -> Vec<Block> {
     use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
     let mut starts = Vec::with_capacity(lines.len());

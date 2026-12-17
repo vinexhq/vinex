@@ -1809,3 +1809,120 @@ fn install_check_unknown_version_fails_when_the_tag_exists() {
     assert!(out.contains("pipefail: exit 0, not 22;"), "{out}");
     assert!(out.contains("sh: installed .local"), "{out}");
 }
+
+/// No script or workflow pipes into `grep -q`, `grep -m` or `head`, which
+/// can stop reading before the writer is done: under `set -o pipefail` a
+/// writer still writing then gets SIGPIPE and fails the pipeline, so
+/// `… | grep -q` can read a match as none. Such checks match without a pipe
+/// (`case`, or bash's `[[ =~ ]]`). Other readers that can stop early
+/// (`sed …q`, `awk …exit`) are not looked for.
+#[test]
+fn no_script_pipes_into_a_reader_that_stops_early() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for (dir, ext) in [("scripts", "sh"), (".github/workflows", "yml")] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == ext) {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 5, "{files:?}");
+    let mut found = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        for (no, line) in pipes_into_early_readers(&text) {
+            let name = path.strip_prefix(root).unwrap().display();
+            found.push(format!("{name}:{no}: {line}"));
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The lines of a shell script (or of a workflow's `run:` steps) that pipe
+/// into `grep -q`, `grep -m` or `head`: each one's 1-based number and text.
+fn pipes_into_early_readers(text: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    for (no, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        // The command each pipe (`|` or `|&`, not `||`) feeds: the rest of
+        // the line, continued on the next ones while it is empty (a line
+        // ending in the pipe) or ends in `\`.
+        let bytes = line.as_bytes();
+        for (i, _) in line.match_indices('|') {
+            if bytes.get(i + 1) == Some(&b'|') || (i > 0 && bytes[i - 1] == b'|') {
+                continue;
+            }
+            let start = if bytes.get(i + 1) == Some(&b'&') {
+                i + 2
+            } else {
+                i + 1
+            };
+            let mut command = line[start..].to_string();
+            let mut next = no + 1;
+            while let Some(more) = lines.get(next) {
+                let open = command.trim_end();
+                if !open.is_empty() && !open.ends_with('\\') {
+                    break;
+                }
+                command = format!("{} {more}", open.trim_end_matches('\\'));
+                next += 1;
+            }
+            let words: Vec<&str> = command
+                .split(['|', ';', '&', ')'])
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect();
+            if stops_early(&words) {
+                found.push((no + 1, line.trim().to_string()));
+            }
+        }
+    }
+    found
+}
+
+/// Whether a command (its words) can stop reading before its input ends.
+fn stops_early(words: &[&str]) -> bool {
+    match words.first() {
+        Some(&"head") => true,
+        Some(&"grep") => words[1..].iter().any(|w| {
+            matches!(*w, "--quiet" | "--silent" | "--max-count")
+                || w.starts_with("--max-count=")
+                || (w.starts_with('-') && !w.starts_with("--") && w.contains(['q', 'm']))
+        }),
+        _ => false,
+    }
+}
+
+#[test]
+fn the_pipe_guard_sees_each_way_of_writing_a_pipe() {
+    let lines = |text: &str| -> Vec<usize> {
+        pipes_into_early_readers(text)
+            .into_iter()
+            .map(|(no, _)| no)
+            .collect()
+    };
+    // Review S2: a pipe continued on the next line (after `|`, or before it
+    // after a `\`), and `|&`. A finding is reported at the line of its `|`.
+    let text = r#"set -euo pipefail
+if printf '%s\n' "$x" |
+    grep -q foo; then :; fi
+if seq 1 100000 |& grep -q 5; then :; fi
+seq 1 100000 \
+    | head -n 1
+x=$(seq 9 | grep -lq 5)
+"#;
+    assert_eq!(lines(text), [2, 4, 6, 7], "{text}");
+    // Not a pipe into one: `||`, a reader that reads it all, a comment.
+    let text = r#"a || grep -q x f
+printf x | grep -x y
+# printf x | grep -q y
+printf x | awk '{ n++ } END { exit !n }'
+"#;
+    assert_eq!(lines(text), Vec::<usize>::new(), "{text}");
+}

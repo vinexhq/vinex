@@ -994,6 +994,51 @@ fn set_finds_a_name_however_it_is_written() {
         .contains("rate EUR = 1.20 USD\n"));
 }
 
+/// The extended ACL entries of `p`, each as its subject's UUID, its rule
+/// and its permissions (`FFFFEEEE-… allow write`). `ls -le` names the
+/// subject, and prints a raw UUID when the name lookup fails (as it does at
+/// times while the suite runs): the UUID is the entry's own.
+#[cfg(target_os = "macos")]
+fn acl_entries(p: &Path) -> Vec<String> {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn acl_get_file(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_to_text(acl: *mut c_void, len: *mut isize) -> *mut c_char;
+        fn acl_free(obj: *mut c_void) -> c_int;
+    }
+    const ACL_TYPE_EXTENDED: c_int = 0x100;
+    let path = CString::new(p.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    let acl = unsafe { acl_get_file(path.as_ptr(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return Vec::new(); // no ACL
+    }
+    // SAFETY: `acl` is a valid ACL from `acl_get_file`; a null length
+    // pointer is allowed.
+    let text = unsafe { acl_to_text(acl, std::ptr::null_mut()) };
+    assert!(!text.is_null(), "acl_to_text failed");
+    // SAFETY: `acl_to_text` returns a NUL-terminated string, read before
+    // it is freed.
+    let entries = unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("!#"))
+        // `user:UUID:name:id:allow:write`: the name and id are looked up.
+        .map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            assert!(f.len() >= 6, "{l}");
+            format!("{} {}", f[1], f[4..].join(" "))
+        })
+        .collect();
+    // SAFETY: both were allocated by the ACL library, and freed once each.
+    unsafe {
+        acl_free(text.cast());
+        acl_free(acl);
+    }
+    entries
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn calc_keeps_acls_and_extended_attributes() {
@@ -1035,11 +1080,18 @@ fn calc_keeps_acls_and_extended_attributes() {
     };
     run("chmod", &["+a", "user:nobody allow write"]);
     run("xattr", &["-w", "com.example.tag", "hello"]);
+    // One entry, for a subject's UUID (36 characters).
+    let acl = acl_entries(&p);
+    assert!(
+        matches!(&acl[..], [e] if e.strip_suffix(" allow write").is_some_and(|u| u.len() == 36)),
+        "{acl:?}\n{}",
+        state()
+    );
     let (code, out, err) = vinex(&["calc", p.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}{err}\n{}", state());
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "# vinex 0.1\nx = 1\n");
-    let acl = run("ls", &["-le"]);
-    assert!(acl.contains("user:nobody allow write"), "{}", state());
+    // The same entry, compared by its subject's UUID, not by name.
+    assert_eq!(acl_entries(&p), acl, "{}", state());
     assert_eq!(
         run("xattr", &["-p", "com.example.tag"]).trim(),
         "hello",
@@ -1529,6 +1581,35 @@ fn a_markdown_file_with_a_byte_order_mark_is_read_as_commonmark_reads_it() {
 }
 
 #[test]
+fn only_one_leading_byte_order_mark_is_skipped_in_markdown() {
+    // The second mark is text, as CommonMark reads it: the first fence is
+    // then a paragraph's inline code, not a vinex block, and the block after
+    // it keeps its own line numbers.
+    let md = "\u{feff}\u{feff}```vinex\nprice = 10 USD\n\n```vinex\nx = 1\ny = qty\n```\n";
+    let p = temp_copy("two_boms.md", md);
+    let path = p.to_str().unwrap();
+    let (code, out, err) = vinex(&["check", path]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(err.matches(": error[").count(), 1, "{err}");
+    assert!(
+        err.contains("two_boms.md:6:5: error[unknown-name]: unknown name `qty`"),
+        "{err}"
+    );
+    assert!(!err.contains("warning["), "{err}");
+    let (code, out, err) = vinex(&["get", path, "price"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("unknown name `price`"), "{err}");
+    // Once a panic (two refused characters mapped to one place).
+    let p = temp_copy(
+        "two_boms_refused.md",
+        "\u{feff}\u{feff}```vinex\nix\n\x01\n\x01",
+    );
+    let (code, out, err) = vinex(&["check", p.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.ends_with("two_boms_refused.md: ok\n"), "{out}{err}");
+}
+
+#[test]
 fn a_table_or_row_with_error_cells_fails_get_and_eval() {
     let f = temp_copy(
         "broken_cells.vx",
@@ -1705,6 +1786,46 @@ fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
         "{err}"
     );
     assert!(err.contains("needs more than 64M of memory"), "{err}");
+}
+
+#[test]
+fn a_table_whose_cells_run_out_of_a_resource_while_shown_is_a_resource_error() {
+    // The limit runs out while the table's cells are read for display, after
+    // the table itself was found: once a panic in debug builds ("table cells
+    // used before reading"), as with a 200,000-row table under 128M.
+    let f = temp_copy(
+        "cells_out_of_steps.vx",
+        "# vinex 0.1\ntable t\n| v | w = v * 2 |\n| - | - |\n| 1 |  |\n| 2 |  |\n| 3 |  |\n",
+    );
+    let p = f.to_str().unwrap();
+    for args in [
+        &["get", p, "t"][..],
+        &["get", p, "t", "--json"],
+        &["eval", "t", "--file", p],
+        &["eval", "t", "--file", p, "--json"],
+    ] {
+        let mut args = args.to_vec();
+        args.extend(["--max-steps", "5"]);
+        let (code, out, err) = vinex(&args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+        // Only the error: nothing built from the cells left unread.
+        if args.contains(&"--json") {
+            let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let keys: Vec<&String> = j.as_object().unwrap().keys().collect();
+            assert_eq!(
+                keys,
+                ["errors", "ok", "schema", "warnings"],
+                "{args:?}: {out}"
+            );
+            assert_eq!(j["errors"].as_array().unwrap().len(), 1, "{args:?}: {out}");
+            assert_eq!(j["errors"][0]["code"], "resource", "{args:?}: {out}");
+            assert_eq!(err, "", "{args:?}");
+        } else {
+            assert_eq!(out, "", "{args:?}: {err}");
+            assert!(err.starts_with("error[resource]: "), "{args:?}: {err}");
+            assert_eq!(err.lines().count(), 1, "{args:?}: {err}");
+        }
+    }
 }
 
 #[test]

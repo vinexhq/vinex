@@ -375,10 +375,11 @@ impl TableVal {
     }
 
     /// The cells once read; none before (the evaluator reads them before
-    /// anything that shows or computes with them).
+    /// anything that shows or computes with them, unless a resource limit
+    /// stopped it: then what is built is dropped for the `resource` error).
     pub fn loaded(&self) -> &[Vec<Value>] {
         debug_assert!(
-            self.cells.get().is_some(),
+            self.cells.get().is_some() || crate::limits::exceeded().is_some(),
             "table cells used before reading"
         );
         self.cells.get().map(Vec::as_slice).unwrap_or_default()
@@ -400,7 +401,10 @@ pub struct RowVal {
 impl RowVal {
     /// The cells once read (see [`TableVal::loaded`]).
     pub fn loaded(&self) -> &[Value] {
-        debug_assert!(self.vals.get().is_some(), "row cells used before reading");
+        debug_assert!(
+            self.vals.get().is_some() || crate::limits::exceeded().is_some(),
+            "row cells used before reading"
+        );
         self.vals.get().map(Vec::as_slice).unwrap_or_default()
     }
 }
@@ -1575,6 +1579,52 @@ mod tests {
 
     fn n(s: &str) -> Num {
         Num::plain(parse_decimal(s).unwrap())
+    }
+
+    /// A table of `rows` rows over columns `a` and `b`, and its first row,
+    /// neither read.
+    fn unread(rows: usize) -> (TableVal, RowVal) {
+        let t = TableVal {
+            table: 0,
+            cols: Rc::new(vec!["a".into(), "b".into()]),
+            col_idx: Rc::new(vec![0, 1]),
+            rows: Rows::First(rows),
+            cells: OnceCell::new(),
+        };
+        let r = t.row(0);
+        (t, r)
+    }
+
+    #[test]
+    fn cells_left_unread_by_a_limit_that_ran_out_read_as_none() {
+        // The evaluator stops reading cells once a limit runs out; what is
+        // built from them then is dropped for the `resource` error.
+        std::thread::spawn(|| {
+            crate::limits::set(crate::limits::Limits {
+                steps: 1,
+                ..Default::default()
+            });
+            assert!(!crate::limits::step(2));
+            let (t, r) = unread(3);
+            assert!(t.loaded().is_empty());
+            assert!(r.loaded().is_empty());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "row cells used before reading")]
+    fn a_row_used_before_reading_is_a_bug_in_debug_builds() {
+        unread(3).1.loaded();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "table cells used before reading")]
+    fn a_table_used_before_reading_is_a_bug_in_debug_builds() {
+        unread(3).0.loaded();
     }
 
     #[test]
