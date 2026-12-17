@@ -735,11 +735,13 @@ artifact is published, and its integrities committed as
 `packaging/npm/alpha1-integrities.txt`. Agents never publish, never log in to npm, never
 configure trust, never create the environment. **Phase 3 starts without waiting for H2.**
 
-**The artifact:** run **49062639914** (workflow "npm alpha.1", commit `f08b548`), artifact
-**`npm-v0.1.0-alpha.1`**, id 16654741401, expires 2027-03-13. `npm-check-alpha1` ran
-these seven tarballs green on the six runners in that run. It is the only
-`npm-v0.1.0-alpha.1` artifact kept on the repository; the plant runs' and the
-superseded ones were deleted.
+**The artifact:** run **50057314459** (workflow "npm alpha.1", commit `39d66d3`), artifact
+**`npm-v0.1.0-alpha.1`**, id **17118951320**, expires 2027-03-17. `npm-check-alpha1` ran
+these seven tarballs green on the six runners in that run. Its main package is
+`@vinexhq/vinex` (design D8, 2026-12-17); its six platform tarballs are byte for byte
+those published on 2026-12-17 from run 49062639914 (artifact 16654741401, kept until
+the human confirms H2). Those two are the only `npm-v0.1.0-alpha.1` artifacts kept on
+the repository; the plant runs' and the superseded ones were deleted.
 
 The human's steps, in a shell at the root of a checkout of `feat/mcp-server` (or of
 `main` once #10 is merged: the scripts and the committed list are the same):
@@ -752,7 +754,7 @@ The human's steps, in a shell at the root of a checkout of `feat/mcp-server` (or
 2. **Download the tarballs CI built and checked; nothing is rebuilt.**
    ```
    rm -rf out
-   gh run download 49062639914 -R vinexhq/vinex -n npm-v0.1.0-alpha.1 -D out
+   gh run download 50057314459 -R vinexhq/vinex -n npm-v0.1.0-alpha.1 -D out
    ```
    `out/` then holds seven `npm-*.tgz` and `integrities.txt`.
 3. **Compare with the committed list.** It must print nothing and exit 0; if it prints
@@ -761,22 +763,25 @@ The human's steps, in a shell at the root of a checkout of `feat/mcp-server` (or
    diff packaging/npm/alpha1-integrities.txt out/integrities.txt
    ```
 4. **Log in:** `npm login` (2FA prompts).
-5. **Check the unscoped name.** `npm view vinex name` must fail with `E404` (no such
-   package), or print `vinex` with `npm owner ls vinex` listing you. Anything else: stop,
-   the name isn't ours. (Step 6 checks this too and publishes nothing if it fails.)
+5. **Check the main package's name.** `npm view @vinexhq/vinex name` must fail with
+   `E404` (no such package), or print `@vinexhq/vinex` with `npm owner ls @vinexhq/vinex`
+   listing you. Anything else: stop, the name isn't ours. (Step 6 checks this too and
+   publishes nothing if it fails.) The main package was the unscoped `vinex` until npm
+   refused that name (design D8, §18, 2026-12-17).
 6. **Publish** against the committed list, not the downloaded one:
    ```
    sh scripts/npm-publish.sh --expect packaging/npm/alpha1-integrities.txt out 0.1.0-alpha.1 alpha
    ```
    It refuses, before any publish, a tarball that isn't the one `npm-check-alpha1` ran (or
-   is misnamed, or another version), and an unscoped `vinex` that exists without you as
-   an owner. Expected output: `vinex is not on the registry yet`, then
-   `published @vinexhq/vinex-<key>@0.1.0-alpha.1` for the six platform packages (one 2FA
-   prompt each), then `published vinex@0.1.0-alpha.1`; exit 0. If it stops part-way, run
-   the same command again: what's published is skipped (`skip …`).
+   is misnamed, or another version), and an `@vinexhq/vinex` that exists without you as
+   an owner. Expected output: `@vinexhq/vinex is not on the registry yet`, then
+   `skip @vinexhq/vinex-<key>@0.1.0-alpha.1` for the six platform packages (published
+   on 2026-12-17 from run 49062639914's tarballs, byte for byte the same), then
+   `published @vinexhq/vinex@0.1.0-alpha.1` (one 2FA prompt); exit 0. If it stops
+   part-way, run the same command again: what's published is skipped (`skip …`).
 7. **Trusted publishing**, for each of the seven packages:
    ```
-   npm trust github vinex --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
+   npm trust github @vinexhq/vinex --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
    npm trust github @vinexhq/vinex-darwin-arm64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
    npm trust github @vinexhq/vinex-darwin-x64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
    npm trust github @vinexhq/vinex-linux-x64 --repo vinexhq/vinex --file publish.yml --env npm --allow-publish
@@ -789,7 +794,7 @@ The human's steps, in a shell at the root of a checkout of `feat/mcp-server` (or
 8. **Create the GitHub environment `npm`** (repository settings → Environments): required
    reviewer you, "allow administrators to bypass" off, deployment branches and tags
    `main` and `v*`, no secrets.
-9. **Record U4:** whether `npm view vinex dist-tags` shows `latest` after the first
+9. **Record U4:** whether `npm view @vinexhq/vinex dist-tags` shows `latest` after the first
    `--tag alpha` publish (nothing depends on it; configurations pin a version).
 10. `rm -rf out`.
 
@@ -925,6 +930,29 @@ repos/vinexhq/vinex/actions/artifacts/<id>`: 16648383287, 16649796888, 166498202
 16652619180, 16652741010, 16654986544). Later runs of the branch build their own
 `npm-v0.1.0-alpha.1`; those are deleted too, so 16654741401 stays the only one (see
 "Review fixes").
+
+**2026-12-17: the main package is `@vinexhq/vinex`.** At H2, npm published the six
+platform packages from run 49062639914's artifact, then refused the unscoped `vinex`:
+"403 Package name too similar to existing packages vinyl, viem, vite, knex, vuex". The
+human renamed the main package (design D8, §18). The new H2 artifact:
+- **Run ID 50057314459** (npm alpha.1, commit `39d66d3`), artifact
+  **`npm-v0.1.0-alpha.1`**, **id 17118951320**, eight files, expires 2027-03-17:
+  `gh run download 50057314459 -R vinexhq/vinex -n npm-v0.1.0-alpha.1 -D out`.
+  `npm-pack-alpha1` and `npm-check-alpha1` (six runners, `npx-recovery` included)
+  green.
+- Its `integrities.txt` is committed as `packaging/npm/alpha1-integrities.txt`
+  (`b65985c`). Only the main package's line changed:
+  `npm-vinex.tgz sha512-TVHZ9Ro/vKU/cS9O+Ap+CSnFZ7ybPW6KnOSEHHKOQpJicivOtvq3Abyamtq3URebVs3WXZWOpJ3nh/rD6aXVdQ==`.
+- Checked here: each file matches its integrity; the six platform lines equal the old
+  list and `npm view @vinexhq/vinex-<key>@0.1.0-alpha.1 dist.integrity` on
+  registry.npmjs.org, for all six; a local build (`npm-packages.sh --release
+  v0.1.0-alpha.1`, npm 11.5.2) gave the same seven integrities as CI.
+  `npm-vinex.tgz` holds `"name": "@vinexhq/vinex"`, the hint `npm install
+  @vinexhq/vinex@0.1.0-alpha.1 --include=optional; …`, and README lines `npx -y
+  @vinexhq/vinex@0.1.0-alpha.1 eval "1 + 1"`. `npm view @vinexhq/vinex name`: E404.
+- Kept: 17118951320 and 16654741401 (run 49062639914's, published from; kept until the
+  human confirms H2). Every other `npm-v0.1.0-alpha.1` artifact, and those later runs
+  of the branch build, are deleted.
 
 ### Red runs (Task 7)
 

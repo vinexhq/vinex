@@ -36,7 +36,7 @@ D14 yes) and the Settled list as written.
 | D5 | (a) limits are server flags only, applied per call |
 | D6 | (a) the refused set of §4.1: no-parent roots; by identity, home, its ancestors, its file system's mount point and that mount point's ancestors; under WSL the Windows drives, their ancestors, `Users` and every profile |
 | D7 | (a) a write is refused when the file changed since vinex read it, for the CLI and MCP |
-| D8 | (a) npm: `vinex` plus six `@vinexhq/vinex-<os>-<cpu>` optional dependencies, launcher, no scripts |
+| D8 | (a) npm: `@vinexhq/vinex` plus six `@vinexhq/vinex-<os>-<cpu>` optional dependencies, launcher, no scripts (the main package was the unscoped `vinex` until npm refused that name, 2026-12-17: §18) |
 | D9 | (a) after phase 2 the human publishes alpha.1's seven packages by hand from CI's `npm-v0.1.0-alpha.1` artifact (`--expect`), then configures trusted publishing; `publish.yml` from alpha.2 |
 | D10 | (a) npm tarballs and `vinex.rb` built in the release run, attested release assets, published byte for byte |
 | D11 | (a) our formula generator from `sha256.sum`, with a `test do` block |
@@ -57,7 +57,7 @@ Roadmap amendments of §17 applied to `plans/roadmap-0.1.md` on 2026-12-12.
 2. **A request can't reach outside its project.** `--root` is required; every path a request
    names is resolved and must land inside it; writes keep every §14.6 guarantee; every call
    is bounded in steps, time, memory and output, and can be cancelled.
-3. **Installable where agent users already are:** `npx -y vinex@<version> mcp --root …`
+3. **Installable where agent users already are:** `npx -y @vinexhq/vinex@<version> mcp --root …`
    and `brew install vinexhq/tap/vinex`, built from the same release archives M4 attests,
    with no install script, and a publish order that can't leave `vinex` pointing at missing
    packages.
@@ -183,7 +183,7 @@ version the release ships (a test keeps them equal to the crate's, §11 case 27)
 **Claude Code** (terminal; inherits the shell's `PATH`). In the project:
 
 ```console
-$ claude mcp add --scope project vinex -- npx -y vinex@0.1.0-alpha.2 mcp --root .
+$ claude mcp add --scope project vinex -- npx -y @vinexhq/vinex@0.1.0-alpha.2 mcp --root .
 ```
 
 or `.mcp.json` written by hand, the same command (the root is the directory Claude Code
@@ -195,7 +195,7 @@ was started in; §18, 2026-12-17):
     "vinex": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "."]
+      "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "."]
     }
   }
 }
@@ -231,7 +231,7 @@ instead, give `npx` by absolute path **and** a `PATH` holding `node`:
   "mcpServers": {
     "vinex": {
       "command": "/opt/homebrew/bin/npx",
-      "args": ["-y", "vinex@0.1.0-alpha.2", "mcp", "--root", "/Users/alice/projects/pricing"],
+      "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "/Users/alice/projects/pricing"],
       "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin" }
     }
   }
@@ -283,13 +283,13 @@ The same text is the `instructions` of `initialize` and `server/discover`. Roadm
 ### 1.5 npm
 
 ```console
-$ npx -y vinex@0.1.0-alpha.2 eval "1 + 1"
+$ npx -y @vinexhq/vinex@0.1.0-alpha.2 eval "1 + 1"
 2
-$ npm install -g vinex@0.1.0-alpha.2 && vinex --version
+$ npm install -g @vinexhq/vinex@0.1.0-alpha.2 && vinex --version
 vinex 0.1.0-alpha.2
 ```
 
-Seven packages: `vinex` (a 1 KB launcher) and `@vinexhq/vinex-<os>-<cpu>` for
+Seven packages: `@vinexhq/vinex` (a 1 KB launcher) and `@vinexhq/vinex-<os>-<cpu>` for
 `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`, each
 holding that target's binary from the release archive (§8). No install script runs, so
 `--ignore-scripts` changes nothing. Without the platform package (`--omit=optional`):
@@ -297,7 +297,7 @@ holding that target's binary from the release archive (§8). No install script r
 ```console
 $ npx vinex --version
 error[path]: the package @vinexhq/vinex-darwin-arm64@0.1.0-alpha.2 is missing; vinex needs it to run on this platform
-  hint: npm install vinex@0.1.0-alpha.2 --include=optional; with npx, delete the _npx directory in npm's cache (the directory `npm config get cache` prints), then run the npx command again
+  hint: npm install @vinexhq/vinex@0.1.0-alpha.2 --include=optional; with npx, delete the _npx directory in npm's cache (the directory `npm config get cache` prints), then run the npx command again
 $ echo $?
 2
 ```
@@ -894,7 +894,7 @@ literal), annotations, the command it runs and its CLI form, and the instruction
 3. Every tool name in the table appears in the instructions, and every `vinex_[a-z_]+` in
    the instructions is a tool.
 4. Every tool's CLI command appears in the instructions next to it.
-5. README: every `vinex@<version>` equals `CARGO_PKG_VERSION`, and every MCP config block
+5. README: every `@vinexhq/vinex@<version>` equals `CARGO_PKG_VERSION`, and every MCP config block
    contains `--root` (case 27). Claude Code's `.mcp.json` block has `--root .`, and its
    `claude mcp add` line runs the same command (§18, 2026-12-17).
 
@@ -1011,14 +1011,14 @@ pull request, push to `main` and release run: starts Verdaccio (pinned, no uplin
 127.0.0.1), publishes the run's seven tarballs with `scripts/npm-publish.sh`, then with a
 scratch npm cache and `HOME`:
 
-- `npx -y vinex@<version> --version` → `vinex <version>`; `eval "1 + 1"` → `2`, stdout
+- `npx -y @vinexhq/vinex@<version> --version` → `vinex <version>`; `eval "1 + 1"` → `2`, stdout
   exactly `2\n`;
-- `scripts/mcp-smoke.py` (stdlib Python) runs `npx -y vinex@<version> mcp --root <scratch>`,
+- `scripts/mcp-smoke.py` (stdlib Python) runs `npx -y @vinexhq/vinex@<version> mcp --root <scratch>`,
   sends `initialize`, waits for its response, then `tools/list` and waits, then a
   `vinex_eval` call and waits, and only then closes stdin (S4: no race with end of
   input); expects `vinex_eval` among the tools (not a count: phase 2 has one tool, phase
   4 six), `isError: false`, exit 0 within 5 s of closing;
-- `npm install -g --prefix <scratch> --ignore-scripts vinex@<version>` → works;
+- `npm install -g --prefix <scratch> --ignore-scripts @vinexhq/vinex@<version>` → works;
 - `npm install --omit=optional` → the launcher's two lines of §1.5 exactly, exit 2.
 
 Each of the five is its own step, so each can be made red on its own (S17, §12).
@@ -1069,7 +1069,7 @@ cleanly and fails at run time — and `npx` caches that broken install, which ke
    10 s apart, for registry propagation; `NPM_PUBLISH_TRIES` and
    `NPM_PUBLISH_INTERVAL_S` override them, so the stub tests run the give-up path in
    well under a second, N21). Giving up exits non-zero before step 3.
-3. Only then `vinex`, the same way.
+3. Only then `@vinexhq/vinex`, the same way.
 
 `--expect <file>` (H2's mode) takes `<tarball> <sha512-integrity>` lines and checks every
 local tarball against them before step 1; a tarball not listed, or listed with another
@@ -1088,7 +1088,7 @@ version, so no config depends on `latest`.
 approval; `id-token: write`; Node ≥ 22.14 and npm ≥ 11.5.1, which npm's trusted publishing
 requires): downloads the seven tarballs from the published release, checks each against
 its attestation, runs `npm-publish.sh`. Then `verify-npm` (×6 clean runners) runs
-`scripts/verify-npm.sh <version>`: `npx -y vinex@<version> --version` in a scratch
+`scripts/verify-npm.sh <version>`: `npx -y @vinexhq/vinex@<version> --version` in a scratch
 cache, and `npm audit signatures` in a scratch project ("verified registry signatures"
 and provenance attestations for all seven). Its logic is tested offline against a stub
 `npm`/`npx` (`tests/scripts.rs`: a wrong version, a missing attestation, a failing
@@ -1107,7 +1107,7 @@ least one permission flag, `--allow-publish` or `--allow-stage-publish` ("At lea
 of these flags is required"; `--allow-publish` defaults to `false`); the account needs
 2FA on, and no granular token with bypass-2FA may be used for it (H2).
 
-Recovery: a wrong `vinex` version is deprecated (`npm deprecate vinex@<v> "…"`), and the
+Recovery: a wrong `vinex` version is deprecated (`npm deprecate @vinexhq/vinex@<v> "…"`), and the
 next version published; unpublishing is allowed within 72 hours but the version number
 can never be reused. A failed `verify-npm` with a good release is a wrong check: re-run
 (M4's distinction, CONTRIBUTING "Releasing").
@@ -1389,7 +1389,7 @@ the server's `instructions`.
 ### 15.8 Client configuration
 
 Every configuration pins a version and names the root
-(`npx -y vinex@<version> mcp --root <dir>`). Applications started from a
+(`npx -y @vinexhq/vinex@<version> mcp --root <dir>`). Applications started from a
 desktop (Claude Desktop, Cursor, VS Code) don't inherit the shell's `PATH`:
 give the vinex binary, and the root, as absolute paths, in the
 application's user-level configuration (an absolute path from one machine
@@ -1502,7 +1502,7 @@ of `PENDING` (S9): phase 1 delivers 1–4b, 5a, 6a, 7, 7a, 8, 21–23; phase 3 1
 | 24 | 4 | §3.4's five argument errors | `isError: true`, `usage`, those messages |
 | 25 | 4 | a write while another process changes the file between read and write (a hook compiled only with `debug_assertions`: `VINEX_TEST_PAUSE_BEFORE_SAVE_MS` pauses after the last cancellation check and before `files::save`, and the test rewrites the file meanwhile; it executes nothing) — CLI `calc` and `vinex_calc` | `path`, `` changed since vinex read it ``; the other process's content kept |
 | 26 | 4 | for cases 8, 9, 14: the CLI equivalent with `--json` | `structuredContent` byte-equal to its stdout (MCP-worded hints excepted, none in these cases). Case 10 has no CLI equivalent: the CLI has no root (S9) |
-| 27 | 5 | README | every `vinex@<v>` equals `CARGO_PKG_VERSION` (`0.1.0-alpha.2` from phase 5); every `mcpServers` block and `claude mcp add` line contains `--root`; Claude Code's block has `--root .` and its `claude mcp add` line runs the same command (§18, 2026-12-17); no absolute path in a block the README says to commit |
+| 27 | 5 | README | every `@vinexhq/vinex@<v>` equals `CARGO_PKG_VERSION` (`0.1.0-alpha.2` from phase 5); every `mcpServers` block and `claude mcp add` line contains `--root`; Claude Code's block has `--root .` and its `claude mcp add` line runs the same command (§18, 2026-12-17); no absolute path in a block the README says to commit |
 
 Roadmap acceptance: its five bullets are cases 1, 5a and 5b, 8, 9 and 10.
 
@@ -1533,7 +1533,7 @@ push.
 **Phase 2 — npm.** `scripts/npm-packages.sh` (+ `--release`), `scripts/npm-publish.sh`
 (+ `--expect`, injectable wait) with offline tests against a stub `npm`
 (`tests/scripts.rs`: order, skip on equal integrity, fail on different, fail on any
-error, give up after the tries without publishing `vinex`, `--expect` refusing a
+error, give up after the tries without publishing `@vinexhq/vinex`, `--expect` refusing a
 different tarball, the three metadata fields on every package); the seven tarballs as
 release assets in `global`, attested, in `verify-assets.sh`; `npm-check` (×6) with the
 pinned Verdaccio; `scripts/mcp-smoke.py`; the launcher's §1.5 message; `npm-pack-alpha1`
@@ -1580,7 +1580,7 @@ schema v1 def); `src/tools.rs`'s instructions and §5's drift tests; SPEC §15.3
 blocks, §15.7, §15.8, §14, §14.3, §14.6, §12.1; the `mcp` fuzz target, dictionary and
 seeds; README "Agents (MCP)" with §1.3's configs (only verified variable forms, U3) and
 npm install; **the version `0.1.0-alpha.2` and its CHANGELOG section** (moved here from
-phase 6 so the README's `vinex@0.1.0-alpha.2` is true when case 27 checks it, S9).
+phase 6 so the README's `@vinexhq/vinex@0.1.0-alpha.2` is true when case 27 checks it, S9).
 Acceptance: §5 tests 1–5, the phase-5 cases (`PENDING` empty), the fuzz job green with
 the new target, `calc --check SPEC.md`. Push. Then **H3** (client checks) with a binary
 built from the branch.
@@ -1726,7 +1726,7 @@ containment (§4.2) doesn't depend on either.
 | Risk | Mitigation |
 |---|---|
 | MCP keeps changing (2026-07-28 removed the handshake) | Dual-era (D1); both revisions pinned by vendored schemas and the handshake tests; a new revision is a reviewed change |
-| The unscoped `vinex` npm name is taken before the first publish (free on 2026-12-11) | D9 (a): the human can publish alpha.1's real packages after phase 2 |
+| The unscoped `vinex` npm name is taken before the first publish (free on 2026-12-11) | D9 (a): the human can publish alpha.1's real packages after phase 2. *Happened another way (2026-12-17): npm refused the free name as too similar to others; the main package is `@vinexhq/vinex` (D8, §18).* |
 | A partial npm publish breaks installs that npx then caches | §8.3's order and verification; tested offline and in `npm-check` |
 | GUI clients can't find `npx`/`node` | Absolute binary paths in every GUI config (D13); README explains `command -v vinex` |
 | Agents write files the user didn't intend | Only two tools write, one only on `write: true`; annotations let clients ask; root confinement; atomic writes; D7 protects concurrent edits; files are in git |
@@ -1746,7 +1746,7 @@ containment (§4.2) doesn't depend on either.
 | D5 | Resource limits | (a) server flags only, applied per call; (b) also per-request arguments that can only lower them | **(a)**: least contract; a request can't loosen what the person set |
 | D6 | Roots refused (redefined in draft 2, S6, and again in draft 3, R4) | (a) a path with no parent (`/`, drive and share roots); by identity, the home directory, its ancestors, the mount point of the file system holding it and that mount point's ancestors; under WSL each Windows drive's mount point, its ancestors, its `Users` and every directory in it; everything else served; (b) (a) plus **every mount point**; (c) exactly roadmap §7's list | **(a)**: one rule that follows where home actually lives, so it covers macOS's `/System/Volumes/Data` and its parents, a Docker bind of `/home`, the Windows home under WSL wherever drives are mounted, without listing layouts; devcontainers' `/workspaces/<repo>` stays served, which (b) breaks; (c) misses all of these (§4.1); amendment §17 |
 | D7 | A file changed between read and write | (a) refused, for the CLI and MCP (SPEC §14.6); (b) MCP only; (c) last writer wins | **(a)**: an agent's `calc` would otherwise revert an edit saved meanwhile; the CLI has the same race, smaller |
-| D8 | npm layout | (a) `vinex` + six `@vinexhq/vinex-<os>-<cpu>` optional dependencies, launcher, no scripts; (b) a postinstall download; (c) all under `@vinexhq/vinex` | **(a)**: §13 Q1; unscoped `vinex` gives `npx -y vinex@…`; (c) makes every config longer |
+| D8 | npm layout | (a) `vinex` + six `@vinexhq/vinex-<os>-<cpu>` optional dependencies, launcher, no scripts; (b) a postinstall download; (c) all under `@vinexhq/vinex` | **(a)**: §13 Q1; unscoped `vinex` gives `npx -y vinex@…`; (c) makes every config longer. *Amended 2026-12-17 (§18): npm refused the unscoped `vinex` at publish time, so (a) with the main package `@vinexhq/vinex`: configs read `npx -y @vinexhq/vinex@…`.* |
 | D9 | npm's first versions | (a) after phase 2, the human publishes **`0.1.0-alpha.1`**'s seven packages by hand (built once in CI by `npm-packages.sh` from the attested alpha.1 archives, downloaded as the run's artifact, `npm-publish.sh --expect`, 2FA), reserving the names with the real alpha; then configures trusted publishing; from alpha.2, `publish.yml`; (b) the same with alpha.2, after M5 merges; (c) a token in the `npm` environment for the first publish | **(a)**: the names are reserved weeks earlier, by a real release (roadmap D3: no placeholders); trusted publishing needs the packages to exist; no token is ever stored. The tarballs H2 publishes are the files `npm-check-alpha1` ran in phase 2, downloaded, not rebuilt, and checked by integrity (`--expect`, S11, R2). **Gap, stated:** alpha.1 on npm has no provenance, against roadmap §3/§10's "npm published with provenance" (amended in §17); alpha.1's npm packages have no MCP command (README says alpha.2) |
 | D10 | npm tarballs and `vinex.rb` | (a) built in the release run, attested release assets, published byte for byte; (b) rebuilt at publish time from the archives | **(a)**: the npm tarballs `npm-check` ran are the bytes published (M4's rule). For `vinex.rb` the formula `brew-check` installs differs from the published one in its URL prefix only (checked by `brew-check`'s equivalence step), and the published file itself is installed and tested by the tap's `update.yml` before it is committed (S14); the release gains 8 assets |
 | D11 | Homebrew formula | (a) our generator from `sha256.sum`, with a `test do` block; (b) dist's `homebrew` installer | **(a)**: dist's has no test block and aliases for unbuilt targets (§13 Q2); ours is 40 lines, tested offline |
@@ -1781,7 +1781,7 @@ repositories or tokens, dispatch workflows or approve environments.
 | # | When | Step |
 |---|---|---|
 | H1 | ~~now~~ **done 2026-12-12** | Sign off this design (D1–D15). |
-| H2 | after phase 2, under D9 (a) | Prerequisites: 2FA on for the npm account, npm ≥ 11.15.0, no granular token with bypass-2FA. On your machine, from a checkout of the branch: `gh run download <phase 2's run> -n npm-v0.1.0-alpha.1 -D out/` (the tarballs CI built and checked; nothing is rebuilt), `npm login`, `diff packaging/npm/alpha1-integrities.txt out/integrities.txt` (the committed list, not the download, is the anchor: phase 2 review S3), `scripts/npm-publish.sh --expect packaging/npm/alpha1-integrities.txt out 0.1.0-alpha.1 alpha` (refuses any tarball other than those `npm-check-alpha1` ran, and publishes nothing if the unscoped `vinex` exists and isn't yours: review S5; 2FA prompts). The exact steps are in `plans/m5-agents-mcp/phase-02-npm.md`, "HUMAN GATE H2". Then for each of the seven packages `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish` (or its web page). Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass, deployment refs `main` and tags `v*`, no secrets. Record U4. |
+| H2 | after phase 2, under D9 (a) | Prerequisites: 2FA on for the npm account, npm ≥ 11.15.0, no granular token with bypass-2FA. On your machine, from a checkout of the branch: `gh run download <phase 2's run> -n npm-v0.1.0-alpha.1 -D out/` (the tarballs CI built and checked; nothing is rebuilt), `npm login`, `diff packaging/npm/alpha1-integrities.txt out/integrities.txt` (the committed list, not the download, is the anchor: phase 2 review S3), `scripts/npm-publish.sh --expect packaging/npm/alpha1-integrities.txt out 0.1.0-alpha.1 alpha` (refuses any tarball other than those `npm-check-alpha1` ran, and publishes nothing if `@vinexhq/vinex` exists and isn't yours: review S5; 2FA prompts). The exact steps are in `plans/m5-agents-mcp/phase-02-npm.md`, "HUMAN GATE H2". Then for each of the seven packages `npm trust github <pkg> --repo vinexhq/vinex --file publish.yml --env npm --allow-publish` (or its web page). Create the GitHub environment **`npm`**: required reviewer you, admins can't bypass, deployment refs `main` and tags `v*`, no secrets. Record U4. |
 | H3 | after phase 5 | Client checks with a binary built from the branch (`cargo build --release`, absolute path): **Claude Desktop launched from the Dock** (roadmap): the six tools listed, `vinex_eval` of `29 USD + 7%` shows the error and hint, a `vinex_get` outside the root refused. Optionally Cursor and VS Code with §1.3's configs (U3). Report what you saw. |
 | H4 | before phase 6 ends | Create the public repository `vinexhq/homebrew-tap` and push `packaging/homebrew-tap/`'s files to it yourself (agents never push to a repository's default branch); Actions permissions: `contents: write` for its workflows. |
 | H5 | after phase 6 | Add `npm-check` and `brew-check` to `main`'s required checks; review and merge the PR. |
@@ -1905,3 +1905,19 @@ each phase file's Handover, are not repeated here.
   - H5's required checks include the four `brew-check` legs.
 - `verify-assets.sh` also checks each npm tarball's version, and `vinex.rb`'s URLs.
 - `draft-release` also needs `brew-check`.
+
+**2026-12-17, the npm name (the human's decision):**
+- At H2, npm refused the unscoped `vinex`: "403 Package name too similar to existing
+  packages vinyl, viem, vite, knex, vuex". The name was free; npm's similarity filter
+  blocks it. The six `@vinexhq/vinex-<os>-<cpu>@0.1.0-alpha.1` were already published,
+  from run 49062639914's artifact, and match its integrities.
+- **(user-visible)** D8: the main package is `@vinexhq/vinex`. Every configuration reads
+  `npx -y @vinexhq/vinex@<version> mcp --root …`; the launcher's hint is `npm install
+  @vinexhq/vinex@<version> --include=optional; …`. The release asset names don't change
+  (`npm-vinex.tgz`).
+- `npm-publish.sh`'s step 0 asks whether `@vinexhq/vinex` is free or ours (with
+  `--owners-from`, whether it shares an owner with a platform package).
+- From alpha.2 the platform packages name `@vinexhq/vinex`. alpha.1's six keep their
+  published text (naming `vinex`), so they stay byte for byte what npm holds; only
+  alpha.1's `npm-vinex.tgz` is rebuilt, and its line in
+  `packaging/npm/alpha1-integrities.txt` changes.
