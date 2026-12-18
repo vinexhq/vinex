@@ -12,9 +12,11 @@
 #    release before npm is called.
 # 3. The dist-tag comes from the version: `-alpha.N` is `alpha`, `-rc.N` is
 #    `next`, no prerelease is `latest`; any other version is a usage error.
-#    While @vinexhq/vinex has no stable version on npm (step 5 asks the
-#    registry), a prerelease is `latest` too: until the first stable release,
-#    `npx -y @vinexhq/vinex` runs the newest prerelease.
+#    While @vinexhq/vinex has no stable version on npm (asked of the
+#    registry just before step 5), a prerelease is `latest` instead: until
+#    the first stable release, `npx -y @vinexhq/vinex` runs the newest
+#    prerelease, and `alpha`/`next` stay where they are (one publish sets one
+#    dist-tag, and trusted publishing can't run `npm dist-tag add`).
 # 4. npm is 11.5.1 or later: trusted publishing (the OIDC token, no npm
 #    token) needs it.
 # 5. scripts/npm-publish.sh --owners-from @vinexhq/vinex-linux-x64 <dir>

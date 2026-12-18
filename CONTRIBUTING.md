@@ -255,7 +255,8 @@ A push of these files alone starts no workflow in the tap (`test.yml` runs on ch
    runners, `npx` runs the version, and every package has a verified signature and
    attestation). A version already on npm with the same tarball is skipped. The
    dist-tag is `latest` for a release, and for a prerelease while `@vinexhq/vinex` has
-   no stable version; otherwise `alpha` or `next`.
+   no stable version (`alpha` and `next` then don't move: one publish sets one
+   dist-tag); otherwise `alpha` or `next`.
 8. Once `verify-release` and `verify-attestations` are green (step 4), and the tap's
    files are those of the release's commit ("The Homebrew tap's files"): in
    `vinexhq/homebrew-tap`, Actions → **Update vinex** (`update.yml`) → **Run workflow**
