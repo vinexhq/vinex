@@ -822,7 +822,7 @@ request.
 - [x] `brew-check` green on both runners; `global` lists 26 files; the five red-once runs
       linked.
 - [x] H4 done and checked (task 6).
-- [ ] Task 7 done (jobs removed, or kept with the reason).
+- [x] Task 7 done (jobs removed, or kept with the reason).
 - [x] Adversarial review in `reviews/m5-agents-mcp/phase-06-homebrew.md`, all blockers and
       should-fix items resolved before task 8 deletes the directory.
 - [ ] Task 8: the PR is ready and green; the agent has stopped.
@@ -956,7 +956,15 @@ The tap's `update.yml` and `test.yml` run first in the tap at H6 and can't be se
 before: their logic is `update.sh`'s, tested offline (task 4), as design-and-planning.md
 requires for a job that runs only at a human gate.
 
-**Task 7 (the alpha.1 npm jobs): kept.** H2 isn't done: `npm view vinex@0.1.0-alpha.1
+**Task 7 (the alpha.1 npm jobs): removed** (2026-12-17), after H2 was done (phase 2's
+Handover: `@vinexhq/vinex@0.1.0-alpha.1` and the six platform packages published,
+trusted publishing on all seven, the `npm` environment created). The commit deletes
+`.github/workflows/npm-alpha1.yml` (`npm-pack-alpha1`, `npm-check-alpha1`), the
+`packaging/npm/alpha1-integrities.txt` that only H2's `--expect` read, its test
+`alpha1_integrities_are_committed_for_h2`, and CONTRIBUTING's hand-publish steps, which
+become a record of what was done. `npm-publish.sh --expect` stays, with its tests. Gate
+`PASS`, 936 tests (one fewer). Before the removal the jobs were kept while H2 was pending (the
+unscoped name, refused later): `npm view vinex@0.1.0-alpha.1
 version --registry https://registry.npmjs.org` (scratch `HOME`, no login) →
 `E404 … 'vinex@0.1.0-alpha.1' could not be found`. `npm-pack-alpha1` and
 `npm-check-alpha1` stay in `npm-alpha1.yml`; the PR description says so under "Human gates

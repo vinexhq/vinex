@@ -157,32 +157,16 @@ is published by hand, on your own machine:
 Later versions are published by `publish.yml` through trusted publishing: no token
 exists.
 
-### The first npm versions (once, before the first release with npm)
+### The first npm versions (done)
 
 npm's trusted publishing, like crates.io's, can't publish a package's first version, so
-`0.1.0-alpha.1`'s seven packages (`@vinexhq/vinex` and `@vinexhq/vinex-<os>-<cpu>`) are
-published by hand, on your own machine, from the tarballs CI built and checked:
-
-1. Prerequisites: 2FA on for your npm account ("authorization and writes"); npm 11.15.0
-   or later (`npm trust` needs it); no granular access token with "bypass 2FA" on the
-   account; your account owns the npm org `vinexhq`.
-2. `gh run download <run> -R vinexhq/vinex -n npm-v0.1.0-alpha.1 -D out`, where `<run>`
-   is the "npm alpha.1" run whose `npm-check-alpha1` passed (the M5 pull request names
-   it). Nothing is rebuilt.
-3. `diff packaging/npm/alpha1-integrities.txt out/integrities.txt` prints nothing; if it
-   prints anything, stop.
-4. `npm login`.
-5. `sh scripts/npm-publish.sh --expect packaging/npm/alpha1-integrities.txt out
-   0.1.0-alpha.1 alpha`. It publishes the six platform packages, then `@vinexhq/vinex`,
-   and refuses (before any publish) a tarball other than those CI checked, or an
-   `@vinexhq/vinex` that exists without you as an owner. If it stops part-way, run it
-   again: what's published is skipped.
-6. For each of the seven packages, trusted publishing:
-   `npm trust github <package> --repo vinexhq/vinex --file publish.yml --env npm
-   --allow-publish`.
-7. Create the GitHub environment **`npm`**: required reviewer you, administrators can't
-   bypass, deployment branches and tags `main` and `v*`, no secrets.
-8. `rm -rf out`.
+`0.1.0-alpha.1`'s seven packages (`@vinexhq/vinex` and `@vinexhq/vinex-<os>-<cpu>`) were
+published by hand on 2026-12-17, from tarballs CI built and checked, with
+`sh scripts/npm-publish.sh --expect <integrities> <dir> 0.1.0-alpha.1 alpha`. Each package
+then got trusted publishing (`npm trust github <package> --repo vinexhq/vinex --file
+publish.yml --env npm --allow-publish`), and the GitHub environment **`npm`** was created:
+required reviewer the maintainer, administrators can't bypass, deployment branches and
+tags `main` and `v*`, no secrets.
 
 Later versions are published by `publish.yml` (`publish-npm`) through trusted
 publishing, with provenance: no npm token exists.

@@ -3431,30 +3431,6 @@ fn npm_launcher_exits_at_once_after_sigusr1() {
     assert!(took < std::time::Duration::from_millis(900), "{took:?}");
 }
 
-/// M5 phase 2 (review S3): the integrities of alpha.1's npm tarballs, as
-/// `npm-pack-alpha1` built them, are committed for H2's `--expect`: one
-/// `<asset> sha512-<base64>` line per tarball, sorted.
-#[test]
-fn alpha1_integrities_are_committed_for_h2() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/npm/alpha1-integrities.txt");
-    let text = std::fs::read_to_string(&path).expect("packaging/npm/alpha1-integrities.txt");
-    let names: Vec<&str> = text.lines().map(|l| l.split(' ').next().unwrap()).collect();
-    assert_eq!(names, NPM_ASSETS, "{text}");
-    for line in text.lines() {
-        let (_, integrity) = line.split_once(' ').unwrap();
-        let b64 = integrity.strip_prefix("sha512-").expect(line);
-        assert_eq!(b64.len(), 88, "{line}");
-        assert!(b64.ends_with("=="), "{line}");
-        assert!(
-            b64.trim_end_matches('=')
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/'),
-            "{line}"
-        );
-    }
-    assert!(text.ends_with('\n') && !text.contains('\r'));
-}
-
 impl NpmFixture {
     /// The seven tarballs of `version` in `out/`, and the stub `gh` in
     /// `bin/`; the stubs' logs emptied.
