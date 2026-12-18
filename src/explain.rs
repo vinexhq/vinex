@@ -3,7 +3,7 @@
 //! formula with those values substituted.
 
 use crate::ast::{Expr, Node, NodeId, Span};
-use crate::doc::Doc;
+use crate::doc::{CellContent, Doc};
 use crate::eval::{Evaluator, Key};
 use crate::value::Value;
 use std::cell::RefCell;
@@ -44,12 +44,12 @@ pub struct Read {
 }
 
 /// A value or cell explained: its value, its formula as written on one line
-/// (`None` when it has none), that formula with the values it read, and
-/// those reads.
+/// ([`formula_text`]), that formula with the values it read, and those
+/// reads.
 #[derive(Debug)]
 pub struct Explained {
     pub value: Value,
-    pub formula: Option<String>,
+    pub formula: String,
     pub substituted: Option<String>,
     pub reads: Vec<Read>,
 }
@@ -82,10 +82,11 @@ pub fn explain(ev: &mut Evaluator, key: Key) -> Explained {
         Key::Range(_) => unreachable!("ranges are never explained"),
     };
     let recorder = ev.recorder.take();
+    let formula = formula_text(ev, key);
     let (Some((refs, text, from)), Some(recorder)) = (refs, recorder) else {
         return Explained {
             value,
-            formula: None,
+            formula,
             substituted: None,
             reads: Vec::new(),
         };
@@ -99,9 +100,39 @@ pub fn explain(ev: &mut Evaluator, key: Key) -> Explained {
         .collect();
     Explained {
         value,
-        formula: Some(one_line(&text[from..])),
+        formula,
         substituted,
         reads,
+    }
+}
+
+/// What `key` is computed from, as written, on one line: a value's text
+/// after its `=` (whether it parses or not), a cell formula's or a per-row
+/// override's after its `=`, a computed cell's column formula, a data
+/// cell's text (`blank` when empty).
+pub fn formula_text(ev: &Evaluator, key: Key) -> String {
+    let doc = ev.doc;
+    let text = |src: usize| ev.source(src).text.as_str();
+    match key {
+        Key::Val(i) => {
+            let t = text(doc.values[i].src);
+            one_line(&t[t.find('=').map_or(0, |k| k + 1)..])
+        }
+        Key::Cell(t, r, c) => {
+            let table = &doc.tables[t];
+            let cell = &table.rows[r][c];
+            match (&cell.content, &table.cols[c].formula) {
+                (CellContent::Formula(_, src), _) | (_, Some((_, src))) => one_line(text(*src)),
+                _ => {
+                    let line = doc.line_text.get(&cell.line).map_or("", String::as_str);
+                    match line.get(cell.start..cell.end).map(str::trim) {
+                        Some(raw) if !raw.is_empty() => raw.to_string(),
+                        _ => "blank".into(),
+                    }
+                }
+            }
+        }
+        Key::GCell(..) | Key::Col(..) | Key::Range(_) => String::new(),
     }
 }
 
@@ -543,10 +574,10 @@ mod tests {
         let doc = doc_of(text);
         let mut ev = Evaluator::new(&doc);
         let formula = |ev: &mut Evaluator, name| explain(ev, key_of(&doc, name)).formula;
-        assert_eq!(formula(&mut ev, "b").as_deref(), Some("(2 + 3)"));
-        assert_eq!(formula(&mut ev, "c").as_deref(), Some("SUM([1, 2])"));
+        assert_eq!(formula(&mut ev, "b"), "(2 + 3)");
+        assert_eq!(formula(&mut ev, "c"), "SUM([1, 2])");
         // Spacing within a line is as written (design D8).
-        assert_eq!(formula(&mut ev, "d").as_deref(), Some("1  +  2"));
+        assert_eq!(formula(&mut ev, "d"), "1  +  2");
     }
 
     #[test]

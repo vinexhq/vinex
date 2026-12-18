@@ -48,6 +48,12 @@ enum Cmd {
         #[arg(required = true)]
         names: Vec<String>,
     },
+    /// Show how a value or table cell is computed
+    Explain {
+        file: PathBuf,
+        /// A value (`ltv`) or a table cell (`customers[2].mrr`)
+        name: String,
+    },
     /// What-if: change inputs or table cells in memory (or with --write)
     Set {
         file: PathBuf,
@@ -159,7 +165,10 @@ fn run() -> u8 {
         let paths: Vec<&PathBuf> = match &cli.cmd {
             Cmd::Mcp { .. } | Cmd::AgentInstructions => Vec::new(),
             Cmd::Eval { file, .. } => file.iter().collect(),
-            Cmd::Get { file, .. } | Cmd::Set { file, .. } | Cmd::Inputs { file, .. } => {
+            Cmd::Get { file, .. }
+            | Cmd::Explain { file, .. }
+            | Cmd::Set { file, .. }
+            | Cmd::Inputs { file, .. } => {
                 vec![file]
             }
             Cmd::Check { files, .. } | Cmd::Calc { files, .. } => files.iter().collect(),
@@ -193,6 +202,13 @@ fn run() -> u8 {
             Surface::Cli,
             FileArg::Path(&file),
             &names,
+            json,
+        ),
+        Cmd::Explain { file, name } => commands::explain(
+            &mut Output::cli(),
+            Surface::Cli,
+            FileArg::Path(&file),
+            &name,
             json,
         ),
         Cmd::Set {

@@ -75,14 +75,6 @@ const PENDING: &[&str] = &[
     "31",
     "32-fmt",
     // Phase 1: explain.
-    "1",
-    "2",
-    "3",
-    "4",
-    "4a",
-    "5",
-    "5a",
-    "6",
     "30-explain",
     "32-explain",
 ];

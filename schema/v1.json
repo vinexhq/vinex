@@ -147,6 +147,28 @@
       },
       "required": ["schema", "ok", "errors", "warnings", "inputs"]
     },
+    "explain": {
+      "description": "vinex explain <file> <name> --json",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "explain": { "$ref": "#/$defs/Explanation" }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "explain"]
+    },
     "agent-instructions": {
       "description": "vinex agent-instructions --json",
       "type": "object",
@@ -163,7 +185,7 @@
       "required": ["schema", "ok", "errors", "warnings", "instructions"]
     },
     "request-error": {
-      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",
+      "description": "eval, get, set, inputs or explain, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",
       "type": "object",
       "properties": {
         "schema": { "$ref": "#/$defs/SchemaVersion" },
@@ -527,6 +549,39 @@
         "value": { "$ref": "#/$defs/Value" }
       },
       "required": ["name", "file", "line", "col", "section", "description", "value"]
+    },
+    "Explanation": {
+      "description": "How one value or table cell is computed (vinex explain)",
+      "type": "object",
+      "properties": {
+        "name": { "description": "As get names it; a cell by its row number (`customers[3].mrr`)", "type": "string" },
+        "kind": { "enum": ["input", "formula", "data", "cell-formula", "computed", "override"] },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "col": { "description": "A value at its name, a cell where its text starts, an override at its `=`", "type": "integer", "minimum": 1 },
+        "section": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] },
+        "formula": { "description": "As written, on one line; a data cell's text", "type": "string" },
+        "substituted": { "description": "The formula with each reference in `reads` replaced by its display; null when nothing was read", "type": ["string", "null"] },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/ExplainRead" } },
+        "value": { "description": "Never cut", "$ref": "#/$defs/Value" },
+        "column_formula": { "description": "An override: its column's formula", "type": "string" },
+        "column_value": { "description": "An override: what its column's formula gives", "$ref": "#/$defs/Value" }
+      },
+      "required": ["name", "kind", "file", "line", "col", "section", "description", "formula", "substituted", "reads", "value"]
+    },
+    "ExplainRead": {
+      "description": "A reference the formula's evaluation read, once per text, in order of first appearance",
+      "type": "object",
+      "properties": {
+        "text": { "description": "As written", "type": "string" },
+        "name": { "description": "As get names it; null when it has none (`prev(balance)` before the first row, `row()`)", "type": ["string", "null"] },
+        "display": { "description": "Cut at 200 characters with `…`", "type": "string" },
+        "file": { "type": ["string", "null"] },
+        "line": { "$ref": "#/$defs/Position" },
+        "col": { "$ref": "#/$defs/Position" }
+      },
+      "required": ["text", "name", "display", "file", "line", "col"]
     }
   }
 }

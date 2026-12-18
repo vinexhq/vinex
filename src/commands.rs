@@ -1329,6 +1329,288 @@ pub fn get(out: &mut Output, surface: Surface, arg: FileArg, names: &[String], j
     code
 }
 
+/// `vinex explain <file> <name>` (SPEC §14.1): how one value or table cell
+/// is computed, from its formula, the values evaluating it read, and its
+/// value; returns the exit code (§14.4).
+pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, json: bool) -> u8 {
+    let file = match load(out, arg, json) {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let doc = match main_doc(out, &file, json) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let mut ev = Evaluator::new(&doc);
+    // A file for another vinex version: the request is its error (§4.1).
+    if let Some(v) = &doc.refused {
+        let shown = shown_errors(name, v, &ev);
+        if json {
+            print_envelope(
+                out,
+                &errors_json(&shown, &ev, Some(&file.display)),
+                &[],
+                &[],
+            );
+        } else {
+            out.eprint(&errors_text(
+                &shown,
+                &Locator::new(&ev, Some(&file.display)),
+                &[],
+            ));
+        }
+        return 1;
+    }
+    let key = match explain_target(&mut ev, &file.display, name) {
+        Ok(k) => k,
+        Err((msg, hint)) => {
+            if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+                return code;
+            }
+            return usage_error(out, &msg, hint.as_deref(), json);
+        }
+    };
+    let x = crate::explain::explain(&mut ev, key);
+    let label = ev.key_label(key);
+    let shown = shown_errors(&label, &x.value, &ev);
+    let code = u8::from(!shown.is_empty());
+    let errors = errors_json(&shown, &ev, Some(&file.display));
+    // What the column's formula gives in place of a per-row override.
+    let override_of = match key {
+        Key::Cell(t, r, c) => match (
+            &doc.tables[t].rows[r][c].content,
+            &doc.tables[t].cols[c].formula,
+        ) {
+            (CellContent::Formula(..), Some((_, src))) => ev
+                .column_formula_value(t, r, c)
+                .map(|v| (crate::explain::one_line(&ev.source(*src).text), v)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let raised = ev.warning_count();
+    let at = Locator::new(&ev, Some(&file.display));
+    let (mut warnings, raised) = request_warnings(&ev, raised, &at);
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+        return code;
+    }
+    // Where it is declared, its section and description: a cell's are its
+    // table's.
+    let (line, col, section, desc) = match key {
+        Key::Val(i) => {
+            let d = &doc.values[i];
+            (d.line, 0, &d.section, &d.desc)
+        }
+        Key::Cell(t, r, c) => {
+            let (line, col) = match ev.frame_at(&Frame::Cell(t as u32, r as u32, c as u32)) {
+                PlaceAt::Line(l, c) => (l, c),
+                PlaceAt::Src(..) => unreachable!("a cell is in the file"),
+            };
+            let table = &doc.tables[t];
+            (line, col, &table.section, &table.desc)
+        }
+        _ => unreachable!("only values and table cells are explained"),
+    };
+    if json {
+        let kind = match key {
+            Key::Val(i) if doc.values[i].is_input() => "input",
+            Key::Val(_) => "formula",
+            Key::Cell(t, r, c) => {
+                let computed = doc.tables[t].cols[c].formula.is_some();
+                match (&doc.tables[t].rows[r][c].content, computed) {
+                    (CellContent::Formula(..), true) => "override",
+                    (CellContent::Formula(..), false) => "cell-formula",
+                    (_, true) => "computed",
+                    (_, false) => "data",
+                }
+            }
+            _ => unreachable!("only values and table cells are explained"),
+        };
+        let value = |v: &Value| {
+            ev.load_cells(v);
+            crate::value::to_json_at(v, &ev.reg, &|x| at.at(x))
+        };
+        let reads: Vec<Json> = x
+            .reads
+            .iter()
+            .map(|r| {
+                let place = r.key.and_then(|k| crate::explain::declared_at(&doc, k));
+                let (file, line, col) = match place {
+                    Some((l, c)) => (json!(file.display), json!(l + 1), json!(doc.file_col(l, c))),
+                    None => (Json::Null, Json::Null, Json::Null),
+                };
+                json!({
+                    "text": esc(&r.text), "name": r.key.map(|k| esc(&ev.key_label(k)).into_owned()),
+                    "display": r.display, "file": file, "line": line, "col": col,
+                })
+            })
+            .collect();
+        let mut head = json!({
+            "name": esc(&label), "kind": kind, "file": file.display, "line": line + 1,
+            "col": doc.file_col(line, col), "formula": esc(&x.formula),
+            "substituted": x.substituted.as_deref().map(esc), "reads": reads,
+            "section": section.as_deref().map(esc),
+            "description": if desc.is_empty() { Json::Null } else { json!(esc(&desc.join(" "))) },
+        });
+        if let Some((formula, v)) = &override_of {
+            head["column_formula"] = json!(esc(formula));
+            head["column_value"] = value(v);
+        }
+        let head = head.to_string();
+        // `value` sorts last, as serde_json writes the keys; never cut.
+        let room = out.room();
+        let v = value_json_text(&ev, &x.value, Some(&file.display), room);
+        if head.len() + v.len() > room {
+            out.overflow();
+            return 2;
+        }
+        let (stale, _) = stale_warnings(surface, &file, &doc, &ev);
+        warnings.extend(stale);
+        let parts = vec![&head[..head.len() - 1], ",\"value\":", &v, "}"];
+        print_envelope(out, &errors, &warnings, &[("explain", parts)]);
+        return code;
+    }
+    let mut text = String::new();
+    if let Some(s) = section {
+        text.push_str(&format!("## {}\n", esc(s)));
+    }
+    for d in desc {
+        text.push_str(&format!("# {}\n", esc(d)));
+    }
+    let label = esc(&label);
+    let indent = " ".repeat(label.chars().map(crate::text::display_width).sum());
+    text.push_str(&format!("{label} = {}\n", esc(&x.formula)));
+    let mut last = x.formula.clone();
+    if let Some(sub) = x.substituted.filter(|s| *s != last) {
+        text.push_str(&format!("{indent} = {}\n", esc(&sub)));
+        last = sub;
+    }
+    ev.load_cells(&x.value);
+    let shown_value = display(&x.value, &ev.reg);
+    if shown_value != last {
+        text.push_str(&format!("{indent} = {}\n", esc(&shown_value)));
+    }
+    if let Some((formula, v)) = &override_of {
+        text.push_str(&format!(
+            "  note: a per-row override; the column's formula, {}, gives {}\n",
+            esc(formula),
+            esc(&display(v, &ev.reg))
+        ));
+    }
+    let (_, stale) = stale_warnings(surface, &file, &doc, &ev);
+    out.print(&text);
+    out.eprint(&errors_text(&shown, &at, &[]));
+    out.eprint(&raised);
+    out.eprint(&stale);
+    code
+}
+
+/// The value or table cell `name` names for `explain`, or why it names
+/// none (a `usage` message and hint): a table, a row, a column, a grid, a
+/// grid cell, a function, an expression, or nothing in the file.
+fn explain_target(
+    ev: &mut Evaluator,
+    file: &str,
+    name: &str,
+) -> Result<Key, (String, Option<String>)> {
+    let doc = ev.doc;
+    // A cell to explain in table `t`: its first computed column, or its
+    // first column.
+    let example = |t: usize| {
+        let cols = &doc.tables[t].cols;
+        let c = cols.iter().find(|c| c.formula.is_some()).or(cols.first());
+        c.map_or("col", |c| c.name.as_str())
+    };
+    let neither = || format!("`{name}` is not a value or a table cell in {file}");
+    let grid = |what: &str| format!("`{name}` is a {what}; explain takes a value or a table cell");
+    if let Ok(n) = crate::text::ident(name) {
+        let n = n.as_ref();
+        if let Some(&i) = doc.value_idx.get(n) {
+            return Ok(Key::Val(i));
+        }
+        if let Some(&t) = doc.table_idx.get(n) {
+            let msg = format!(
+                "`{n}` is a table; explain one of its cells, such as `{n}[1].{}`",
+                example(t)
+            );
+            return Err((msg, None));
+        }
+        if doc.grid_idx.contains_key(n) {
+            return Err((grid("grid"), None));
+        }
+        if doc.fns.contains_key(n) {
+            let msg = format!("`{n}` is a function; explain a value that calls it");
+            return Err((msg, None));
+        }
+        let names = doc.value_idx.keys().chain(doc.table_idx.keys());
+        let hint = crate::util::closest(n, names)
+            .first()
+            .map(|c| format!("did you mean `{c}`?"));
+        return Err((neither(), hint));
+    }
+    let expression = || {
+        // Quoted for a shell: in single quotes when double ones would
+        // change it.
+        let special = |c: char| matches!(c, '"' | '$' | '`' | '\\' | '!');
+        let quoted = if !name.contains(special) {
+            format!("\"{name}\"")
+        } else if !name.contains('\'') {
+            format!("'{name}'")
+        } else {
+            format!("'{}'", name.replace('\'', "'\\''"))
+        };
+        let msg = "explain takes a value or a table cell, not an expression".to_string();
+        let hint = format!("for an expression, use `vinex eval -f {file} {quoted}`");
+        Err((msg, Some(hint)))
+    };
+    let Ok(e) = parse_expression(name, &ev.reg) else {
+        return Err((neither(), None));
+    };
+    let table = |id| match &e[id] {
+        Node::Name(t, _) => doc.table_idx.get(&***t).copied(),
+        _ => None,
+    };
+    match e.root_node() {
+        Node::Member(inner, col, _) => match &e[*inner] {
+            Node::Index(base, sel, _) => {
+                let Node::Name(tname, _) = &e[*base] else {
+                    return expression();
+                };
+                let Some(t) = table(*base) else {
+                    return Err((format!("no table `{tname}`"), None));
+                };
+                let Some(c) = doc.tables[t].col(col) else {
+                    return Err((format!("no column `{col}` in `{tname}`"), None));
+                };
+                let r = target_row(ev, t, &e, *sel, name).map_err(|m| (m, None))?;
+                Ok(Key::Cell(t, r, c))
+            }
+            Node::Name(g, _) if doc.grid_idx.contains_key(&***g) => Err((grid("grid cell"), None)),
+            _ => match table(*inner) {
+                Some(t) if doc.tables[t].col(col).is_some() => {
+                    let msg = format!(
+                        "`{name}` is a column; explain one of its cells, such as `{}[1].{col}`",
+                        doc.tables[t].name
+                    );
+                    Err((msg, None))
+                }
+                _ => expression(),
+            },
+        },
+        Node::Index(base, ..) => match table(*base) {
+            Some(t) => {
+                let msg = format!(
+                    "`{name}` is a row; explain one of its cells, such as `{name}.{}`",
+                    example(t)
+                );
+                Err((msg, None))
+            }
+            None => expression(),
+        },
+        _ => expression(),
+    }
+}
+
 /// `vinex check <file>… [--overrides]`, and `vinex calc` (`calc`: whether
 /// it is `--check`); returns the exit code (0–3, §14.4).
 pub fn check(
@@ -2201,13 +2483,9 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         let Some(c) = table.col(col) else {
             return fail(out, format!("no column `{col}` in `{tname}`"));
         };
-        let sel_src = ev.add_source(Source {
-            text: target.to_string(),
-            map: vec![(0, usize::MAX, 0)],
-        });
-        let r = match ev.select_row(t, &e, *sel, sel_src) {
+        let r = match target_row(&mut ev, t, &e, *sel, target) {
             Ok(r) => r,
-            Err(v) => return fail(out, format!("{target}: {}", display_err(&v))),
+            Err(msg) => return fail(out, msg),
         };
         if let Some((other, _)) = targets.iter().find(|(_, x)| *x == Target::Cell(t, r, c)) {
             return fail(out, format!("`{target}` and `{other}` are the same cell"));
@@ -2788,6 +3066,24 @@ fn read_back(
         return Err("writing would add an error to the file; nothing was written".into());
     }
     Ok(())
+}
+
+/// The row `t[<index or condition>]` names in `target` (SPEC §14.1,
+/// "Target rows"; `set`, `explain` and `delete` share it): one row, or the
+/// `usage` message saying why not.
+fn target_row(
+    ev: &mut Evaluator,
+    t: usize,
+    e: &Expr,
+    sel: crate::ast::NodeId,
+    target: &str,
+) -> Result<usize, String> {
+    let src = ev.add_source(Source {
+        text: target.to_string(),
+        map: vec![(0, usize::MAX, 0)],
+    });
+    ev.select_row(t, e, sel, src)
+        .map_err(|v| format!("{target}: {}", display_err(&v)))
 }
 
 fn display_err(v: &Value) -> String {
