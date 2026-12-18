@@ -267,19 +267,17 @@ fn tool_names(list: &Json) -> Vec<String> {
         .collect()
 }
 
-const SIX: [&str; 6] = [
-    "vinex_eval",
-    "vinex_get",
-    "vinex_set",
-    "vinex_check",
-    "vinex_calc",
-    "vinex_inputs",
-];
+/// The tools `tools/list` lists, in order: the tool table's.
+fn tool_order() -> Vec<&'static str> {
+    vinex::tools::TOOLS.iter().map(|t| t.name).collect()
+}
 
-/// `tools/list` lists exactly the six tools, in order, with §15.3's
-/// annotations.
-fn six_tools(list: &Json) -> Outcome {
-    check(tool_names(list) == SIX, || format!("tools: {list}"))?;
+/// `tools/list` lists exactly the tool table's tools, in order, with
+/// §15.3's annotations.
+fn all_tools(list: &Json) -> Outcome {
+    check(tool_names(list) == tool_order(), || {
+        format!("tools: {list}")
+    })?;
     for t in list["tools"].as_array().into_iter().flatten() {
         let a = &t["annotations"];
         let writes = t["name"] == "vinex_set" || t["name"] == "vinex_calc";
@@ -718,7 +716,7 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let mut m = cx.session(&[])?;
                 let r = m.call(request(2, "tools/list", None));
-                six_tools(result_of(&r)?)
+                all_tools(result_of(&r)?)
             },
         },
         Case {
@@ -800,7 +798,7 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let mut m = cx.start(&[]);
                 let r = m.call(request(1, "tools/list", Some(json!({"_meta": meta()}))));
-                six_tools(result_of(&r)?)
+                all_tools(result_of(&r)?)
             },
         },
         Case {
@@ -1997,11 +1995,11 @@ fn cases() -> Vec<Case> {
                 let mut m = cx.session(&[])?;
                 let r = m.call(request(1, "resources/list", None));
                 error_of(&r, -32601)?;
-                let r = m.call(tool_call(2, "vinex_explain", json!({})));
+                let r = m.call(tool_call(2, "vinex_nosuch", json!({})));
                 let e = error_of(&r, -32602)?;
                 check(
                     e["message"].as_str().is_some_and(|m| {
-                        m.starts_with("unknown tool `vinex_explain`; the tools are vinex_eval")
+                        m.starts_with("unknown tool `vinex_nosuch`; the tools are vinex_eval")
                     }),
                     || format!("message: {r}"),
                 )?;
@@ -3088,7 +3086,7 @@ fn spec_input_schemas() -> Result<Vec<(String, Json)>, String> {
             out.len()
         ));
     }
-    for name in SIX {
+    for name in tool_order() {
         let n = out.iter().filter(|(t, _)| t == name).count();
         if n != 1 {
             return Err(format!("SPEC §15.3 has {n} blocks for `{name}`"));
@@ -3113,7 +3111,7 @@ fn scratch(id: &'static str) -> Cx {
 fn drift_2_spec_schemas_are_tools_lists() {
     let spec = spec_input_schemas().unwrap();
     let names: Vec<&str> = spec.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, SIX, "SPEC §15.3's blocks");
+    assert_eq!(names, tool_order(), "SPEC §15.3's blocks");
     let cx = scratch("drift-2");
     let mut m = cx.session(&[]).unwrap();
     let r = m.call(request(2, "tools/list", None));
