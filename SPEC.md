@@ -3143,9 +3143,10 @@ including arguments that don't match a tool's schema, is a tool result
 | `vinex_check` | `vinex check <file> [--overrides]` | never |
 | `vinex_calc` | `vinex calc <file> [--check]` | unless `check` is true |
 | `vinex_inputs` | `vinex inputs <file>` | never |
+| `vinex_explain` | `vinex explain <file> <name>` | never |
 
-Annotations: `vinex_eval`, `vinex_get`, `vinex_check` and `vinex_inputs` are
-`readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint:
+Annotations: `vinex_eval`, `vinex_get`, `vinex_check`, `vinex_inputs` and
+`vinex_explain` are `readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint:
 true` (they replace text: `calc` rewrites and removes `# =>` results and
 computed cells) and `idempotentHint: true`; every tool is `openWorldHint:
 false`. Each tool's `outputSchema` is the report envelope (`schema`, `ok`,
@@ -3241,6 +3242,20 @@ the following; property descriptions are not part of the contract.
 }
 ```
 
+`vinex_explain`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "name": {"type": "string", "description": "A value or table cell: \"ltv\", \"customers[2].mrr\""}
+  },
+  "required": ["file", "name"],
+  "additionalProperties": false
+}
+```
+
 Values are text: a JSON number where a text is expected is refused, so no
 value passes through binary floating point. `vinex_set`'s `assignments`
 (target → value) and `rates` (currency → rate) are objects of text, applied in
@@ -3265,8 +3280,8 @@ read: `nothing to set: give assignments or rates`.
   diagnostic's `names`) keeps its first 1,000, and the object holding it gets
   `<list>_omitted`, the number left out, only when that is above 0. What a
   call asks for is never cut (values, `vinex_inputs`' `inputs`,
-  `vinex_check`'s `overrides`): one too large for `--max-output` is
-  `error[resource]`.
+  `vinex_check`'s `overrides`, `vinex_explain`'s `value`): one too large for
+  `--max-output` is `error[resource]`.
 - `vinex_calc` with `check` and stale results (exit 3 on the command line) is
   not an error; its `changes` list them.
 
@@ -3357,7 +3372,8 @@ you have them, otherwise the `vinex` command.
 - One-off: `vinex_eval` with {"expr": "1200 USD * 1.07^3"}
   (`vinex eval "1200 USD * 1.07^3"`).
 - Models and data live in `.vx` files: read results with `vinex_get`
-  (`vinex get`), try scenarios with `vinex_set` and its `get` list
+  (`vinex get`), see how one is computed with `vinex_explain`
+  (`vinex explain`), try scenarios with `vinex_set` and its `get` list
   (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
   mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
   (`vinex calc`) after editing a file.

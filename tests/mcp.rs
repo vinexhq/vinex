@@ -734,7 +734,9 @@ fn cases() -> Vec<Case> {
                 let r = m.call(request(2, "tools/list", None));
                 let list = result_of(&r)?;
                 let spec = spec_input_schemas()?;
-                check(spec.len() == 6, || format!("SPEC §15.3 schemas: {spec:?}"))?;
+                check(spec.len() == tool_order().len(), || {
+                    format!("SPEC §15.3 schemas: {spec:?}")
+                })?;
                 for (name, schema) in spec {
                     let tool = listed(list, &name)?;
                     check(tool["inputSchema"] == schema, || {
@@ -2753,8 +2755,14 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// The reading tools phase 3 serves, in order.
-const READ_TOOLS: [&str; 4] = ["vinex_eval", "vinex_get", "vinex_check", "vinex_inputs"];
+/// The reading tools, in order: M5 phase 3's, then M6's.
+const READ_TOOLS: [&str; 5] = [
+    "vinex_eval",
+    "vinex_get",
+    "vinex_check",
+    "vinex_inputs",
+    "vinex_explain",
+];
 
 /// `tools/list` lists [`READ_TOOLS`] in order, each with its `inputSchema`
 /// (SPEC §15.3), `readOnlyHint` and the envelope `outputSchema`.
@@ -2783,6 +2791,12 @@ fn read_tools(list: &Json) -> Outcome {
         json!({"type": "object",
                "properties": {"file": {"type": "string", "description": "A .vx or Markdown file under the root"}},
                "required": ["file"],
+               "additionalProperties": false}),
+        json!({"type": "object",
+               "properties": {
+                   "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+                   "name": {"type": "string", "description": "A value or table cell: \"ltv\", \"customers[2].mrr\""}},
+               "required": ["file", "name"],
                "additionalProperties": false}),
     ];
     for (name, schema) in READ_TOOLS.iter().zip(schemas) {

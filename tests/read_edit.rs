@@ -74,9 +74,6 @@ const PENDING: &[&str] = &[
     "30-fmt",
     "31",
     "32-fmt",
-    // Phase 1: explain.
-    "30-explain",
-    "32-explain",
 ];
 
 /// "No hang": a delivered case's commands each finish within this.

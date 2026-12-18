@@ -1361,7 +1361,7 @@ pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, jso
         }
         return 1;
     }
-    let key = match explain_target(&mut ev, &file.display, name) {
+    let key = match explain_target(&mut ev, surface, &file.display, name) {
         Ok(k) => k,
         Err((msg, hint)) => {
             if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
@@ -1510,6 +1510,7 @@ pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, jso
 /// grid cell, a function, an expression, or nothing in the file.
 fn explain_target(
     ev: &mut Evaluator,
+    surface: Surface,
     file: &str,
     name: &str,
 ) -> Result<Key, (String, Option<String>)> {
@@ -1560,7 +1561,14 @@ fn explain_target(
             format!("'{}'", name.replace('\'', "'\\''"))
         };
         let msg = "explain takes a value or a table cell, not an expression".to_string();
-        let hint = format!("for an expression, use `vinex eval -f {file} {quoted}`");
+        let hint = match surface {
+            Surface::Cli => format!("for an expression, use `vinex eval -f {file} {quoted}`"),
+            Surface::Mcp => format!(
+                "call vinex_eval with {{\"expr\": {}, \"file\": {}}}",
+                json!(name),
+                json!(file)
+            ),
+        };
         Err((msg, Some(hint)))
     };
     let Ok(e) = parse_expression(name, &ev.reg) else {

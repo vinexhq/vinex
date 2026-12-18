@@ -16,7 +16,8 @@ you have them, otherwise the `vinex` command.
 - One-off: `vinex_eval` with {\"expr\": \"1200 USD * 1.07^3\"}
   (`vinex eval \"1200 USD * 1.07^3\"`).
 - Models and data live in `.vx` files: read results with `vinex_get`
-  (`vinex get`), try scenarios with `vinex_set` and its `get` list
+  (`vinex get`), see how one is computed with `vinex_explain`
+  (`vinex explain`), try scenarios with `vinex_set` and its `get` list
   (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
   mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
   (`vinex calc`) after editing a file.
@@ -159,6 +160,24 @@ pub const TOOLS: &[Tool] = &[
         idempotent: true,
         cli: "vinex inputs <file>",
         run: run_inputs,
+    },
+    Tool {
+        name: "vinex_explain",
+        title: "Explain a value",
+        description: "Show how one value or table cell of a .vx or Markdown file under the root is computed: its formula, the formula with the values it read, and its value, computed exactly. Returns vinex's JSON report (schema 1); explain a name in reads to go further.",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "name": {"type": "string", "description": "A value or table cell: \"ltv\", \"customers[2].mrr\""}
+  },
+  "required": ["file", "name"],
+  "additionalProperties": false}"#,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex explain <file> <name>",
+        run: run_explain,
     },
 ];
 
@@ -535,6 +554,14 @@ fn run_inputs(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order
     commands::inputs(out, Surface::Mcp, FileArg::Request(&file), true);
 }
 
+fn run_explain(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let name = text(args, "name").unwrap_or_default();
+    commands::explain(out, Surface::Mcp, FileArg::Request(&file), name, true);
+}
+
 /// A report's bytes and whether its `ok` is false.
 fn report(out: Output) -> (Vec<u8>, bool) {
     let bytes = out.into_json();
@@ -602,6 +629,22 @@ mod tests {
             (
                 "vinex_eval needs `expr`",
                 Some("its arguments are expr (text) and file (text)")
+            )
+        );
+    }
+
+    #[test]
+    fn explaining_an_expression_hints_the_mcp_call_for_it() {
+        let (r, is_error) = run(
+            "vinex_explain",
+            json!({"file": "pricing.vx", "name": "ltv * \"x\""}),
+        );
+        assert!(is_error);
+        assert_eq!(
+            usage(&r),
+            (
+                "explain takes a value or a table cell, not an expression",
+                Some(r#"call vinex_eval with {"expr": "ltv * \"x\"", "file": "pricing.vx"}"#)
             )
         );
     }
