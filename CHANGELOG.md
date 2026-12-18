@@ -7,6 +7,11 @@ compare with the prototype first merged to `main`.
 
 ## [Unreleased]
 
+### Added
+
+- `vinex explain <file> <name>`: how a value or table cell is computed, step by step
+  (`--json`: `explain`); MCP tool `vinex_explain`.
+
 ### Changed
 
 - npm: until `@vinexhq/vinex` has a stable version, each prerelease is published under

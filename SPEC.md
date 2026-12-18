@@ -2519,7 +2519,7 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
 | `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. `--overrides` also lists every per-row override ([§9.4](#94-computed-columns-and-overrides)), one line each, `pricing.vx:25:50: override: customers[3].mrr = 3000 USD/month (the column formula gives 3,600 USD/month)`, and counts them in the summary (`pricing.vx: ok, 1 override(s)`); like the rest of `check`'s report, these lines go to stderr (`--json` puts them in `overrides` on stdout). It doesn't change the exit code. |
 | `vinex inputs <file>` | List inputs with their values, sections and descriptions. Every input declaration is listed, one with a static error as that error (`b = !parse`); the file's static errors, the inputs' errors and its stale annotations are reported as `get` reports them. |
-| `vinex explain <file> <name>` | Show how a value is computed, step by step. |
+| `vinex explain <file> <name>` | Show how a value or table cell is computed: its formula, the formula with the values it read, and its value. |
 | `vinex add <file> <table> col=value…` | Append a row. |
 | `vinex delete <file> <table>[<index\|predicate>] [--all]` | Delete a row. A predicate must match exactly one row unless `--all` is given. |
 | `vinex query <file> <table-expr>` | Evaluate a table expression; output as a Markdown table or JSON. |
@@ -2588,6 +2588,41 @@ doesn't hold the value that was set, or if any other value or cell differs
 from what `set` computed, or the file gains a static error. Each of these refusals is a usage error
 (exit 2) and nothing is written.
 
+**Target rows** (`set`, `explain` and `delete`). A row named by index or
+condition (`t[2]`, `t[-1]`, `t[plan == "pro"]`) must exist and be one row. An
+index out of range, a condition that matches no row, one that matches several
+(for `delete`, unless `--all`), and one that is an error for some row are
+`error[usage]`, exit 2, nothing written: `` t[plan == "x"].b: no row matches ``,
+`` t[b > 1].b: 2 rows match; select one row ``, `` t[9].b: row 9 is out of
+range (1 to 3) ``, `` t[since > d].k: comparison with a blank value ``.
+
+**explain.** `<name>` is a value or a table cell as `set` names targets
+(`ltv`, `t[2].b`, `t[plan == "pro"].b`; a cell is shown by its row number).
+Not a table, a row, a column, a function, a grid, a grid cell or an expression
+(`error[usage]`, each saying what it is; an expression's hint is the `eval`
+command for it). The explanation is on stdout: the value's section as a
+`## …` line and its description as `# …` lines, when it has them (a cell: its
+table's); then `<name> = <formula>`, the formula as written on one line
+(comments removed, each line break with the indentation around it one space,
+none after `(` or `[` and before `)` or `]`; a data cell's text); then
+`= <formula with values>` when it differs from the formula; then
+`= <value>` when it differs from the line above; a per-row override adds
+`note: a per-row override; the column's formula, <formula>, gives <value>`.
+Continuation lines are indented by the name's display width. A reference — a
+name, `$name`, `@name`, a member or index of one, `prev(…)`, `row()` — is
+replaced by its value's display when evaluating **this formula** read it (not
+when only a value it read did); a reference this evaluation didn't read (in a
+branch `IF` didn't take, right of a `??` whose left had a value) stays as
+written, and so do: a reference that resolves to a row being tested (a column
+of the row a `where`, `[…]` or `sort by` tests, the innermost or an enclosing
+one, [§9.5](#95-name-resolution-inside-a-row) steps 1–2, and `@name` reaching
+such a row); any other reference evaluated with more than one value; a table,
+a function's name and a unit. `@name` reaching the explained cell's own row
+has one value and is replaced. A display starting with `-` is put in
+parentheses; one longer than 200 characters is cut with `…`. Errors and exit
+code as `get` of that one name; a declaration with a static error is shown as
+written after its `=`, then `= !parse`, with no values line.
+
 ### 14.2 Examples
 
 ```console
@@ -2608,6 +2643,7 @@ $ vinex set model.vx 'customers[plan == "pro"].seats=14' --get total_mrr
 total_mrr = 4,334 USD/month    (was 4,276 USD/month)
 
 $ vinex explain model.vx ltv
+# Lifetime value of one customer
 ltv = price / churn
     = 29 USD/month / 4%/month
     = 725 USD
@@ -2627,7 +2663,7 @@ added row 4 to customers (mrr = 145 USD/month)
 With `--json`, every command prints one JSON object, described by the JSON
 Schema (2020-12) [`schema/v1.json`](schema/v1.json): its `$defs` hold the
 envelope of each command (`eval`, `get`, `set`, `check`, `calc`, `inputs`,
-`agent-instructions`, and `request-error`) and the shapes below.
+`explain`, `agent-instructions`, and `request-error`) and the shapes below.
 
 ```console
 $ vinex eval "1 + 1" --json
@@ -2648,11 +2684,12 @@ $ vinex eval "1 + 1" --json
 | `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes, which also has `"removed": true` ([§11.1](#111-annotations)), and for a computed cell that becomes empty |
 | `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row (its `parse` error when it doesn't parse) |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
+| `explain` | `explain` | `{"name", "kind", "file", "line", "col", "section", "description", "formula", "substituted", "reads", "value"}`: `kind` is `input` or `formula` (a value), `data`, `cell-formula`, `computed` or `override` (a cell); `line`/`col` locate a value's name, a cell's text, an override's `=`; `section` and `description` are `null` when absent (the description's lines joined by a space); `substituted` is the formula with each read replaced by its display, `null` when nothing was read; `reads` are `[{"text", "name", "display", "file", "line", "col"}]`, one per reference text evaluating the formula read, in order of first appearance: `name` as `get` names it (`customers[2].seats`, `cash[1].balance` for `prev(balance)`), or `null` with `file`, `line` and `col` when there is none (`prev(balance)` before the first row, `row()`), `display` cut at 200 characters, and where it is declared (a column: its header); `value` is never cut. An override adds `column_formula` and `column_value`, as `overrides` gives them |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
 | `instructions` | `agent-instructions` | the instructions for agents ([§15.7](#157-agent-instructions)) |
 
-When an error stops `eval`, `get`, `set` or `inputs` before it produces its
-result, its own fields are absent: a request-level error (`path`,
+When an error stops `eval`, `get`, `set`, `inputs` or `explain` before it
+produces its result, its own fields are absent: a request-level error (`path`,
 `resource`, `internal`, a usage error, [§12.1](#121-codes)), or an error that
 stops reading the file (the 50 MB `limit`, or `parse` for a file that isn't
 UTF-8 text, both exit 1). Such errors name nothing (`names` is `[]`).
@@ -2666,6 +2703,7 @@ error, or that is a table or row holding one (one per erroring cell), the set
 [§14.4](#144-exit-codes) uses for the exit code. Static errors elsewhere in
 the file are not reported by `get` (only `check` sees the whole file).
 `inputs`: one per input whose value is an error, and every static error.
+`explain`: as `get` of the one name.
 
 **Diagnostic**: every error and warning has the same fields:
 
@@ -2795,7 +2833,7 @@ tests validate every output against a closed version of the schema.
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. `explain`: the value or table cell asked for is an error or holds one, as `get`. |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
