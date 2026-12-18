@@ -7,7 +7,7 @@ compare with the prototype first merged to `main`.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.2] - 2026-12-13
+## [0.1.0-alpha.2] - 2026-12-17
 
 ### Added
 
