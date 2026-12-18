@@ -286,3 +286,88 @@ changed in draft 2 were re-run on the `5b52405` debug build where a command exis
 - **N9** Fixed: §3.1 states `--force`'s two meanings; D5's rationale reworded.
 - **N10** Fixed: `add` uses `set`'s read-back and its refusal message (§1.3, §3.1).
 - **N11** Fixed: D11 says which ends are today's §14.6 (blank lines) and which are new.
+
+## Re-review (draft 2)
+
+- **Reviewer:** the same adversarial reviewer (Claude Opus 5.5)
+- **Commit:** 88387e1 (scoped to `git diff 1f65516..88387e1 -- plans/m6-read-edit.md`)
+- **Date:** 2026-12-18
+
+New examples were checked against a debug build of 7dd137b where a command exists today:
+`get if.vx x a` printed `0` and `-5`. `get s.vx b` printed `s.vx:2:8: error[parse]:
+expected a value, found` `` `*` `` with exit 1. `set tb.vx 't[since > d].k=1'` printed
+`usage`, `comparison with a blank value`, with exit 2. `u.vx` with `| --- |` written gave
+`n = 1` and `u[1].a = "-"`. `set --write` on a file with no version line adds none.
+
+### Original findings
+
+- **B1:** closed. D15 caps names, cells and annotation leads, adds the 50 MB `limit`, and
+  adds the N × W shapes. Headers are left uncapped, which leaves a residual: R1.
+- **B2:** closed. "Meaning" and fuzz assertion (2) now compare code, severity, names and
+  mapped line; the `conf.vx` and `c.vx` seeds and case 23d test it.
+- **S1:** closed. Rule 6 now uses the lead of the last line, and rule 9 has the matching
+  exception. Case 23e's column 22 checks out by hand.
+- **S2:** closed by D14. `cash[2]` and `if.vx` are consistent with it, and `reads` equals
+  what is substituted. Two nits remain: R4 and R5.
+- **S3:** closed. `add` and `delete` report the annotations that were stale in the file as
+  read, as `set --write` does. One nit remains: R3.
+- **S4:** closed. §12.1 is amended, and the order is given for text and for JSON.
+- **S5:** closed. Case 29 is split, with `big.vx` defined.
+- **S6:** closed in the design text, but case 15 now has the wrong expectation: R2.
+- **S7:** closed. `delete` writes the missing separator. The §1.4 output and case 18a are
+  consistent with `get`.
+- **S8:** closed. The goal and D4 are reworded, and reading a table by position is listed
+  as a non-goal.
+- **S9:** closed. There is one "Target rows" rule, `set`'s; its messages match the
+  binary.
+- **S10:** closed. Streams are stated for `add`, `delete` (both with `-`) and `fmt`.
+- **S11:** closed. All three fuzz assertions and the perf cases are in the "made red"
+  table. The `perf` job runs on `pull_request`, so it can be made red.
+- **N1–N11:** looked at quickly; all addressed.
+
+### New findings
+
+**R1. Should-fix: a wide header still makes valid files impossible to format (D15,
+rule 7).** Headers "always count", so one long computed-column header pads every row. The
+shape is SPEC §9.5's `orders` table, whose header
+`customer_total = SUM((orders where customer == @customer).amount)` is 63 wide, with
+800,000 rows like `| c123 | 42 | 3 |` (about 20 MB). Each row grows to about 90 bytes, so
+the formatted text is about 70 MB, which is `limit`: nothing is written, and `fmt --check`
+exits 1 on that file forever. D15 rejects option (b) for exactly this outcome ("a valid
+file `fmt` can't format"). The §5 shape "a 40 MB table whose header is 1,000 characters
+wide → `limit`" writes the failure into the targets instead of preventing it.
+*Fix:* let a header over the cap set only the separator and header row, not the padding
+of the cells (Q4's objection, `--:` under a wide header, doesn't arise if the separator
+follows the header). Otherwise, state this in §14.7 as a known limit, with the size at
+which it bites.
+
+**R2. Should-fix: case 15's first half can't pass.** It expects `add pricing.vx customers
+'plan=a<ESC>b' seats=1` to exit 0. With no `seat_price`, the new row's
+`mrr = seats * seat_price` is a `blank` error, and `total_mrr` with it. I observed this
+with `set pricing.vx 'customers[1].seat_price=' --get 'customers[1].mrr' --get total_mrr`:
+both are `!blank`, exit 1. So D4 refuses with exit 2. *Fix:* add `seat_price=29` to the
+case.
+
+**R3. Nit: the line numbers of stale warnings after a `delete` are unspecified.** The
+warnings are those of the file as read, while D4 locates errors in the file on disk when
+the command ends. Scenario: a copy of `pricing.vx` whose line 27 is stale, then
+`delete 'customers[plan == "team"]'` (which removes line 24). Is the warning at line 27
+or line 26? Case 11a tests only a line before the edit.
+
+**R4. Nit: D14 doesn't say what happens to a reference reached with several values.**
+Take SPEC §9.6's `active = (customers where ROWS(orders where customer == id) > 0).id`.
+In the inner condition, `id` is a column of the enclosing tested row, reached with 1, 2
+and 3. The text exempts only "a column of the row being tested". Exempt references
+resolved through any tested row (steps 1–2 of §9.5, and `@name` there).
+
+**R5. Nit: D14's second evaluation costs the formula's own work, not its size.** For
+`x = ROWS(t where amount > 5)` over 1,000,000 rows, the recorder tests 1,000,000 rows
+again. The steps count twice toward `--max-steps` (and toward MCP's 30 s), so `explain`
+can run out where `get` doesn't. Reword §2, and add a filter shape to §5's phase-1 rows.
+
+**R6. Nit: rule 6 doesn't cover an annotation that isn't on its declaration's last
+line.** Rule 6 says every annotation is on its declaration's last line, but a stale one on
+another line exists until `calc` removes it (SPEC §11.1's `x = 1 +  # => 99` / `    2`).
+The meaning check keeps it, so say whether it is aligned and whether its lead counts.
+
+**Verdict:** no blockers. R1 and R2 are should-fix, R3–R6 are nits.
