@@ -1,9 +1,11 @@
 # M6 — Read and edit commands
 
-- **Status:** draft 3, for sign-off (§13). The adversarial review
+- **Status:** **signed off 2026-12-18** (draft 3, `3257814`): recommendation (a) for
+  every decision D1–D15 (§13). The adversarial review
   (`reviews/m6-read-edit/design.md`: draft 1's 2 blockers, 11 should-fix, 11 nits;
   draft 2's re-review, 2 should-fix, 4 nits) is resolved here; its Resolution sections
-  say where.
+  say where. Phase plans: `plans/m6-read-edit/phase-01-explain.md` …
+  `phase-04-fmt.md`.
 - **Date:** 2026-12-18
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M6: "One phase per capability, each with
   its MCP tool: `explain`; `query`; `add` and `delete`; `fmt` (with a fuzz target
@@ -1425,6 +1427,29 @@ Changed:
 
 ## 13. Decisions for the human
 
+**Signed off 2026-12-18 by the human: (a) for every decision, D1–D15**, as recommended
+below (draft 3, `3257814`).
+
+| # | Outcome |
+|---|---|
+| D1 | (a) `explain` one level, with `reads` |
+| D2 | (a) section, description, formula, values, result, `note:` for overrides |
+| D3 | (a) `query` takes tables only; JSON `source` rows |
+| D4 | (a) `add`/`delete` refuse new errors (usage, exit 2); `--force` writes (exit 1) |
+| D5 | (a) a computed column in `add` only as an `=` override |
+| D6 | (a) the new row padded to the separator's widths |
+| D7 | (a) `fmt` refuses a file with a parse error |
+| D8 | (a) `fmt` lays out, never respaces expressions |
+| D9 | (a) `PREV` and `ROW` uppercased like every built-in |
+| D10 | (a) minimum column width 3 |
+| D11 | (a) blocks end at blank lines, headings and non-declaration lines |
+| D12 | (a) `examples/`, SPEC §3, Appendix B and the README's first look canonical; the rest of SPEC idempotent |
+| D13 | (a) `0.1.0-alpha.3`, released after merge |
+| D14 | (a) `explain` substitutes what this formula's evaluation read |
+| D15 | (a) width limits (40/80, headers over 80 set only their row and separator) plus the 50 MB `limit` |
+
+The table the human signed off:
+
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
 | D1 | How deep `explain` goes | (a) one level, `reads` naming what to explain next; (b) the whole tree down to inputs; (c) (a) plus `--depth N` | **(a)**: bounded output for any model; an agent walks `reads`; (b) on a 1,000,000-row `prev()` chain is a million steps of text; (c) adds a flag to freeze |
@@ -1471,7 +1496,7 @@ Changed:
 
 | # | When | Step |
 |---|---|---|
-| H1 | now | Sign off this design (D1–D15). |
+| H1 | done 2026-12-18 | Signed off (draft 3, `3257814`), (a) for D1–D15. |
 | H2 | after the PR is merged, with D13 (a) | Release `0.1.0-alpha.3` as M5's H6 (dispatch `release.yml`, publish the draft, approve `crates-io` and `npm`, dispatch the tap's `update.yml`). |
 
 ## 15. Roadmap amendments
