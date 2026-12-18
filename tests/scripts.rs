@@ -2044,6 +2044,9 @@ const NPM_ASSETS: [&str; 7] = [
 /// public` stores the tarball's integrity under its name and version.
 /// `NPM_STUB_WITHHOLD=<pkg>` publishes that package but never shows it;
 /// `NPM_STUB_LAG=<n>` hides each published package from its next `n` views.
+/// `view <pkg> versions --json` prints a JSON array of the versions stored
+/// and those in `$NPM_STUB_VERSIONS` (space-separated), or E404 when there
+/// are none (`error` as above).
 /// `view <pkg> name` prints `<pkg>` when a version of it is stored or
 /// `NPM_STUB_TAKEN` is set, else E404; `whoami` prints `ci`, or fails
 /// without a login when `NPM_STUB_NO_LOGIN` is set (trusted publishing has
@@ -2101,6 +2104,20 @@ view)
         fi
         echo "npm error code E404" >&2
         exit 1
+    fi
+    if [ "${3:-}" = versions ]; then
+        if [ "${NPM_STUB_VIEW:-}" = error ]; then
+            echo "npm error code ETIMEDOUT" >&2
+            exit 1
+        fi
+        key=$(printf '%s' "$spec" | tr / _)
+        list=$( (ls "$store" 2>/dev/null | sed -n "s/^$key@\([^/]*[0-9]\)$/\1/p"; for v in ${NPM_STUB_VERSIONS:-}; do echo "$v"; done) | sed 's/.*/"&"/' | paste -sd, -)
+        if [ -z "$list" ]; then
+            echo "npm error code E404" >&2
+            exit 1
+        fi
+        echo "[$list]"
+        exit 0
     fi
     pkg=${spec%@*}
     version=${spec##*@}
@@ -3485,11 +3502,11 @@ const NPM_ATTESTATION_FLAGS: &str = "--repo vinexhq/vinex \
 --signer-workflow vinexhq/vinex/.github/workflows/release.yml --source-ref refs/heads/main";
 
 /// M5 phase 4: every tarball's attestation is verified, then the seven
-/// packages are published under `alpha`.
+/// packages are published under `alpha` (a stable version is on npm).
 #[test]
 fn npm_release_publishes_with_the_alpha_tag_after_verifying_every_tarball() {
     let fixture = NpmFixture::release_tarballs("release-alpha", ALPHA);
-    let (code, out, err) = fixture.npm_release(ALPHA, &[]);
+    let (code, out, err) = fixture.npm_release(ALPHA, &[("NPM_STUB_VERSIONS", "0.0.1")]);
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     let mut verified = fixture.attestations();
     verified.sort();
@@ -3514,6 +3531,50 @@ fn npm_release_publishes_with_the_alpha_tag_after_verifying_every_tarball() {
     );
 }
 
+/// While @vinexhq/vinex has no stable version on npm, a prerelease is
+/// published under `latest`, so `npx -y @vinexhq/vinex` runs the newest one.
+#[test]
+fn npm_release_publishes_a_prerelease_as_latest_before_any_stable_version() {
+    let fixture = NpmFixture::release_tarballs("release-first-latest", ALPHA);
+    let env = [("NPM_STUB_VERSIONS", "0.1.0-alpha.0")];
+    let (code, out, err) = fixture.npm_release(ALPHA, &env);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let published = fixture.published();
+    assert_eq!(published.len(), 7, "{published:?}");
+    assert!(
+        published
+            .iter()
+            .all(|p| p.ends_with(" --tag latest --access public")),
+        "{published:?}"
+    );
+}
+
+/// A first publish (@vinexhq/vinex is E404) is a prerelease's `latest`;
+/// a registry that can't list the versions stops the release before any
+/// publish.
+#[test]
+fn npm_release_asks_the_registry_for_stable_versions_before_publishing() {
+    let fixture = NpmFixture::release_tarballs("release-first-e404", ALPHA);
+    let (code, out, err) = fixture.npm_release(ALPHA, &[]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    let published = fixture.published();
+    assert_eq!(published.len(), 7, "{published:?}");
+    assert!(
+        published
+            .iter()
+            .all(|p| p.ends_with(" --tag latest --access public")),
+        "{published:?}"
+    );
+    let fixture = NpmFixture::release_tarballs("release-versions-down", ALPHA);
+    let (code, out, err) = fixture.npm_release(ALPHA, &[("NPM_STUB_VIEW", "error")]);
+    assert_eq!(code, Some(1), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        err.contains("ETIMEDOUT") && err.contains("versions"),
+        "{err}"
+    );
+    assert!(fixture.published().is_empty());
+}
+
 /// M5 phase 4: trusted publishing has no login (`npm whoami` fails): an
 /// existing @vinexhq/vinex must share an owner with the platform packages instead,
 /// or nothing is published.
@@ -3536,12 +3597,13 @@ fn npm_release_checks_the_owners_of_vinex_without_a_login() {
     assert!(fixture.published().is_empty());
 }
 
-/// M5 phase 4: `-rc.N` is published under `next`, a release under `latest`.
+/// M5 phase 4: `-rc.N` is published under `next` (a stable version is on
+/// npm), a release under `latest`.
 #[test]
 fn npm_release_maps_rc_to_next_and_a_release_to_latest() {
     for (version, tag) in [("0.1.0-rc.2", "next"), ("0.1.0", "latest")] {
         let fixture = NpmFixture::release_tarballs(&format!("release-{tag}"), version);
-        let (code, out, err) = fixture.npm_release(version, &[]);
+        let (code, out, err) = fixture.npm_release(version, &[("NPM_STUB_VERSIONS", "0.0.1")]);
         assert_eq!(code, Some(0), "{version}: stdout:\n{out}\nstderr:\n{err}");
         let published = fixture.published();
         assert_eq!(published.len(), 7, "{published:?}");

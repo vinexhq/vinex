@@ -234,7 +234,8 @@ jobs:
   # attested, through npm's trusted publishing (the OIDC token; no npm token
   # is stored anywhere; provenance is automatic). scripts/npm-release.sh
   # holds the logic: exactly the seven tarballs, each attestation verified
-  # before anything is published, the dist-tag from the version, npm 11.5.1
+  # before anything is published, the dist-tag from the version (`latest` for
+  # a prerelease while no stable version is on npm), npm 11.5.1
   # or later, then scripts/npm-publish.sh (a version already published with
   # the same tarball is skipped).
   publish-npm:
