@@ -12,6 +12,11 @@
 #    release before npm is called.
 # 3. The dist-tag comes from the version: `-alpha.N` is `alpha`, `-rc.N` is
 #    `next`, no prerelease is `latest`; any other version is a usage error.
+#    While @vinexhq/vinex has no stable version on npm (asked of the
+#    registry just before step 5), a prerelease is `latest` instead: until
+#    the first stable release, `npx -y @vinexhq/vinex` runs the newest
+#    prerelease, and `alpha`/`next` stay where they are (one publish sets one
+#    dist-tag, and trusted publishing can't run `npm dist-tag add`).
 # 4. npm is 11.5.1 or later: trusted publishing (the OIDC token, no npm
 #    token) needs it.
 # 5. scripts/npm-publish.sh --owners-from @vinexhq/vinex-linux-x64 <dir>
@@ -100,6 +105,21 @@ if ! printf '%s\n' "$npm_version" | awk -F. '
     }
     END { exit !ok }'; then
     fail "npm $npm_version is older than 11.5.1, which trusted publishing needs"
+fi
+
+# 3, continued. A prerelease is `latest` while no stable version is on npm.
+if [ "$tag" != latest ]; then
+    scratch=$(mktemp -d) || fail "cannot make a scratch directory"
+    if npm view @vinexhq/vinex versions --json >"$scratch/versions" 2>"$scratch/versions.err"; then
+        grep -Eq '"[0-9]+\.[0-9]+\.[0-9]+"' "$scratch/versions" || tag=latest
+    elif grep -q E404 "$scratch/versions.err"; then
+        tag=latest
+    else
+        cat "$scratch/versions.err" >&2
+        rm -rf "$scratch"
+        fail "cannot list @vinexhq/vinex's versions; nothing was published"
+    fi
+    rm -rf "$scratch"
 fi
 
 # 5. Publish.

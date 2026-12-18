@@ -7,6 +7,13 @@ compare with the prototype first merged to `main`.
 
 ## [Unreleased]
 
+### Changed
+
+- npm: until `@vinexhq/vinex` has a stable version, each prerelease is published under
+  the `latest` dist-tag, so `npx -y @vinexhq/vinex` runs the newest one. After the first
+  stable release, alphas go back to `alpha` and release candidates to `next`. Until
+  then the `alpha` dist-tag stays at `0.1.0-alpha.2`.
+
 ## [0.1.0-alpha.2] - 2026-12-18
 
 ### Added
