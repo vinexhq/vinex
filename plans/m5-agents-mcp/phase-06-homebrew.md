@@ -821,7 +821,7 @@ request.
       (`git rebase --exec`), test count recorded.
 - [x] `brew-check` green on both runners; `global` lists 26 files; the five red-once runs
       linked.
-- [ ] H4 done and checked (task 6).
+- [x] H4 done and checked (task 6).
 - [ ] Task 7 done (jobs removed, or kept with the reason).
 - [x] Adversarial review in `reviews/m5-agents-mcp/phase-06-homebrew.md`, all blockers and
       should-fix items resolved before task 8 deletes the directory.
@@ -965,9 +965,17 @@ push since phase 2 (phases 3–6) made another `npm-v0.1.0-alpha.1` artifact (21
 16654741401 on 2026-12-13); they are left as phases 3–5 left theirs. H2's steps name the
 run, so they stay unambiguous; the human may delete the others.
 
-**Task 6 (H4):** not done yet (the tap doesn't exist: `gh repo view vinexhq/homebrew-tap`
-→ `Could not resolve to a Repository`). The steps are below; the read-only checks are
-recorded here once the human has done them.
+**Task 6 (H4):** done 2026-12-17 by the agent, on the human's instruction ("can you do
+h4?"), following CONTRIBUTING's "The Homebrew tap's files" from this branch at `f98aff7`.
+`gh repo create vinexhq/homebrew-tap --public --description "Homebrew tap for vinex"`. The
+Actions settings needed no change: `enabled: true`, `allowed_actions: all`, default
+workflow permissions `read`. `repos/vinexhq/homebrew-tap/rulesets` returned `[]`, and
+`main` has no protection. The copy is tap commit `52fd225` ("The tap's files, from vinex
+f98aff7", signed off by the configured identity), pushed to `main`; `git status --short`
+showed `A` for the four paths. Checks: `.visibility` → `public`; the cmp loop printed
+nothing, so all four files are byte-identical; `gh workflow list` → "Test the formula"
+and "Update vinex", both active; `gh run list` was empty, so the push started no run.
+Neither workflow was dispatched.
 
 **Deviations from this plan.** None is user-visible in vinex's behaviour; marked
 **(user-visible)** where a user or the maintainer sees the difference.
