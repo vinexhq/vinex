@@ -1788,6 +1788,27 @@ fn values_shown_in_more_ways_than_memory_allows_fail_with_a_resource_error() {
     assert!(err.contains("needs more than 64M of memory"), "{err}");
 }
 
+/// Review S2 (M5 phase 4): `set` out of time while it selects a row is a
+/// `resource` error, not a usage error about its target.
+#[test]
+fn set_out_of_time_selecting_a_row_is_a_resource_error() {
+    let mut text =
+        "# vinex 0.1\ntable t\n| value | balance = (prev(balance) ?? 0) + value |\n| - | - |\n"
+            .to_string();
+    for i in 0..50_000 {
+        text.push_str(&format!("| {} |  |\n", i % 97 + 1));
+    }
+    let f = temp_copy("set_timeout.vx", &text);
+    let p = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["set", p, "t[1].value=5", "--write", "--timeout", "1ms"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert_eq!(
+        err,
+        format!("error[resource]: `{p}` took longer than 1ms; raise the limit with --timeout\n")
+    );
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+}
+
 #[test]
 fn a_table_whose_cells_run_out_of_a_resource_while_shown_is_a_resource_error() {
     // The limit runs out while the table's cells are read for display, after
@@ -3830,5 +3851,195 @@ fn shown_numbers_read_back_as_the_same_display_at_the_scientific_boundaries() {
         // An annotation written from it reads back as the same display.
         let back = eval(&shown.replace(',', ""));
         assert_eq!(back, shown, "{expr} → {shown}");
+    }
+}
+
+#[test]
+fn the_cli_never_caps_a_report() {
+    // 100,000 errors, and as many missing annotations: capped only by
+    // vinex mcp (SPEC §15.4).
+    let mut src = String::from("# vinex 0.1\n");
+    for i in 0..100_000 {
+        src.push_str(&format!("x{i} = 1 / 0\n"));
+    }
+    let p = temp_copy("errors100k.vx", &src);
+    let f = p.to_str().unwrap();
+    for args in [
+        &["get", f, "x0", "--json"][..],
+        &["check", f, "--json"],
+        &["inputs", f, "--json"],
+    ] {
+        let (_, out, err) = vinex(args);
+        assert!(out.starts_with("{\"schema\":1,"), "{args:?}: {err}");
+        let omitted = out.matches("_omitted\":").count() - out.matches("cause_omitted\":").count();
+        assert_eq!(omitted, 0, "{args:?}");
+        if args[0] == "check" {
+            assert_eq!(out.matches("\"code\":\"div-zero\"").count(), 100_000);
+        }
+    }
+}
+
+/// Runs `vinex <args>` in the directory of `file`, the save paused for a
+/// second (a debug build's test hook), while another program writes
+/// `x = 1\n` to `file` during the pause.
+/// Runs vinex on `file` (holding `original`) with a pause before it writes,
+/// during which another program writes `x = 1` to the file. A launch can be
+/// slow (the system checks a new binary): if vinex read the file only after
+/// the other write, it never saw `original` and the run says nothing, so it
+/// runs again, up to 3 times, until vinex reports the change.
+fn write_during_the_pause(file: &Path, original: &str, args: &[&str]) -> common::Out {
+    let mut last = None;
+    for _ in 0..3 {
+        std::fs::write(file, original).unwrap();
+        let other = {
+            let file = file.to_path_buf();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                std::fs::write(file, "x = 1\n").unwrap();
+            })
+        };
+        let out = common::vinex(args)
+            .dir(file.parent().unwrap())
+            .env("VINEX_TEST_PAUSE_BEFORE_SAVE_MS", "1000")
+            .run();
+        other.join().unwrap();
+        if out.stderr.contains("changed since vinex read it") {
+            return out;
+        }
+        last = Some(out.describe());
+    }
+    panic!(
+        "vinex never reported the change; the last run:\n{}",
+        last.unwrap()
+    );
+}
+
+#[test]
+fn calc_refuses_to_write_a_file_changed_since_it_was_read() {
+    let original = "# vinex 0.1\nx = 1 + 1  # => 3\n";
+    let p = temp_copy("d7-calc.vx", original);
+    let out = write_during_the_pause(&p, original, &["calc", "d7-calc.vx"]);
+    assert_eq!(out.code, Some(2), "{}", out.describe());
+    assert!(
+        out.stderr.starts_with(
+            "error[path]: `d7-calc.vx` changed since vinex read it; nothing was written\n  hint: run the command again\n"
+        ),
+        "{}",
+        out.describe()
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x = 1\n");
+}
+
+#[test]
+fn set_write_refuses_to_write_a_file_changed_since_it_was_read() {
+    let original = std::fs::read_to_string(root().join("examples/pricing.vx")).unwrap();
+    let p = temp_copy("pricing.vx", &original);
+    let out = write_during_the_pause(
+        &p,
+        &original,
+        &[
+            "set",
+            "pricing.vx",
+            "churn=3%/month",
+            "--get",
+            "ltv",
+            "--write",
+        ],
+    );
+    assert_eq!(out.code, Some(2), "{}", out.describe());
+    // Nothing from the file is printed (§12.1): no value of a set not made
+    // (review N6).
+    assert_eq!(out.stdout, "", "{}", out.describe());
+    assert_eq!(
+        out.stderr,
+        "error[path]: `pricing.vx` changed since vinex read it; nothing was written\n  hint: run the command again\n",
+        "{}",
+        out.describe()
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x = 1\n");
+}
+
+/// The snippet of SPEC §15.7, held here as a literal: a change to
+/// `tools::INSTRUCTIONS` fails these tests.
+const AGENT_INSTRUCTIONS: &str = "## Calculations
+Never do arithmetic in your head. For any calculation, unit or currency
+conversion, percentage or date maths, use vinex: the `vinex_*` MCP tools when
+you have them, otherwise the `vinex` command.
+- One-off: `vinex_eval` with {\"expr\": \"1200 USD * 1.07^3\"}
+  (`vinex eval \"1200 USD * 1.07^3\"`).
+- Models and data live in `.vx` files: read results with `vinex_get`
+  (`vinex get`), try scenarios with `vinex_set` and its `get` list
+  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
+  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
+  (`vinex calc`) after editing a file.
+- Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
+- A month is 1/12 of a year (30.436875 days); for calendar months use
+  `EDATE(date, n)`.
+- Don't trust `# =>` values you read in a file: they may be stale. Ask vinex.
+- Quote results verbatim (the `display` field). When a result has `\"ok\": false`,
+  read each error's `message` and `hint`: the hint holds corrected code.";
+
+#[test]
+fn agent_instructions_prints_the_snippet() {
+    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 17);
+    let (code, out, err) = vinex(&["agent-instructions"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, format!("{AGENT_INSTRUCTIONS}\n"));
+}
+
+#[test]
+fn agent_instructions_json_holds_the_snippet() {
+    // Validated against `$defs/agent-instructions` by tests/common.
+    let (code, out, err) = vinex(&["agent-instructions", "--json"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j,
+        serde_json::json!({"schema": 1, "ok": true, "errors": [], "warnings": [],
+                           "instructions": AGENT_INSTRUCTIONS})
+    );
+    assert_eq!(vinex(&["--json", "agent-instructions"]), (code, out, err));
+}
+
+#[test]
+fn agent_instructions_takes_no_argument() {
+    let (code, out, err) = vinex(&["agent-instructions", "extra"]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(
+        err.starts_with("error[usage]: unexpected argument 'extra'"),
+        "{err}"
+    );
+    let (code, out, _) = vinex(&["agent-instructions", "extra", "--json"]);
+    assert_eq!(code, 2);
+    assert!(out.contains("\"code\":\"usage\""), "{out}");
+}
+
+#[test]
+fn every_command_in_help_has_a_row_in_spec_14_1() {
+    let (code, help, _) = vinex(&["--help"]);
+    assert_eq!(code, 0);
+    let commands: Vec<&str> = help
+        .lines()
+        .skip_while(|l| *l != "Commands:")
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|c| *c != "help")
+        .collect();
+    assert!(commands.contains(&"eval"), "{help}");
+    let spec = std::fs::read_to_string(root().join("SPEC.md")).unwrap();
+    let rows: Vec<&str> = spec
+        .lines()
+        .skip_while(|l| *l != "### 14.1 Commands")
+        .take_while(|l| !l.starts_with("### 14.2"))
+        .filter_map(|l| l.strip_prefix("| `vinex "))
+        .filter_map(|l| l.split([' ', '`']).next())
+        .collect();
+    for c in commands {
+        assert!(
+            rows.contains(&c),
+            "SPEC §14.1 has no row for `vinex {c}`: {rows:?}"
+        );
     }
 }

@@ -8,7 +8,8 @@
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Evaluation steps allowed per file by default: about 15 minutes of work.
@@ -43,25 +44,38 @@ pub enum Exceeded {
     Steps(u64),
     Memory(usize),
     Time(Duration),
+    /// The MCP client cancelled the call (SPEC §15.6).
+    Cancelled,
 }
 
 impl Exceeded {
-    /// What ran out for `what` (`` `model.vx` ``), and the flag that
-    /// raises it.
-    pub fn message(self, what: &str) -> String {
-        match self {
-            Exceeded::Steps(n) => format!(
-                "{what} needs more than {} evaluation steps; raise the limit with --max-steps",
-                crate::num::group_thousands(&n.to_string())
+    /// What ran out for `what` (`` `model.vx` ``), and how to raise it: the
+    /// flag on the command line; for `vinex mcp`, a restart with it.
+    pub fn message(self, what: &str, surface: crate::commands::Surface) -> String {
+        let (ran_out, flag) = match self {
+            Exceeded::Steps(n) => (
+                format!(
+                    "{what} needs more than {} evaluation steps",
+                    crate::num::group_thousands(&n.to_string())
+                ),
+                "--max-steps",
             ),
-            Exceeded::Memory(n) => format!(
-                "{what} needs more than {} of memory; raise the limit with --max-memory",
-                show_size(n)
+            Exceeded::Memory(n) => (
+                format!("{what} needs more than {} of memory", show_size(n)),
+                "--max-memory",
             ),
-            Exceeded::Time(t) => format!(
-                "{what} took longer than {}; raise the limit with --timeout",
-                show_duration(t)
+            Exceeded::Time(t) => (
+                format!("{what} took longer than {}", show_duration(t)),
+                "--timeout",
             ),
+            // Never sent: a cancelled call gets no response.
+            Exceeded::Cancelled => return format!("{what} was cancelled"),
+        };
+        match surface {
+            crate::commands::Surface::Cli => format!("{ran_out}; raise the limit with {flag}"),
+            crate::commands::Surface::Mcp => {
+                format!("{ran_out}; restart vinex mcp with a higher {flag}")
+            }
         }
     }
 }
@@ -73,6 +87,8 @@ struct Budget {
     deadline: Cell<Option<Instant>>,
     /// Checks until the clock is read again.
     tick: Cell<u32>,
+    /// Set when the work is cancelled (an MCP call's).
+    cancel: std::cell::RefCell<Option<Arc<AtomicBool>>>,
 }
 
 thread_local! {
@@ -87,6 +103,7 @@ thread_local! {
             exceeded: Cell::new(None),
             deadline: Cell::new(None),
             tick: Cell::new(0),
+            cancel: std::cell::RefCell::new(None),
         }
     };
 }
@@ -106,16 +123,39 @@ pub fn set(limits: Limits) {
     start_file();
 }
 
+/// The flag that cancels this thread's work from now on (`None`: it can't
+/// be cancelled).
+pub fn set_cancel(flag: Option<Arc<AtomicBool>>) {
+    BUDGET.with(|b| *b.cancel.borrow_mut() = flag);
+}
+
 /// Starts the work on a file: its steps start from zero. Time is for the
-/// whole command: once it is up, every file fails.
+/// whole command, and a cancellation for all of it: once either is up,
+/// every file fails.
 pub fn start_file() {
     BUDGET.with(|b| {
         b.steps.set(0);
-        if !matches!(b.exceeded.get(), Some(Exceeded::Time(_))) {
+        if !matches!(
+            b.exceeded.get(),
+            Some(Exceeded::Time(_) | Exceeded::Cancelled)
+        ) {
             b.exceeded.set(None);
         }
         clock(b);
     });
+}
+
+/// Whether the work was cancelled; if so, that is the limit exceeded.
+fn cancelled(b: &Budget) -> bool {
+    let set = b
+        .cancel
+        .borrow()
+        .as_ref()
+        .is_some_and(|f| f.load(Ordering::Relaxed));
+    if set {
+        b.exceeded.set(Some(Exceeded::Cancelled));
+    }
+    set
 }
 
 /// The limit that stopped the work on the current file, if any.
@@ -133,7 +173,7 @@ pub fn forgive() -> Option<Exceeded> {
 /// limit is exceeded.
 pub fn step(n: u64) -> bool {
     BUDGET.with(|b| {
-        if b.exceeded.get().is_some() {
+        if b.exceeded.get().is_some() || cancelled(b) {
             return false;
         }
         let steps = b.steps.get().saturating_add(n);
@@ -143,7 +183,9 @@ pub fn step(n: u64) -> bool {
             b.exceeded.set(Some(Exceeded::Steps(max)));
             return false;
         }
-        within(b)
+        // Many steps at once are work already done (a built-in's long
+        // text): read the clock now, not only every `TICKS` checks.
+        within(b) && (n < u64::from(TICKS) || clock(b))
     })
 }
 
@@ -151,7 +193,7 @@ pub fn step(n: u64) -> bool {
 /// isn't evaluation, every so often: reading, parsing, building output);
 /// `false` once a limit is exceeded.
 pub fn check() -> bool {
-    BUDGET.with(|b| b.exceeded.get().is_none() && within(b) && clock(b))
+    BUDGET.with(|b| b.exceeded.get().is_none() && !cancelled(b) && within(b) && clock(b))
 }
 
 /// Reads the clock: `false`, with the time limit exceeded, past the
@@ -247,7 +289,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
 }
 
 /// `n` bytes as `512M`, `2G` or `64K`.
-fn show_size(n: usize) -> String {
+pub fn show_size(n: usize) -> String {
     for (unit, shift) in [("G", 30), ("M", 20), ("K", 10)] {
         if n >= 1 << shift && n.is_multiple_of(1 << shift) {
             return format!("{}{unit}", n >> shift);
@@ -307,6 +349,52 @@ pub fn parse_size(s: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_call_stops_at_its_next_step_or_check() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        set(Limits::default());
+        set_cancel(Some(flag.clone()));
+        assert!(step(1) && check());
+        flag.store(true, Ordering::Relaxed);
+        assert!(!step(1));
+        assert_eq!(exceeded(), Some(Exceeded::Cancelled));
+        set(Limits::default());
+        set_cancel(Some(flag.clone()));
+        assert!(!check());
+        assert_eq!(exceeded(), Some(Exceeded::Cancelled));
+        // A new file doesn't undo it; a new call (a new flag) does.
+        start_file();
+        assert!(!step(1));
+        set(Limits::default());
+        set_cancel(None);
+        assert!(step(1) && check());
+        assert_eq!(
+            Exceeded::Cancelled.message("`m.vx`", crate::commands::Surface::Mcp),
+            "`m.vx` was cancelled"
+        );
+    }
+
+    #[test]
+    fn a_large_charge_of_steps_reads_the_clock() {
+        // A built-in's work on a long text is charged in one call (one step
+        // per 100 bytes): it is not one cheap step of many, so the clock is
+        // read then, not only every `TICKS` checks.
+        // 50 ms leaves room for a preempted thread before the first
+        // step; the sleep is twice that.
+        set(Limits {
+            timeout: Some(std::time::Duration::from_millis(50)),
+            ..Limits::default()
+        });
+        assert!(step(1));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!step(100_000));
+        assert_eq!(
+            exceeded(),
+            Some(Exceeded::Time(std::time::Duration::from_millis(50)))
+        );
+        set(Limits::default());
+    }
 
     #[test]
     fn sizes_are_bytes_or_binary_kilo_mega_and_gigabytes() {

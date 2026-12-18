@@ -53,6 +53,29 @@ pub fn stale_hint(file: &str, markdown: bool) -> String {
     format!("run `vinex calc {arg}`")
 }
 
+/// What a `stale-annotation` warning suggests on `surface`: on the command
+/// line, [`stale_hint`]; for `vinex mcp`, the tool call, its file as given
+/// (JSON-escaped).
+pub fn stale_hint_on(surface: crate::commands::Surface, file: &str, markdown: bool) -> String {
+    match surface {
+        crate::commands::Surface::Cli => stale_hint(file, markdown),
+        crate::commands::Surface::Mcp => {
+            format!(
+                "call vinex_calc with {{\"file\": {}}}",
+                serde_json::json!(file)
+            )
+        }
+    }
+}
+
+/// The `pragma` warning's message on `surface`.
+pub fn pragma_message(surface: crate::commands::Surface) -> &'static str {
+    match surface {
+        crate::commands::Surface::Cli => "missing version line `# vinex 0.1`; `vinex calc` adds it",
+        crate::commands::Surface::Mcp => "missing version line `# vinex 0.1`; vinex_calc adds it",
+    }
+}
+
 impl Change {
     /// A stale annotation's message: `` `3` → `2` ``.
     pub fn stale_message(&self) -> String {
@@ -584,7 +607,7 @@ fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool
         out.diags.push(Diag {
             sev: Sev::Warning,
             code: "pragma".into(),
-            msg: "missing version line `# vinex 0.1`; `vinex calc` adds it".into(),
+            msg: pragma_message(crate::commands::Surface::Cli).into(),
             hint: None,
             line: 0,
             col: 0,
@@ -900,19 +923,21 @@ pub fn affects_line_of<S: AsRef<str>>(shown: &[S], total: usize) -> String {
     s
 }
 
-pub fn diag_json(d: &Diag, file: &str, doc: &Doc) -> serde_json::Value {
-    diag_json_on(d, file, doc.file_col(d.line, d.col))
+pub fn diag_json(d: &Diag, file: &str, doc: &Doc, caps: bool) -> serde_json::Value {
+    diag_json_on(d, file, doc.file_col(d.line, d.col), caps)
 }
 
 /// Like [`diag_json`], at the 1-based file column `col`. Text fields show
 /// control and invisible characters escaped, as text output does; the file
-/// name is exact (§14.3).
-pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
-    let names: Vec<&str> = d
-        .name
-        .as_deref()
-        .map_or(Vec::new(), |n| n.split(", ").collect());
-    json!({
+/// name is exact (§14.3). With `caps` (MCP), `names` keeps its first
+/// [`LIST_CAP`](crate::commands::LIST_CAP) and counts the rest in
+/// `names_omitted` (§15.4).
+pub fn diag_json_on(d: &Diag, file: &str, col: usize, caps: bool) -> serde_json::Value {
+    let all = d.name.as_deref().map(|n| n.split(", "));
+    let total = all.clone().map_or(0, Iterator::count);
+    let (shown, left) = crate::commands::cap(total, caps);
+    let names: Vec<&str> = all.map_or(Vec::new(), |n| n.take(shown).collect());
+    let mut j = json!({
         "severity": if d.sev == Sev::Error { "error" } else { "warning" },
         "code": d.code,
         "message": escape_controls(&d.msg),
@@ -923,7 +948,11 @@ pub fn diag_json_on(d: &Diag, file: &str, col: usize) -> serde_json::Value {
         "names": names,
         "cause": [],
         "cause_omitted": 0,
-    })
+    });
+    if left > 0 {
+        j["names_omitted"] = json!(left);
+    }
+    j
 }
 
 #[cfg(test)]
@@ -1439,7 +1468,7 @@ mod tests {
             name: Some("pr\u{456}ce, price".into()),
         };
         assert_eq!(
-            diag_json_on(&d, "f.vx", 1),
+            diag_json_on(&d, "f.vx", 1, false),
             json!({"severity": "warning", "code": "confusable-name", "message": "m",
                    "hint": null, "file": "f.vx", "line": 3, "col": 1,
                    "names": ["pr\u{456}ce", "price"], "cause": [], "cause_omitted": 0})
@@ -1449,7 +1478,7 @@ mod tests {
             sev: Sev::Error,
             ..d
         };
-        let j = diag_json_on(&d, "f.vx", 1);
+        let j = diag_json_on(&d, "f.vx", 1, false);
         assert_eq!((&j["severity"], &j["names"]), (&json!("error"), &json!([])));
     }
 
@@ -1465,7 +1494,7 @@ mod tests {
             len: 1,
             name: Some("x".into()),
         };
-        let j = diag_json_on(&d, "f\u{200b}.vx", 1);
+        let j = diag_json_on(&d, "f\u{200b}.vx", 1, false);
         assert_eq!(j["message"], "cannot use text \"a\\u{200b}\" here");
         assert_eq!(j["hint"], "\\u{2060}");
         // A file name is exact, as the report's own `file` is (§14.3).

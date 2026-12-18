@@ -7,6 +7,40 @@ compare with the prototype first merged to `main`.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-18
+
+### Added
+
+- `vinex mcp --root <dir>`: an MCP server on stdio with six tools (`vinex_eval`,
+  `vinex_get`, `vinex_set`, `vinex_check`, `vinex_calc`, `vinex_inputs`), each returning
+  the JSON its command prints with `--json`. It serves MCP 2026-07-28 per request and the
+  `initialize` handshake at 2025-11-25 and 2025-06-18. Every path a request names must
+  resolve inside the root; `/`, the home directory and directories holding it are
+  refused as roots. Each call is bounded in steps, time (`--timeout`, 30s by default),
+  memory and output size (`--max-output`, 4M), and can be cancelled.
+- `vinex agent-instructions` prints the snippet to put in `CLAUDE.md` or `AGENTS.md`
+  (`--json`: as `instructions`).
+- npm packages: `npx -y @vinexhq/vinex@0.1.0-alpha.2 …` (`@vinexhq/vinex` and six
+  `@vinexhq/vinex-<os>-<cpu>` packages, no install script). Their tarballs are also
+  attached to the GitHub release, with attestations.
+- Homebrew: `brew install vinexhq/tap/vinex` (macOS and Linux), from the release's
+  attested formula (the release asset `vinex.rb`).
+
+### Changed
+
+- `calc` and `set --write` refuse to write a file whose content changed since vinex read
+  it (`` `model.vx` changed since vinex read it; nothing was written ``, exit 2).
+  `set --write` saves before it prints the values asked for, so a refused write prints
+  none.
+
+### Fixed
+
+- `set` on a file it couldn't read whole for lack of time or memory reported a
+  misleading usage error (`error[usage]: no table t`); it is now `error[resource]`, as
+  for `get` and `eval`.
+- `--timeout` is checked after every built-in's work on a long text: a run of them (on
+  texts of millions of characters) could overshoot it many times over.
+
 ## [0.1.0-alpha.1] - 2026-12-12
 
 ### Added

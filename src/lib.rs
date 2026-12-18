@@ -1,6 +1,7 @@
 //! vinex: plain-text reactive calculations. See SPEC.md.
 
 pub mod ast;
+pub mod commands;
 pub mod dates;
 pub mod doc;
 pub mod emoji;
@@ -12,12 +13,15 @@ pub mod lexer;
 pub mod limits;
 pub mod lookalike;
 pub mod markdown;
+pub mod mcp;
 pub mod num;
 pub mod ops;
 pub mod parser;
 pub mod report;
 pub mod resolve;
+pub mod root;
 pub mod text;
+pub mod tools;
 pub mod units;
 pub mod util;
 pub mod value;

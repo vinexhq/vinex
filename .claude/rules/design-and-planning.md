@@ -58,6 +58,10 @@ Before implementation starts:
   its logic lives in a script tested offline against stubs (a stub `gh`, a local
   server), and the workflow step only fetches inputs and calls it. Its recovery tells a
   wrong release (delete, yank, next version) from a wrong check (re-run, fix, re-dispatch).
+  A value a person types into such a job (a version, a tag, a branch) is tested with a
+  plausible wrong one: an older version, the example pasted from the docs, another branch.
+- Files kept in another repository (a Homebrew tap) come with an update procedure that
+  re-runs harmlessly, and with a byte-for-byte check against the tested files.
 - Break the approved design into phase files: see [phases.md](./phases.md).
 
 ## Spec discipline

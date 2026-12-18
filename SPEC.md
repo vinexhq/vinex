@@ -1948,11 +1948,11 @@ the command line they are the JSON report's only error; `--help`, and
 
 | Code   | When |
 |--------|------|
-| `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal. `` error[usage]: `nosuch` is not a value in p.vx ``. |
+| `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
 | `limit` | A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
-| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)). Nothing from the file is printed. |
+| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)); or a file changed since it was read ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
-| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
+| `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)), or the size of an MCP result (`--max-output`): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
 Warnings don't change the exit code:
 
@@ -2490,7 +2490,9 @@ grid g
 
 ## 14. CLI
 
-Binary: `vinex`. Every command accepts `--json`, and the resource limits
+Binary: `vinex`. Every command accepts `--json` (`vinex mcp` accepts it and ignores it:
+its refusals are always text on stderr, [§15.1](#151-starting-the-server)), and the
+resource limits
 `--max-steps N`, `--max-memory SIZE` and `--timeout DURATION`
 ([§14.6](#146-limits-and-safety)).
 File arguments accept `-` for
@@ -2503,7 +2505,7 @@ the tip and usage line); `--help` prints text and exits 0, and `vinex` alone
 prints the help and exits 2. `--version` (or `-V`) before the command
 (`vinex --version`, `vinex --json --version`) prints `vinex <version>` and a
 newline, and exits 0; `<version>` is the crate's version, which in a release
-build is the release's SemVer version (`vinex 0.1.0-alpha.1`). `--json` and the limits may come
+build is the release's SemVer version (`vinex 0.1.0-alpha.2` for the second alpha). `--json` and the limits may come
 before or after the command (`vinex --json check model.vx`).
 Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 
@@ -2525,7 +2527,8 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex import <file.xlsx\|csv> [-o out.vx] [--readable] [--report]` | [§16](#16-excel-import-and-export). |
 | `vinex export <file> -o out.xlsx\|csv` | [§16.6](#166-export). |
 | `vinex fx update <file> [--base USD] [--source …]` | Replace `rate` lines with current rates. This is the only command that uses the network. |
-| `vinex mcp [--root dir]` | Start the MCP server on stdio ([§15](#15-mcp-server-and-agent-integration)). |
+| `vinex mcp --root <dir> [--max-output SIZE]` | Serve the commands as MCP tools on stdio ([§15](#15-mcp-server-and-agent-integration)). |
+| `vinex agent-instructions` | Print the instructions for agents ([§15.7](#157-agent-instructions)). |
 
 `calc -` and `set - --write` write the updated document to stdout, never to a
 file; status lines, values and diagnostics go to stderr. With `--json`, stdout
@@ -2624,7 +2627,7 @@ added row 4 to customers (mrr = 145 USD/month)
 With `--json`, every command prints one JSON object, described by the JSON
 Schema (2020-12) [`schema/v1.json`](schema/v1.json): its `$defs` hold the
 envelope of each command (`eval`, `get`, `set`, `check`, `calc`, `inputs`,
-and `request-error`) and the shapes below.
+`agent-instructions`, and `request-error`) and the shapes below.
 
 ```console
 $ vinex eval "1 + 1" --json
@@ -2646,6 +2649,7 @@ $ vinex eval "1 + 1" --json
 | `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row (its `parse` error when it doesn't parse) |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
+| `instructions` | `agent-instructions` | the instructions for agents ([§15.7](#157-agent-instructions)) |
 
 When an error stops `eval`, `get`, `set` or `inputs` before it produces its
 result, its own fields are absent: a request-level error (`path`,
@@ -2726,6 +2730,12 @@ the file are not reported by `get` (only `check` sees the whole file).
   frames: every frame of up to 20, else the 10 nearest `names[0]` and the 10
   nearest the origin, with `cause_omitted` counting those left out between
   them (`0` otherwise). An error value inside `values` has no `cause`.
+- `errors_omitted`, `warnings_omitted` (in the envelope), `names_omitted`
+  (in a diagnostic) and `changes_omitted` (in a file entry) are optional
+  integers, each after the list it counts: the items left out after a long
+  list's first 1,000. They appear only in `vinex mcp` results, and are
+  present only when above 0 ([§15.4](#154-results)); the command line never
+  cuts a list.
 
 **Value**: every value has `type` and `display`:
 
@@ -2785,7 +2795,7 @@ tests validate every output against a closed version of the schema.
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names`, and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
@@ -2850,9 +2860,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
 - Evaluation has no access to the network, the clock or randomness. File
   access is limited to resolving `import` inside the **project root**: the
-  directory of the file given on the command line, the current directory when
-  reading from stdin (`-`), or `--root` when given. The MCP
-  server takes `--root` and refuses paths outside it.
+  directory of the file given on the command line, or the current directory
+  when reading from stdin (`-`). For `vinex mcp`, the project root is its
+  `--root` ([§15.1](#151-starting-the-server)), and paths outside it are
+  refused ([§15.5](#155-files)).
 - **Structural limits** are part of what a file means: they are fixed, measured
   on the input, and the same on every machine. Exceeding one gives a `limit`
   error:
@@ -2878,9 +2889,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
   | Limit | Default | Flag |
   |-------|--------:|------|
-  | Evaluation steps, per file | 10,000,000,000 | `--max-steps N` |
+  | Evaluation steps, per file (per call for `vinex mcp`) | 10,000,000,000 | `--max-steps N` |
   | Memory in use | 2G | `--max-memory SIZE` (`512M`, `4G`, `64K`, or bytes) |
-  | Wall-clock time, for the whole command | none | `--timeout DURATION` (`30s`, `500ms`, `2m`) |
+  | Wall-clock time, for the whole command (for `vinex mcp`, per call) | none (`vinex mcp`: `30s`) | `--timeout DURATION` (`30s`, `500ms`, `2m`) |
+  | Size of an MCP result's JSON | `4M` | `--max-output SIZE` (`vinex mcp` only) |
 
   A step is a node of an expression evaluated, a cell a column, range or table
   operator reads, or a value given to a built-in (`SUM` over 1,000 values
@@ -2946,6 +2958,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   created in the directory. An in-place write is not atomic: a crash or a full
   disk during it can leave the file incomplete. Either way, a file swapped for
   a symlink or another file while vinex works is refused and not written.
+  So is a file whose content changed since vinex read it, checked just before
+  writing (another program saved it): `` `model.vx` changed since vinex read
+  it; nothing was written ``, exit 2. An edit saved in the instant between
+  that check and the write is still lost.
 
   A write changes only the lines it edits: every other line keeps its bytes
   and its own line ending (LF or CRLF, even when the file mixes them), and a
@@ -2994,39 +3010,374 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
 ## 15. MCP server and agent integration
 
-`vinex mcp` exposes the CLI as MCP tools. Each returns the same JSON as the
-CLI, including `stale-annotation` warnings.
+`vinex mcp --root <dir>` serves vinex's commands to agents as tools of the
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP), over stdio.
+Each tool runs one command and returns the JSON report that command prints
+with `--json` ([§14.3](#143-json-output)).
 
-| Tool | Arguments |
-|------|-----------|
-| `vinex_eval` | `expr`, `file?` |
-| `vinex_get` | `file`, `names[]` |
-| `vinex_set` | `file`, `assignments{}` (names or cell paths), `rates{}?`, `get[]?`, `write?` |
-| `vinex_calc` | `file` |
-| `vinex_check` | `file` |
-| `vinex_inputs` | `file` |
-| `vinex_explain` | `file`, `name` |
-| `vinex_query` | `file`, `expr` |
-| `vinex_add_row` | `file`, `table`, `row{}` |
-| `vinex_delete_row` | `file`, `selector`, `all?` |
-| `vinex_import` | `path`, `readable?` |
+### 15.1 Starting the server
 
-### 15.1 Agent instructions
+```
+vinex mcp --root <dir> [--max-steps N] [--max-memory SIZE] [--timeout DURATION]
+          [--max-output SIZE]
+```
 
-The project ships this snippet for `CLAUDE.md`, `AGENTS.md`, system prompts and
-skill files:
+`--root` names the **root**: the one directory whose files the tools may read
+and write. It is resolved fully when the server starts. The server refuses to
+start, exit 2, without `--root` (`error[usage]`), and with a root
+(`error[path]`, with a hint) that:
+
+- doesn't exist or isn't a directory;
+- is a filesystem, drive or share root (`/`, `C:\`, `\\server\share\`);
+- is the user's home directory (`HOME`; on Windows `USERPROFILE`) or holds it
+  (`/Users`, `/home`, `C:\Users`);
+- is the mount point of the file system holding the home directory, or holds
+  it (macOS: `/System/Volumes/Data`, `/System/Volumes`, `/System`);
+- under WSL, is a mounted Windows drive, holds one, or is its `Users`
+  directory or a directory in it (`/mnt/c`, `/mnt/c/Users`,
+  `/mnt/c/Users/alice`, wherever the drives are mounted).
+
+Directories are compared by identity, not by spelling, so another path to a
+refused directory is refused too. Everything else is served, other mount
+points included (a devcontainer's `/workspaces/<repo>`,
+`/mnt/c/Users/alice/projects/p`). A home directory that isn't a directory
+(`HOME=/etc/hosts`, or one that doesn't exist) is refused too (`error[path]`):
+the root can't be checked against it. The hint asks for an existing directory: a
+service user without a home (`HOME=/nonexistent`) can set any directory. With no home directory known at all
+(`HOME` unset or empty and none from the system), only the filesystem-root
+rule applies, and the server says so on stderr.
+
+```console
+$ vinex mcp
+error[usage]: vinex mcp needs --root <dir>, the directory whose files its tools may read and write
+  hint: vinex mcp --root /path/to/project
+```
+
+A refusal is always text on stderr, with `--json` too: stdout carries only
+protocol messages. `--markdown` is a usage error. Once started, the server
+writes one line to stderr, `vinex mcp: serving <root> (vinex <version>)`.
+Windows paths are shown without the `\\?\` prefix.
+
+When stdin closes, the server answers the calls it has received, for at most one
+`--timeout` ([§15.6](#156-calls-cancellation-and-limits)), and exits 0:
+
+```console
+$ printf '%s\n' '<initialize request>' '<tools/call request>' | vinex mcp --root .
+```
+
+prints both responses. When stdout is closed, it exits 0 at its next
+response, which can't be written.
+
+### 15.2 Protocol
+
+- **Transport:** stdio. One message per line: UTF-8 JSON ending in `\n` (a
+  `\r` before it is ignored, blank lines are skipped). Messages vinex writes
+  never contain a raw line break or control character. A last line without
+  `\n` is read. A line longer than 1 MiB is not read; it gets an `Invalid
+  Request` error without `id`.
+- **Revisions:** `2026-07-28`, served per request: a request whose `_meta`
+  has `io.modelcontextprotocol/protocolVersion` is served by that revision,
+  whatever came before it. For clients that start with `initialize`,
+  `2025-11-25` and `2025-06-18`: the server answers with the version asked
+  for if it is one of these, else `2025-11-25`, and serves the requests
+  without that `_meta` by it. Results under `2026-07-28` carry
+  `"resultType": "complete"` and `{"name": "vinex", "version": <version>}`
+  as `io.modelcontextprotocol/serverInfo` in `_meta`. vinex sends no
+  requests and no notifications of its own.
+
+Which revision serves a request, first matching row (*modern `_meta`*: `_meta`
+has `io.modelcontextprotocol/protocolVersion`):
+
+| Request | Served |
+|---------|--------|
+| modern `_meta` whose version isn't a text, or without an object `io.modelcontextprotocol/clientCapabilities` | `-32602` |
+| modern `_meta` naming a revision other than `2026-07-28` | `-32022` |
+| modern `_meta` `2026-07-28`: `initialize` or `ping` | `-32601` |
+| modern `_meta` `2026-07-28`: any other method | by `2026-07-28` |
+| `initialize` | negotiates the revision, as above |
+| `ping` | `{}` |
+| `server/discover` | `-32602` |
+| `tools/list`, `tools/call`, after `initialize` | by the negotiated revision |
+| `tools/list`, `tools/call`, before any `initialize` | `-32602` |
+
+| Method | Revisions | Result |
+|--------|-----------|--------|
+| `server/discover` | 2026-07-28 | `supportedVersions` `["2026-07-28"]`, `capabilities` `{"tools": {}}`, `instructions` ([§15.7](#157-agent-instructions)), `ttlMs` `3600000`, `cacheScope` `"public"` |
+| `initialize` | 2025-11-25, 2025-06-18 | `protocolVersion`, `capabilities` `{"tools": {"listChanged": false}}`, `serverInfo` `{"name": "vinex", "version": <version>}`, `instructions` |
+| `notifications/initialized` | 2025 | none |
+| `ping` | 2025 | `{}` |
+| `tools/list` | all | the tools of [§15.3](#153-tools), in its order, in one page; under 2026-07-28 also `ttlMs` `3600000`, `cacheScope` `"public"` |
+| `tools/call` | all | [§15.4](#154-results) |
+| `notifications/cancelled` | all | none |
+
+A message without an `id` is a notification. Only the two above have an
+effect; any other, `tools/call` included, is ignored: never run, never
+answered. A `tools/call` reusing the `id` of a call waiting or running is
+ignored too, with a line on stderr; the earlier call is unaffected. A message without `method` that has `result` or `error` (a
+response) is ignored. Ids are a text or an integer (written without a fraction or an
+exponent: `1.0` and `-0` are not ids) and are compared with their type:
+`"1"` is not `1`. **Protocol errors** are JSON-RPC errors; a notification
+never gets a response. When the request's `id` can't be read or isn't a text
+or an integer, the error has no `id`; in a session that negotiated
+`2025-06-18`, whose errors must have one, such a line gets no response.
+Everything about a call's content,
+including arguments that don't match a tool's schema, is a tool result
+([§15.4](#154-results)).
+
+| Code | When |
+|------|------|
+| `-32700` | A line that isn't JSON: not UTF-8, malformed, a text with a lone surrogate (`"\ud800"`), or nested deeper than 128; or a line holding, anywhere, a number beyond binary64's range (`1e400`). No `id`. |
+| `-32600` | Not a JSON object (batches aren't supported), `jsonrpc` not `"2.0"`, `method` not a text, an `id` that is neither a text nor an integer, a key repeated in any object, or a line over 1 MiB. |
+| `-32601` | A method not in the table above, or not in the request's revision. |
+| `-32602` | `params` not an object; `tools/call` without a text `name`, with a name that isn't a vinex tool, or with `arguments` that aren't an object (absent means `{}`); the revision rows above. |
+| `-32022` | Modern `_meta` names a revision other than `2026-07-28`; `data` is `{"supported": ["2026-07-28"], "requested": …}`: the earlier revisions have no per-request version and are reached through `initialize`. |
+| `-32603` | 16 calls are already waiting, or an internal error outside a tool. |
+
+### 15.3 Tools
+
+| Tool | Runs | Writes |
+|------|------|--------|
+| `vinex_eval` | `vinex eval <expr> [-f <file>]` | never |
+| `vinex_get` | `vinex get <file> <name>…` | never |
+| `vinex_set` | `vinex set <file> <target>=<value>… [--rate "<C>=<rate>"]… [--get <get>]… [--write] [--force]`, in the order the object lists them | when `write` is true |
+| `vinex_check` | `vinex check <file> [--overrides]` | never |
+| `vinex_calc` | `vinex calc <file> [--check]` | unless `check` is true |
+| `vinex_inputs` | `vinex inputs <file>` | never |
+
+Annotations: `vinex_eval`, `vinex_get`, `vinex_check` and `vinex_inputs` are
+`readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint:
+true` (they replace text: `calc` rewrites and removes `# =>` results and
+computed cells) and `idempotentHint: true`; every tool is `openWorldHint:
+false`. Each tool's `outputSchema` is the report envelope (`schema`, `ok`,
+`errors`, `warnings`). Each `inputSchema` (JSON Schema 2020-12) is exactly
+the following; property descriptions are not part of the contract.
+
+`vinex_eval`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "expr": {"type": "string", "description": "A vinex expression: \"1250 * 1.07^12\", \"(42 km/h * 3 h) to mi\""},
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root whose names the expression may use"}
+  },
+  "required": ["expr"],
+  "additionalProperties": false
+}
+```
+
+`vinex_get`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+              "description": "Values, cells or expressions: \"ltv\", \"customers[2].mrr\", \"ltv * 2\""}
+  },
+  "required": ["file", "names"],
+  "additionalProperties": false
+}
+```
+
+`vinex_set`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "assignments": {"type": "object", "additionalProperties": {"type": "string"},
+                    "description": "Target → value, both text: {\"churn\": \"3%/month\", \"customers[2].seats\": \"14\"}"},
+    "rates": {"type": "object", "additionalProperties": {"type": "string"},
+              "description": "Currency → rate: {\"EUR\": \"1.10 USD\"}"},
+    "get": {"type": "array", "items": {"type": "string"},
+            "description": "Values or expressions to show after the change, with what they were"},
+    "write": {"type": "boolean", "default": false, "description": "Save the change to the file"},
+    "force": {"type": "boolean", "default": false, "description": "Allow overriding formulas and computed cells"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+`vinex_check`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "overrides": {"type": "boolean", "default": false, "description": "Also list every per-row override"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+`vinex_calc`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "check": {"type": "boolean", "default": false, "description": "Write nothing; list what would change"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+`vinex_inputs`:
+
+```json
+{
+  "type": "object",
+  "properties": {"file": {"type": "string", "description": "A .vx or Markdown file under the root"}},
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
+Values are text: a JSON number where a text is expected is refused, so no
+value passes through binary floating point. `vinex_set`'s `assignments`
+(target → value) and `rates` (currency → rate) are objects of text, applied in
+the order written; with neither, the call is refused before the file is
+read: `nothing to set: give assignments or rates`.
+
+### 15.4 Results
+
+- `structuredContent` is the command's JSON report ([§14.3](#143-json-output)),
+  the same as `vinex <command> … --json` prints for the same arguments, apart
+  from long lists (below) and hints that name the MCP way to act:
+  `call vinex_calc with {"file": "pricing.vx"}`, `restart vinex mcp with a
+  higher --timeout`. `file` is the path as given.
+- `content` is one `text` item holding the same JSON.
+- `isError` is `true` exactly when `ok` is `false`: an error in a value asked
+  for (exit 1 on the command line), or a request-level error (exit 2):
+  `usage`, `path`, `limit`, `resource` or `internal` ([§12.1](#121-codes)).
+- Arguments that don't match the schema (a missing, unknown or mistyped
+  argument, an empty `names`) are a `usage` error, `file` `null`, checked
+  before any file is read.
+- A report list longer than 1,000 items (`changes`, `errors`, `warnings`, a
+  diagnostic's `names`) keeps its first 1,000, and the object holding it gets
+  `<list>_omitted`, the number left out, only when that is above 0. What a
+  call asks for is never cut (values, `vinex_inputs`' `inputs`,
+  `vinex_check`'s `overrides`): one too large for `--max-output` is
+  `error[resource]`.
+- `vinex_calc` with `check` and stale results (exit 3 on the command line) is
+  not an error; its `changes` list them.
+
+### 15.5 Files
+
+- `file` is a path under the root, relative to it or absolute. Refused with
+  `error[path]`: `-` (stdin carries the protocol); on Windows, UNC and device
+  paths (`\\server\…`, `\\.\…`, `\\?\…`), `C:x.vx`, `\x.vx`, and any other
+  `:`.
+- The path is walked from the root one name at a time, each directory held
+  open, and nothing outside the root is looked at. A path that leaves the
+  root at any point is refused, even if it comes back: a `..` at the root
+  (`../root/x.vx`), or an absolute path that doesn't start with the root, as
+  `--root` gave it or resolved (on macOS, with `--root /tmp/r`, both
+  `/tmp/r/x.vx` and `/private/tmp/r/x.vx`; another spelling, such as other
+  letter case, is refused). The answer is
+  `` `../x.vx` is outside the root `…` ``. Symlinks inside the root are
+  followed: a relative target from the link's directory, an absolute one only
+  when it starts with the root. A link that leads out is refused with
+  `` `link.vx` resolves outside the root `…` `` (its target is not named).
+  On Windows `..` is folded before the walk, as Windows does
+  (`a.vx\..\b.vx` is `b.vx`). Elsewhere `..` is the parent of the directory
+  reached, and a name followed by another, or by a trailing `/`, must be a
+  directory: `x.vx/../y.vx` and `x.vx/` are "Not a directory", as for the CLI.
+  So a path outside the root gets the same answer whether it exists or not,
+  and whether it can be read or not: only a path inside the root is reported
+  as missing or unreadable. The file is opened through the directory the walk
+  holds, never through a link, and must be the file the walk found; if it was
+  swapped meanwhile, `` `x.vx` changed while vinex was reading it ``. Then
+  [§14.6](#146-limits-and-safety) applies as to a file argument.
+- A hard link is the file itself ([§14.6](#146-limits-and-safety)): one inside
+  the root to a file outside it is read.
+- `file` in the report is the path as given.
+- If the root was moved or replaced while the server runs, a call fails with
+  `path`.
+- A write (`vinex_set` with `write`, `vinex_calc`) goes through the directory
+  the walk holds. It is refused, with `path` and nothing written, when the
+  path's last name is a symlink (`` refusing to write through the symlink
+  `in/link.vx`; run vinex on its target ``), and when, just before writing,
+  the path walked again no longer leads to the file read, by the same name in
+  the same directory: `` `x.vx` was moved or replaced since vinex read it;
+  nothing was written ``. A directory renamed inside the root in the instant
+  between that check and the write can still redirect that one write.
+- Results carry text from the file (descriptions, sections, quoted source
+  lines). vinex escapes control characters
+  ([§14.6](#146-limits-and-safety)) but doesn't judge prose: a client treats
+  results as data.
+
+### 15.6 Calls, cancellation and limits
+
+- Calls run one at a time, in the order received; at most 16 wait.
+  `initialize`, `ping`, `server/discover` and `tools/list` are answered while
+  a call runs.
+- The limits of [§14.6](#146-limits-and-safety) apply to each call: its steps
+  and its time (`--timeout` defaults to `30s` for `vinex mcp`); memory is the
+  server's in use. `--max-output SIZE` (default `4M`) bounds a result's JSON,
+  found as the result is made, before it takes the memory the rest would
+  need. Running out of one is `error[resource]` and nothing is written: a
+  call that writes builds its result before writing. A call's own `usage` or
+  `path` error, or a file that can't be read, is never cut. Only server flags
+  set the limits; a request can't change them.
+- `notifications/cancelled` for a waiting call removes it; for the running
+  call, stops it at its next evaluation step. No response is sent for a
+  cancelled call. It writes nothing, unless it had started writing: then the
+  write completes, still without a response, so a client that cancelled a
+  writing call reads the file to know whether it was written.
+- `--timeout` and cancellation act between evaluation steps: a call blocked
+  reading a file (a network share, a cloud file being downloaded) isn't
+  interrupted.
+- When stdin closes, the calls received are answered for at most one
+  `--timeout` in total; then the server cancels the rest and exits 0, without
+  waiting for a call blocked reading a file. A call received before stdin
+  closed may therefore write after the client is gone; when stdout is
+  closed, nothing more runs. A response the client hasn't read when the
+  server exits may be cut short: a client reads stdout until it closes.
+
+### 15.7 Agent instructions
+
+`vinex agent-instructions` prints this snippet for `CLAUDE.md`, `AGENTS.md`,
+system prompts and skill files (with `--json`, as `instructions`). It is also
+the server's `instructions`.
 
 ```markdown
 ## Calculations
 Never do arithmetic in your head. For any calculation, unit or currency
-conversion, percentage or date maths, use vinex:
-- one-off: `vinex eval "<expression>"` (e.g. `vinex eval "1200 USD * 1.07^3"`)
-- models and data: keep them in `.vx` files; read results with `vinex get`,
-  try scenarios with `vinex set --get`, and run `vinex calc` after editing.
-Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
-Don't trust `# =>` values you read in a file: they may be stale. Use
-`vinex get`. Quote vinex results verbatim.
+conversion, percentage or date maths, use vinex: the `vinex_*` MCP tools when
+you have them, otherwise the `vinex` command.
+- One-off: `vinex_eval` with {"expr": "1200 USD * 1.07^3"}
+  (`vinex eval "1200 USD * 1.07^3"`).
+- Models and data live in `.vx` files: read results with `vinex_get`
+  (`vinex get`), try scenarios with `vinex_set` and its `get` list
+  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
+  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
+  (`vinex calc`) after editing a file.
+- Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
+- A month is 1/12 of a year (30.436875 days); for calendar months use
+  `EDATE(date, n)`.
+- Don't trust `# =>` values you read in a file: they may be stale. Ask vinex.
+- Quote results verbatim (the `display` field). When a result has `"ok": false`,
+  read each error's `message` and `hint`: the hint holds corrected code.
 ```
+
+### 15.8 Client configuration
+
+Every configuration pins a version and names the root
+(`npx -y @vinexhq/vinex@<version> mcp --root <dir>`). Applications started from a
+desktop (Claude Desktop, Cursor, VS Code) don't inherit the shell's `PATH`:
+give the vinex binary, and the root, as absolute paths, in the
+application's user-level configuration (an absolute path from one machine
+doesn't belong in a file committed to a project). The README lists
+configurations for Claude Code, Claude Desktop, Cursor and VS Code.
 
 ---
 

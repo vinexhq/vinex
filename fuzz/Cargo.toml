@@ -9,6 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# Already in the graph through vinex: the `mcp` target reads lines with it.
+serde_json = "1"
 vinex = { path = ".." }
 
 # Standalone: not part of the main crate's build, test or lint gates.
@@ -53,6 +55,13 @@ bench = false
 [[bin]]
 name = "eval"
 path = "fuzz_targets/eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp"
+path = "fuzz_targets/mcp.rs"
 test = false
 doc = false
 bench = false

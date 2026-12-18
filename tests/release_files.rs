@@ -91,7 +91,8 @@ fn release_targets_and_licences_agree_across_the_configuration() {
 
 /// M4 phase 6: the README's Install section gives the commands for the
 /// crate's version: the download-then-run form (what install-check.sh's
-/// case 26 runs), the PowerShell one-liner and `cargo install`.
+/// case 26 runs), the PowerShell one-liner and `cargo install`; and (M5
+/// phase 6) the Homebrew tap's, which follows the latest release.
 #[test]
 fn the_readme_installs_the_crates_version() {
     let readme = read("README.md");
@@ -104,10 +105,40 @@ fn the_readme_installs_the_crates_version() {
         format!("curl --proto '=https' --tlsv1.2 -LsSf {base}/vinex-installer.sh | sh"),
         format!("powershell -ExecutionPolicy Bypass -c \"irm {base}/vinex-installer.ps1 | iex\""),
         format!("cargo install vinex --version {v} --locked"),
+        "brew install vinexhq/tap/vinex".to_string(),
     ] {
         assert!(
             readme.lines().any(|l| l == line),
             "README.md has no line\n{line}"
         );
     }
+}
+
+#[test]
+fn the_changelog_has_a_dated_section_for_the_crates_version() {
+    let changelog = read("CHANGELOG.md");
+    let v = env!("CARGO_PKG_VERSION");
+    let heading = format!("## [{v}] - ");
+    let lines: Vec<&str> = changelog.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(&heading))
+        .unwrap_or_else(|| panic!("CHANGELOG.md has no line starting {heading:?}"));
+    let date = lines[at].strip_prefix(&heading).unwrap().as_bytes();
+    let digit = |i: usize| date.get(i).is_some_and(u8::is_ascii_digit);
+    assert!(
+        date.len() == 10
+            && [0, 1, 2, 3, 5, 6, 8, 9].into_iter().all(digit)
+            && date[4] == b'-'
+            && date[7] == b'-',
+        "not a YYYY-MM-DD date: {}",
+        lines[at]
+    );
+    let unreleased: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i] == "## [Unreleased]")
+        .collect();
+    assert!(
+        unreleased.len() == 1 && unreleased[0] < at,
+        "CHANGELOG.md needs exactly one `## [Unreleased]`, above {heading}"
+    );
 }

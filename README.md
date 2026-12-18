@@ -26,7 +26,7 @@ The language is defined in [SPEC.md](SPEC.md). This repository holds the
 
 ## Install
 
-vinex 0.1.0-alpha.1 is an alpha. Alphas are GitHub *prereleases*, which
+vinex 0.1.0-alpha.2 is an alpha. Alphas are GitHub *prereleases*, which
 `releases/latest` never serves, so every command below names its tag.
 
 ### macOS and Linux
@@ -34,11 +34,11 @@ vinex 0.1.0-alpha.1 is an alpha. Alphas are GitHub *prereleases*, which
 Download the installer, then run it (it fails loudly if the download does):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh
 ```
 
 ```console
-downloading vinex 0.1.0-alpha.1 aarch64-apple-darwin
+downloading vinex 0.1.0-alpha.2 aarch64-apple-darwin
 installing to /Users/alice/.local/bin
   vinex
 everything's installed!
@@ -47,21 +47,37 @@ everything's installed!
 Or pipe it to `sh`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh | sh
 ```
 
 Careful in scripts: when the tag doesn't exist (a mistyped version), `curl` fails, `sh`
 runs an empty script and the pipe **exits 0** with nothing installed (exit 22 under
 `set -o pipefail`). The download-then-run form exits 22.
 
-The Linux binaries are static (musl): no glibc version is needed.
+The Linux binaries are static (musl): installed this way, vinex needs no glibc, whatever
+its version.
+
+### Homebrew (macOS and Linux)
+
+```sh
+brew install vinexhq/tap/vinex
+```
+
+The tap follows the latest release, alphas included, and the fully qualified name
+trusts this one formula (Homebrew 6 and later load a third-party tap's formula only once
+it is trusted). Uninstall with `brew uninstall vinex` (which also drops the formula's trust), then remove
+the tap with `brew untap vinexhq/tap`.
+
+On Linux, Homebrew may also install its own `glibc` and `gcc`, several hundred MB (seen
+on Ubuntu 22.04), although vinex needs neither: it does so for a formula without bottles,
+and vinex's formula has none. The shell installer above installs vinex alone.
 
 ### Windows
 
 In PowerShell or `cmd`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.ps1 | iex"
 ```
 
 This is the way to install on Windows. It puts `vinex.exe` in `.local\bin` under
@@ -76,7 +92,7 @@ the sh installer would run there, but untested, and without adding vinex to the 
 `PATH` or shell file edits.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.1/vinex-installer.sh -o vinex-installer.sh && VINEX_UNMANAGED_INSTALL="$HOME/bin" sh vinex-installer.sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh -o vinex-installer.sh && VINEX_UNMANAGED_INSTALL="$HOME/bin" sh vinex-installer.sh
 ```
 
 `<dir>` is created if needed, and isn't added to `PATH`: in GitHub Actions, append it
@@ -154,7 +170,7 @@ one-liners don't set it. What the installers and releases guarantee is in
 With a Rust toolchain (1.100 or newer); `--version` is needed for a prerelease:
 
 ```sh
-cargo install vinex --version 0.1.0-alpha.1 --locked
+cargo install vinex --version 0.1.0-alpha.2 --locked
 ```
 
 ## Build
@@ -198,9 +214,120 @@ blocks are read and written (`isolated` and `skip` attributes are supported).
 `vinex calc --check SPEC.md` recomputes every example in the spec and is part
 of the test suite.
 
+## Agents (MCP)
+
+`vinex mcp --root <dir>` serves vinex to agents over the
+[Model Context Protocol](https://modelcontextprotocol.io) (stdio), as six tools:
+`vinex_eval`, `vinex_get`, `vinex_set`, `vinex_check`, `vinex_calc` and
+`vinex_inputs`. Each runs its command and returns the JSON that command prints
+with `--json`. `--root` is required and names one project directory: every file
+a tool reads or writes must be inside it ([SPEC §15](SPEC.md#15-mcp-server-and-agent-integration)).
+
+`vinex agent-instructions` prints a short block telling an agent to compute with
+vinex instead of in its head; paste it into `CLAUDE.md` or `AGENTS.md`. The
+server also gives it to clients as its instructions.
+
+Install for agents with npm (`npx -y @vinexhq/vinex@0.1.0-alpha.2 …`, no install
+script), with the installer above, or with `cargo install`. Every configuration below
+pins the version and passes `--root`.
+
+### Claude Code
+
+Claude Code is started from a terminal and inherits its `PATH`. The project's
+`.mcp.json`, committed with the project:
+
+```json
+{
+  "mcpServers": {
+    "vinex": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "."]
+    }
+  }
+}
+```
+
+or, to write that file, `claude mcp add --scope project vinex -- npx -y @vinexhq/vinex@0.1.0-alpha.2 mcp --root .`.
+Claude Code asks you to approve a project's server the first time.
+
+The root is the directory Claude Code was started in. Start Claude Code at the
+project's top directory. Started in a subdirectory, vinex serves only that
+subdirectory; started in `~/src`, every repository under it. `/` and the home
+directory are refused.
+
+### Claude Desktop
+
+Claude Desktop is a GUI app. Started from the Dock, it gets launchd's `PATH`
+(`/usr/bin:/bin:/usr/sbin:/sbin`), where `npx` and `node` usually aren't, so give
+the vinex binary and the root as absolute paths. Its configuration is per user:
+`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS,
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows. Run `command -v vinex`
+and paste what it prints (the installer puts vinex in `~/.local/bin`); add the
+`vinex` entry to the `mcpServers` you already have:
+
+```json
+{
+  "mcpServers": {
+    "vinex": {
+      "command": "/Users/alice/.local/bin/vinex",
+      "args": ["mcp", "--root", "/Users/alice/projects/pricing"]
+    }
+  }
+}
+```
+
+- With npm, give `npx` by absolute path and a `PATH` that holds `node`:
+
+  ```json
+  {
+    "mcpServers": {
+      "vinex": {
+        "command": "/opt/homebrew/bin/npx",
+        "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "/Users/alice/projects/pricing"],
+        "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin" }
+      }
+    }
+  }
+  ```
+
+- On Windows: `"command": "C:\\Users\\alice\\.local\\bin\\vinex.exe"`,
+  `"args": ["mcp", "--root", "C:\\Users\\alice\\projects\\pricing"]`.
+
+Quit Claude Desktop and start it again after editing the file. Not yet checked by
+hand with 0.1.0-alpha.2.
+
+### Cursor
+
+Not yet checked by hand. Cursor's per-user file is `~/.cursor/mcp.json`; its
+servers need `"type": "stdio"`. Absolute paths, as for Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "vinex": {
+      "type": "stdio",
+      "command": "/Users/alice/.local/bin/vinex",
+      "args": ["mcp", "--root", "/Users/alice/projects/pricing"]
+    }
+  }
+}
+```
+
+### VS Code
+
+Not yet checked by hand. VS Code's Copilot reads MCP servers from the per-user
+`~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when that is set),
+with the same block as Cursor's above, absolute paths included. VS Code's
+editor-managed `mcp.json` (its `servers` format) is deprecated. A workspace-root
+`.mcp.json`, Claude Code's project file, may be read too, but where VS Code then
+starts the server isn't documented: from the Dock that could be `/`, which vinex
+refuses as a root. Keep absolute paths in per-user files, never in a file
+committed to a project.
+
 ## Prototype status
 
-The first alpha, **0.1.0-alpha.1**, is installable (above). It is a prototype: the
+The second alpha, **0.1.0-alpha.2**, is installable (above). It is a prototype: the
 format and the CLI may still change before 0.1.0.
 
 Implemented from the spec:
@@ -255,11 +382,17 @@ Implemented from the spec:
   `FLOOR` and `CEILING` (`s·⌊x/s⌋`, `s·⌈x/s⌉`: `FLOOR(-2.5, 2)` is `-4`), the
   `DATE` year rule, text ordering, and Excel mode's coercions (`TRUE`/`FALSE`,
   dates as serials on Excel's calendar, the reference rule)
+- agents (milestone M5): `vinex mcp --root <dir>` serves `eval`, `get`, `set`,
+  `check`, `calc` and `inputs` as MCP tools, confined to one directory (every
+  path walked from it); each call bounded in steps, time (`--timeout`, 30s by
+  default), memory and output (`--max-output`, 4M), and cancellable;
+  `vinex agent-instructions`; `calc` and `set --write` refuse to write a file
+  that changed since vinex read it; npm packages and a Homebrew tap
 
 Not built yet:
 
 - `import` between files, `vinex fmt`, `explain`, `add`, `delete`, `query`
-  (use `get` with a table expression), `fx update`, the MCP server
+  (use `get` with a table expression), `fx update`
 - Excel and CSV import/export
 - `OFFSET`, `INDIRECT`, `INDEX`, `MATCH`, `VLOOKUP`, `HLOOKUP`, the
   conditional aggregates (`SUMIFS`, …), most statistics,

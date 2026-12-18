@@ -93,7 +93,7 @@ jobs:
             release -Tag $env:TAG -Version $env:VERSION
           exit $LASTEXITCODE
 
-  # Case 27: the release holds the 18 assets, each under the name its digest
+  # Case 27: the release holds the 26 assets, each under the name its digest
   # was recorded under (sha256.sum and the .sha256 files), each attested by
   # release.yml, run on main, from the tag's commit; the manifest names the
   # version (scripts/verify-assets.sh).
@@ -228,3 +228,73 @@ jobs:
           packaged=$(sh scripts/crate-commit.sh vinex "$VERSION")
           echo "tag $commit, crates.io package $packaged"
           test "$packaged" = "$commit"
+
+  # Waits for the human's approval in the `npm` environment, then publishes
+  # the release's seven npm tarballs, the bytes release.yml built and
+  # attested, through npm's trusted publishing (the OIDC token; no npm token
+  # is stored anywhere; provenance is automatic). scripts/npm-release.sh
+  # holds the logic: exactly the seven tarballs, each attestation verified
+  # before anything is published, the dist-tag from the version, npm 11.5.1
+  # or later, then scripts/npm-publish.sh (a version already published with
+  # the same tarball is skipped).
+  publish-npm:
+    name: publish-npm
+    needs: [tag, verify-release, verify-attestations]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      # Node 24: its npm is 11, which trusted publishing needs (Node 22's is 10).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Download the npm tarballs
+        run: gh release download "$TAG" --repo vinexhq/vinex --pattern '*.tgz' --dir "$RUNNER_TEMP/npm"
+      - name: Publish to npm
+        run: sh scripts/npm-release.sh "$RUNNER_TEMP/npm" "$VERSION"
+
+  # The published version from the npm registry on a clean runner of each
+  # target: npx runs it, and every installed package has a verified registry
+  # signature and attestation (scripts/verify-npm.sh). The six runners cover
+  # all seven packages.
+  verify-npm:
+    name: verify-npm (${{ matrix.runner }})
+    needs: [tag, publish-npm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel, windows-2022, windows-11-arm]
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify the npm packages
+        run: sh scripts/verify-npm.sh "$VERSION"

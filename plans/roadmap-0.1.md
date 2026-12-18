@@ -109,8 +109,9 @@ announced in the CHANGELOG. Within 0.1.x, all four change only to fix bugs.
 - [ ] Installable via the install script (sh and PowerShell), `cargo install vinex`, the
       Homebrew tap and npm; every channel installs the same version, checked in CI from a
       clean runner
-- [ ] Artifact attestations on every release artifact; npm published with provenance;
-      signing decision D9 implemented
+- [ ] Artifact attestations on every release artifact; npm published with provenance
+      (from the first version published by `publish.yml`; the first, published by hand,
+      has none: M5 design D9); signing decision D9 implemented
 
 **Docs and proof**
 - [ ] Docs site live; CI runs `vinex calc --check` on every page and transcript tests on
@@ -191,8 +192,10 @@ characters (they're escaped); print the contents of a file that isn't an accepte
 **Project root.**
 - CLI: the directory of the target file, or `--root`.
 - MCP: `--root` is **required**. The server refuses to start (exit 2, with a hint) when the
-  resolved root is a filesystem or drive root, or the user's home directory. Every
-  copy-paste config includes `--root`.
+  resolved root is a filesystem or drive root, or the user's home directory, or a
+  directory holding it, the mount point of the file system holding it or a directory
+  holding that, or under WSL a Windows drive, a directory holding one, its `Users` or a
+  profile in it (M5 design D6). Every copy-paste config includes `--root`.
 
 **Writing.**
 - Resolve the path fully; refuse (`path`) if the resolved file is outside the resolved
@@ -341,7 +344,7 @@ M4's scope; M4 design D6). Acceptance:
 - a stdio test performs the handshake and lists exactly the six tools with their schemas
 - `vinex_eval` with `{"expr": "29 USD + 7%"}` → `isError: true`, code `unit-mismatch`, hint
   `to increase by 7%, write  29 USD * (1 + 7%)`
-- `vinex_set` on `tests/fixtures/pricing.vx` with
+- `vinex_set` on `examples/pricing.vx` (copied into the test's root) with
   `{"assignments": {"churn": "3%/month"}, "get": ["ltv"]}` → `966.67 USD`, was `725 USD`
 - a `file` outside the root → `isError: true`, code `path`
 
@@ -401,7 +404,7 @@ announcement.
 The autonomous loop stops and asks at each of these; agents never hold the credentials:
 - every publish: GitHub Release, crates.io, npm, Homebrew tap, VS Code Marketplace
 - creating accounts and secrets: registry tokens, signing certificates, Apple developer
-  account, benchmark API keys
+  account, benchmark API keys, the Homebrew tap repository
 - manual checks: Claude Desktop from a Dock-launched app, the announcement
 - re-sign-off of this roadmap after M0 if scope moves, and of each milestone design
 
@@ -415,7 +418,7 @@ The autonomous loop stops and asks at each of these; agents never hold the crede
 - macOS notarisation and Windows signing per D9 (macOS notarisation: its own feature after
   M4, before M12; M4 design D7)
 - GitHub immutable releases, on from M4 (M4 design D15)
-- MCP configs pin a version (`npx -y vinex@0.1.0 mcp --root …`); the docs explain the
+- MCP configs pin a version (`npx -y @vinexhq/vinex@0.1.0 mcp --root …`); the docs explain the
   trade-off
 - `cargo deny`, `cargo-about` notices, GitHub Actions pinned by commit SHA
 
@@ -427,7 +430,7 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 |---|----------|----------------|
 | D1 | Excel `.xlsx` import and export | **Both in 0.2.0.** Overrides the policy note "never 0.2" for this purpose; CSV covers data exchange in 0.1.0. |
 | D2 | Licensing | Code **MIT OR Apache-2.0**; spec text **CC BY 4.0**; contributions under the **DCO** (sign-off), not a CLA — the open-core plan builds paid products on top rather than relicensing the core. |
-| D3 | Channels and name | Install script + GitHub Releases, crates.io, Homebrew tap, npm. Names are free on all four registries (checked 2026-12-07); **trademark search** (USPTO, EUIPO, INPI) and npm scope check before M4. *npm (2026-12-11): the `@vinex` scope was taken, so the human created the `vinexhq` organisation (scope `@vinexhq`); the unscoped `vinex` package name was still free. M5's npm POC picks the package layout (e.g. `vinex` with `@vinexhq/*` platform packages).* *Trademark screening (2026-12-11, agent, free databases: USPTO Trademark Search and WIPO Global Brand Database covering EUIPO, INPI-BR and Madrid; not legal advice): no live VINEX mark for software. Live VINEX marks are flame-resistant fabric and protective clothing (Milliken/Westex: US 24, EU 9/24/25, BR 9/24), asphalt chemicals (AECI, US 1/19), a wine exchange (Madrid 36) and sports goods (EU 28). Near marks in software: Winex (Winex Software GmbH, EU 9/39/42, registered 2024, logistics and AI software; identical in German pronunciation), VINIX (US 9/38/42, pending, business communication SaaS), VAINEX (BR 42, pending, software services). The human decided whether to proceed (see the M4 design, H1).* Names get reserved by publishing the real alpha, not placeholders. *(Amended 2026-12-11, M4 design D14: the trademark search and npm scope check were done before M4's phase 1; the human kept the name.)* |
+| D3 | Channels and name | Install script + GitHub Releases, crates.io, Homebrew tap, npm. Names are free on all four registries (checked 2026-12-07); **trademark search** (USPTO, EUIPO, INPI) and npm scope check before M4. *npm (2026-12-11): the `@vinex` scope was taken, so the human created the `vinexhq` organisation (scope `@vinexhq`); the unscoped `vinex` package name was still free. M5's npm POC picks the package layout (e.g. `vinex` with `@vinexhq/*` platform packages).* *Trademark screening (2026-12-11, agent, free databases: USPTO Trademark Search and WIPO Global Brand Database covering EUIPO, INPI-BR and Madrid; not legal advice): no live VINEX mark for software. Live VINEX marks are flame-resistant fabric and protective clothing (Milliken/Westex: US 24, EU 9/24/25, BR 9/24), asphalt chemicals (AECI, US 1/19), a wine exchange (Madrid 36) and sports goods (EU 28). Near marks in software: Winex (Winex Software GmbH, EU 9/39/42, registered 2024, logistics and AI software; identical in German pronunciation), VINIX (US 9/38/42, pending, business communication SaaS), VAINEX (BR 42, pending, software services). The human decided whether to proceed (see the M4 design, H1).* Names get reserved by publishing the real alpha, not placeholders. *(Amended 2026-12-11, M4 design D14: the trademark search and npm scope check were done before M4's phase 1; the human kept the name.)* *npm layout (M5 design D8): `vinex` with `@vinexhq/vinex-<os>-<cpu>` platform packages.* *(Amended 2026-12-17: at the first publish npm refused the unscoped `vinex` as "too similar to existing packages vinyl, viem, vite, knex, vuex", though it was free; the main package is `@vinexhq/vinex`, beside the six platform packages.)* |
 | D4 | Compatibility | The §2 contract, frozen at M12. |
 | D5 | `month` = 1/12 year | Keep, with the narrowly triggered `convention` warning (§6) on every surface and one line in the agent instructions. |
 | D6 | Docs domain | mdBook on GitHub Pages. **Outcome: domain still open** — choose before M10 (M4 uses GitHub Release URLs; M4 design D14) (e.g. vinex.dev, availability not checked). |

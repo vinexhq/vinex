@@ -70,6 +70,9 @@ pub enum FileError {
     Io(std::io::Error),
     /// Can't be written: exit 2.
     Write(std::io::Error),
+    /// Changed since vinex read it, so not written (D7): `error[path]`,
+    /// exit 2, with a hint to run the command again.
+    Changed(String),
     /// A bug in vinex was caught before writing (e.g. overlapping edits):
     /// exit 2, nothing written.
     Internal(String),
@@ -151,51 +154,283 @@ pub fn markdown_name(path: &Path) -> Option<bool> {
     }
 }
 
-fn refuse(path: &Path) -> FileError {
+fn refuse(file: &str) -> FileError {
     FileError::Path(format!(
-        "vinex reads .vx and Markdown files; refusing `{}`",
-        path.display()
+        "vinex reads .vx and Markdown files; refusing `{file}`"
     ))
 }
 
-fn symlink_refused(path: &Path) -> FileError {
+fn symlink_refused(file: &str) -> FileError {
     FileError::Path(format!(
-        "refusing to write through the symlink `{}`; run vinex on its target",
-        path.display()
+        "refusing to write through the symlink `{file}`; run vinex on its target"
     ))
 }
 
-/// Whether `calc` or `set --write` may write `path` (not stdin): never
+fn changed_while_writing(file: &str) -> FileError {
+    FileError::Path(format!(
+        "`{file}` changed while vinex was writing it; nothing was written"
+    ))
+}
+
+/// Where a write goes: on Unix, the file's directory, held open, and the
+/// file's name in it, so every step of the write happens in that directory
+/// whatever is renamed meanwhile; elsewhere its path. Messages name it as
+/// `display`.
+pub struct Dest {
+    display: String,
+    /// It was reached through a symlink, its last name (an MCP request's
+    /// walk follows links): never written.
+    link: bool,
+    #[cfg(unix)]
+    dir: std::os::fd::OwnedFd,
+    #[cfg(unix)]
+    name: std::ffi::CString,
+    #[cfg(not(unix))]
+    path: PathBuf,
+}
+
+impl Dest {
+    /// The file `name` in the open directory `dir`, named `display`;
+    /// `link`: reached through a symlink, never written.
+    #[cfg(unix)]
+    pub(crate) fn in_dir(
+        display: String,
+        link: bool,
+        dir: std::os::fd::OwnedFd,
+        name: &std::ffi::OsStr,
+    ) -> Result<Dest, FileError> {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(name.as_bytes())
+            .map_err(|_| FileError::Write(std::io::ErrorKind::InvalidInput.into()))?;
+        Ok(Dest {
+            display,
+            link,
+            dir,
+            name,
+        })
+    }
+
+    /// The file at `path`, named `display`; `link`: reached through a
+    /// symlink, never written.
+    #[cfg(not(unix))]
+    pub(crate) fn at(display: String, link: bool, path: PathBuf) -> Dest {
+        Dest {
+            display,
+            link,
+            path,
+        }
+    }
+
+    /// The file at `path`, a command-line argument (not stdin).
+    pub fn path(path: &Path) -> Result<Dest, FileError> {
+        let display = path.display().to_string();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::OpenOptionsExt;
+            let invalid = || FileError::Write(std::io::ErrorKind::InvalidInput.into());
+            let name = path.file_name().ok_or_else(invalid)?;
+            let name = std::ffi::CString::new(name.as_bytes()).map_err(|_| invalid())?;
+            let dir = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(crate::root::SEARCH | libc::O_CLOEXEC)
+                .open(dir_of(path))
+                .map_err(FileError::Write)?;
+            Ok(Dest {
+                display,
+                link: false,
+                dir: dir.into(),
+                name,
+            })
+        }
+        #[cfg(not(unix))]
+        Ok(Dest {
+            display,
+            link: false,
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Dest {
+    fn fd(&self) -> std::os::fd::RawFd {
+        std::os::fd::AsRawFd::as_raw_fd(&self.dir)
+    }
+
+    /// Opens `name` in the directory, never following a link or waiting on
+    /// a FIFO; a file it creates is its owner's only.
+    fn open(&self, name: &std::ffi::CStr, flags: libc::c_int) -> std::io::Result<std::fs::File> {
+        use std::os::fd::FromRawFd;
+        let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: the directory descriptor is open while `self` lives, and
+        // `name` is a C string; the mode is read only with O_CREAT.
+        let fd = unsafe { libc::openat(self.fd(), name.as_ptr(), flags, 0o600 as libc::c_uint) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was just opened and is owned by nothing else.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+
+    /// Creates `.<name>.vinex-<random>` in the directory, exclusively.
+    fn create_temp(&self) -> Option<(std::ffi::CString, std::fs::File)> {
+        let name = String::from_utf8_lossy(self.name.as_bytes()).into_owned();
+        for _ in 0..8 {
+            let tmp = std::ffi::CString::new(format!(".{name}.vinex-{:016x}", random())).ok()?;
+            match self.open(&tmp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL) {
+                Ok(f) => return Some((tmp, f)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// Gives `tmp` the file's name.
+    fn rename(&self, tmp: &std::ffi::CStr) -> std::io::Result<()> {
+        // SAFETY: as in `open`; both names are C strings in the directory.
+        let r = unsafe { libc::renameat(self.fd(), tmp.as_ptr(), self.fd(), self.name.as_ptr()) };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn remove(&self, tmp: &std::ffi::CStr) {
+        // SAFETY: as in `open`.
+        unsafe { libc::unlinkat(self.fd(), tmp.as_ptr(), 0) };
+    }
+
+    /// Makes a rename in the directory durable, where the system can.
+    fn sync(&self) {
+        let dot = c".";
+        if let Ok(d) = self.open(dot, libc::O_RDONLY | libc::O_DIRECTORY) {
+            let _ = d.sync_all();
+        }
+    }
+
+    /// `tmp` as messages name it: beside `display`.
+    fn shown(&self, tmp: &std::ffi::CStr) -> String {
+        let tmp = String::from_utf8_lossy(tmp.to_bytes()).into_owned();
+        Path::new(&self.display)
+            .with_file_name(tmp)
+            .display()
+            .to_string()
+    }
+}
+
+/// Whether `calc` or `set --write` may write `dest` (not stdin): never
 /// through a symlink, and only when the current user may write it, even if
 /// nothing would change.
-pub fn check_writable(path: &Path) -> Result<(), FileError> {
-    let meta = std::fs::symlink_metadata(path).map_err(FileError::Write)?;
-    if meta.file_type().is_symlink() {
-        return Err(symlink_refused(path));
+pub fn check_writable(dest: &Dest) -> Result<(), FileError> {
+    if dest.link {
+        return Err(symlink_refused(&dest.display));
     }
     // Opening for writing (without truncating) changes nothing; it asks the
     // OS whether this user may write the file, ACLs included.
-    match open_no_follow(path, true) {
+    #[cfg(unix)]
+    let opened = dest.open(&dest.name, libc::O_WRONLY);
+    #[cfg(not(unix))]
+    let opened = {
+        let meta = std::fs::symlink_metadata(&dest.path).map_err(FileError::Write)?;
+        if meta.file_type().is_symlink() {
+            return Err(symlink_refused(&dest.display));
+        }
+        open_no_follow(&dest.path, true)
+    };
+    match opened {
         Ok(_) => Ok(()),
-        Err(e) if is_symlink_error(&e) => Err(symlink_refused(path)),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(FileError::Path(
-            format!("`{}` is read-only", path.display()),
-        )),
+        Err(e) if is_symlink_error(&e) => Err(symlink_refused(&dest.display)),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(FileError::Path(format!("`{}` is read-only", dest.display)))
+        }
         Err(e) => Err(FileError::Write(e)),
     }
 }
 
-/// Writes `text` to `path` (not stdin) so a crash or a full disk never leaves
-/// a half-written file: the text goes to a new file in the same directory,
-/// which then replaces the original (SPEC §14.6). When replacing would change
-/// the file's identity (several hard links, another owner, a group that can't
-/// be kept) or the new file can't be created, the file is overwritten in
-/// place instead, with its new content prepared in full first.
-pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
+/// D7: the file `f` (open, described by `meta`) must still hold the bytes
+/// `original` was read from: else another program saved it meanwhile, and
+/// writing would lose its edit.
+fn unchanged(
+    display: &str,
+    original: &File,
+    f: &std::fs::File,
+    meta: &std::fs::Metadata,
+) -> Result<(), FileError> {
+    if !meta.is_file() {
+        return Err(changed_while_writing(display));
+    }
+    match original.matches_reader(f) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(FileError::Changed(format!(
+            "`{display}` changed since vinex read it; nothing was written"
+        ))),
+        Err(e) => Err(FileError::Write(e)),
+    }
+}
+
+/// Writes `text` over `dest`, the file `original` was read from (not
+/// stdin), so a crash or a full disk never leaves a half-written file: the
+/// text goes to a new file in the same directory, which then replaces the
+/// original (SPEC §14.6). First, the file must still be what was read
+/// (D7). When replacing would change the file's identity (several hard
+/// links, another owner, a group that can't be kept) or the new file can't
+/// be created, the file is overwritten in place instead, with its new
+/// content prepared in full first.
+#[cfg(unix)]
+pub fn save(dest: &Dest, original: &File, text: &str) -> Result<(), FileError> {
+    let f = match dest.open(&dest.name, libc::O_RDONLY) {
+        Ok(f) => f,
+        // Checked before evaluating; the link may have appeared since.
+        Err(e) if is_symlink_error(&e) => return Err(symlink_refused(&dest.display)),
+        Err(e) => return Err(FileError::Write(e)),
+    };
+    let meta = f.metadata().map_err(FileError::Write)?;
+    unchanged(&dest.display, original, &f, &meta)?;
+    if !several_links(&meta) {
+        if let Some((tmp, t)) = dest.create_temp() {
+            return match replace(dest, &tmp, t, &f, text, &meta) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    dest.remove(&tmp);
+                    write_in_place(dest, text, &meta)
+                }
+                Err(Failed { err, kept: false }) => {
+                    dest.remove(&tmp);
+                    Err(FileError::Write(err))
+                }
+                // The new file is the only copy of the content: keep it.
+                Err(Failed { err, kept: true }) => Err(FileError::Write(std::io::Error::new(
+                    err.kind(),
+                    format!("{err}; the new content is in `{}`", dest.shown(&tmp)),
+                ))),
+            };
+        }
+    }
+    write_in_place(dest, text, &meta)
+}
+
+/// See the Unix `save`; here the file is reached by its path.
+#[cfg(not(unix))]
+pub fn save(dest: &Dest, original: &File, text: &str) -> Result<(), FileError> {
+    let path = dest.path.as_path();
     let meta = std::fs::symlink_metadata(path).map_err(FileError::Write)?;
     if meta.file_type().is_symlink() {
         // Checked before evaluating; the link may have appeared since.
-        return Err(symlink_refused(path));
+        return Err(symlink_refused(&dest.display));
+    }
+    {
+        let f = match open_no_follow(path, false) {
+            Ok(f) => f,
+            Err(e) => return Err(FileError::Write(e)),
+        };
+        let opened = f.metadata().map_err(FileError::Write)?;
+        if !same_file(&meta, &opened) {
+            return Err(changed_while_writing(&dest.display));
+        }
+        // Closed before replacing: Windows can't replace an open file.
+        unchanged(&dest.display, original, &f, &opened)?;
     }
     if !several_links(path, &meta) {
         if let Some((tmp, f)) = create_temp(path) {
@@ -203,7 +438,7 @@ pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
                 Ok(true) => Ok(()),
                 Ok(false) => {
                     let _ = std::fs::remove_file(&tmp);
-                    write_in_place(path, text, &meta)
+                    write_in_place(dest, text, &meta)
                 }
                 Err(Failed { err, kept: false }) => {
                     let _ = std::fs::remove_file(&tmp);
@@ -217,7 +452,7 @@ pub fn save(path: &Path, text: &str) -> Result<(), FileError> {
             };
         }
     }
-    write_in_place(path, text, &meta)
+    write_in_place(dest, text, &meta)
 }
 
 /// A failed replace; `kept` when the temporary file holds the only copy of
@@ -261,20 +496,21 @@ fn replace_failure(code: i32) -> ReplaceFailure {
 }
 
 /// Overwrites the file `checked` describes. A symlink or another file put at
-/// `path` since then is refused and nothing is written.
-fn write_in_place(path: &Path, text: &str, checked: &std::fs::Metadata) -> Result<(), FileError> {
+/// its name since then is refused and nothing is written.
+fn write_in_place(dest: &Dest, text: &str, checked: &std::fs::Metadata) -> Result<(), FileError> {
     use std::io::Write;
-    let mut f = match open_no_follow(path, true) {
+    #[cfg(unix)]
+    let opened = dest.open(&dest.name, libc::O_WRONLY);
+    #[cfg(not(unix))]
+    let opened = open_no_follow(&dest.path, true);
+    let mut f = match opened {
         Ok(f) => f,
-        Err(e) if is_symlink_error(&e) => return Err(symlink_refused(path)),
+        Err(e) if is_symlink_error(&e) => return Err(symlink_refused(&dest.display)),
         Err(e) => return Err(FileError::Write(e)),
     };
     let opened = f.metadata().map_err(FileError::Write)?;
     if !opened.is_file() || !same_file(checked, &opened) {
-        return Err(FileError::Path(format!(
-            "`{}` changed while vinex was writing it; nothing was written",
-            path.display()
-        )));
+        return Err(changed_while_writing(&dest.display));
     }
     f.write_all(text.as_bytes())
         .and_then(|()| f.set_len(text.len() as u64))
@@ -303,17 +539,17 @@ fn random() -> u64 {
     h.finish()
 }
 
-/// Creates `.<name>.vinex-<random>` next to `path`, exclusively, readable
-/// only by its owner until it takes the original's permissions.
+/// Creates `.<name>.vinex-<random>` next to `path`, exclusively.
+#[cfg(not(unix))]
 fn create_temp(path: &Path) -> Option<(PathBuf, std::fs::File)> {
     let name = path.file_name()?.to_string_lossy();
     for _ in 0..8 {
         let tmp = dir_of(path).join(format!(".{name}.vinex-{:016x}", random()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        match opts.open(&tmp) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
             Ok(f) => return Some((tmp, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return None,
@@ -323,17 +559,19 @@ fn create_temp(path: &Path) -> Option<(PathBuf, std::fs::File)> {
 }
 
 #[cfg(unix)]
-fn several_links(_path: &Path, meta: &std::fs::Metadata) -> bool {
+fn several_links(meta: &std::fs::Metadata) -> bool {
     std::os::unix::fs::MetadataExt::nlink(meta) > 1
 }
 
-/// Moves `text` into place through `tmp`; `Ok(false)` when replacing would
-/// change the file's owner or group, or lose its extended attributes or ACL.
+/// Moves `text` into place through `tmp` (open as `f`), in the directory of
+/// `original`; `Ok(false)` when replacing would change the file's owner or
+/// group, or lose its extended attributes or ACL.
 #[cfg(unix)]
 fn replace(
-    path: &Path,
-    tmp: &Path,
+    dest: &Dest,
+    tmp: &std::ffi::CStr,
     mut f: std::fs::File,
+    original: &std::fs::File,
     text: &str,
     meta: &std::fs::Metadata,
 ) -> Result<bool, Failed> {
@@ -347,16 +585,13 @@ fn replace(
     if new.gid() != meta.gid() && std::os::unix::fs::fchown(&f, None, Some(meta.gid())).is_err() {
         return Ok(false);
     }
-    let Ok(original) = open_no_follow(path, false) else {
-        return Ok(false);
-    };
-    if !same_file(meta, &original.metadata()?) || !copy_extended(&original, &f) {
+    if !copy_extended(original, &f) {
         return Ok(false);
     }
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     f.set_permissions(std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
-    match std::fs::rename(tmp, path) {
+    match dest.rename(tmp) {
         Ok(()) => {}
         // E.g. an ACL denies deleting the original: write it in place.
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(false),
@@ -364,18 +599,16 @@ fn replace(
     }
     // The ACL comes last, through the open file, so the temporary file never
     // carries one that could stop its own removal.
-    if !copy_acl(&original, &f) {
+    if !copy_acl(original, &f) {
         return Err(std::io::Error::other(format!(
             "the file was updated but its ACL could not be kept; `ls -le {}` shows it",
-            path.display()
+            dest.display
         ))
         .into());
     }
     drop(f);
     // Make the rename itself durable; not every system can sync a directory.
-    if let Ok(d) = std::fs::File::open(dir_of(path)) {
-        let _ = d.sync_all();
-    }
+    dest.sync();
     Ok(true)
 }
 
@@ -631,23 +864,20 @@ fn same_file(checked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
     }
 }
 
-fn changed(path: &Path) -> FileError {
-    FileError::Path(format!(
-        "`{}` changed while vinex was reading it",
-        path.display()
-    ))
+fn changed(file: &str) -> FileError {
+    FileError::Path(format!("`{file}` changed while vinex was reading it"))
 }
 
 /// A failed check or open while loading. A file renamed over at that moment
 /// can make the system say "invalid argument" (seen on macOS): that is the
 /// file changing, not an unreadable file.
-fn read_error(path: &Path, e: std::io::Error) -> FileError {
+pub(crate) fn read_error(file: &str, e: std::io::Error) -> FileError {
     #[cfg(unix)]
     if e.raw_os_error() == Some(libc::EINVAL) {
-        return changed(path);
+        return changed(file);
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = file;
     FileError::Io(e)
 }
 
@@ -657,46 +887,115 @@ pub fn load(path: &Path, stdin_markdown: bool) -> Result<File, FileError> {
         let s = read_bounded(std::io::stdin().lock())?;
         return Ok(from_text(path, &s, stdin_markdown));
     }
-    markdown_name(path).ok_or_else(|| refuse(path))?;
+    read_file(path, &path.display().to_string())
+}
+
+/// Loads an MCP request's file (SPEC §15.5), named as given in the file
+/// and in every error: opened through the directory the walk holds, never
+/// following a link, and checked to be the file the walk found inside the
+/// root before anything is read.
+pub fn load_request(r: &crate::root::RequestPath) -> Result<File, FileError> {
+    use crate::root::Opening;
+    let display = r.display.as_str();
+    markdown_name(Path::new(display)).ok_or_else(|| refuse(display))?;
+    let markdown = markdown_name(r.name()).ok_or_else(|| refuse(display))?;
+    let f = match r.open() {
+        Ok(f) => f,
+        Err(Opening::NotRegular) => return Err(refuse(display)),
+        Err(Opening::Changed) => return Err(changed(display)),
+        Err(Opening::Io(e)) => return Err(read_error(display, e)),
+    };
+    r.check_opened(&f)?;
+    if f.metadata().map_err(|e| read_error(display, e))?.len() > MAX_INPUT {
+        return Err(FileError::TooLarge);
+    }
+    let text = read_bounded(f)?;
+    let mut file = from_text(&r.resolved, &text, markdown);
+    file.display = display.to_string();
+    Ok(file)
+}
+
+/// Reads `path` (shown as `display`): it and the file it resolves to must
+/// both be `.vx` or Markdown (SPEC §14.6).
+fn read_file(path: &Path, display: &str) -> Result<File, FileError> {
+    markdown_name(path).ok_or_else(|| refuse(display))?;
     // The type is checked before opening, so a FIFO or device never blocks,
     // and symlinks are resolved: the target decides what is read.
     if !std::fs::metadata(path)
-        .map_err(|e| read_error(path, e))?
+        .map_err(|e| read_error(display, e))?
         .is_file()
     {
-        return Err(refuse(path));
+        return Err(refuse(display));
     }
-    let link = std::fs::symlink_metadata(path).map_err(|e| read_error(path, e))?;
+    let link = std::fs::symlink_metadata(path).map_err(|e| read_error(display, e))?;
     let resolved = if link.file_type().is_symlink() {
-        std::fs::canonicalize(path).map_err(|e| read_error(path, e))?
+        std::fs::canonicalize(path).map_err(|e| read_error(display, e))?
     } else {
         path.to_path_buf()
     };
-    let markdown = markdown_name(&resolved).ok_or_else(|| refuse(path))?;
+    let markdown = markdown_name(&resolved).ok_or_else(|| refuse(display))?;
     // The file may be swapped (for a symlink, a FIFO, another file) between
     // these checks and the open: the open doesn't follow a symlink or block,
     // and what was opened must be the regular file that was checked.
-    let checked = std::fs::symlink_metadata(&resolved).map_err(|e| read_error(path, e))?;
+    let checked = std::fs::symlink_metadata(&resolved).map_err(|e| read_error(display, e))?;
     if !checked.is_file() {
-        return Err(refuse(path));
+        return Err(refuse(display));
     }
     let f = match open_no_follow(&resolved, false) {
         Ok(f) => f,
-        Err(e) if is_symlink_error(&e) => return Err(refuse(path)),
-        Err(e) => return Err(read_error(path, e)),
+        Err(e) if is_symlink_error(&e) => return Err(refuse(display)),
+        Err(e) => return Err(read_error(display, e)),
     };
-    let meta = f.metadata().map_err(|e| read_error(path, e))?;
+    let meta = f.metadata().map_err(|e| read_error(display, e))?;
     if !meta.is_file() {
-        return Err(refuse(path));
+        return Err(refuse(display));
     }
     if !same_file(&checked, &meta) {
-        return Err(changed(path));
+        return Err(changed(display));
     }
     if meta.len() > MAX_INPUT {
         return Err(FileError::TooLarge);
     }
     let text = read_bounded(f)?;
-    Ok(from_text(path, &text, markdown))
+    let mut file = from_text(path, &text, markdown);
+    file.display = display.to_string();
+    Ok(file)
+}
+
+impl File {
+    /// Whether `bytes` are the bytes this file was read from: its byte
+    /// order mark, then each line with its own ending. Compared as they
+    /// stream, without a copy.
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        self.matches_reader(bytes).unwrap_or(false)
+    }
+
+    /// [`File::matches`] for what `r` reads, through a 64 KB buffer: at
+    /// most one buffer past the first difference is read, and nothing is
+    /// kept.
+    pub fn matches_reader(&self, r: impl std::io::Read) -> std::io::Result<bool> {
+        use std::io::BufRead;
+        let mut r = std::io::BufReader::with_capacity(1 << 16, r);
+        let bom: &[u8] = if self.bom { b"\xEF\xBB\xBF" } else { b"" };
+        let parts = std::iter::once(bom).chain(
+            self.lines
+                .iter()
+                .zip(&self.endings)
+                .flat_map(|(l, e)| [l.as_bytes(), e.as_bytes()]),
+        );
+        for mut part in parts {
+            while !part.is_empty() {
+                let buf = r.fill_buf()?;
+                let n = buf.len().min(part.len());
+                if n == 0 || buf[..n] != part[..n] {
+                    return Ok(false);
+                }
+                r.consume(n);
+                part = &part[n..];
+            }
+        }
+        Ok(r.fill_buf()?.is_empty())
+    }
 }
 
 pub fn from_text(path: &Path, text: &str, markdown: bool) -> File {
@@ -994,16 +1293,73 @@ pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_file_matches_exactly_the_bytes_it_was_read_from() {
+        let cases: [(&str, &[u8], bool); 8] = [
+            ("bom.vx", b"\xEF\xBB\xBFx = 1\n", false),
+            ("crlf.vx", b"x = 1\r\ny = 2\r\n", false),
+            ("mixed.vx", b"x = 1\r\ny = 2\nz = 3", false),
+            ("cr.vx", b"x = 1\ny = 2\r", false),
+            ("crcr.vx", b"x = 1\r\r\ny\r = 2\r\r", false),
+            ("bare.vx", b"x = 1", false),
+            ("empty.vx", b"", false),
+            (
+                "doc.md",
+                b"# Notes\r\n\nprose\n\n```vinex\nx = 1\n```\n\ntext\n\n```vinex isolated\ny = 2\n```",
+                true,
+            ),
+        ];
+        for (name, bytes, markdown) in cases {
+            let text = std::str::from_utf8(bytes).unwrap();
+            let f = from_text(Path::new(name), text, markdown);
+            assert!(f.matches(bytes), "{name}");
+            // Any other bytes don't: one more, one fewer, one changed.
+            let mut longer = bytes.to_vec();
+            longer.push(b'\n');
+            assert!(!f.matches(&longer), "{name} + 1");
+            if let Some((_, shorter)) = bytes.split_last() {
+                assert!(!f.matches(shorter), "{name} - 1");
+                let mut other = bytes.to_vec();
+                *other.last_mut().unwrap() ^= 1;
+                assert!(!f.matches(&other), "{name} changed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_is_compared_as_it_streams_in_pieces() {
+        // A reader that gives at most 7 bytes at a time: lines span reads,
+        // and the file spans several 64 KB buffers.
+        struct Trickle<'a>(&'a [u8]);
+        impl std::io::Read for Trickle<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(7).min(self.0.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let text: String = (0..20_000).map(|i| format!("x{i} = {i}\r\n")).collect();
+        let f = from_text(Path::new("big.vx"), &text, false);
+        assert!(f.matches_reader(Trickle(text.as_bytes())).unwrap());
+        let mut other = text.clone().into_bytes();
+        other[150_000] ^= 1;
+        assert!(!f.matches_reader(Trickle(&other)).unwrap());
+        assert!(!f
+            .matches_reader(Trickle(&other[..other.len() - 1]))
+            .unwrap());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_file_renamed_over_while_checked_says_it_changed() {
         let e = std::io::Error::from_raw_os_error(libc::EINVAL);
-        match read_error(Path::new("x.vx"), e) {
+        match read_error("x.vx", e) {
             FileError::Path(m) => assert_eq!(m, "`x.vx` changed while vinex was reading it"),
             other => panic!("{other:?}"),
         }
         let e = std::io::Error::from_raw_os_error(libc::ENOENT);
-        assert!(matches!(read_error(Path::new("x.vx"), e), FileError::Io(_)));
+        assert!(matches!(read_error("x.vx", e), FileError::Io(_)));
     }
 
     fn edit(line: usize, start: usize, end: usize, text: &str) -> Edit {
