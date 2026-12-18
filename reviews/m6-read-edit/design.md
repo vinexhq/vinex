@@ -371,3 +371,27 @@ another line exists until `calc` removes it (SPEC §11.1's `x = 1 +  # => 99` / 
 The meaning check keeps it, so say whether it is aligned and whether its lead counts.
 
 **Verdict:** no blockers. R1 and R2 are should-fix, R3–R6 are nits.
+
+### Resolution (draft 3)
+
+- **R1** Fixed, D15 updated: a header over 80 sets only its own cell and the separator
+  (rule 7); at 80 the corpus is still byte-identical (§10 Q4, re-run), where a 40 limit
+  squeezed §9.5's 63- and 41-wide headers. The residual can't be removed by any rule
+  that pads at all (the minimum width 3 alone grows a 49 MB table of 1-wide cells past
+  50 MB), so §14.7 "Size" now states it with your 800,000-row shape (about 20 MB → 70 MB,
+  `limit`, file left valid), and §5 times that shape and a 1,000-wide header that now
+  formats. D15 gains option (c), a no-padding fallback, rejected (layout depending on
+  size, and still not bounded).
+- **R2** Fixed: case 15 gives `seat_price=29`.
+- **R3** Fixed: §1.3 says every diagnostic of `add`/`delete`, stale annotations of the
+  file as read included, is at its line in the file when the command ends; a stale cell
+  in a deleted row isn't reported. Case 11a adds your line-27 scenario (line 26).
+- **R4** Fixed: §3.1's `explain` text keeps as written any reference resolving to a
+  tested row (innermost or enclosing, §9.5 steps 1–2, `@name` reaching one), and any
+  other reference reached with more than one value; case 4a is §9.6's `active`.
+- **R5** Fixed by removing the cost rather than rewording: the recorder runs during the
+  one evaluation of the explained value, keyed to its frame (§2), so `explain` takes
+  `get`'s steps; §5 adds the `ROWS(t where amount > 5)` shape with the `--max-steps`
+  check.
+- **R6** Fixed: rule 6 keeps an annotation on a declaration's other line (stale) as
+  written, unaligned, its lead not counted.

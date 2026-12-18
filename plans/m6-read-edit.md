@@ -1,8 +1,9 @@
 # M6 — Read and edit commands
 
-- **Status:** draft 2, for sign-off (§13). Draft 1's adversarial review
-  (`reviews/m6-read-edit/design.md`: 2 blockers, 11 should-fix, 11 nits) is resolved
-  here; its Resolution section says where.
+- **Status:** draft 3, for sign-off (§13). The adversarial review
+  (`reviews/m6-read-edit/design.md`: draft 1's 2 blockers, 11 should-fix, 11 nits;
+  draft 2's re-review, 2 should-fix, 4 nits) is resolved here; its Resolution sections
+  say where.
 - **Date:** 2026-12-18
 - **Roadmap:** `plans/roadmap-0.1.md`, milestone M6: "One phase per capability, each with
   its MCP tool: `explain`; `query`; `add` and `delete`; `fmt` (with a fuzz target
@@ -363,7 +364,10 @@ $ echo $?
 ```
 
 Positions are in the file as it is on disk when the command ends (line 8 before the
-write, 9 after). An error in the refused new row has no position and is named by its
+write, 9 after), for every diagnostic: the would-be errors and the stale annotations of
+the file as read alike (a stale `total_mrr` at line 27 is reported at line 26 after
+`delete` removed line 24, at 28 after `add`). A stale computed cell in a deleted row
+is not reported. An error in the refused new row has no position and is named by its
 cell (`staff[3].rate`). D4 compares errors only: a value that reads the table by
 position (`staff[1].cost`, `staff[-1]`) and now reads another row is not detected
 (non-goal, §11.1). Other refusals (`usage`, exit 2, nothing written):
@@ -731,14 +735,17 @@ Each phase adds its tool's words; this is the text at the end of phase 4.
   MCP "build the report, then write" order.
 - `src/explain.rs` (new): the references of a formula and the substituted text. A
   reference is a `Name`, `$name`, `@name` node, a member/index chain rooted in one
-  (`customers.mrr`, `subs[n].plan`), a `prev(…)` or `row()` call. One `Evaluator`
-  evaluates the explained value; then its formula is evaluated once more in its own
-  context (`eval_at`) with a **read recorder**: each reference node of that formula's
-  AST that this evaluation reaches records its value (D14). Everything it reads is
-  already memoised, so the second evaluation costs about the formula's own size; a
-  node the evaluation never reaches (an `IF` branch not taken, the right side of a `??`
-  whose left had a value) records nothing. The recorder is an `Option` checked at
-  reference nodes only, `None` for every other command (U1). The stale check then
+  (`customers.mrr`, `subs[n].plan`), a `prev(…)` or `row()` call. A fresh `Evaluator`
+  evaluates the explained value **once**, with a **read recorder** keyed to it: a
+  reference node of its formula records its value only when it is evaluated in the
+  explained value's own frame (a column formula's nodes are shared by every row, so
+  `prev` evaluating `cash[1].balance` while explaining `cash[2].balance` records
+  nothing), and only when it resolves outside every row being tested (D14). A node the
+  evaluation never reaches (an `IF` branch not taken, the right side of a `??` whose
+  left had a value) records nothing; a node reached with more than one value is
+  dropped from the record. So `explain` costs `get`'s steps, not twice them (a
+  `where` over 1,000,000 rows is tested once, §5). The recorder is an `Option` checked
+  at reference nodes only, `None` for every other command (U1). The stale check then
   continues in the same `Evaluator`, so the file is evaluated once in all. The formula
   text is rebuilt from the source with comments removed and each line break, with the
   indentation around it, made one space (none after `(` or `[` and before `)` or
@@ -798,8 +805,12 @@ New paragraphs after `set`'s, one per command:
   one, `prev(…)`, `row()` — is replaced by its value's display when evaluating **this
   formula** read it (not when only a value it read did); a reference this evaluation
   didn't read (in a branch `IF` didn't take, right of a `??` whose left had a value)
-  stays as written, and so do a table, a column of the row being tested, a function's
-  name and a unit. A display starting with `-` is put in parentheses; one longer than
+  stays as written, and so do: a reference that resolves to a row being tested (a
+  column of the row a `where`, `[…]` or `sort by` tests, the innermost or an enclosing
+  one, [§9.5](#95-name-resolution-inside-a-row) steps 1–2, and `@name` reaching such a
+  row); any other reference evaluated with more than one value; a table, a function's
+  name and a unit. `@name` reaching the explained cell's own row has one value and is
+  replaced. A display starting with `-` is put in parentheses; one longer than
   200 characters is cut with `…`." Errors and exit code as `get` of that one name; a
   declaration with a static error as §1.1.
 - **query.** The expression must give a table (`error[usage]` otherwise, naming its
@@ -945,14 +956,18 @@ CLI's output, item 2). Full text, to be written into SPEC in phase 4:
 >    a line the declaration continues on; that line's text before the annotation (its
 >    spaces and tabs at the end left out) is its **lead**. Each annotation starts two
 >    spaces after the widest lead in the block; an annotation whose lead is wider than
->    80 starts two spaces after its lead and doesn't count for the block's width.
+>    80 starts two spaces after its lead and doesn't count for the block's width. An
+>    annotation on another line of a declaration (stale; `calc` removes it,
+>    [§11.1](#111-annotations)) is kept as written: not aligned, and its lead doesn't
+>    count.
 > 7. **Tables.** Each row is written `| a | b |`: one space each side of each cell, the
 >    cell's text without its surrounding spaces and tabs, escapes kept, padded to the
->    column's width — the widest of its header (whatever its width) and those of its
->    cells no wider than 40, at least 3 — as the separator row aligns it (a cell wider than the column isn't padded):
->    `---` and `:--` pad on the right, `--:` on the left, `:-:` on both sides (one more
->    on the right when odd). The separator row is written
->    with dashes to the column's width and its colons. A table without one gets one,
+>    column's width — the widest of its header if no wider than 80, and of its cells
+>    no wider than 40; at least 3 — as the separator row aligns it: `---` and `:--` pad
+>    on the right, `--:` on the left, `:-:` on both sides (one more on the right when
+>    odd). A cell wider than the column isn't padded. A header wider than 80 sets the
+>    width of its own cell and of the separator below it only. The separator row is
+>    written with dashes to that width and its colons. A table without one gets one,
 >    `---` in each column. A row with fewer cells than the header gets empty cells, and
 >    its closing pipe; a row comment follows the closing pipe after two spaces. The
 >    `table name` line keeps its text.
@@ -965,7 +980,12 @@ CLI's output, item 2). Full text, to be written into SPEC in phase 4:
 >
 > **Size.** Formatted text larger than 50 MB, the file limit
 > ([§14.6](#146-limits-and-safety)), is a `limit` error and nothing is written; `fmt`
-> finds it out before building the text.
+> finds it out before building the text. The limits of rules 6–8 bound what one line
+> or cell costs the others, but padding still grows a table by up to 80 columns a
+> cell, so a large table of short cells can pass 50 MB: 800,000 rows of
+> `| c123 | 42 | 3 |` (about 20 MB) under [§9.5](#95-name-resolution-inside-a-row)'s
+> 63-wide `customer_total = …` header format to about 70 MB. Such a file stays valid
+> and is left as it is; `fmt --check` reports the same `limit` (exit 1).
 >
 > **Meaning.** Before writing, `fmt` reads its text back: the same declarations, in the
 > same order, with the same names, expressions (built-in names compared in any case,
@@ -1024,7 +1044,7 @@ What roadmap §7 and SPEC §14.6/§15.5 say holds for the new commands; the new 
 | Text from the file in output | `explain` echoes formulas, descriptions and displays; `query` cells: escaped as every output (§14.6); prompt injection stays the client's concern (§15.5) | E2E 6 (a raw U+200B in a description) |
 | Values an agent writes | `add` reads values as `set --write` does: one line; control and invisible characters written as escapes in quoted text, never raw; the cells read back as given | E2E 15 |
 | Resource limits | `explain`, `query`, `add`, `delete` evaluate under `--max-steps`/memory/`--timeout`; `fmt` charges a step per line; out of a limit: `resource`, nothing written | E2E 28 |
-| A valid file formatted into one vinex can't read | Rules 6–8's width limits (40 for names and cells, 80 for annotation leads) bound what one wide line costs the others; formatted text over 50 MB is `limit`, found before the text is built | E2E 23f; unit test of the size bound; §5's N × W shapes |
+| A valid file formatted into one vinex can't read | Rules 6–8's width limits (40 for names and cells, 80 for annotation leads and headers) bound what one wide line costs the others; formatted text over 50 MB is `limit`, found before the text is built, and the file is left valid and unchanged (the residual case is stated in §14.7 "Size") | E2E 23f; unit test of the size bound; §5's N × W shapes |
 | Huge answers | `query`'s table is never cut: over `--max-output` it is `resource`, hinting `select`/`limit`; `deleted` and `fmt`'s `changes` capped at 1,000 in MCP | E2E 29 |
 | Mass deletion by an agent | `delete` refuses several rows without `all`; `vinex_delete` is `destructiveHint: true`, so clients may ask first | E2E 17, 31 |
 
@@ -1039,6 +1059,7 @@ Targets on the release build on the author's machine (times measured for `5b5240
 | Phase | Shape | Target |
 |---|---|---|
 | 1 | `explain x` where `x = SUM(t.v)` over a 1,000,000-row column, 10,000 other values reading it annotated in the file (the stale check reads them all) | ≤ 1.2 × `get x` on the same file (one `Evaluator`: the recorder's second evaluation of `x` reads the memo, and the stale check continues in it, §2); JSON under 2 KB (the list display stops at 10 items) |
+| 1 | `explain x` where `x = ROWS(t where amount > 5)` over a 1,000,000-row table | ≤ 1.2 × `get x`; and `--max-steps` set to just what `get x` needs is enough for `explain x` (the filter runs once, §2) |
 | 1 | `explain 't[-1].balance'` at the end of a 1,000,000-row `prev()` chain | ≤ 1.2 × `get` of the same cell (2.4 s, §10 Q2) |
 | 2 * | `query "t where amount > X sort by amount desc limit 10 select id, amount"` over a 1,000,000-row, 4-column table (24 MB) | ≤ 10 s (§10 Q2: 6.2 s with `get`, 5.8 s of it reading the file) |
 | 2 | `query t` returning 1,000,000 rows, `--json` | `source.rows` written in one pass; ≤ 1.5 × `get t --json` |
@@ -1049,7 +1070,8 @@ Targets on the release build on the author's machine (times measured for `5b5240
 | 4 | `fmt` of a 1,000,000-row table whose widest cell is in its last row | ≤ 6 s (`get 'ROWS(t)'` reads it in 2.2 s; `fmt` reads it twice, the meaning check) |
 | 4 * | **N × W**: `fmt` of a 1,000,000-row `\| id \| v \|` table (`\| 1234567 \| x \|`, 15 MB) with one `v` cell 45 characters wide | ≤ 6 s; output at most 2 bytes a row larger than the input (`x` padded to 3; the wide cell left out of the column's width, rule 7) |
 | 4 | **N × W**: `decls.vx` plus one annotated declaration whose lead is a 500-character list | ≤ 3 s; every other annotation keeps its column (the lead is over 80, rule 6) |
-| 4 | **N × W**: a 40 MB table whose header is 1,000 characters wide (formatted, over 50 MB) | `limit`, nothing written, ≤ the time of `check` on it + 10% (the size is summed before any text is built) |
+| 4 | **N × W**: a 1,000,000-row table whose computed column's header is 1,000 characters wide | ≤ 6 s; only the header and separator rows grow (rule 7, header over 80) |
+| 4 | **N × W**, the residual (§14.7 "Size"): 800,000 rows of `\| c123 \| 42 \| 3 \|` under SPEC §9.5's 63-wide header (about 20 MB; formatted, about 70 MB) | `limit`, nothing written, ≤ the time of `check` on it + 10% (the size is summed before any text is built) |
 
 Each phase's implementer times its shapes before review and records them in the
 Handover.
@@ -1104,6 +1126,8 @@ D4's comparison; `fmt` its meaning check).
 - `tb.vx`: `# vinex 0.1`, `d = 2026-01-01`, `table t`, `| k | since: date |`,
   `| - | ---------- |`, `| a | 2025-01-01 |`, `| b |            |`.
 - `u.vx`: §1.4 (no version line, no separator).
+- `active.vx`: the last `vinex isolated` block of SPEC §9.6 as of `5b52405` (`get
+  active.vx active` gives `[1, 3]`, *observed*).
 - `ml.vx`: `# vinex 0.1`, `a = 2 * 1  # => 2`, `b = (2 +`, `  3)  # => 5`,
   `longer_name = a + b  # => 7` (`calc --check` exits 0, *observed*).
 - `conf.vx`: `price = 1`, `prіce = 2` (Cyrillic `і`, no version line).
@@ -1158,6 +1182,7 @@ phase that delivers its tool.
 | 2 | 1 | `explain pricing.vx ltv --json` | stdout exactly §1.1's JSON (one line) |
 | 3 | 1 | `explain c.vx total` | stdout the three lines of §1.1, stderr the `div-zero` diagnostic, exit 1 |
 | 4 | 1 | `explain cash.vx 'cash[2].balance'`; `'cash[1].balance'`; `explain if.vx x`, and its `--json` | §1.1's three blocks (`opening` and `b` as written); `reads` of `x` is `a` alone; of `cash[1].balance`, `prev(balance)` with `name` `null` and `display` `blank` |
+| 4a | 1 | `explain active.vx active`, and `--json` | stdout `active = (customers where ROWS(orders where customer == id) > 0).id` then `       = [1, 3]`, no line with values (`customer` and `id` resolve to tested rows, the rest are tables); `reads` `[]` |
 | 5 | 1 | `explain pricing.vx prise`; `customers`; `'customers[2]'`; `customers.mrr`; `'ltv * 2'`; `'customers[seats > 20].mrr'`; `'customers[plan == "x"].mrr'`; `'customers[9].mrr'`; `explain tb.vx 't[since > d].k'` | each exit 2, stderr §1.1's refusal for it, stdout empty |
 | 5a | 1 | a scratch `s.vx`: `# vinex 0.1`, `b = 1 +* 2`, `c = 2`; `explain s.vx b` | stdout `b = 1 +* 2` and `  = !parse`; stderr the `parse` error as `get s.vx b` prints it (`s.vx:2:8: error[parse]: expected a value, found` `` `*` ``, `affects: b`); exit 1 |
 | 6 | 1 | a scratch `d.vx` whose description line is `# note` U+200B ` here` (raw, three bytes `e2 80 8b`; `check` accepts it), above `label = 1`; `explain d.vx label` | stdout's description line `# note\u{200b} here`, escaped as `inputs` prints it today; no `e2 80 8b` anywhere in stdout; exit 0 |
@@ -1166,11 +1191,11 @@ phase that delivers its tool.
 | 9 | 2 | `query pricing.vx ltv`; `query pricing.vx 'nosuch where x > 1'` | exit 2, §1.2's refusal; exit 1, `unknown-name` as `get` reports it |
 | 10 | 3 | `add pricing.vx customers plan=startup seats=5 seat_price=29` | stdout `added row 4 to customers (mrr = 145 USD/month)`, stderr the saved line, exit 0; the file equals the fixture with §1.3's line inserted as line 26, every other byte identical; `calc --check` then lists only line 28 |
 | 11 | 3 | the same with `--json` | §1.3's JSON, `warnings` `[]` (the four row Values as `get 'customers[4]' --json` prints them afterwards) |
-| 11a | 3 | `add` on a copy of `pricing.vx` whose line 14 reads `# => 700 USD`; then `add -` of `pricing.vx` | the stale warning for line 14 alone (the file as read), not line 28's; with `-`: stdout the document, `added row 4 …` on stderr, no `saved` line |
+| 11a | 3 | `add` on a copy of `pricing.vx` whose line 14 reads `# => 700 USD`; `delete 'customers[plan == "team"]'` on a copy whose line 27 reads `# => 1 USD/month`; then `add -` of `pricing.vx` | the stale warning for line 14 alone (the file as read), not line 28's; the delete's `1 stale annotation (line 26)` (the line after the write; `--json`: `line` 26, message `` `1 USD/month` → `4,276 USD/month` ``, the value as read); with `-`: stdout the document, `added row 4 …` on stderr, no `saved` line |
 | 12 | 3 | `add` of §1.3's refusals (unknown column, computed column, unknown table, nothing, twice); the override form | exit 2 and the messages, file byte-identical; the override (`plan=x seats=1 'mrr= =600 USD/month'`): exit 0, the line `\| x    \|     1 \|                       \|           =600 USD/month \|` inserted as line 26 (D6). Without `seats=1` it is refused: the blank `seats` would make `big` a `blank` error (D4) |
 | 13 | 3 | `add team.vx staff name=ana rate=60 hours=1`; then with `--force` | §1.3: exit 2, file identical; then exit 1, the row written, the error at 9:12 |
 | 14 | 3 | `add notes.md timesheet who=cy hours=3` | `added row 3 to timesheet (cost = 150 USD)`; the line `\| cy  \|        3 \|               150 USD \|` inserted after `bo`'s, inside the block; prose and the skip block byte-identical |
-| 15 | 3 | `add pricing.vx customers 'plan=a<ESC>b' seats=1` (a raw ESC in the argument); then `'plan=a` + LF + `b'` | exit 0, the new row's `plan` cell written `"a\u{1b}b"` (as `set --write` writes it, *observed*), no raw ESC in the file; then exit 2, `` error[usage]: the value must be a single line ``, file identical |
+| 15 | 3 | `add pricing.vx customers 'plan=a<ESC>b' seats=1 seat_price=29` (a raw ESC in the argument; `seat_price` given so `mrr` isn't a `blank` error, D4); then `'plan=a` + LF + `b'` | exit 0, the new row's `plan` cell written `"a\u{1b}b"` (as `set --write` writes it, *observed*), no raw ESC in the file; then exit 2, `` error[usage]: the value must be a single line ``, file identical |
 | 16 | 3 | `delete pricing.vx 'customers[plan == "team"]'` | stdout `deleted row 2 of customers`; line 24 removed, nothing else changed |
 | 17 | 3 | `delete pricing.vx 'customers[seats > 20]'`; then `--all`; `'customers[plan == "x"]'` with and without `--all`; `'customers[9]'`; `customers` | §1.4's outputs and exit codes; files identical after each refusal and after the no-match `--all` |
 | 18 | 3 | `delete … --json` (the first) | `"warnings":[]`, `"deleted":[2],"table":"customers","written":true` as §1.4; `calc --check` afterwards lists lines 26 and 27 |
@@ -1315,17 +1340,19 @@ expression and prints it with `value::table_markdown` (the §14.2 example's exac
 review B1)
 *Tried:* the Q1 model with rules 6–8's limits (names over 40 and annotation leads over
 80 left out of their block's alignment; data cells over 40 left out of their column's
-width, the header always counted), on the Q1 corpus, compared byte for byte with the
+width; headers over 80 setting only their own cell and the separator), on the Q1 corpus, compared byte for byte with the
 unlimited output; then on a 2,000-row `| id | v |` table with one 45-character cell
 and on 2,000 annotated declarations plus one whose lead is a 150-item list.
 *Learned:*
 - **The corpus is unchanged** (SPEC, `examples/`, the nine `tests/builtins/` files,
   `messy.vx`): every output byte-identical. The widest annotated lines there
   (`text.vx`'s `TEXTJOIN` examples, leads up to 162) each sit alone in their block.
-- **The header must count whatever its width:** a first version that also limited
-  headers squeezed SPEC §9.5's `customer_total = SUM((orders where customer ==
-  @customer).amount)` column (63 wide) to `--:` under it. A wide header's cost is left to
-  the size bound.
+- **Headers need a higher limit than cells:** limiting them at 40 squeezed SPEC §9.5's
+  `customer_total = SUM((orders where customer == @customer).amount)` column (63 wide)
+  and §9.5's `balance = prev(balance) ?? opening + flow` (41) to 3-wide cells (draft 3,
+  review R1). At 80 the corpus is unchanged, and a header over 80 grows only its own
+  row and the separator (a 200-row table under a 185-wide header: idempotent, rows
+  `| 1   | x   | 3   |`).
 - Both shapes stay idempotent; the wide cell's row is unpadded and the other rows keep a
   3-wide column (24,979 → 30,092 bytes, all from `x` → `x  ` and the `id` column);
   the declarations keep their column.
@@ -1357,7 +1384,7 @@ and on 2,000 annotated declarations plus one whose lead is a 150-item list.
 
 | # | Unknown | Resolution |
 |---|---|---|
-| U1 | Whether the read recorder (§2) reaches every reference form (`customers.mrr` as a column, `t[pred].col` after the condition, `prev(col, k)`, `@name` inside `where`) and costs nothing measurable for the other commands | Phase 1's first tests, one per form; `get`'s timings on the §5 shapes before and after (no more than 2% slower). Fallback for a form the recorder can't reach: leave it as written and out of `reads` (never a value it didn't read) |
+| U1 | Whether the read recorder (§2) reaches every reference form (`customers.mrr` as a column, `t[pred].col` after the condition, `prev(col, k)`, `@name` inside `where`), tells the explained frame from another row's frame of the same column formula, tells a tested row's column from an outer name, and costs nothing measurable for the other commands | Phase 1's first tests, one per form; `get`'s timings on the §5 shapes before and after (no more than 2% slower). Fallback for a form the recorder can't reach: leave it as written and out of `reads` (never a value it didn't read) |
 | U2 | What `doc.rs` must start recording for `fmt` (separator alignment kinds, declaration line ranges, grid cell lines) without slowing parsing | Phase 4's first task, with the parse timings of `decls.vx` and the 1,000,000-row table before and after (no more than 5% slower) |
 | U3 | Idempotence and meaning beyond the POC's corpus (CRLF, BOM, tabs, indented fences, wide characters) | The fuzz target (§6) and unit tests per rule; any rule the fuzzer breaks is fixed in the rule text and SPEC in the same phase |
 | U4 | Insertion into Markdown blocks: every way a block can be indented maps back | Phase 3's engine tests: fences indented 0–3 spaces, a tab under one (refused as `set --write` is) |
@@ -1414,7 +1441,7 @@ Changed:
 | D12 | SPEC and examples under `fmt` | (a) `examples/`, SPEC §3 / Appendix B and the README's first look laid out canonically and checked (`fmt --check`, case 23b); the rest of SPEC keeps its layout, only idempotent and meaning-preserving; D9's `PREV`/`ROW` spelling applies to all of SPEC; (b) all of SPEC canonical | **(a)**: SPEC shows non-canonical input on purpose (§9.1) |
 | D13 | Version | (a) `0.1.0-alpha.3` at the end of phase 4, released after merge (H2); (b) stay at alpha.2 | **(a)**: the npm and Homebrew configs then get the new tools; the README pins follow (M5 case 27) |
 | D14 | What `explain` substitutes (review S2) | (a) the references evaluating **this formula** read, recorded while it is evaluated (§2); (b) any reference whose value is in the memo after evaluating it, i.e. read by it or by anything it read | **(a)**: what an agent reads as "the values used" is exactly that; (b) shows `IF(-5 > 0, 5, 0)` for `x = IF(a > 0, b, 0)` because `a` read `b`, and lists `b` in `reads` though `x` never read it. (a) costs one more evaluation of the one formula, from the memo |
-| D15 | Bounding `fmt`'s padding (review B1) | (a) width limits: names over 40 and annotation leads over 80 left out of their block's alignment, data cells over 40 out of their column's width (headers always count), plus a 50 MB `limit` on the formatted text, checked before it is built; (b) the 50 MB `limit` alone; (c) no bound | **(a)**: (b) keeps one wide cell from breaking the file but still lets it pad a million rows (54 MB → refused: a valid file `fmt` can't format); (c) can write a file vinex then refuses (`limit` at line 1). The limits change nothing in SPEC, `examples/` or `tests/builtins/` (§10 Q4); they are contract (§14.7) |
+| D15 | Bounding `fmt`'s padding (review B1, R1) | (a) width limits: names over 40 and annotation leads over 80 left out of their block's alignment, data cells over 40 out of their column's width, a header over 80 sets only its own cell and the separator; plus a 50 MB `limit` on the formatted text, checked before it is built, with the residual case stated in §14.7 (a large table of short cells under a header up to 80 wide); (b) the 50 MB `limit` alone; (c) (a), and over 50 MB fall back to no padding at all; (d) no bound | **(a)**: no bound short of padding nothing removes the residual (even the minimum width 3 can push a 49 MB table of 1-wide cells over); (a) makes it need hundreds of thousands of rows, and leaves the file valid and unchanged. (b) lets one wide cell refuse a million-row file; (c) makes a file's layout depend on its size, and can still pass 50 MB (`x=1` → `x = 1`); (d) can write a file vinex then refuses (`limit` at line 1). The limits change nothing in SPEC, `examples/` or `tests/builtins/` (§10 Q4); they are contract (§14.7) |
 
 ### Settled (done as described unless you object)
 
