@@ -188,6 +188,8 @@ pub struct TableDecl {
     pub rows: Vec<Vec<Cell>>,
     pub shapes: Vec<RowShape>,
     pub line: usize,
+    /// The header row's line.
+    pub header: usize,
     pub desc: Vec<String>,
     pub section: Option<String>,
 }
@@ -2196,6 +2198,7 @@ impl<'a> Builder<'a> {
             rows: table_rows,
             shapes,
             line: no,
+            header: hl_no,
             desc,
             section,
         });

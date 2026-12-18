@@ -711,6 +711,21 @@ pub fn display_brief(v: &Value, reg: &Registry) -> String {
     out.text
 }
 
+/// The display of `v`, cut with `…` after `chars` characters.
+pub fn display_within(v: &Value, reg: &Registry, chars: usize) -> String {
+    let mut out = Shown {
+        text: String::new(),
+        cap: 4 * chars,
+        seen: HashMap::new(),
+    };
+    write_display(&mut out, v, reg, 0, &mut Vec::new());
+    if let Some((at, _)) = out.text.char_indices().nth(chars) {
+        out.text.truncate(at);
+        out.text.push('…');
+    }
+    out.text
+}
+
 /// `s` quoted for a message, as [`display_brief`] shows a text: cut with
 /// `…` after about 1,000 bytes, without quoting the rest; shown whole, with
 /// its closing quote, when it fits.

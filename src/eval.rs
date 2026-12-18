@@ -109,6 +109,9 @@ pub struct Evaluator<'d> {
     /// offset (for the static resolution's tests).
     #[cfg(test)]
     pub(crate) resolved: RefCell<std::collections::HashSet<(usize, usize)>>,
+    /// `explain`'s read recorder (design D14): `None` for every other
+    /// command, and checked at reference nodes only.
+    pub(crate) recorder: Option<crate::explain::Recorder>,
 }
 
 /// Static `ref` errors by (source, node): the document's, once looked
@@ -261,6 +264,7 @@ impl<'d> Evaluator<'d> {
             lit_raised: RefCell::default(),
             #[cfg(test)]
             resolved: RefCell::new(Default::default()),
+            recorder: None,
         }
     }
 
@@ -547,6 +551,20 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// The formula a key evaluates, if it has one that parses: the
+    /// expression, its source, and where the formula starts in the source's
+    /// text (after a value's `=`).
+    pub(crate) fn formula_of(&self, key: Key) -> Option<(&Expr, usize, usize)> {
+        let (Ok(e), src) = self.key_expr(key)? else {
+            return None;
+        };
+        let from = match key {
+            Key::Val(_) => self.source(src).text.find('=').map_or(0, |k| k + 1),
+            _ => 0,
+        };
+        Some((e, src, from))
+    }
+
     /// A key's value when it needs no evaluation: data cells, empty cells
     /// and formulas that didn't parse.
     fn immediate(&self, key: Key) -> Option<Value> {
@@ -662,6 +680,11 @@ impl<'d> Evaluator<'d> {
         // What an expression is, it is reported as: `t[-1].b` is that cell.
         if m.active.len() == 1 && m.root == Some((f, id)) {
             m.direct = Some(key);
+        }
+        if self.recorder.is_some() {
+            if let Some((r, i)) = self.recorded(m, f, id) {
+                r.reading(i, key);
+            }
         }
         match self.read(m, key) {
             Read::Now(v) => self.done(m, f, id, v),
@@ -1555,8 +1578,45 @@ impl<'d> Evaluator<'d> {
             );
         }
         let v = self.locate(v, frame.scope.ctx.src, frame.ast[id].span());
+        if self.recorder.is_some() {
+            if let Some((r, i)) = self.recorded(m, f, id) {
+                r.saw(i, &v);
+            }
+        }
         self.saw(m, &v);
         m.vals.push(v);
+    }
+
+    /// Whether frame `f` evaluates the formula `explain` records, for the
+    /// key it explains (another row of the same column formula doesn't).
+    fn recording(&self, m: &Machine, f: u32) -> Option<&crate::explain::Recorder> {
+        let r = self.recorder.as_ref()?;
+        let explained = r.is_formula(m.frames[f as usize].ast)
+            && m.active.last().and_then(|a| a.key) == Some(r.key());
+        explained.then_some(r)
+    }
+
+    /// The recorder and the reference node `id` of frame `f` is, when what
+    /// it reads is recorded: in the explained key's own evaluation, and
+    /// not a column of a row being tested (§9.5 steps 1–2; `@name` reaching
+    /// such a row).
+    fn recorded(
+        &self,
+        m: &Machine,
+        f: u32,
+        id: NodeId,
+    ) -> Option<(&crate::explain::Recorder, usize)> {
+        let r = self.recording(m, f)?;
+        let i = r.reference(id)?;
+        let tested = m.frames[f as usize].scope.tested.as_ref();
+        let in_tested = match r.root(i) {
+            crate::explain::Root::Name(n) => tested_rows(tested).any(|t| t.col(n).is_some()),
+            crate::explain::Root::At(n) => {
+                tested_rows(tested.and_then(|t| t.outer.as_ref())).any(|t| t.col(n).is_some())
+            }
+            crate::explain::Root::Free => false,
+        };
+        (!in_tested).then_some((r, i))
     }
 
     /// Starts evaluating node `id`: computes a leaf, or schedules the first
@@ -1569,7 +1629,9 @@ impl<'d> Evaluator<'d> {
         let scope = m.frames[f as usize].scope.clone();
         let ctx = scope.ctx;
         if let (Some((t, _)), None, None) = (ctx.row, &scope.tested, &scope.params) {
-            if self.invariant_parts(ast, t)[id.index()] {
+            // `explain` records what its formula's own evaluation reads.
+            let recording = self.recorder.is_some() && self.recording(m, f).is_some();
+            if !recording && self.invariant_parts(ast, t)[id.index()] {
                 let key = (ast as *const Expr as usize, id.index());
                 if let Some(v) = self.invariant.borrow().get(&key) {
                     return self.done(m, f, id, v.clone());
