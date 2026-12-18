@@ -221,3 +221,68 @@ declarations … as §14.6 states". Today's §14.6 says only "lines not separate
 line". Headings and other declarations are new rules.
 
 ## Resolution
+
+Draft 2 of `plans/m6-read-edit.md` addresses every finding; none is rejected. Outputs
+changed in draft 2 were re-run on the `5b52405` debug build where a command exists today
+(`set`, `get`, `inputs`, `check`, `calc`).
+
+- **B1** Fixed by D15 (new): SPEC §14.7 rules 6–8 leave names over 40, annotation leads
+  over 80 and data cells over 40 out of the alignment (headers always count), and a new
+  "Size" rule makes formatted text over 50 MB a `limit` error, summed before the text is
+  built (§3.6, §2). §5 gains three N × W shapes; §10 Q4 shows the limits change nothing
+  in SPEC, `examples/` or `tests/builtins/`; threat model row, fuzz seed, case 23f.
+- **B2** Fixed in §3.6 "Meaning" and §6 assertion (2): diagnostics and error values are
+  compared by code, severity, names and line taken through `fmt`'s line map, never by
+  column or message/hint text; other value JSON exactly. `conf.vx` and `c.vx` without a
+  version line are fuzz seeds; `conf.vx` is case 23d.
+- **S1** Fixed in rule 6: an annotation is on its declaration's last line, continuation
+  or not, and that line's lead counts for the block; rule 9 says so too. `ml.vx` is a
+  fixture, a seed and case 23e (`calc --check` on the result *observed* exit 0).
+- **S2** Fixed by D14 (new): only the references evaluating this formula read are
+  substituted and listed in `reads`, recorded by a re-evaluation of the one formula from
+  the memo (§2); `cash[2]`'s `opening` is now left as written (§1.1); `if.vx` example and
+  case 4; U1 reworded.
+- **S3** Fixed: `add`/`delete` report stale annotations as `set --write` does today
+  (*observed*): those of the file as read, not those the edit makes. §1.3/§1.4 JSON now
+  `"warnings":[]`; §3.5's §11.1 text; cases 11, 11a, 18, 20 updated.
+- **S4** Fixed: §12.1 is amended (§3.5): a refused `add`/`delete` has its `usage` error
+  first in JSON, followed by the would-be errors; in text they come first and the
+  refusal last (§1.3, D4).
+- **S5** Fixed: case 29 now uses the generated `big.vx` (1,500 rows, §8.1): the 1,000-item
+  cap under the default 4M `--max-output`, and a separate `--max-output 1K`
+  `vinex_delete` that is `resource` with the file untouched.
+- **S6** Fixed: `add` follows `set`: control and invisible characters are written as
+  escapes in quoted text (`"a\u{1b}b"`, *observed* with `set`), a line break is refused.
+  §1.3, §3.1, threat model and case 15 agree.
+- **S7** Fixed: `delete` writes the missing separator row (`| --- |`) first, as `add`
+  does (§1.4 with `u.vx`, result *observed* with `get`; §3.1; §7; case 18a).
+- **S8** Fixed: Goal 2, §1.3, SPEC's D4 paragraph and D4 now promise "no new errors
+  without `--force`"; positional reads that move to another row are a stated non-goal.
+- **S9** Fixed: one "Target rows" paragraph in §14.1 (§3.1), `set`'s current behaviour
+  (*observed*): out of range, no match, several matches, an erroring condition are all
+  `usage`, exit 2, for `set`, `explain` and `delete` (with or without `--all`). §1.1
+  lists `explain`'s; case 5 covers them.
+- **S10** Fixed: streams stated for `add`/`delete` (as `set --write`, *observed*,
+  including `-`) and `fmt` (as `calc`, report and summary on stderr) in §1.3, §1.5,
+  §3.1; cases 11a, 21, 23c assert them.
+- **S11** Fixed: §9's made-red table lists each fuzz assertion (idempotence, meaning with
+  the check off, the check failing) and the four starred `perf.py` cases (one planted
+  commit; `perf.py` names every case over its limit).
+- **N1** Fixed: the separator `add`/`delete` write is `| --- |` per column (§1.3, §3.1).
+- **N2** Fixed: a column's width for D6 is its separator cell's count of dashes and
+  colons, compact or not (§1.3, D6).
+- **N3** Fixed: §1.6's hints are `check_arguments`' exact text; the empty-`cells` hint
+  is marked as new code (`minProperties`).
+- **N4** Fixed: §1.1 adds the row and column refusals, `reads[].name` `null` for
+  `prev(…)` in row 1 and `row()`, and the static-error layout (`b = 1 +* 2`, case 5a).
+- **N5** Fixed: §3.8 and D12 say `PREV`/`ROW` apply to all of SPEC; only layout is
+  limited to §3 and Appendix B.
+- **N6** Fixed: the README's first look is changed to match and checked by
+  `fmt --check` (§3.8, case 23b, D12).
+- **N7** Fixed: one `Evaluator`; the stale check continues in it after the recorder
+  (§2, §5's phase-1 row).
+- **N8** Fixed: rule 4 is the operator in a formula; text, comments and text cells keep
+  `<>`.
+- **N9** Fixed: §3.1 states `--force`'s two meanings; D5's rationale reworded.
+- **N10** Fixed: `add` uses `set`'s read-back and its refusal message (§1.3, §3.1).
+- **N11** Fixed: D11 says which ends are today's §14.6 (blank lines) and which are new.
