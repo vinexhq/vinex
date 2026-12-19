@@ -1550,16 +1550,7 @@ fn explain_target(
         return Err((neither(), hint));
     }
     let expression = || {
-        // Quoted for a shell: in single quotes when double ones would
-        // change it.
-        let special = |c: char| matches!(c, '"' | '$' | '`' | '\\' | '!');
-        let quoted = if !name.contains(special) {
-            format!("\"{name}\"")
-        } else if !name.contains('\'') {
-            format!("'{name}'")
-        } else {
-            format!("'{}'", name.replace('\'', "'\\''"))
-        };
+        let quoted = shell_quoted(name);
         let msg = "explain takes a value or a table cell, not an expression".to_string();
         let hint = match surface {
             Surface::Cli => format!("for an expression, use `vinex eval -f {file} {quoted}`"),
@@ -1616,6 +1607,17 @@ fn explain_target(
             None => expression(),
         },
         _ => expression(),
+    }
+}
+
+/// `text` quoted for a POSIX shell: in double quotes, or in single ones
+/// when double ones would change it (`"`, `$`, `` ` ``, `\`, `!`).
+fn shell_quoted(text: &str) -> String {
+    let special = |c: char| matches!(c, '"' | '$' | '`' | '\\' | '!');
+    if !text.contains(special) {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
     }
 }
 
@@ -3234,5 +3236,14 @@ mod tests {
         );
         let targets = vec![("y".to_string(), Target::Value(1))];
         assert_eq!(read_back(&same, &c, &same, &c, &targets), Ok(()));
+    }
+
+    #[test]
+    fn an_expression_is_quoted_for_a_shell_as_it_is_written() {
+        assert_eq!(shell_quoted("ltv * 2"), "\"ltv * 2\"");
+        for text in ["a \"b\"", "$ltv", "`x`", "a\\b", "x!"] {
+            assert_eq!(shell_quoted(text), format!("'{text}'"), "{text}");
+        }
+        assert_eq!(shell_quoted("\"it's\""), "'\"it'\\''s\"'");
     }
 }

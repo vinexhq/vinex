@@ -4044,3 +4044,118 @@ fn every_command_in_help_has_a_row_in_spec_14_1() {
         );
     }
 }
+
+/// A file with one of each thing `explain` takes or refuses.
+const EXPLAINED: &str = "# vinex 0.1
+rate = 5
+fn double(x) = x * 2
+big = t where a > 0
+h = [7, 8]
+y = h[2] + 1
+
+table t
+| a | b       | c = a * rate |
+| - | -       | -            |
+| 1 | = a + 1 |              |
+| 3 |         | = 7          |
+
+grid g
+  A1: 1
+  B1: = A1 * 2
+";
+
+/// `vinex explain <file> <name> --json`'s `explain` object.
+fn explained_json(file: &Path, name: &str) -> serde_json::Value {
+    let (code, out, err) = vinex(&["explain", file.to_str().unwrap(), name, "--json"]);
+    assert_eq!(code, 0, "{name}: {out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    v["explain"].clone()
+}
+
+#[test]
+fn explain_says_what_kind_of_value_or_cell_it_explains() {
+    let f = temp_copy("kinds.vx", EXPLAINED);
+    let kind = |name: &str| {
+        explained_json(&f, name)["kind"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(kind("rate"), "input");
+    assert_eq!(kind("y"), "formula");
+    assert_eq!(kind("t[1].a"), "data");
+    assert_eq!(kind("t[1].b"), "cell-formula");
+    assert_eq!(kind("t[1].c"), "computed");
+    assert_eq!(kind("t[2].c"), "override");
+    // An override: what the column's formula gives instead, and where its
+    // `=` is.
+    let x = explained_json(&f, "t[2].c");
+    assert_eq!(x["column_formula"], "a * rate");
+    assert_eq!(x["column_value"]["display"], "15");
+    let line = EXPLAINED.lines().nth(11).unwrap();
+    assert_eq!(
+        (x["line"].as_u64(), x["col"].as_u64()),
+        (Some(12), Some(line.find('=').unwrap() as u64 + 1))
+    );
+    for name in ["rate", "y", "t[1].c"] {
+        assert!(
+            explained_json(&f, name).get("column_formula").is_none(),
+            "{name}"
+        );
+    }
+    // A blank data cell's formula is `blank`, and so is its value.
+    assert_eq!(explained_json(&f, "t[2].b")["formula"], "blank");
+    let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), "t[2].b"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (0, "t[2].b = blank\n", "")
+    );
+}
+
+/// `vinex explain <file> <name>`'s refusal: its stderr, after checking it
+/// exits 2 and prints nothing on stdout.
+fn explain_refusal(file: &Path, name: &str) -> String {
+    let (code, out, err) = vinex(&["explain", file.to_str().unwrap(), name]);
+    assert_eq!((code, out.as_str()), (2, ""), "{name}: {err}");
+    err
+}
+
+#[test]
+fn explain_refuses_what_is_not_a_value_or_a_table_cell() {
+    let f = temp_copy("refusals.vx", EXPLAINED);
+    let shown = f.display();
+    for (name, said) in [
+        (
+            "double",
+            "`double` is a function; explain a value that calls it".to_string(),
+        ),
+        (
+            "g",
+            "`g` is a grid; explain takes a value or a table cell".into(),
+        ),
+        (
+            "g.B1",
+            "`g.B1` is a grid cell; explain takes a value or a table cell".into(),
+        ),
+        (
+            "t[",
+            format!("`t[` is not a value or a table cell in {shown}"),
+        ),
+        ("nosuch[1].a", "no table `nosuch`".into()),
+        ("t[1].zz", "no column `zz` in `t`".into()),
+    ] {
+        assert_eq!(
+            explain_refusal(&f, name),
+            format!("error[usage]: {said}\n"),
+            "{name}"
+        );
+    }
+    // An expression's hint is the `eval` command for it, quoted for a shell.
+    assert_eq!(
+        explain_refusal(&f, "$rate * 2"),
+        format!(
+            "error[usage]: explain takes a value or a table cell, not an expression\n  \
+             hint: for an expression, use `vinex eval -f {shown} '$rate * 2'`\n"
+        )
+    );
+}
