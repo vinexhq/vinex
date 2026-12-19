@@ -9,6 +9,7 @@ pub mod emoji;
 pub mod eval;
 pub mod explain;
 pub mod files;
+pub mod fmt;
 pub mod functions;
 pub mod iso4217;
 pub mod lexer;
