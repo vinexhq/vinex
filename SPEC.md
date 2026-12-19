@@ -3157,8 +3157,8 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   written: `` error[limit]: `m.vx` would be larger than 50 MB, the most vinex
   reads; nothing was written ``, exit 2. A document printed in place of the
   file (`calc -`, `set - --write`, `add -`, `delete -`) is refused alike, and
-  nothing is printed. `fmt` (and `fmt -`) finds it out before building the
-  text, and it is the file's own `limit` error, exit 1: `` `m.vx` formatted
+  nothing is printed. `fmt` (and `fmt -`) finds it out before laying out
+  blocks and tables, and it is the file's own `limit` error, exit 1: `` `m.vx` formatted
   would be larger than 50 MB, the most vinex reads; nothing was written ``
   ([§14.7](#147-formatting)).
 - Writing commands (`calc`, `set --write`, `add`, `delete`) change only the
@@ -3205,14 +3205,17 @@ combining marks and other zero-width characters, 1 otherwise, as carets line up
    [§11.1](#111-annotations)) is kept as written: not aligned, and its lead doesn't
    count.
 7. **Tables.** Each row is written `| a | b |`: one space each side of each cell, the
-   cell's text without its surrounding spaces and tabs, escapes kept, padded to the
+   cell's text without its surrounding spaces and tabs, escapes kept (a data cell
+   that is only `#` is written `"#"`, the same text: padded, `| #   |` would start a
+   row comment, [§9.1](#91-syntax)), padded to the
    column's width — the widest of its header if no wider than 80, and of its cells
    no wider than 40; at least 3 — as the separator row aligns it: `---` and `:--` pad
    on the right, `--:` on the left, `:-:` on both sides (one more on the right when
    odd). A cell wider than the column isn't padded. A header wider than 80 sets the
    width of its own cell and of the separator below it only. The separator row is
-   written with dashes to that width and its colons. A table without one gets one,
-   `---` in each column. A row with fewer cells than the header gets empty cells, and
+   written with dashes to that width and its colons; cells it has beyond the
+   header's are dropped (the table reads none of them). A table without one gets
+   one, `---` in each column. A row with fewer cells than the header gets empty cells, and
    its closing pipe; a row comment follows the closing pipe after two spaces. The
    `table name` line keeps its text.
 8. **Grids.** Cell lines keep their text; the annotations of each run of cell and
@@ -3224,7 +3227,7 @@ combining marks and other zero-width characters, 1 otherwise, as carets line up
 
 **Size.** Formatted text larger than 50 MB, the file limit
 ([§14.6](#146-limits-and-safety)), is a `limit` error and nothing is written; `fmt`
-finds it out before building the text. The limits of rules 6–8 bound what one line
+finds it out before laying out blocks and tables (rules 6–8). The limits of rules 6–8 bound what one line
 or cell costs the others, but padding still grows a table by up to 80 columns a
 cell, so a large table of short cells can pass 50 MB: 800,000 rows of
 `| c123 | 42 | 3 |` (about 20 MB) under [§9.5](#95-name-resolution-inside-a-row)'s

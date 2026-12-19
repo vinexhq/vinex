@@ -721,7 +721,7 @@ impl Table {
                 continue;
             };
             texts.clear();
-            texts.extend(buf.iter().map(|&b| cell(&l.text, b, unit.reps(l.no))));
+            texts.extend(buf.iter().map(|&b| data_cell(&l.text, b, unit.reps(l.no))));
             let comment = c.map(|c| &l.text[c..]);
             each(Some(l.no), &mut |s| {
                 write_row(s, &texts, &self.widths, &self.aligns, comment)
@@ -768,7 +768,7 @@ fn plan_table(
             break;
         }
         for (k, &c) in buf.iter().enumerate() {
-            let w = width(&cell(&l.text, c, reps(l.no)));
+            let w = width(&data_cell(&l.text, c, reps(l.no)));
             if w <= CELL_MAX {
                 widths[k] = widths[k].max(w);
             }
@@ -831,6 +831,16 @@ fn cell<'a>(t: &'a str, (a, b): (usize, usize), reps: &[Rep]) -> Cow<'a, str> {
     match respelled(&t[..b], a, &reps) {
         Cow::Borrowed(s) => Cow::Borrowed(s.trim_matches([' ', '\t'])),
         Cow::Owned(s) => Cow::Owned(s.trim_matches([' ', '\t']).to_string()),
+    }
+}
+
+/// A data cell's text as rule 7 writes it: [`cell`], and a lone `#`
+/// written `"#"`, the same text, since padded (`| #   |`) it would start a
+/// row comment (§9.1).
+fn data_cell<'a>(t: &'a str, c: (usize, usize), reps: &[Rep]) -> Cow<'a, str> {
+    match cell(t, c, reps) {
+        c if c == "#" => Cow::Borrowed("\"#\""),
+        c => c,
     }
 }
 
@@ -1358,6 +1368,19 @@ big = ROWS(plans where seats > 20)  # => 1
                     | 1   |   2 |           | xxxxx |\n\
                     | 10  |   3 |    =7     | y     |  # note\n";
         assert_eq!(vx(text), want);
+    }
+
+    #[test]
+    fn a_data_cell_that_is_a_lone_hash_is_written_quoted() {
+        // Padded, `| #   |` would start a row comment (§9.1); `"#"` is the
+        // same text, as `add` and `calc` write it.
+        let text = "# vinex 0.1\ntable t\n| a | b | c |\n|---|--:|:-:|\n| 1 |#|\t #|\n";
+        let want = "# vinex 0.1\ntable t\n\
+                    | a   |   b |  c  |\n\
+                    | --- | --: | :-: |\n\
+                    | 1   | \"#\" | \"#\" |\n";
+        assert_eq!(vx(text), want);
+        assert_eq!(vx(want), want);
     }
 
     #[test]

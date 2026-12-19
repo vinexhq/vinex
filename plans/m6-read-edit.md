@@ -1574,3 +1574,13 @@ phase-01-explain.md`):
   `set --write` too; refusal wording for an empty table, an empty target, a column and
   `add`'s `col==value`; `delete` evaluates the document as read without the rows instead
   of parsing the edited text (internal).
+
+**Phase 4** (`phase-04-fmt.md`; reviewed, `reviews/m6-read-edit/phase-04-fmt.md`):
+- **A data cell that is only `#` is written `"#"`** (user-visible; review B1). §3.6's
+  rule 7 padded it to `| #   |`, which reads as a row comment (SPEC §9.1): the meaning
+  check refused such a file with `internal`. `"#"` is the same text, as `add` and `calc`
+  write it. SPEC §14.7 rule 7 says so.
+- Rule 7 also says that separator cells beyond the header's are dropped (the table
+  reads none of them), and "Size" that `fmt` finds a too-large result before laying out
+  blocks and tables (rules 6–8), not before building any text: lines rules 2–5 change
+  are built first, bounded by the input (review N3).

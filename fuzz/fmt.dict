@@ -1,5 +1,8 @@
 # libFuzzer dictionary for the fmt target: what its layout rules read.
 "|"
+"|#|"
+"|#"
+"| #"
 "| "
 " |"
 "---"
