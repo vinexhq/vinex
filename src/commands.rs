@@ -1390,8 +1390,9 @@ pub fn query(out: &mut Output, surface: Surface, arg: FileArg, expr: &str, json:
     }
     let shown = shown_errors(name, &v, &ev);
     let code = u8::from(!shown.is_empty());
-    // The declared table and its row numbers, 1-based, in one pass.
-    let source = match &v {
+    // For JSON: the declared table and its row numbers, 1-based, in one
+    // pass; then the errors and the value.
+    let source = |v: &Value| match v {
         Value::Table(t) => {
             let mut rows = String::with_capacity(8 * t.rows.len() + 2);
             rows.push('[');
@@ -1408,9 +1409,14 @@ pub fn query(out: &mut Output, surface: Surface, arg: FileArg, expr: &str, json:
         _ => "null".to_string(),
     };
     let report = json.then(|| {
+        let source = source(&v);
         let errors = errors_json(&shown, &ev, Some(&file.display));
         let room = out.room().saturating_sub(source.len());
-        (errors, value_json_text(&ev, &v, Some(&file.display), room))
+        (
+            source,
+            errors,
+            value_json_text(&ev, &v, Some(&file.display), room),
+        )
     });
     // The request's warnings: those raised before the stale check (§12.1).
     let raised = ev.warning_count();
@@ -1437,7 +1443,7 @@ pub fn query(out: &mut Output, surface: Surface, arg: FileArg, expr: &str, json:
     if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
     }
-    if let Some((_, value)) = &report {
+    if let Some((source, _, value)) = &report {
         if source.len() + value.len() > out.room() {
             // Larger than `--max-output`: never cut, never sent.
             out.overflow();
@@ -1446,7 +1452,7 @@ pub fn query(out: &mut Output, surface: Surface, arg: FileArg, expr: &str, json:
     }
     let (stale, warning) = stale_warnings(surface, &file, &doc, &ev);
     warnings.extend(stale);
-    if let Some((errors, value)) = report {
+    if let Some((source, errors, value)) = report {
         let fields = [("source", vec![source.as_str()]), ("value", vec![&value])];
         print_envelope(out, &errors, &warnings, &fields);
         return code;
