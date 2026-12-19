@@ -76,6 +76,9 @@ pub enum FileError {
     /// A bug in vinex was caught before writing (e.g. overlapping edits):
     /// exit 2, nothing written.
     Internal(String),
+    /// The edited text is larger than [`MAX_INPUT`], so vinex couldn't
+    /// read it back: `error[limit]`, exit 2, nothing written.
+    WouldBeTooLarge,
 }
 
 /// The most vinex reads from a file or stdin (SPEC §14.6).

@@ -1960,7 +1960,7 @@ first and the refusal last); `--help`, and
 or `delete` refuses (an unknown table or column, a column given twice, a
 row that isn't one row), an `add` or `delete` that would make an error
 without `--force`; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
-| `limit` | A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
+| `limit` | A write that would make a file larger than 50 MB ([§14.6](#146-limits-and-safety)), no position. A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
 | `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs`, `explain`, `query` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)); or a file changed since it was read ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
 | `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)), or the size of an MCP result (`--max-output`): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
@@ -3140,7 +3140,10 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
 - **Size.** A file or stdin larger than 50 MB (a fixed limit) is a `limit`
   error at line 1 (exit 1): it is not evaluated, nothing from it is printed and
-  it is never written.
+  it is never written. A write that would make a file larger than that
+  (`calc`, `set --write`, `add`, `delete`) is refused, and nothing is
+  written: `` error[limit]: `m.vx` would be larger than 50 MB, the most vinex
+  reads; nothing was written ``, exit 2.
 - Writing commands (`calc`, `set --write`, `add`, `delete`) change only the
   lines they target, and never realign. A table may be left with uneven
   padding; it still renders correctly as Markdown.

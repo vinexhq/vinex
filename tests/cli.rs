@@ -4443,3 +4443,41 @@ fn an_error_the_file_had_does_not_refuse_an_edit_that_moves_its_lines() {
     assert_eq!(exit, 0, "{err}");
     assert!(!err.contains("error"), "{err}");
 }
+
+/// A file `n` bytes short of the 50 MB vinex reads: a table `t` of one
+/// column `a` and a long comment.
+fn nearly_too_large(name: &str, n: usize) -> PathBuf {
+    let head = "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n\nx = 1\n# ";
+    let fill = 50 * 1024 * 1024 - n - head.len() - 1;
+    temp_copy(name, &format!("{head}{}\n", "c".repeat(fill)))
+}
+
+#[test]
+fn an_edit_that_would_make_the_file_too_large_is_refused() {
+    let path = nearly_too_large("too-large-add.vx", 100);
+    let file = path.to_str().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let value = format!("a={}", "z".repeat(200));
+    let (exit, out, err) = vinex(&["add", file, "t", &value]);
+    assert_eq!((exit, out.as_str()), (2, ""), "{err}");
+    let msg = format!(
+        "error[limit]: `{file}` would be larger than 50 MB, the most vinex reads; nothing was written\n"
+    );
+    assert_eq!(err, msg);
+    assert!(std::fs::read(&path).unwrap() == before);
+    let (exit, out, _) = vinex(&["add", file, "t", &value, "--json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &report["errors"][0];
+    assert_eq!(
+        (exit, &e["code"], &e["line"]),
+        (2, &serde_json::json!("limit"), &serde_json::Value::Null)
+    );
+    assert!(std::fs::read(&path).unwrap() == before);
+    // `set --write` alike.
+    let value = format!("t[1].a={}", "z".repeat(200));
+    let (exit, _, err) = vinex(&["set", file, &value, "--write"]);
+    assert_eq!(exit, 2, "{err}");
+    assert!(err.ends_with(&msg), "{err}");
+    assert!(std::fs::read(&path).unwrap() == before);
+    let _ = std::fs::remove_file(&path);
+}

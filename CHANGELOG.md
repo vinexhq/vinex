@@ -28,6 +28,12 @@ compare with the prototype first merged to `main`.
   stable release, alphas go back to `alpha` and release candidates to `next`. Until
   then the `alpha` dist-tag stays at `0.1.0-alpha.2`.
 
+### Fixed
+
+- `set --write` and `calc` no longer write a file larger than 50 MB, which vinex then
+  refused to read: the write is refused (`error[limit]`, exit 2) and the file is left as
+  it was.
+
 ## [0.1.0-alpha.2] - 2026-12-18
 
 ### Added

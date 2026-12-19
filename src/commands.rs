@@ -235,6 +235,10 @@ pub fn save(arg: FileArg, dest: &Dest, file: &File, text: &str) -> Result<(), Fi
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
+    // A file vinex wouldn't read back is never written (§14.6).
+    if text.len() as u64 > files::MAX_INPUT {
+        return Err(FileError::WouldBeTooLarge);
+    }
     if let FileArg::Request(r) = arg {
         r.recheck()?;
     }
@@ -269,6 +273,14 @@ pub fn file_error(file: &str, e: FileError) -> (u8, serde_json::Value, String) {
             hint = Some("run the command again");
             ("path", 2, msg, None)
         }
+        FileError::WouldBeTooLarge => (
+            "limit",
+            2,
+            format!(
+                "`{file}` would be larger than 50 MB, the most vinex reads; nothing was written"
+            ),
+            None,
+        ),
         FileError::Internal(m) => (
             "internal",
             2,
