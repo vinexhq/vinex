@@ -465,6 +465,7 @@ Signed off 2026-12-08: every recommendation accepted, except where the **Outcome
 | MCP protocol changes | Pin a protocol version; handshake test |
 | Name or trademark conflict | D3 search before M4 |
 | One maintainer, many channels | One release drives every channel: the human publishes the draft a checked run prepared, and that publish starts crates.io (M4 design D3); drop a channel rather than let it rot |
+| A very wide table row parses in quadratic time and the parse can't be interrupted (one 128,000-cell row: 21 s, past `--timeout`; found in M6) | Fix before the contract freezes: charge or bound the parse per cell (`fuzz/KNOWN.md`, "Known issues found outside fuzzing") |
 | Bad release after launch | Patch process: CHANGELOG, yank rules for crates.io and npm, MSRV stated |
 
 ## 14. Non-goals for 0.1.0
