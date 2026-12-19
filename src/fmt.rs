@@ -9,6 +9,7 @@ use crate::doc::{
 use crate::files::{File, Place};
 use crate::functions::BUILTINS;
 use crate::lexer::{Lexer, Tok};
+use crate::text::width;
 use crate::value::Value;
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
@@ -949,14 +950,6 @@ fn align(pieces: &mut [Piece], groups: usize) {
             0
         };
     }
-}
-
-/// The display width of `s` (§14.7): East Asian wide characters count two.
-fn width(s: &str) -> usize {
-    if s.is_ascii() {
-        return s.len();
-    }
-    s.chars().map(crate::text::display_width).sum()
 }
 
 #[cfg(test)]

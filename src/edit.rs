@@ -4,6 +4,7 @@
 
 use crate::doc::{Diag, Sev};
 use crate::eval::Evaluator;
+use crate::text::width;
 use crate::value::{Frame, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -381,11 +382,6 @@ fn separator_cells(sep: &str) -> Vec<(usize, Align)> {
             (t.len(), align)
         })
         .collect()
-}
-
-/// The width of `s` on a terminal: East Asian wide characters count two.
-fn width(s: &str) -> usize {
-    s.chars().map(crate::text::display_width).sum()
 }
 
 /// A table row of these cells (their text as written), each padded to the

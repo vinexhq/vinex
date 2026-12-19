@@ -4317,6 +4317,29 @@ fn get_pads_table_cells_by_display_width() {
 }
 
 #[test]
+fn calc_pads_a_computed_cell_by_display_width() {
+    // A table `fmt` laid out: `東京` is four columns wide, so `calc` pads
+    // it with two spaces fewer than `Paris`'s five characters would need,
+    // and the closing pipes stay in one column.
+    let f = temp_copy(
+        "calc-wide.vx",
+        "# vinex 0.1\n\
+         table t\n\
+         | a   | city = IF(a > 2, \"東京\", \"Paris\") |\n\
+         | --- | --------------------------------- |\n\
+         | 3   | Paris                             |\n",
+    );
+    let (code, _, err) = vinex(&["calc", f.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(
+        after.lines().nth(4),
+        Some(format!("| 3   | 東京{} |", " ".repeat(29)).as_str()),
+        "{after}"
+    );
+}
+
+#[test]
 fn query_source_rows_follow_the_results_order() {
     // After `sort by`, `source.rows` name each result row's declared row,
     // in the result's order: what an agent then edits.

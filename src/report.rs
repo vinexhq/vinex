@@ -320,10 +320,11 @@ fn unannotate(name: &str, a: &Annot, why: &'static str, line_text: &str, out: &m
     });
 }
 
-/// Text for a computed cell, padded to the existing width when it fits.
+/// Text for a computed cell, padded to the existing width when it fits
+/// (display width, as `fmt` pads, §14.7).
 pub fn cell_text(old: &str, new: &str, right: bool) -> String {
-    let width = old.chars().count();
-    let len = new.chars().count();
+    let width = crate::text::width(old);
+    let len = crate::text::width(new);
     if len + 2 <= width {
         let pad = width - len - 1;
         if right {
