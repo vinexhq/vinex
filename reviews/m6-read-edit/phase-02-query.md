@@ -174,3 +174,15 @@ small next to evaluation (the Handover's timings include it), but it could move 
    gap phase 1 left. The `path` row has the same gap (F6).
 
 ## Resolution
+
+- **F1** — fixed, `d129ce5`: `query_source_rows_follow_the_results_order` (`customers sort by mrr desc select plan --json`: `source.rows` `[3, 2, 1]` with values `ent, team, pro`); seen failing with the review's mutation (rows written sorted: `[1, 2, 3]`).
+- **F2** — fixed, `d129ce5`: `query_reports_stale_annotations_as_get_does` on a copy with line 14 `# => 700 USD` (text: the warning on stderr; `--json`: one `stale-annotation` at line 14); seen failing with the review's mutation, and with only the JSON half dropped (`warnings` empty).
+- **F3** — fixed, `13b498d`: when the file or the expression starts with `-` (stdin's `-` aside), the hint puts `--` before them (`` vinex get -- p.vx -ltv ``); the test also runs the hinted commands. SPEC §14.1 says so.
+- **F4** — fixed, `13b498d`: stdin read with `--markdown` is hinted `` vinex get --markdown - hourly ``; seen failing with that branch disabled.
+- **F5** — fixed, `41a7b84`: the CHANGELOG names `get`, `query`, `eval` and `set --get`.
+- **F6** — fixed, `41a7b84`: SPEC §12.1's `path` row names `explain` and `query` (both checked by hand on a Markdown file with no shared block: `path`, exit 2).
+- **F7** — not changed, as the coordinator decided: pushed history isn't rewritten. The PR is squash-merged, so the intermediate Windows failures (`c5d7ab0`..`af4d2b9` for the refusal test, everything before `616cf44` for `m6_acceptance`) never reach `main`; the Handover records them.
+- **F8** — no change (accepted by the review: it follows SPEC's display-width rule, the one carets use; grapheme clusters for both are later work).
+- **F9** — fixed, `1758c03`: `source` is built inside the JSON branch only; covered by case 8, F1's test and the errors test.
+
+Fix commits `d129ce5..41a7b84`, each made after `/tmp/vinex-gate.sh` passed; then `git rebase --exec '<gate>' d129ce5^`: PASS at every commit (967, 968, 968, 968 tests), no re-runs, SHAs unchanged. No blockers, so no fix re-review.

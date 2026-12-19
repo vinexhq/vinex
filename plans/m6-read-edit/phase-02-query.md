@@ -863,7 +863,7 @@ here.
 - [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
 - [x] Timings recorded (tasks 1, 2, 4).
 - [x] The draft pull request is open and green; the red `perf` run is linked.
-- [ ] Adversarial review in `reviews/m6-read-edit/phase-02-query.md` (a fresh reviewer,
+- [x] Adversarial review in `reviews/m6-read-edit/phase-02-query.md` (a fresh reviewer,
       given the phase diff, this file and SPEC §7.4, §9.6, §14, §15.3–§15.7); all
       blockers and should-fix findings resolved.
 - [x] User-visible deviations listed for the human.
@@ -991,8 +991,8 @@ Internal:
   cases 24 and 27 pass vacuously off Unix, so pending ones "passed" on Windows
   (`616cf44`, `UNIX_ONLY`).
 - Timing tests outside this phase's code failed under heavy load (see Gate).
-- **No adversarial review**: this run's instructions said not to spawn a reviewer; the
-  review (`reviews/m6-read-edit/phase-02-query.md`) is still to do.
+- The adversarial review was written by a separate agent after the Handover (see
+  Review).
 
 Run by hand (debug build) and seen: `query tests/fixtures/pricing.vx` with §1.2's three
 expressions (equal to §1.2), its `--json` (equal to §1.2's JSON), `ltv` (refusal,
@@ -1029,4 +1029,27 @@ CI by pushed commit:
 
 ### Review
 
-Not done in this run (see Deviations).
+`reviews/m6-read-edit/phase-02-query.md` (`ca8c81c`): no blockers; should-fix F1, F2;
+nits F3–F9; the four user-visible deviations accepted. Resolved in `d129ce5..41a7b84`
+(one line per finding in the review's Resolution): F1, F2 tests seen failing with the
+review's mutations; F3, F4, F5, F6, F9 fixed; F7 not changed (pushed history kept; the PR
+is squash-merged, so the intermediate Windows failures never reach `main`); F8 no
+change. No blockers, so no fix re-review.
+
+### Fixes after the review
+
+| sha | message | finding |
+|-----|---------|---------|
+| `d129ce5` | test(query): source.rows after a sort, and stale annotations as get | F1, F2 |
+| `13b498d` | fix(query): the refusal's get hint runs with a leading dash or Markdown stdin | F3, F4 |
+| `1758c03` | refactor(query): build `source` only for JSON | F9 |
+| `41a7b84` | docs(query): the CHANGELOG's display-width entry and SPEC §12.1's path row | F5, F6 |
+
+Each was committed after `/tmp/vinex-gate.sh` passed. Then `git rebase --exec
+'/tmp/vinex-gate.sh > /tmp/m6p2-fixrebase.log 2>&1' d129ce5^` (the fix commits only):
+PASS at every commit, no re-runs, SHAs unchanged; tests 967, 968, 968, 968. Test count
+at `41a7b84`: **968** (965 before the fixes).
+
+User-visible change the fixes add: the not-a-table hint puts `--` before the file and
+the expression when one starts with `-`, and keeps `--markdown` for stdin read as
+Markdown (SPEC §14.1). CI for the fixes: see PR #13.
