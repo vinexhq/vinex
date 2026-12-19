@@ -3,3 +3,6 @@
 # some crates' licence texts have CRLF line endings, and the CI `notices` job
 # compares the file with a fresh rendering.
 THIRD-PARTY-NOTICES.txt -text
+# A fuzz seed for `vinex fmt` whose point is its CRLF line endings: kept byte
+# for byte, not normalised to LF.
+fuzz/seeds/fmt/crlf.vx -text

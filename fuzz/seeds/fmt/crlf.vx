@@ -1,0 +1,5 @@
+x=1  
+label = if(x <> 2, "a", "b") # => "a"
+table t
+| a | b |
+| 1 |
