@@ -1949,7 +1949,7 @@ the command line they are the JSON report's only error; `--help`, and
 
 | Code   | When |
 |--------|------|
-| `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
+| `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal; what `explain` refuses to explain, or a `query` that isn't a table; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
 | `limit` | A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
 | `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)); or a file changed since it was read ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
 | `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
@@ -2523,7 +2523,7 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex explain <file> <name>` | Show how a value or table cell is computed: its formula, the formula with the values it read, and its value. |
 | `vinex add <file> <table> col=value…` | Append a row. |
 | `vinex delete <file> <table>[<index\|predicate>] [--all]` | Delete a row. A predicate must match exactly one row unless `--all` is given. |
-| `vinex query <file> <table-expr>` | Evaluate a table expression; output as a Markdown table or JSON. |
+| `vinex query <file> <table-expr>` | Evaluate a table expression; print it as a Markdown table, or with `--json` with the declared rows it came from. |
 | `vinex fmt <file>… [--check]` | Canonical formatting ([§14.6](#146-limits-and-safety)). |
 | `vinex import <file.xlsx\|csv> [-o out.vx] [--readable] [--report]` | [§16](#16-excel-import-and-export). |
 | `vinex export <file> -o out.xlsx\|csv` | [§16.6](#166-export). |
@@ -2627,6 +2627,21 @@ parentheses; one longer than 200 characters is cut with `…`. Errors and exit
 code as `get` of that one name; a declaration with a static error is shown as
 written after its `=`, then `= !parse`, with no values line.
 
+**query.** `<table-expr>` is evaluated as `get` evaluates one request, and
+must give a table (`where`, `sort by`, `limit`, `select`, [§9.6](#96-table-operators)):
+anything else is `error[usage]`, exit 2, naming its type as JSON does, with the
+`get` command to read it (`` `ltv` is a number, not a table ``, hint
+`` read it with `vinex get pricing.vx ltv` ``; the file and the expression quoted
+for a POSIX shell unless they are plain words). Errors, warnings and the exit code
+as `get`. The table is printed on stdout as `get` prints a table: one space
+each side of a cell, each column as wide as its widest cell or header in
+display width (as [§12.3](#123-message-format) lines up carets: an East Asian
+wide character takes two columns, a combining mark none), at least 3, all-number
+columns right-aligned (`---:`), the others left; error cells as `!code`. With
+`--json`, `source` names the declared table the rows came from and their row
+numbers (1-based, in the result's order), to name the rows to `set`
+(`customers[3].seats=14`).
+
 ### 14.2 Examples
 
 ```console
@@ -2667,7 +2682,7 @@ added row 4 to customers (mrr = 145 USD/month)
 With `--json`, every command prints one JSON object, described by the JSON
 Schema (2020-12) [`schema/v1.json`](schema/v1.json): its `$defs` hold the
 envelope of each command (`eval`, `get`, `set`, `check`, `calc`, `inputs`,
-`explain`, `agent-instructions`, and `request-error`) and the shapes below.
+`explain`, `query`, `agent-instructions`, and `request-error`) and the shapes below.
 
 ```console
 $ vinex eval "1 + 1" --json
@@ -2682,7 +2697,8 @@ $ vinex eval "1 + 1" --json
 | `ok` | yes | `true` exactly when `errors` is empty, which is exactly when the exit code is 0 or 3 ([§14.4](#144-exit-codes)): "no errors", not "up to date" (`calc --check` with stale annotations exits 3 with `ok` true) |
 | `errors` | yes | diagnostics that make the exit code 1 or 2 (below) |
 | `warnings` | yes | diagnostics |
-| `value` | `eval` | the value |
+| `value` | `eval`, `query` | the value; for `query`, the table, never cut (an error value when the expression is one) |
+| `source` | `query` | `{"rows", "table"}`: the declared table the result's rows came from, and their row numbers, 1-based, in the result's order (`{"rows": [2, 3], "table": "customers"}`); `null` when the expression is an error |
 | `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
 | `written` | `set` | whether a file was written |
 | `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes, which also has `"removed": true` ([§11.1](#111-annotations)), and for a computed cell that becomes empty |
@@ -2692,8 +2708,8 @@ $ vinex eval "1 + 1" --json
 | `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
 | `instructions` | `agent-instructions` | the instructions for agents ([§15.7](#157-agent-instructions)) |
 
-When an error stops `eval`, `get`, `set`, `inputs` or `explain` before it
-produces its result, its own fields are absent: a request-level error (`path`,
+When an error stops `eval`, `get`, `set`, `inputs`, `explain` or `query`
+before it produces its result, its own fields are absent: a request-level error (`path`,
 `resource`, `internal`, a usage error, [§12.1](#121-codes)), or an error that
 stops reading the file (the 50 MB `limit`, or `parse` for a file that isn't
 UTF-8 text, both exit 1), and for `explain`, a file written for another vinex
@@ -2709,7 +2725,7 @@ error, or that is a table or row holding one (one per erroring cell), the set
 [§14.4](#144-exit-codes) uses for the exit code. Static errors elsewhere in
 the file are not reported by `get` (only `check` sees the whole file).
 `inputs`: one per input whose value is an error, and every static error.
-`explain`: as `get` of the one name.
+`explain`: as `get` of the one name. `query`: as `get` of the expression.
 
 **Diagnostic**: every error and warning has the same fields:
 
@@ -2840,7 +2856,7 @@ tests validate every output against a closed version of the schema.
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. `explain`: the value or table cell asked for is an error or holds one, as `get`. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. `explain` and `query`: the value, table cell or table asked for is an error or holds one, as `get`. |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 

@@ -11,8 +11,13 @@ compare with the prototype first merged to `main`.
 
 - `vinex explain <file> <name>`: how a value or table cell is computed, step by step
   (`--json`: `explain`); MCP tool `vinex_explain`.
+- `vinex query <file> <table-expr>`: a table expression as a Markdown table, or JSON
+  with the declared rows it came from; MCP tool `vinex_query`.
 
 ### Changed
+
+- Tables printed by `get` and `query` are padded by display width (East Asian wide
+  characters count two columns).
 
 - npm: until `@vinexhq/vinex` has a stable version, each prerelease is published under
   the `latest` dist-tag, so `npx -y @vinexhq/vinex` runs the newest one. After the first

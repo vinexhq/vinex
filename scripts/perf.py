@@ -150,6 +150,8 @@ CEILINGS = {
     "excelor.vx": 12.0,
     "excelmedian.vx": 8.0,
     "exceland.vx": 2.0,
+    # M6 phase 2: query reads the file once; 6.2 s with `get` on an M1 Pro.
+    "query4.vx": 10.0,
 }
 
 # The cases whose CEILINGS entry is roadmap §3's ceiling.
@@ -281,6 +283,19 @@ def running_balance(rows):
         "| ----- | -------------------------------------- |",
     ]
     out += [f"| {i % 97 + 1} |  |" for i in range(rows)]
+    return "\n".join(out) + "\n"
+
+
+def four_columns(rows):
+    """`rows` rows of `id`, `amount: USD` (both the row's number) and two
+    text columns, written without padding (about 23 MB for 1,000,000)."""
+    out = [
+        "# vinex 0.1",
+        "table t",
+        "| id | amount: USD | name | region |",
+        "| -- | ----------: | ---- | ------ |",
+    ]
+    out += [f"|{i}|{i}|n{i % 100}|r{i % 7}|" for i in range(1, rows + 1)]
     return "\n".join(out) + "\n"
 
 
@@ -709,6 +724,13 @@ CASES = [
      ["get", "{file}", "total"], "1,000", TIMEOUT_S),
     ("10,000 rows of an excel table each AND(a)", "exceland.vx",
      lambda: excel_and_rows(10_000), ["get", "{file}", "n"], "5,000", TIMEOUT_S),
+    # M6 phase 2: `query` of a 1,000,000-row, 4-column table.
+    ("1,000,000-row, 4-column table, `query` where, sort by, limit, select", "query4.vx",
+     lambda: four_columns(1_000_000),
+     ["query", "{file}",
+      "t where amount > 999990 USD sort by amount desc limit 10 select id, amount"],
+     "|        id |        amount |\n| --------: | ------------: |\n"
+     "| 1,000,000 | 1,000,000 USD |", TIMEOUT_S),
 ]
 
 
