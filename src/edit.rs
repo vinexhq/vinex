@@ -127,6 +127,126 @@ impl RowMap {
     }
 }
 
+/// Where the lines of a file go when an edit inserts and removes whole
+/// lines: so a diagnostic is shown at its line in the file as it is when
+/// the command ends.
+pub struct LineMap {
+    /// Lines in the file before the edit.
+    lines: usize,
+    /// Lines (0-based, before the edit, ascending) a new line is inserted
+    /// before; `lines` for one added at the end.
+    inserted: Vec<usize>,
+    /// Lines (0-based, before the edit, ascending) removed.
+    removed: Vec<usize>,
+}
+
+impl LineMap {
+    pub fn new(lines: usize, mut inserted: Vec<usize>, mut removed: Vec<usize>) -> LineMap {
+        inserted.sort_unstable();
+        removed.sort_unstable();
+        LineMap {
+            lines,
+            inserted,
+            removed,
+        }
+    }
+
+    /// Where line `l` would be after the edit, if it was kept.
+    fn position(&self, l: usize) -> usize {
+        l + self.inserted.partition_point(|&i| i <= l) - self.removed.partition_point(|&r| r < l)
+    }
+
+    /// Line `l` before the edit (0-based): where it is after it, or `None`
+    /// when it is removed.
+    pub fn forward(&self, l: usize) -> Option<usize> {
+        if self.removed.binary_search(&l).is_ok() {
+            return None;
+        }
+        Some(self.position(l))
+    }
+
+    /// Line `a` after the edit (0-based): where it was before it, or `None`
+    /// for a line the edit inserted.
+    pub fn back(&self, a: usize) -> Option<usize> {
+        // `position` never decreases: the first line at or past `a`, then
+        // past the removed lines that share its position.
+        let (mut l, mut hi) = (0, self.lines);
+        while l < hi {
+            let mid = l + (hi - l) / 2;
+            if self.position(mid) < a {
+                l = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        while l < self.lines && self.position(l) == a {
+            if self.removed.binary_search(&l).is_err() {
+                return Some(l);
+            }
+            l += 1;
+        }
+        None
+    }
+}
+
+/// How a column's separator cell aligns it: `---`, `---:` or `:---:`.
+#[derive(Clone, Copy, PartialEq)]
+enum Align {
+    Left,
+    Right,
+    Center,
+}
+
+/// Each cell of a separator row: its width (its dashes and colons) and
+/// alignment.
+fn separator_cells(sep: &str) -> Vec<(usize, Align)> {
+    // A separator cell holds no `#` or `|`: a comment starts at the first `#`.
+    let code = sep.split('#').next().unwrap_or("");
+    let segs: Vec<&str> = code.split('|').skip(1).collect();
+    let n = segs.len();
+    segs.into_iter()
+        .enumerate()
+        .filter(|(k, seg)| k + 1 < n || !seg.trim().is_empty())
+        .map(|(_, seg)| {
+            let t = seg.trim();
+            let align = match (t.starts_with(':'), t.ends_with(':')) {
+                (true, true) => Align::Center,
+                (_, true) => Align::Right,
+                _ => Align::Left,
+            };
+            (t.len(), align)
+        })
+        .collect()
+}
+
+/// The width of `s` on a terminal: East Asian wide characters count two.
+fn width(s: &str) -> usize {
+    s.chars().map(crate::text::display_width).sum()
+}
+
+/// A table row of these cells (their text as written), each padded to the
+/// width of its column's cell in the separator row `sep`, with its
+/// alignment, where it fits (D6); one space each side of every cell.
+pub fn row_text(cells: &[String], sep: Option<&str>) -> String {
+    let widths = sep.map(separator_cells).unwrap_or_default();
+    let mut out = String::from("|");
+    for (k, c) in cells.iter().enumerate() {
+        let (w, align) = widths.get(k).copied().unwrap_or((0, Align::Left));
+        let pad = w.saturating_sub(width(c));
+        let (left, right) = match align {
+            Align::Left => (0, pad),
+            Align::Right => (pad, 0),
+            Align::Center => (pad / 2, pad - pad / 2),
+        };
+        out.push(' ');
+        out.extend(std::iter::repeat_n(' ', left));
+        out.push_str(c);
+        out.extend(std::iter::repeat_n(' ', right));
+        out.push_str(" |");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +399,35 @@ total    = SUM(staff.cost)            # => 1,300 USD
             ),
             ["g.A1 ref 10"]
         );
+    }
+
+    #[test]
+    fn lines_move_by_the_lines_inserted_and_removed_before_them() {
+        // Before: 0 1 2 3 4. A line inserted before 1 and one before 5 (at
+        // the end); 2 and 3 removed. After: 0 new 1 4 new.
+        let m = LineMap::new(5, vec![1, 5], vec![2, 3]);
+        let forward: Vec<Option<usize>> = (0..5).map(|l| m.forward(l)).collect();
+        assert_eq!(forward, [Some(0), Some(2), None, None, Some(3)]);
+        let back: Vec<Option<usize>> = (0..6).map(|l| m.back(l)).collect();
+        assert_eq!(back, [Some(0), None, Some(1), Some(4), None, None]);
+    }
+
+    #[test]
+    fn a_new_row_is_padded_to_the_separator_where_its_values_fit() {
+        let cells = |v: &[&str]| v.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let sep = "| ---- | ----: | :---: | --------------------: |";
+        assert_eq!(
+            row_text(&cells(&["startup", "5", "ab", ""]), Some(sep)),
+            "| startup |     5 |  ab   |                       |"
+        );
+        // East Asian wide characters count two columns.
+        assert_eq!(row_text(&cells(&["日本"]), Some("|------|")), "| 日本   |");
+        // Compact, without a closing pipe, with a comment.
+        assert_eq!(
+            row_text(&cells(&["x", "1"]), Some("|---|--:  # c")),
+            "| x   |   1 |"
+        );
+        // No separator: the cells as they are.
+        assert_eq!(row_text(&cells(&["x", ""]), None), "| x |  |");
     }
 }

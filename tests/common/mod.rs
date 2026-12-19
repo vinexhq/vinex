@@ -262,6 +262,7 @@ pub const VALIDATED: &[&str] = &[
     "inputs",
     "explain",
     "query",
+    "add",
     "agent-instructions",
 ];
 

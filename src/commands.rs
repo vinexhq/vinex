@@ -4,7 +4,7 @@
 //! through it) and `inputs`.
 
 use crate::ast::{Expr, Node};
-use crate::doc::{parse_doc, CellContent, Doc, Sev, Source};
+use crate::doc::{parse_doc, CellContent, Diag, Doc, Sev, Source};
 use crate::eval::{Ctx, Evaluator, Key, PlaceAt, WarnScope};
 use crate::files::{self, Dest, File, FileError, Mode};
 use crate::parser::{parse_expression, parse_in_row, ParseError};
@@ -449,6 +449,10 @@ pub struct Locator<'a> {
     /// The label of each command-line expression in text: `<expr>`,
     /// `<expr 2>` (§12.3); `<expr>` when it has none.
     labels: std::collections::HashMap<usize, String>,
+    /// Where each line of the file evaluated is in the file shown, when
+    /// they differ (`add` and `delete`, [`crate::edit::LineMap`]); `None`
+    /// for a line that isn't there, which then has no position.
+    moved: Option<&'a dyn Fn(usize) -> Option<usize>>,
 }
 
 /// `(byte, line, column)` of a place in a command-line expression.
@@ -463,7 +467,20 @@ impl<'a> Locator<'a> {
             file,
             marks: Default::default(),
             labels: Default::default(),
+            moved: None,
         }
+    }
+
+    /// Shows each line of the file at `moved(line)` (0-based), and an
+    /// error on a line it maps to `None` without a position.
+    pub fn moved(mut self, moved: &'a dyn Fn(usize) -> Option<usize>) -> Self {
+        self.moved = Some(moved);
+        self
+    }
+
+    /// Where line `line` of the file evaluated is shown.
+    fn shown_line(&self, line: usize) -> Option<usize> {
+        self.moved.map_or(Some(line), |m| m(line))
     }
 
     pub fn labelled(mut self, src: usize, label: String) -> Self {
@@ -492,6 +509,7 @@ impl<'a> Locator<'a> {
         let len = span.1.saturating_sub(span.0);
         if self.in_file(src) {
             let (line, col) = source.loc(span.0);
+            let shown = self.shown_line(line)?;
             // A cell a command writes is shown as its line will read.
             let text = if src < ev.doc.sources.len() {
                 ev.doc.line_text.get(&line).map_or("", String::as_str)
@@ -500,7 +518,7 @@ impl<'a> Locator<'a> {
             };
             return Some(report::Place {
                 file: self.file.unwrap_or_default(),
-                line: line + 1,
+                line: shown + 1,
                 col: ev.doc.file_col(line, col),
                 text,
                 span: (col, col + len),
@@ -531,9 +549,12 @@ impl<'a> Locator<'a> {
         let source = ev.source(src);
         if self.in_file(src) {
             let (line, col) = source.loc(span.0);
+            let Some(shown) = self.shown_line(line) else {
+                return (json!(self.file), Json::Null, Json::Null);
+            };
             return (
                 json!(self.file),
-                json!(line + 1),
+                json!(shown + 1),
                 json!(ev.doc.file_col(line, col)),
             );
         }
@@ -546,11 +567,14 @@ impl<'a> Locator<'a> {
     fn frame_at(&self, p: &Frame) -> (Json, Json, Json) {
         match self.ev.frame_at(p) {
             PlaceAt::Src(src, off) => self.at(&Some((src, (off, off)))),
-            PlaceAt::Line(line, col) => (
-                json!(self.file),
-                json!(line + 1),
-                json!(self.ev.doc.file_col(line, col)),
-            ),
+            PlaceAt::Line(line, col) => match self.shown_line(line) {
+                Some(shown) => (
+                    json!(self.file),
+                    json!(shown + 1),
+                    json!(self.ev.doc.file_col(line, col)),
+                ),
+                None => (json!(self.file), Json::Null, Json::Null),
+            },
         }
     }
 
@@ -810,18 +834,39 @@ pub fn stale_warnings(
     doc: &Doc,
     ev: &Evaluator,
 ) -> (Vec<Json>, String) {
+    stale_warnings_moved(surface, file, doc, ev, &|l| Some(l))
+}
+
+/// [`stale_warnings`], each annotation at line `moved(line)` (0-based) of
+/// the file shown, and left out when that is `None` (a deleted row's
+/// computed cell).
+pub fn stale_warnings_moved(
+    surface: Surface,
+    file: &File,
+    doc: &Doc,
+    ev: &Evaluator,
+    moved: &dyn Fn(usize) -> Option<usize>,
+) -> (Vec<Json>, String) {
     let mut json = Vec::new();
     let mut lines = Vec::new();
     // The first stale annotation's line and column, and its source line.
     let mut first: Option<(usize, usize, String, (usize, usize))> = None;
     let mut note = |changes: Vec<report::Change>, d: &Doc| {
-        let stale: Vec<_> = changes.into_iter().filter(|c| c.old.is_some()).collect();
-        json.extend(stale_json(surface, &stale, d, file));
-        lines.extend(stale.iter().map(|c| c.line + 1));
-        if let Some(c) = stale.first() {
-            if first.as_ref().is_none_or(|f| c.line + 1 < f.0) {
+        let stale: Vec<_> = changes
+            .into_iter()
+            .filter(|c| c.old.is_some())
+            .filter_map(|c| Some((moved(c.line)?, c)))
+            .collect();
+        for (line, c) in &stale {
+            let mut j = stale_json(surface, std::slice::from_ref(c), d, file);
+            j[0]["line"] = json!(line + 1);
+            json.extend(j);
+        }
+        lines.extend(stale.iter().map(|(line, _)| line + 1));
+        if let Some((line, c)) = stale.first() {
+            if first.as_ref().is_none_or(|f| line + 1 < f.0) {
                 let p = c.place("", d);
-                first = Some((p.line, p.col, p.text.to_string(), p.span));
+                first = Some((line + 1, p.col, p.text.to_string(), p.span));
             }
         }
     };
@@ -982,7 +1027,11 @@ pub fn errors_json(
     ev: &Evaluator,
     file: Option<&str>,
 ) -> Vec<std::rc::Rc<str>> {
-    let at = Locator::new(ev, file);
+    errors_json_at(errors, &Locator::new(ev, file))
+}
+
+/// [`errors_json`], each located by `at`.
+pub fn errors_json_at(errors: &[(String, Value)], at: &Locator) -> Vec<std::rc::Rc<str>> {
     let mut frames: std::collections::HashMap<&Frame, String> = Default::default();
     errors
         .iter()
@@ -1489,19 +1538,9 @@ pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, jso
     };
     let mut ev = Evaluator::new(&doc);
     // A file for another vinex version stops `explain` before it looks the
-    // name up (§4.1): its error names nothing.
-    if let Some(v @ Value::Error(e)) = &doc.refused {
-        let at = Locator::new(&ev, Some(&file.display));
-        if json {
-            let mut d = diagnostic(e.code, &e.msg, e.hint.as_deref(), None, None, None);
-            (d["file"], d["line"], d["col"]) = at.at(&e.origin);
-            let d: std::rc::Rc<str> = d.to_string().into();
-            print_envelope(out, &[d], &[], &[]);
-        } else {
-            let own: Vec<usize> = e.origin.iter().map(|o| o.0).collect();
-            out.eprint(&errors_text(&[(String::new(), v.clone())], &at, &own));
-        }
-        return 1;
+    // name up (§4.1).
+    if let Some(code) = version_refused(out, &file, &ev, json) {
+        return code;
     }
     let key = match explain_target(&mut ev, surface, &file.display, name) {
         Ok(k) => k,
@@ -1656,6 +1695,25 @@ pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, jso
 /// The value or table cell `name` names for `explain`, or why it names
 /// none (a `usage` message and hint): a table, a row, a column, a grid, a
 /// grid cell, a function, an expression, or nothing in the file.
+/// A file for another vinex version (§4.1), evaluated by `ev`: its error,
+/// naming nothing, and exit 1; `None` for a file of this version.
+fn version_refused(out: &mut Output, file: &File, ev: &Evaluator, json: bool) -> Option<u8> {
+    let Some(v @ Value::Error(e)) = &ev.doc.refused else {
+        return None;
+    };
+    let at = Locator::new(ev, Some(&file.display));
+    if json {
+        let mut d = diagnostic(e.code, &e.msg, e.hint.as_deref(), None, None, None);
+        (d["file"], d["line"], d["col"]) = at.at(&e.origin);
+        let d: std::rc::Rc<str> = d.to_string().into();
+        print_envelope(out, &[d], &[], &[]);
+    } else {
+        let own: Vec<usize> = e.origin.iter().map(|o| o.0).collect();
+        out.eprint(&errors_text(&[(String::new(), v.clone())], &at, &own));
+    }
+    Some(1)
+}
+
 fn explain_target(
     ev: &mut Evaluator,
     surface: Surface,
@@ -2297,6 +2355,70 @@ pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u
     u8::from(failed)
 }
 
+/// Refuses a value or formula given on the command line that doesn't
+/// parse (`usage`, exit 2), with the parser's hint.
+fn refuse_unparsed(out: &mut Output, text: &str, pe: &ParseError, json: bool) -> u8 {
+    out.unbounded();
+    let msg = format!("cannot parse `{text}`: {}", pe.msg);
+    if json {
+        let j = diagnostic("usage", &msg, pe.hint.as_deref(), None, None, None);
+        print_envelope(out, &[j], &[], &[]);
+    } else {
+        let mut text = format!("error[usage]: {}\n", esc(&msg));
+        if let Some(h) = &pe.hint {
+            text.push_str(&format!("  hint: {}\n", esc(h)));
+        }
+        out.eprint(&text);
+    }
+    2
+}
+
+/// Refuses a number beyond the literal limits at bytes `span` of `text`,
+/// the value given for `target` (§12.1): `limit`, exit 2, named by it,
+/// located in it.
+fn refuse_too_big(
+    out: &mut Output,
+    target: &str,
+    text: &str,
+    span: (usize, usize),
+    msg: &str,
+    json: bool,
+) -> u8 {
+    out.unbounded();
+    let off = span.0.min(text.len());
+    let off = (0..=off)
+        .rev()
+        .find(|&k| text.is_char_boundary(k))
+        .unwrap_or(0);
+    let start = text[..off].rfind('\n').map_or(0, |k| k + 1);
+    let end = text[off..].find('\n').map_or(text.len(), |k| off + k);
+    let line = text[..off].matches('\n').count() + 1;
+    let col = text[start..off].chars().count() + 1;
+    if json {
+        let mut j = diagnostic("limit", msg, None, None, Some(line), Some(col));
+        j["names"] = json!([target]);
+        print_envelope(out, &[j], &[], &[]);
+    } else {
+        let label = format!("<value of {target}>");
+        let at = report::Place {
+            file: &label,
+            line,
+            col,
+            text: &text[start..end],
+            span: (off - start, span.1.min(end).max(off) - start),
+        };
+        out.eprint(&report::layout(
+            Sev::Error,
+            "limit",
+            msg,
+            None,
+            Some(at),
+            None,
+        ));
+    }
+    2
+}
+
 /// One assignment of `set`: as typed on the command line (`name=value`,
 /// split here), or a target and its value (an MCP `assignments` entry).
 pub enum Assign {
@@ -2441,60 +2563,13 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         fail_with(out, "usage", msg)
     };
     // A value or formula that doesn't parse, with the parser's hint.
-    let unparsed = |out: &mut Output, text: &str, pe: &ParseError| {
-        out.unbounded();
-        let msg = format!("cannot parse `{text}`: {}", pe.msg);
-        if json {
-            let j = diagnostic("usage", &msg, pe.hint.as_deref(), None, None, None);
-            print_envelope(out, &[j], &[], &[]);
-        } else {
-            let mut text = format!("error[usage]: {}\n", esc(&msg));
-            if let Some(h) = &pe.hint {
-                text.push_str(&format!("  hint: {}\n", esc(h)));
-            }
-            out.eprint(&text);
-        }
-        2u8
-    };
+    let unparsed =
+        |out: &mut Output, text: &str, pe: &ParseError| refuse_unparsed(out, text, pe, json);
     // A unit literal naming a value hints how to use it (§8.3).
     let known = |n: &str| doc.value_idx.contains_key(n).then_some("value");
-    // A number beyond the literal limits at bytes `span` of `text`, the
-    // value given for `target` (§12.1): named by it, located in it.
     let too_big =
         |out: &mut Output, target: &str, text: &str, span: (usize, usize), msg: String| {
-            out.unbounded();
-            let off = span.0.min(text.len());
-            let off = (0..=off)
-                .rev()
-                .find(|&k| text.is_char_boundary(k))
-                .unwrap_or(0);
-            let start = text[..off].rfind('\n').map_or(0, |k| k + 1);
-            let end = text[off..].find('\n').map_or(text.len(), |k| off + k);
-            let line = text[..off].matches('\n').count() + 1;
-            let col = text[start..off].chars().count() + 1;
-            if json {
-                let mut j = diagnostic("limit", &msg, None, None, Some(line), Some(col));
-                j["names"] = json!([target]);
-                print_envelope(out, &[j], &[], &[]);
-            } else {
-                let label = format!("<value of {target}>");
-                let at = report::Place {
-                    file: &label,
-                    line,
-                    col,
-                    text: &text[start..end],
-                    span: (off - start, span.1.min(end).max(off) - start),
-                };
-                out.eprint(&report::layout(
-                    Sev::Error,
-                    "limit",
-                    &msg,
-                    None,
-                    Some(at),
-                    None,
-                ));
-            }
-            2u8
+            refuse_too_big(out, target, text, span, &msg, json)
         };
     if a.assignments.is_empty() && a.rates.is_empty() {
         let msg = match surface {
@@ -2672,72 +2747,9 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
                 ),
             );
         }
-        // What the user typed, classified as in §9.3: a data-cell literal,
-        // a formula, an expression over declared names, or text.
-        let literal = if computed || typed.is_empty() {
-            None
-        } else {
-            crate::doc::parse_data_literal(typed, &ev.reg)
-        };
-        let names_known = |e: &Expr| {
-            let (names, fns) = e.names();
-            names.iter().all(|n| {
-                doc.value_idx.contains_key(*n)
-                    || doc.table_idx.contains_key(*n)
-                    || doc.grid_idx.contains_key(*n)
-                    || table.col(n).is_some()
-            }) && fns.iter().all(|f| {
-                doc.fns.contains_key(*f)
-                    || crate::functions::BUILTINS.contains(&f.to_uppercase().as_str())
-            })
-        };
-        let formula = match &literal {
-            Some(_) => None,
-            None if computed || typed.starts_with('=') => {
-                Some(typed.trim_start_matches('=').trim().to_string())
-            }
-            None => match parse_in_row(typed, &ev.reg) {
-                Ok(e) if !typed.is_empty() && (e.is_constant() || names_known(&e)) => {
-                    Some(typed.to_string())
-                }
-                Err(pe) if pe.code == "limit" => {
-                    return too_big(out, &shown_target, typed, pe.span, pe.msg.clone())
-                }
-                _ => None,
-            },
-        };
-        let (content, shown) = match (literal, formula) {
-            // A number beyond the literal limits: refuse, as for a value.
-            (Some(Value::Error(e)), _) if e.code == "limit" => {
-                return too_big(out, &shown_target, typed, (0, typed.len()), e.msg.clone())
-            }
-            // Read back the way the file reader reads the cell, so memory
-            // and the file agree and a column's type error is the real one.
-            (Some(v), _) => {
-                let shown = match &v {
-                    Value::Text(t) => crate::value::text_cell(t, &ev.reg),
-                    _ => typed.to_string(),
-                };
-                (
-                    crate::doc::literal_cell(&shown, &table.cols[c], &ev.reg, table.excel),
-                    shown,
-                )
-            }
-            (None, Some(f)) => {
-                if write && crate::text::needs_escape(&f) {
-                    return fail(
-                        out,
-                        "the value must not contain control or invisible characters".into(),
-                    );
-                }
-                let parsed = crate::parser::parse_known(&f, 0, &ev.reg, true, &known);
-                match &parsed {
-                    Err(pe) if pe.code == "limit" => {
-                        return too_big(out, &shown_target, &f, pe.span, pe.msg.clone())
-                    }
-                    Err(pe) => return unparsed(out, &f, pe),
-                    Ok(_) => {}
-                }
+        let (content, shown) = match read_cell(typed, computed, &doc, t, c, &ev.reg, write) {
+            Ok(CellRead::Data(content, shown)) => (content, shown),
+            Ok(CellRead::Formula(parsed, f)) => {
                 let src = ev.add_source(Source {
                     text: f.clone(),
                     map: vec![(0, usize::MAX, 0)],
@@ -2746,14 +2758,11 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
                 labels.push((src, shown_target.clone()));
                 (CellContent::Formula(parsed, src), shown)
             }
-            (None, None) if typed.is_empty() => (CellContent::Blank, String::new()),
-            (None, None) => {
-                let shown = crate::value::text_cell(typed, &ev.reg);
-                (
-                    crate::doc::literal_cell(&shown, &table.cols[c], &ev.reg, table.excel),
-                    shown,
-                )
+            Err(CellRefused::Usage(m)) => return fail(out, m),
+            Err(CellRefused::TooBig(text, span, msg)) => {
+                return too_big(out, &shown_target, &text, span, msg)
             }
+            Err(CellRefused::Unparsed(text, pe)) => return unparsed(out, &text, &pe),
         };
         // A literal converted into the column's unit between calendar and
         // fixed time warns, at the cell (§8.3).
@@ -3132,6 +3141,615 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         }
     }
     code
+}
+
+/// A value given for a table cell, read as SPEC §14.1 reads it (`set` and
+/// `add`).
+enum CellRead {
+    /// A data cell: what it holds, and the text written for it.
+    Data(CellContent, String),
+    /// A formula: parsed, and its text without the `=`.
+    Formula(Result<Expr, ParseError>, String),
+}
+
+/// Why a value given for a cell is refused.
+enum CellRefused {
+    /// `error[usage]` with this message.
+    Usage(String),
+    /// A number beyond the literal limits: the text, the bytes of it, and
+    /// the message.
+    TooBig(String, (usize, usize), String),
+    /// A formula that doesn't parse: its text and the parser's error.
+    Unparsed(String, ParseError),
+}
+
+/// `typed`, given for cell `c` of table `t` (`computed` when its column is,
+/// and the value then a per-row override), classified as in §9.3: a
+/// data-cell literal, a formula, an expression over declared names, or
+/// text. With `write`, a formula with a control or invisible character is
+/// refused (text is quoted with escapes instead).
+fn read_cell(
+    typed: &str,
+    computed: bool,
+    doc: &Doc,
+    t: usize,
+    c: usize,
+    reg: &crate::units::Registry,
+    write: bool,
+) -> Result<CellRead, CellRefused> {
+    let table = &doc.tables[t];
+    let known = |n: &str| doc.value_idx.contains_key(n).then_some("value");
+    let literal = if computed || typed.is_empty() {
+        None
+    } else {
+        crate::doc::parse_data_literal(typed, reg)
+    };
+    let names_known = |e: &Expr| {
+        let (names, fns) = e.names();
+        names.iter().all(|n| {
+            doc.value_idx.contains_key(*n)
+                || doc.table_idx.contains_key(*n)
+                || doc.grid_idx.contains_key(*n)
+                || table.col(n).is_some()
+        }) && fns.iter().all(|f| {
+            doc.fns.contains_key(*f)
+                || crate::functions::BUILTINS.contains(&f.to_uppercase().as_str())
+        })
+    };
+    let formula = match &literal {
+        Some(_) => None,
+        None if computed || typed.starts_with('=') => {
+            Some(typed.trim_start_matches('=').trim().to_string())
+        }
+        None => match parse_in_row(typed, reg) {
+            Ok(e) if !typed.is_empty() && (e.is_constant() || names_known(&e)) => {
+                Some(typed.to_string())
+            }
+            Err(pe) if pe.code == "limit" => {
+                return Err(CellRefused::TooBig(typed.into(), pe.span, pe.msg))
+            }
+            _ => None,
+        },
+    };
+    match (literal, formula) {
+        // A number beyond the literal limits: refuse, as for a value.
+        (Some(Value::Error(e)), _) if e.code == "limit" => Err(CellRefused::TooBig(
+            typed.into(),
+            (0, typed.len()),
+            e.msg.clone(),
+        )),
+        // Read back the way the file reader reads the cell, so memory
+        // and the file agree and a column's type error is the real one.
+        (Some(v), _) => {
+            let shown = match &v {
+                Value::Text(t) => crate::value::text_cell(t, reg),
+                _ => typed.to_string(),
+            };
+            let content = crate::doc::literal_cell(&shown, &table.cols[c], reg, table.excel);
+            Ok(CellRead::Data(content, shown))
+        }
+        (None, Some(f)) => {
+            if write && crate::text::needs_escape(&f) {
+                let msg = "the value must not contain control or invisible characters";
+                return Err(CellRefused::Usage(msg.into()));
+            }
+            let parsed = crate::parser::parse_known(&f, 0, reg, true, &known);
+            match parsed {
+                Err(pe) if pe.code == "limit" => Err(CellRefused::TooBig(f, pe.span, pe.msg)),
+                Err(pe) => Err(CellRefused::Unparsed(f, pe)),
+                Ok(_) => Ok(CellRead::Formula(parsed, f)),
+            }
+        }
+        (None, None) if typed.is_empty() => Ok(CellRead::Data(CellContent::Blank, String::new())),
+        (None, None) => {
+            let shown = crate::value::text_cell(typed, reg);
+            let content = crate::doc::literal_cell(&shown, &table.cols[c], reg, table.excel);
+            Ok(CellRead::Data(content, shown))
+        }
+    }
+}
+
+/// What `add` or `delete` would write, checked for new errors (D4), and how
+/// to report it (SPEC §14.1).
+struct RowEdit<'a, 'b, 'c> {
+    surface: Surface,
+    arg: FileArg<'a>,
+    json: bool,
+    force: bool,
+    file: &'a File,
+    doc: &'a Doc,
+    /// The file as read, evaluated (its stale annotations are reported).
+    base: &'a Evaluator<'b>,
+    /// The file after the edit, evaluated.
+    after: &'a Evaluator<'c>,
+    /// Where it is written; `None` for `-`.
+    dest: Option<Dest>,
+    /// The file's text after the edit.
+    text: String,
+    /// Where its lines go.
+    map: crate::edit::LineMap,
+    new: Vec<crate::edit::NewError>,
+    /// What was done: `added row 4 to customers (mrr = 145 USD/month)`.
+    done: String,
+    /// What a refusal names: `adding this row to customers`.
+    refusal: String,
+    /// The command's JSON fields, their JSON text, besides `written` (and
+    /// `content` and `stdout` for `-`).
+    fields: Vec<(&'static str, String)>,
+}
+
+/// How many values and static errors an edit would make, in words: `1
+/// value an error`, `2 values an error and add 1 error to the file`.
+fn new_errors_words(values: usize, statics: usize) -> String {
+    let plural = |n: usize, one: &str, many: &str| {
+        let n_text = crate::num::group_thousands(&n.to_string());
+        format!("{n_text} {}", if n == 1 { one } else { many })
+    };
+    let values_text = format!("make {} an error", plural(values, "value", "values"));
+    let statics_text = format!("add {} to the file", plural(statics, "error", "errors"));
+    match (values, statics) {
+        (_, 0) => values_text,
+        (0, _) => statics_text,
+        _ => format!("{values_text} and {statics_text}"),
+    }
+}
+
+/// Reports `e` and writes it, or refuses it (D4): the exit code.
+fn finish_row_edit(out: &mut Output, e: RowEdit) -> u8 {
+    let (file, json, surface) = (e.file, e.json, e.surface);
+    let stdin = e.dest.is_none();
+    let refused = !e.new.is_empty() && !e.force;
+    // Positions are in the file as it is when the command ends: as read
+    // when the edit is refused, as written otherwise.
+    let back = |l: usize| e.map.back(l);
+    let same = |l: usize| Some(l);
+    let moved: &dyn Fn(usize) -> Option<usize> = if refused { &back } else { &same };
+    let at = Locator::new(e.after, Some(&file.display)).moved(moved);
+    let mut values: Vec<(String, Value)> = Vec::new();
+    let mut statics: Vec<&Diag> = Vec::new();
+    for n in &e.new {
+        match n {
+            crate::edit::NewError::Value(name, v) => values.push((name.clone(), v.clone())),
+            crate::edit::NewError::Static(d) => statics.push(d),
+        }
+    }
+    let after_doc = e.after.doc;
+    // A static error at its line in the file shown, or without one.
+    let static_place = |d: &Diag| -> (Diag, usize, &str, bool) {
+        let col = after_doc.file_col(d.line, d.col);
+        let text = after_doc.line_text.get(&d.line).map_or("", String::as_str);
+        let mut shown = d.clone();
+        let placed = match moved(d.line) {
+            Some(l) => {
+                shown.line = l;
+                true
+            }
+            None => false,
+        };
+        (shown, col, text, placed)
+    };
+    let statics_json = || -> Vec<std::rc::Rc<str>> {
+        statics
+            .iter()
+            .map(|d| {
+                let (shown, col, _, placed) = static_place(d);
+                let mut j = report::diag_json_on(&shown, &file.display, col, out_caps(surface));
+                if !placed {
+                    (j["line"], j["col"]) = (Json::Null, Json::Null);
+                }
+                j.to_string().into()
+            })
+            .collect()
+    };
+    let statics_text = || -> String {
+        statics
+            .iter()
+            .map(|d| {
+                let (shown, col, text, placed) = static_place(d);
+                if placed {
+                    report::render_on(&shown, &file.display, text, col)
+                } else {
+                    report::layout(Sev::Error, &d.code, &d.msg, d.hint.as_deref(), None, None)
+                }
+            })
+            .collect()
+    };
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+        return code;
+    }
+    if refused {
+        let msg = format!(
+            "{} would {}; nothing was written",
+            e.refusal,
+            new_errors_words(values.len(), statics.len())
+        );
+        let hint = match surface {
+            Surface::Cli => "to write it anyway, give --force",
+            Surface::Mcp => "to write it anyway, set \"force\": true",
+        };
+        if json {
+            let usage = diagnostic("usage", &msg, Some(hint), None, None, None);
+            let mut all: Vec<std::rc::Rc<str>> = vec![usage.to_string().into()];
+            all.extend(errors_json_at(&values, &at));
+            all.extend(statics_json());
+            print_envelope(out, &all, &[], &[]);
+        } else {
+            let mut text = errors_text(&values, &at, &[]);
+            text.push_str(&statics_text());
+            text.push_str(&format!("error[usage]: {}\n  hint: {hint}\n", esc(&msg)));
+            out.eprint(&text);
+        }
+        return 2;
+    }
+    let code = u8::from(!e.new.is_empty());
+    let errors_text_now = errors_text(&values, &at, &[]) + &statics_text();
+    let mut errors_json_now = errors_json_at(&values, &at);
+    errors_json_now.extend(statics_json());
+    // The file's annotations as it was read, at their lines now.
+    let forward = |l: usize| e.map.forward(l);
+    let (warnings, stale) = stale_warnings_moved(surface, file, e.doc, e.base, &forward);
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+        return code;
+    }
+    // The CLI saves before it prints: a write refused (a file changed since
+    // it was read) prints nothing from the file (§12.1). MCP builds its
+    // result first and writes after (SPEC §15.6).
+    if let (false, Some(dest)) = (out.caps(), &e.dest) {
+        if let Err(err) = save(e.arg, dest, file, &e.text) {
+            return load_failed(out, &file.display, err, json);
+        }
+    }
+    if json {
+        let mut fields = e.fields;
+        fields.push(("written", (!stdin).to_string()));
+        if stdin {
+            fields.push(("content", Json::from(e.text.as_str()).to_string()));
+            fields.push(("stdout", "true".into()));
+        }
+        fields.sort_by_key(|(k, _)| *k);
+        let fields: Vec<(&str, Vec<&str>)> =
+            fields.iter().map(|(k, v)| (*k, vec![v.as_str()])).collect();
+        print_envelope(out, &errors_json_now, &warnings, &fields);
+    } else {
+        let done = format!("{}\n", esc(&e.done));
+        if stdin {
+            out.eprint(&done);
+        } else {
+            out.print(&done);
+        }
+        out.eprint(&errors_text_now);
+        out.eprint(&stale);
+        if stdin {
+            out.print(&e.text);
+        } else if surface == Surface::Cli {
+            out.eprint(&format!(
+                "saved {}; run `vinex calc {}` to update annotations\n",
+                esc(&file.display),
+                esc(&file.display)
+            ));
+        }
+    }
+    if let (true, Some(dest)) = (out.caps(), &e.dest) {
+        // MCP: written once the report is built (SPEC §15.6).
+        if out.overflowed() {
+            return code;
+        }
+        if last_check() {
+            out.reset();
+            return ran_out(out, surface, Some(&file.display), json).unwrap_or(2);
+        }
+        if let Err(err) = save(e.arg, dest, file, &e.text) {
+            out.reset();
+            return load_failed(out, &file.display, err, json);
+        }
+    }
+    code
+}
+
+/// Whether a report's lists are capped: MCP's are (SPEC §15.4).
+fn out_caps(surface: Surface) -> bool {
+    surface == Surface::Mcp
+}
+
+/// `vinex add <file> <table> <column>=<value>… [--force]`: appends a row
+/// (SPEC §14.1); returns the exit code (0–2, §14.4).
+pub fn add(
+    out: &mut Output,
+    surface: Surface,
+    arg: FileArg,
+    table: &str,
+    cells: &[Assign],
+    force: bool,
+    json: bool,
+) -> u8 {
+    let file = match load(out, arg, json) {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let stdin = arg.path().as_os_str() == "-";
+    let dest = if stdin {
+        None
+    } else {
+        match arg.writable() {
+            Ok(d) => Some(d),
+            Err(e) => return load_failed(out, &arg.display(), e, json),
+        }
+    };
+    let doc = match main_doc(out, &file, json) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let base = Evaluator::new(&doc);
+    if let Some(code) = version_refused(out, &file, &base, json) {
+        return code;
+    }
+    // Out of time or memory, the file was read in part (§14.6): what looks
+    // like a wrong table or column is that, reported as such.
+    let fail = |out: &mut Output, msg: String, hint: Option<String>| {
+        if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+            return code;
+        }
+        usage_error(out, &msg, hint.as_deref(), json)
+    };
+    if cells.is_empty() {
+        let msg = match surface {
+            Surface::Cli => "nothing to add: give column=value",
+            Surface::Mcp => "nothing to add: give cells",
+        };
+        return fail(out, msg.into(), None);
+    }
+    let tname = table.trim();
+    let found = crate::text::ident(tname)
+        .ok()
+        .and_then(|n| doc.table_idx.get(n.as_ref()).copied());
+    let Some(t) = found else {
+        let hint = crate::util::closest(tname, doc.table_idx.keys())
+            .first()
+            .map(|c| format!("did you mean `{c}`?"));
+        return fail(out, format!("no table `{tname}`"), hint);
+    };
+    let td = &doc.tables[t];
+    let n = td.rows.len();
+    // The value given for each column, as typed and as read.
+    let mut given: Vec<Option<(String, CellRead)>> = (0..td.cols.len()).map(|_| None).collect();
+    for x in cells {
+        let Some((col, typed)) = x.split() else {
+            let msg = format!("`{}` is not an assignment; write `column=value`", x.shown());
+            return fail(out, msg, None);
+        };
+        let name = crate::text::ident(col).map_or_else(|_| col.to_string(), |c| c.into_owned());
+        let Some(c) = td.col(&name) else {
+            let names: Vec<String> = td.cols.iter().map(|c| c.name.clone()).collect();
+            let hint = crate::util::closest(col, names.iter())
+                .first()
+                .map(|c| format!("did you mean `{c}`?"));
+            return fail(out, format!("no column `{col}` in `{}`", td.name), hint);
+        };
+        if given[c].is_some() {
+            return fail(out, format!("`{col}` is given more than once"), None);
+        }
+        // What is written must stay on its line (§14.1).
+        if typed.chars().any(|ch| ch == '\n' || ch == '\r') {
+            return fail(out, "the value must be a single line".into(), None);
+        }
+        let computed = td.cols[c].formula.is_some();
+        if computed && !typed.starts_with('=') {
+            let fix = match surface {
+                Surface::Cli => format!("write `{col}= ={typed}`"),
+                Surface::Mcp => format!("give {}: {}", json!(col), json!(format!("= {typed}"))),
+            };
+            let msg = format!(
+                "`{}.{col}` is a computed column; to override it in this row, {fix}",
+                td.name
+            );
+            return fail(out, msg, None);
+        }
+        let shown_target = format!("{}[{}].{col}", td.name, n + 1);
+        let read = match read_cell(typed, computed, &doc, t, c, &base.reg, true) {
+            Ok(r) => r,
+            Err(CellRefused::Usage(m)) => return fail(out, m, None),
+            Err(CellRefused::TooBig(text, span, msg)) => {
+                return refuse_too_big(out, &shown_target, &text, span, &msg, json)
+            }
+            Err(CellRefused::Unparsed(text, pe)) => return refuse_unparsed(out, &text, &pe, json),
+        };
+        given[c] = Some((typed.to_string(), read));
+    }
+    // The text written for each given cell: a formula as typed after its
+    // `=`, or `= …` for an expression given without one.
+    let written: Vec<String> = given
+        .iter()
+        .map(|g| match g {
+            None => String::new(),
+            Some((_, CellRead::Data(_, shown))) => shown.clone(),
+            Some((typed, CellRead::Formula(_, f))) => match typed.strip_prefix('=') {
+                Some(rest) if !rest.trim_start().starts_with('=') => {
+                    format!("={}", escape_pipes(rest))
+                }
+                _ => format!("= {}", escape_pipes(f)),
+            },
+        })
+        .collect();
+    // A table without a separator row gets one first (§9.1).
+    let sep_line = td
+        .sep
+        .map(|l| doc.line_text.get(&l).cloned().unwrap_or_default());
+    let new_sep = if td.sep.is_none() {
+        let mut s = String::from("|");
+        for _ in &td.cols {
+            s.push_str(" --- |");
+        }
+        Some(s)
+    } else {
+        None
+    };
+    let sep_text = sep_line.or_else(|| new_sep.clone());
+    let last = td
+        .rows
+        .last()
+        .map(|r| r[0].line)
+        .or(td.sep)
+        .unwrap_or(td.header);
+    let edits_for = |row: &str| {
+        let mut edits = Vec::new();
+        if let Some(s) = &new_sep {
+            edits.push(files::Edit {
+                line: td.header + 1,
+                start: 0,
+                end: 0,
+                text: s.clone(),
+                kind: files::Kind::Insert,
+            });
+        }
+        edits.push(files::Edit {
+            line: last + 1,
+            start: 0,
+            end: 0,
+            text: row.to_string(),
+            kind: files::Kind::Insert,
+        });
+        edits
+    };
+    let row1 = crate::edit::row_text(&written, sep_text.as_deref());
+    let edits = edits_for(&row1);
+    if let Some(line) = files::unwritable(&file, &edits) {
+        return fail(out, files::unwritable_message(line), None);
+    }
+    let text1 = match files::apply(&file, &edits) {
+        Ok(t) => t,
+        Err(m) => return load_failed(out, &file.display, FileError::Internal(m), json),
+    };
+    let file1 = files::from_text(&file.path, &text1, file.markdown);
+    let doc1 = match main_doc(out, &file1, json) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let ev1 = Evaluator::new(&doc1);
+    let has_row = doc1.tables.get(t).is_some_and(|x| x.rows.len() == n + 1);
+    // The given cells read back from the file as given (as `set`).
+    if has_row {
+        let mut given_ev = Evaluator::new(&doc1);
+        for (c, g) in given.iter().enumerate() {
+            let Some((_, read)) = g else { continue };
+            let content = match read {
+                CellRead::Data(content, _) => content.clone(),
+                CellRead::Formula(parsed, f) => {
+                    let src = given_ev.add_source(Source {
+                        text: f.clone(),
+                        map: vec![(0, usize::MAX, 0)],
+                    });
+                    CellContent::Formula(parsed.clone(), src)
+                }
+            };
+            given_ev.cell_overrides.insert((t, n, c), content);
+        }
+        for (c, g) in given.iter().enumerate() {
+            if g.is_none() {
+                continue;
+            }
+            let (a, b) = (ev1.cell(t, n, c), given_ev.cell(t, n, c));
+            let same = match (&a, &b) {
+                (Value::Error(x), Value::Error(y)) => x.code == y.code,
+                _ => ev1.json(&a) == given_ev.json(&b),
+            };
+            if !same && crate::limits::exceeded().is_none() {
+                let msg = format!(
+                    "`{}[{}].{}` would not read back from the file as the value given; nothing was written",
+                    td.name,
+                    n + 1,
+                    td.cols[c].name
+                );
+                return fail(out, msg, None);
+            }
+        }
+    }
+    // The new row's computed cells, filled with their values (as `calc`).
+    let mut filled = written.clone();
+    if has_row {
+        for (c, col) in td.cols.iter().enumerate() {
+            if col.formula.is_some() && given[c].is_none() {
+                filled[c] = display_cell(&ev1.cell(t, n, c), &ev1.reg, t);
+            }
+        }
+    }
+    let row2 = crate::edit::row_text(&filled, sep_text.as_deref());
+    let (doc2, text) = if row2 == row1 {
+        (None, text1)
+    } else {
+        let text2 = match files::apply(&file, &edits_for(&row2)) {
+            Ok(t) => t,
+            Err(m) => return load_failed(out, &file.display, FileError::Internal(m), json),
+        };
+        let file2 = files::from_text(&file.path, &text2, file.markdown);
+        match main_doc(out, &file2, json) {
+            Ok(d) => (Some(d), text2),
+            Err(c) => return c,
+        }
+    };
+    let mut after = match &doc2 {
+        Some(d) => Evaluator::new(d),
+        None => ev1,
+    };
+    let rows = crate::edit::RowMap::Added { table: t, row: n };
+    let new = crate::edit::new_errors(&base, &after, &rows);
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+        return code;
+    }
+    let mut inserted = vec![last + 1];
+    if new_sep.is_some() {
+        inserted.push(td.header + 1);
+    }
+    let map = crate::edit::LineMap::new(file.lines.len(), inserted, Vec::new());
+    // What was added: the row's number and its computed cells.
+    let computed: Vec<String> = td
+        .cols
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| col.formula.is_some())
+        .filter(|_| has_row)
+        .map(|(c, col)| {
+            format!(
+                "{} = {}",
+                col.name,
+                display(&after.cell(t, n, c), &after.reg)
+            )
+        })
+        .collect();
+    let mut done = format!("added row {} to {}", n + 1, td.name);
+    if !computed.is_empty() {
+        done.push_str(&format!(" ({})", computed.join(", ")));
+    }
+    let mut fields = vec![
+        ("added", (n + 1).to_string()),
+        ("table", Json::from(td.name.as_str()).to_string()),
+    ];
+    if json {
+        let (row, _, _) = eval_text(&mut after, &format!("{}[{}]", td.name, n + 1));
+        fields.push((
+            "value",
+            value_json(&after, &row, Some(&file.display)).to_string(),
+        ));
+    }
+    finish_row_edit(
+        out,
+        RowEdit {
+            surface,
+            arg,
+            json,
+            force,
+            file: &file,
+            doc: &doc,
+            base: &base,
+            after: &after,
+            dest,
+            text,
+            map,
+            new,
+            done,
+            refusal: format!("adding this row to {}", td.name),
+            fields,
+        },
+    )
 }
 
 /// A formula for a cell: each `|` written `\|`, leaving escapes (`\|`,

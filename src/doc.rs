@@ -190,6 +190,8 @@ pub struct TableDecl {
     pub line: usize,
     /// The header row's line.
     pub header: usize,
+    /// The separator row's line (`| --- |`), if it has one (§9.1).
+    pub sep: Option<usize>,
     pub desc: Vec<String>,
     pub section: Option<String>,
 }
@@ -2072,6 +2074,7 @@ impl<'a> Builder<'a> {
         }
         let n = cols.len();
         let mut body = &rows[1..];
+        let mut sep = None;
         // Separator row.
         if let Some(&s) = body.first() {
             let sl = &self.lines[s];
@@ -2086,6 +2089,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 body = &body[1..];
+                sep = Some(sl.no);
             }
         }
         let mut table_rows = Vec::new();
@@ -2199,6 +2203,7 @@ impl<'a> Builder<'a> {
             shapes,
             line: no,
             header: hl_no,
+            sep,
             desc,
             section,
         });

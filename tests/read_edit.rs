@@ -20,27 +20,16 @@ use std::time::Duration;
 /// Case ids not yet delivered. M6 is done when this is empty.
 const PENDING: &[&str] = &[
     // Phase 3: add and delete.
-    "10",
-    "11",
     "11a",
-    "12",
-    "13",
-    "14",
-    "15",
     "16",
     "17",
     "18",
     "18a",
     "19",
     "20",
-    "24-add",
     "24-delete",
-    "25-add",
     "25-delete",
-    "26-add",
     "26-delete",
-    "27",
-    "28-add",
     "29-delete",
     "30-add",
     "30-delete",
@@ -1178,13 +1167,13 @@ fn cases() -> Vec<Case> {
                     "--json",
                 ]);
                 out.exit(0)?.stderr_is("")?;
+                // The file now has a stale annotation (line 28), which
+                // `get` reports: the row is what follows its name.
                 let get = cx.vinex(&["get", "pricing.vx", "customers[4]", "--json"]);
-                let prefix =
-                    r#"{"schema":1,"ok":true,"errors":[],"warnings":[],"values":{"customers[4]":"#;
                 let row = get
                     .stdout
-                    .strip_prefix(prefix)
-                    .and_then(|s| s.strip_suffix("}}\n"))
+                    .split_once(r#""values":{"customers[4]":"#)
+                    .and_then(|(_, s)| s.strip_suffix("}}\n"))
                     .ok_or_else(|| get.describe())?;
                 let expected = format!(
                     r#"{{"schema":1,"ok":true,"errors":[],"warnings":[],"added":4,"table":"customers","value":{row},"written":true}}"#

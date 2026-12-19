@@ -78,6 +78,17 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Append a row to a table and save the file
+    Add {
+        file: PathBuf,
+        /// The table: `customers`
+        table: String,
+        /// `column=value`; a computed column only as an override, `mrr= =600`
+        cells: Vec<String>,
+        /// Write even if the new row makes a value or cell an error
+        #[arg(long)]
+        force: bool,
+    },
     /// Report errors and warnings without writing anything
     Check {
         #[arg(required = true)]
@@ -175,6 +186,7 @@ fn run() -> u8 {
             | Cmd::Explain { file, .. }
             | Cmd::Query { file, .. }
             | Cmd::Set { file, .. }
+            | Cmd::Add { file, .. }
             | Cmd::Inputs { file, .. } => {
                 vec![file]
             }
@@ -247,6 +259,23 @@ fn run() -> u8 {
                 Surface::Cli,
                 FileArg::Path(&file),
                 &args,
+                json,
+            )
+        }
+        Cmd::Add {
+            file,
+            table,
+            cells,
+            force,
+        } => {
+            let cells: Vec<_> = cells.into_iter().map(commands::Assign::Text).collect();
+            commands::add(
+                &mut Output::cli(),
+                Surface::Cli,
+                FileArg::Path(&file),
+                &table,
+                &cells,
+                force,
                 json,
             )
         }
