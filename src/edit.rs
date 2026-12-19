@@ -34,24 +34,74 @@ pub enum NewError {
 /// held twice would need twice the memory).
 #[derive(Default)]
 pub struct Before {
+    /// Values that are errors or hold one, by the name `check` gives
+    /// them (`x`, `l[2]`).
     values: HashSet<String>,
     tables: HashMap<String, TableErrors>,
-    /// Each grid cell that is an error: its grid's name, row and column.
-    grids: HashSet<(String, usize, usize)>,
+    /// Each grid cell that is an error or holds one: its grid's name, row,
+    /// column and the path in it (`""`, `"[2]"`).
+    grids: HashSet<(String, usize, usize, String)>,
     /// The static errors, by code and message, and how many of each.
     statics: HashMap<(String, String), usize>,
 }
 
 /// A table of the file as read, found by name: its index, its columns by
-/// name, and its cells (row, column) that are errors.
+/// name, and its cells (row, column, the path in the cell: `""` for the
+/// cell, `"[2]"` for an item of a list in it) that are errors.
 struct TableErrors {
     index: usize,
     cols: HashMap<String, usize>,
-    errors: HashSet<(usize, usize)>,
+    errors: HashSet<(usize, usize, String)>,
 }
 
-fn is_error(v: &Value) -> bool {
-    matches!(v, Value::Error(_))
+/// A value, table cell (table, row, column) or grid cell (grid, row,
+/// column) that is an error or holds one (SPEC §14.4).
+#[derive(Clone)]
+enum Place<'a> {
+    Value(&'a str),
+    Cell(usize, usize, usize),
+    Grid(usize, usize, usize),
+}
+
+/// Calls `f` for every value, table cell and grid cell of `ev`'s file that
+/// is an error or holds one at any depth, as `check` finds them (§14.4):
+/// the place, the path in it, the error. `false` when a resource ran out.
+fn each_error<'a>(ev: &'a Evaluator, mut f: impl FnMut(Place<'a>, String, Value)) -> bool {
+    let mut lists = crate::value::ListErrors::default();
+    let mut found = |place: Place<'a>, v: Value| match &v {
+        Value::Error(_) => f(place, String::new(), v),
+        Value::List(_) => {
+            for (path, e) in lists.find(&v, "") {
+                f(place.clone(), path, e);
+            }
+        }
+        _ => {}
+    };
+    for (i, d) in ev.doc.values.iter().enumerate() {
+        if out_of() {
+            return false;
+        }
+        found(Place::Value(&d.name), ev.value(i));
+    }
+    for (t, table) in ev.doc.tables.iter().enumerate() {
+        for r in 0..table.rows.len() {
+            if out_of() {
+                return false;
+            }
+            for c in 0..table.cols.len() {
+                found(Place::Cell(t, r, c), ev.cell(t, r, c));
+            }
+        }
+    }
+    for (g, grid) in ev.doc.grids.iter().enumerate() {
+        for &(row, col) in grid.cells.keys() {
+            if out_of() {
+                return false;
+            }
+            found(Place::Grid(g, row, col), ev.grid_cell(g, row, col));
+        }
+    }
+    true
 }
 
 /// Out of a resource, the work stops; the caller reports it (nothing is
@@ -61,17 +111,9 @@ fn out_of() -> bool {
 }
 
 /// Evaluates every value, table cell and grid cell of `ev`'s file, and
-/// records which are errors.
+/// records which are errors or hold one.
 pub fn errors_before(ev: &Evaluator) -> Before {
     let mut b = Before::default();
-    for (i, d) in ev.doc.values.iter().enumerate() {
-        if out_of() {
-            return b;
-        }
-        if is_error(&ev.value(i)) {
-            b.values.insert(d.name.clone());
-        }
-    }
     for (t, table) in ev.doc.tables.iter().enumerate() {
         let cols = table
             .cols
@@ -79,35 +121,31 @@ pub fn errors_before(ev: &Evaluator) -> Before {
             .enumerate()
             .map(|(c, col)| (col.name.clone(), c))
             .collect();
-        let mut errors = HashSet::new();
-        for r in 0..table.rows.len() {
-            if out_of() {
-                return b;
-            }
-            for c in 0..table.cols.len() {
-                if is_error(&ev.cell(t, r, c)) {
-                    errors.insert((r, c));
-                }
-            }
-        }
         let te = TableErrors {
             index: t,
             cols,
-            errors,
+            errors: HashSet::new(),
         };
         b.tables.insert(table.name.clone(), te);
     }
-    for (g, grid) in ev.doc.grids.iter().enumerate() {
-        for &(row, col) in grid.cells.keys() {
-            if out_of() {
-                return b;
-            }
-            if is_error(&ev.grid_cell(g, row, col)) {
-                b.grids.insert((grid.name.clone(), row, col));
+    let doc = ev.doc;
+    let done = each_error(ev, |place, path, _| match place {
+        Place::Value(name) => {
+            b.values.insert(format!("{name}{path}"));
+        }
+        Place::Cell(t, r, c) => {
+            if let Some(te) = b.tables.get_mut(&doc.tables[t].name) {
+                te.errors.insert((r, c, path));
             }
         }
+        Place::Grid(g, row, col) => {
+            b.grids.insert((doc.grids[g].name.clone(), row, col, path));
+        }
+    });
+    if !done {
+        return b;
     }
-    for d in ev.doc.diags.iter().filter(|d| d.sev == Sev::Error) {
+    for d in doc.diags.iter().filter(|d| d.sev == Sev::Error) {
         *b.statics
             .entry((d.code.clone(), d.msg.clone()))
             .or_default() += 1;
@@ -116,58 +154,47 @@ pub fn errors_before(ev: &Evaluator) -> Before {
 }
 
 /// The values and cells of the file after the edit (`after`) that are
-/// errors and weren't before (`before`), with a cell of a row the edit
-/// added always new; and the static errors `after`'s file gains.
+/// errors or hold one and weren't or didn't before (`before`), with a cell
+/// of a row the edit added always new; and the static errors `after`'s
+/// file gains.
 pub fn new_errors(before: &Before, after: &Evaluator, rows: &RowMap) -> Vec<NewError> {
     let mut out = Vec::new();
-    for (i, d) in after.doc.values.iter().enumerate() {
-        if out_of() {
-            return out;
-        }
-        let v = after.value(i);
-        if is_error(&v) && !before.values.contains(&d.name) {
-            out.push(NewError::Value(d.name.clone(), v));
-        }
-    }
-    for (t, table) in after.doc.tables.iter().enumerate() {
-        let was_t = before.tables.get(&table.name);
-        for r in 0..table.rows.len() {
-            if out_of() {
-                return out;
+    let doc = after.doc;
+    each_error(after, |place, path, e| {
+        let (was, name) = match place {
+            Place::Value(name) => {
+                let name = format!("{name}{path}");
+                (before.values.contains(&name), name)
             }
-            let was_r = was_t.and_then(|te| Some((rows.before(te.index, r)?, te)));
-            for (c, col) in table.cols.iter().enumerate() {
-                let v = after.cell(t, r, c);
-                if !is_error(&v) {
-                    continue;
-                }
-                let was = was_r.is_some_and(|(br, te)| {
-                    te.cols
-                        .get(&col.name)
-                        .is_some_and(|&bc| te.errors.contains(&(br, bc)))
+            Place::Cell(t, r, c) => {
+                let table = &doc.tables[t];
+                let col = &table.cols[c].name;
+                let was = before.tables.get(&table.name).is_some_and(|te| {
+                    rows.before(te.index, r).is_some_and(|br| {
+                        te.cols
+                            .get(col)
+                            .is_some_and(|&bc| te.errors.contains(&(br, bc, path.clone())))
+                    })
                 });
-                if !was {
-                    let name = format!("{}[{}].{}", table.name, r + 1, col.name);
-                    out.push(NewError::Value(name, v));
-                }
+                (was, format!("{}[{}].{col}{path}", table.name, r + 1))
             }
+            Place::Grid(g, row, col) => {
+                let grid = &doc.grids[g];
+                let key = (grid.name.clone(), row, col, path.clone());
+                let name = format!("{}.{}{path}", grid.name, grid.cells[&(row, col)].0);
+                (before.grids.contains(&key), name)
+            }
+        };
+        if !was {
+            out.push(NewError::Value(name, e));
         }
-    }
-    for (g, grid) in after.doc.grids.iter().enumerate() {
-        for &(row, col) in grid.cells.keys() {
-            if out_of() {
-                return out;
-            }
-            let v = after.grid_cell(g, row, col);
-            if is_error(&v) && !before.grids.contains(&(grid.name.clone(), row, col)) {
-                let name = format!("{}.{}", grid.name, grid.cells[&(row, col)].0);
-                out.push(NewError::Value(name, v));
-            }
-        }
+    });
+    if out_of() {
+        return out;
     }
     // A static error is the one it was when its code and message are.
     let mut had = before.statics.clone();
-    for d in after.doc.diags.iter().filter(|d| d.sev == Sev::Error) {
+    for d in doc.diags.iter().filter(|d| d.sev == Sev::Error) {
         match had.get_mut(&(d.code.clone(), d.msg.clone())) {
             Some(n) if *n > 0 => *n -= 1,
             _ => out.push(NewError::Static(d.clone())),
@@ -470,6 +497,31 @@ total    = SUM(staff.cost)            # => 1,300 USD
                 }
             ),
             ["g.A1 ref 10"]
+        );
+    }
+
+    #[test]
+    fn a_list_that_comes_to_hold_an_error_is_new() {
+        let before =
+            "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n| 2 |\n\nl = [10 / (SUM(t.a) - 8)]\n";
+        let after = insert_line(before, 7, "| 5 |");
+        assert_eq!(
+            compare(before, &after, RowMap::Added { table: 0, row: 2 }),
+            ["l[1] div-zero 9"]
+        );
+        // In a cell, named by its row after the edit.
+        let before = "# vinex 0.1\ntable t\n| a | b = [10 / (SUM(t.a) - a - 3)] |\n| - | - |\n| 1 | |\n| 3 | |\n| 2 | |\n";
+        let after = before.replace("| 1 | |\n", "");
+        assert_eq!(
+            compare(
+                before,
+                &after,
+                RowMap::Deleted {
+                    table: 0,
+                    rows: vec![0]
+                }
+            ),
+            ["t[2].b[1] div-zero 3"]
         );
     }
 

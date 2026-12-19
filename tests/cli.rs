@@ -4415,3 +4415,18 @@ fn query_refusal_hints_a_get_command_that_runs() {
         out.stderr
     );
 }
+
+#[test]
+fn add_refuses_a_row_that_makes_a_list_hold_an_error() {
+    let text = "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n| 2 |\n\nl = [10 / (SUM(t.a) - 8)]\n";
+    let path = temp_copy("list-error.vx", text);
+    let file = path.to_str().unwrap();
+    let (exit, out, err) = vinex(&["add", file, "t", "a=5"]);
+    assert_eq!((exit, out.as_str()), (2, ""), "{err}");
+    assert!(
+        err.contains("error[div-zero]") && err.contains("affects: l[1]"),
+        "{err}"
+    );
+    assert!(err.contains("would make 1 value an error"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
