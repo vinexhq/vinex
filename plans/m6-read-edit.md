@@ -1537,3 +1537,19 @@ phase-01-explain.md`):
   at its declaration, so it says what to explain next (review F7; SPEC §14.3).
 - `vinex_explain` keeps the first 1,000 `reads` with `reads_omitted` (review F5; SPEC
   §14.3, §15.4).
+
+**Phase 2** (`phase-02-query.md`; not reviewed yet, see its Handover):
+- Wording this design left open, filled in its style:
+  - the not-a-table refusal names the type as JSON's `type` with `a` for every type
+    (`` `customers[1]` is a row ``, `` `x` is a bool ``, `` `x` is a blank ``); the
+    CLI hint quotes the file and the expression for a POSIX shell unless they are plain
+    words (letters, digits, `_./-`): `` read it with `vinex get pricing.vx "t[1]"` ``;
+  - `vinex_query` over `--max-output` keeps the message every tool gives ("the result
+    is larger than 1K; ask for less … or restart vinex mcp with a higher
+    --max-output") and its hint is `` the table is never cut; narrow the query with
+    `select` and `limit` `` (§1.6 gave only its end).
+- `query --json` of an expression that is an error (`nosuch where x > 1`): `source` is
+  `null` and `value` is the error value, as `get` puts it in `values` (SPEC §14.3,
+  `$defs/query`). §1.2 didn't say.
+- SPEC §12.1's `usage` row also names `explain`'s refusals (phase 1 had left it), with
+  `query`'s.
