@@ -1161,6 +1161,17 @@ Review fixes, on the review commit `a94ff88`:
 | `4a2ec99` | fix(add,delete): refusal wording at the edges | N2 |
 | `684a515` | docs(readme): explain, query, add and delete are implemented | N3 |
 
+Fix re-review fixes, on the fix re-review commit `b39b6ef`:
+
+| sha | message | finding |
+|---|---|---|
+| `a9a7549` | fix(add,delete): match an error a list held by where it comes from | R1 |
+| `063a263` | fix(calc,set,add): refuse printing a document over 50 MB | R2 |
+
+Gate: `git rebase --exec '/tmp/vinex-gate.sh > /tmp/m6p3-rebase-$(git rev-parse --short
+HEAD).log 2>&1' b39b6ef`, rebase exit 0: `a9a7549` PASS (996 tests), `063a263` PASS (997
+tests).
+
 ### Gate (per commit)
 
 `git rebase --exec '/tmp/vinex-gate.sh > /tmp/m6p3-rebase.log 2>&1 && echo "$(git rev-parse
@@ -1344,4 +1355,5 @@ Internal:
 
 `reviews/m6-read-edit/phase-03-add-delete.md` (`a94ff88`): 1 blocker (B1), 4 should-fix
 (S1–S4), 3 nits (N1–N3); all fixed in `eceaa57..684a515`, one line each in its
-Resolution. No fix re-review yet.
+Resolution. The fix re-review (`b39b6ef`) closed them and raised R1 (should-fix) and R2
+(nit), fixed in `a9a7549` and `063a263`.

@@ -223,3 +223,21 @@ Fix suggestion: an item error that comes through a cell (the `through t[k].c` ch
 
 ### Verdict
 B1, S1–S4 and N1–N3 are closed. R1 (should-fix) needs a fix and a scoped re-check. R2 is a nit.
+
+### Resolution (fix re-review)
+
+- **R1:** fixed in `a9a7549`. An error a list holds is matched by the value or cell holding
+  the list and by where the error comes from: the value or cell it passed through last,
+  followed through the edit (`RowMap`), else its code and its line and column as read.
+  Its position in the list no longer counts. The unit test
+  `an_error_a_list_held_is_not_new_at_another_position` covers both scenarios: `l = t.b`
+  then delete `t[1]`, and `top = (t sort by a desc).b` then add `a=9`. Each was seen
+  failing with the old keying by path. Through the binary, both now exit 0 and write, and
+  `add tp.vx t a=3` is still refused (`top[4] (through t[5].b)`). SPEC §14.1 "No new
+  errors" says so.
+- **R2:** fixed in `063a263` (cheap: one length check). The printed document is refused
+  like the file write for `add -`, `delete -` (through the row-edit path), `set - --write`
+  and `calc -`: `error[limit]`, exit 2, nothing on stdout. Test:
+  `an_edit_that_would_print_a_document_too_large_is_refused`, made red by each command in
+  turn. `delete -` only shrinks or repeats its input, so it cannot exceed the limit. SPEC
+  §14.6 "Size" and the CHANGELOG entry say so.
