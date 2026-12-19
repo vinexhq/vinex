@@ -159,7 +159,8 @@ show up immediately as a nonsensical unit.
     one: nothing else in the file is read, evaluated or written (`calc` and
     `set --write` leave it byte-identical), and `get`, `eval -f` and `set`
     exit 1 with every requested value being that error (a `set` with only
-    `--rate EUR=…` requests `--rate EUR`).
+    `--rate EUR=…` requests `--rate EUR`); `explain` exits 1 with that error
+    alone, naming nothing (the name isn't looked up).
   - A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the
     version line must come first", or "a second version line" when the first
     already is one); `calc` doesn't insert a second one.
@@ -2692,7 +2693,9 @@ When an error stops `eval`, `get`, `set`, `inputs` or `explain` before it
 produces its result, its own fields are absent: a request-level error (`path`,
 `resource`, `internal`, a usage error, [§12.1](#121-codes)), or an error that
 stops reading the file (the 50 MB `limit`, or `parse` for a file that isn't
-UTF-8 text, both exit 1). Such errors name nothing (`names` is `[]`).
+UTF-8 text, both exit 1), and for `explain`, a file written for another vinex
+version (`parse`, exit 1, [§4.1](#41-files)). Such errors name nothing
+(`names` is `[]`).
 `check` and `calc` always give each file its entry in `files`, its errors in
 `errors`.
 

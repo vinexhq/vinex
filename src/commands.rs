@@ -1342,22 +1342,18 @@ pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, jso
         Err(c) => return c,
     };
     let mut ev = Evaluator::new(&doc);
-    // A file for another vinex version: the request is its error (§4.1).
-    if let Some(v) = &doc.refused {
-        let shown = shown_errors(name, v, &ev);
+    // A file for another vinex version stops `explain` before it looks the
+    // name up (§4.1): its error names nothing.
+    if let Some(v @ Value::Error(e)) = &doc.refused {
+        let at = Locator::new(&ev, Some(&file.display));
         if json {
-            print_envelope(
-                out,
-                &errors_json(&shown, &ev, Some(&file.display)),
-                &[],
-                &[],
-            );
+            let mut d = diagnostic(e.code, &e.msg, e.hint.as_deref(), None, None, None);
+            (d["file"], d["line"], d["col"]) = at.at(&e.origin);
+            let d: std::rc::Rc<str> = d.to_string().into();
+            print_envelope(out, &[d], &[], &[]);
         } else {
-            out.eprint(&errors_text(
-                &shown,
-                &Locator::new(&ev, Some(&file.display)),
-                &[],
-            ));
+            let own: Vec<usize> = e.origin.iter().map(|o| o.0).collect();
+            out.eprint(&errors_text(&[(String::new(), v.clone())], &at, &own));
         }
         return 1;
     }

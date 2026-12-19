@@ -4159,3 +4159,26 @@ fn explain_refuses_what_is_not_a_value_or_a_table_cell() {
         )
     );
 }
+
+#[test]
+fn explain_of_a_file_for_another_version_names_nothing() {
+    // The file isn't read, so the name is never looked up: the version
+    // error stops `explain` as one that stops reading the file does.
+    let f = temp_copy("v9.vx", "# vinex 0.9\nx = 1\n");
+    let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), "ltv * 2", "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["errors"][0]["names"], serde_json::json!([]), "{out}");
+    assert_eq!(
+        v["errors"][0]["message"],
+        "this file is written for vinex 0.9; this vinex reads 0.1"
+    );
+    assert!(v.get("explain").is_none(), "{out}");
+    let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), "x"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(
+        err.contains("error[parse]: this file is written for vinex 0.9"),
+        "{err}"
+    );
+    assert!(!err.contains("affects"), "{err}");
+}
