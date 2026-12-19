@@ -1553,3 +1553,19 @@ phase-01-explain.md`):
   `$defs/query`). §1.2 didn't say.
 - SPEC §12.1's `usage` row also names `explain`'s refusals (phase 1 had left it), with
   `query`'s.
+
+**Phase 3** (`phase-03-add-delete.md`; not reviewed yet, see its Handover):
+- Wording this design left open, filled in its style:
+  - `delete` naming a cell: `` `customers[2].mrr` is a cell; name its row:
+    `customers[2]` ``; naming something that isn't a table row (`ltv`, `1 + 1`):
+    `` `ltv` is not a table row, like `t[2]` or `t[name == "x"]` ``;
+  - the D4 refusal when the file would gain a static error: `… would add 1 error to the
+    file; …`, and with both kinds `… would make 2 values an error and add 1 error to
+    the file; …` (§1.3 gave only the values' form).
+- `delete --all` matching nothing, `--json`: `"deleted": []` and `"written": false`
+  (§1.4 gave its text and exit code; SPEC §14.3).
+- CHANGELOG `### Changed` says `vinex mcp` serves ten tools until phase 4 adds
+  `vinex_fmt` (§12 says eleven, for the whole feature).
+- `edit::new_errors` takes what the file as read leaves (`errors_before`) rather than
+  both files, so the 1,000,000-row `delete` of §5 fits the default 2G memory limit
+  (internal).

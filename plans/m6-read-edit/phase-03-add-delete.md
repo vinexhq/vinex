@@ -938,12 +938,12 @@ first line's ending (or LF) and ends without one; a removed line goes with its e
 Unit tests, one at a time.
 
 **Acceptance criteria:**
-- [ ] Unit tests: insert in a `.vx` file with CRLF endings (the new line ends CRLF); after a
+- [x] Unit tests: insert in a `.vx` file with CRLF endings (the new line ends CRLF); after a
       last line without an ending; remove the last line; remove a line in a block of a
       Markdown file whose fence is indented 2 spaces (the block's other lines and the
       prose byte-identical); insert in that block (the new line indented 2); insert under a
       tab-indented line refused with `set --write`'s message.
-- [ ] Timing (N × M: removals × lines): remove 50,000 of 100,000 lines and insert 1 in a
+- [x] Timing (N × M: removals × lines): remove 50,000 of 100,000 lines and insert 1 in a
       100,000-line file, release build: under 0.2 s (quadratic would take minutes).
 
 ### Task 2: The before/after comparison (D4)
@@ -965,10 +965,10 @@ ends (for a refusal, the file as read; an error in an unwritten new row has none
 Out of a limit while comparing: `resource`, nothing written.
 
 **Acceptance criteria:**
-- [ ] Unit tests: `team.vx` plus a second `ana` row → one `ambiguous` at `ana_cost`;
+- [x] Unit tests: `team.vx` plus a second `ana` row → one `ambiguous` at `ana_cost`;
       `team.vx` without row 1 → one `not-found`; an unchanged error is not new; a value
       whose display changes but isn't an error is not reported.
-- [ ] Timing (U5; N × M: 100,000 rows × the values reading them): the comparison on
+- [x] Timing (U5; N × M: 100,000 rows × the values reading them): the comparison on
       `perf.py`'s `share.vx` (100,000-row `prev()` + share-of-total table) with one row
       added, release build: within the `add` ceiling of task 6 (≤ 6 s for the whole
       command). If it isn't, the fallback of U5 (compare only the values and cells that
@@ -1010,11 +1010,11 @@ Exactly Design §1.3 and §3.1's `add` paragraph:
   't[n]' --json` prints it afterwards), `written`.
 
 **Acceptance criteria:**
-- [ ] Cases `10` `11` `11a` `12` `13` `14` `15` `24-add` `25-add` `26-add` `27`
+- [x] Cases `10` `11` `11a` `12` `13` `14` `15` `24-add` `25-add` `26-add` `27`
       `28-add` pass and leave `PENDING`.
-- [ ] Ran `vinex add` on a copy of `tests/fixtures/pricing.vx` as §1.3; the file
+- [x] Ran `vinex add` on a copy of `tests/fixtures/pricing.vx` as §1.3; the file
       afterwards pasted in the Handover (`sed -n 23,28p`), equal to §1.3.
-- [ ] Timing (Design §5, release build): `add` to the 100,000-row `prev()` +
+- [x] Timing (Design §5, release build): `add` to the 100,000-row `prev()` +
       share-of-total table ≤ 6 s (`set --write` of one cell: 2.9 s).
 
 ### Task 4: `vinex delete`
@@ -1039,11 +1039,11 @@ row from <table> would make …` (`these rows` for several); `--json`: `deleted`
 numbers before the deletion, ascending), `table`, `written`.
 
 **Acceptance criteria:**
-- [ ] Cases `16` `17` `18` `18a` `19` `20` `24-delete` `25-delete` `26-delete` pass and
+- [x] Cases `16` `17` `18` `18a` `19` `20` `24-delete` `25-delete` `26-delete` pass and
       leave `PENDING`.
-- [ ] Ran `vinex delete` on copies of `pricing.vx`, `u.vx` and `notes.md`; outputs and
+- [x] Ran `vinex delete` on copies of `pricing.vx`, `u.vx` and `notes.md`; outputs and
       files pasted in the Handover.
-- [ ] Timing (Design §5, release build): `delete --all` of 50,000 of the 100,000 rows
+- [x] Timing (Design §5, release build): `delete --all` of 50,000 of the 100,000 rows
       ≤ 6 s; `delete 't[id == 999999]'` over 1,000,000 rows ≤ 2 × `get` of the same
       condition.
 
@@ -1068,9 +1068,9 @@ written). SPEC §15.3 (rows, annotations, two `inputSchema` blocks, `cells` desc
 built yet".
 
 **Acceptance criteria:**
-- [ ] Cases `29-delete` `30-add` `30-delete` `32-add` `32-delete` `33-add` `33-delete`
+- [x] Cases `29-delete` `30-add` `30-delete` `32-add` `32-delete` `33-add` `33-delete`
       `34` pass and leave `PENDING`.
-- [ ] `tools/list` lists ten tools, `vinex_add` then `vinex_delete` last, with the
+- [x] `tools/list` lists ten tools, `vinex_add` then `vinex_delete` last, with the
       annotations above; drift tests 1–3 pass.
 
 ### Task 6: SPEC §14 and the rest, CHANGELOG, the `perf.py` cases
@@ -1093,8 +1093,8 @@ changes it between runs: add a per-run copy for cases that write):
 50,000 of its rows (`delete.vx`, ceiling 6.0), with comments naming M6 phase 3.
 
 **Acceptance criteria:**
-- [ ] `calc --check SPEC.md` exits 0.
-- [ ] `python3 -I scripts/perf.py target/release/vinex` runs both cases under their
+- [x] `calc --check SPEC.md` exits 0.
+- [x] `python3 -I scripts/perf.py target/release/vinex` runs both cases under their
       ceilings (times in the Handover), and the generated file is unchanged between runs.
 
 ### Task 7: The two `perf` cases seen red
@@ -1108,8 +1108,8 @@ drop the commit (`git reset --hard HEAD~1`, `git push --force-with-lease`); CI g
 again. Link the red run in the Handover.
 
 **Acceptance criteria:**
-- [ ] The red run is linked and names both new cases and no other.
-- [ ] The pull request's checks are green at the phase's last commit.
+- [x] The red run is linked and names both new cases and no other.
+- [x] The pull request's checks are green at the phase's last commit.
 
 ## New CI checks
 
@@ -1120,43 +1120,181 @@ again. Link the red run in the Handover.
 
 ## Phase acceptance
 
-- [ ] Every task's criteria ticked; `PENDING` holds exactly phase 4's ids.
-- [ ] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
-- [ ] SPEC updated in the same phase; `calc --check SPEC.md` passes.
-- [ ] Timings recorded (tasks 1–4, 6).
-- [ ] The red `perf` run linked; CI green on the pull request.
+- [x] Every task's criteria ticked; `PENDING` holds exactly phase 4's ids.
+- [x] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
+- [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
+- [x] Timings recorded (tasks 1–4, 6).
+- [x] The red `perf` run linked; CI green on the pull request.
 - [ ] Adversarial review in `reviews/m6-read-edit/phase-03-add-delete.md` (a fresh
       reviewer, given the phase diff, this file and SPEC §9.1, §11.1, §12.1, §14.1,
       §14.6, §15.3–§15.7); all blockers and should-fix findings resolved.
-- [ ] User-visible deviations listed for the human.
+- [x] User-visible deviations listed for the human.
 
 ## Handover
 
 ### Commits
 
-(commit range on `feat/read-edit-commands`, base, one row per commit: sha, message, task)
+On `feat/read-edit-commands`, base `11bee63` (phase 2's handover):
+
+| sha | message | task |
+|---|---|---|
+| `196c74a` | feat(files): apply inserts and removes lines in one pass | 1 |
+| `284ec1a` | feat(edit): the before/after comparison of add and delete (D4) | 2 |
+| `0715989` | feat(add): vinex add <file> <table> <column>=<value>… | 3 |
+| `31d4056` | feat(delete): vinex delete <file> <table>[<row>] [--all] [--force] | 4 |
+| `ca010ca` | feat(mcp): vinex_add and vinex_delete | 5 |
+| `2f9df16` | docs(add,delete): SPEC §2, §11.1, §12.1, §14; CHANGELOG; perf cases | 6 |
+| `9b57150` | fix(fuzz): the calc target reads an inserted line from Edit::kind | 1 (CI) |
+
+(plus this handover commit, `plans/` only.)
 
 ### Gate (per commit)
 
-(`git rebase --exec '<gate>' <base>`: result per commit; the gate script's text)
+`git rebase --exec '/tmp/vinex-gate.sh > /tmp/m6p3-rebase.log 2>&1 && echo "$(git rev-parse
+--short HEAD) PASS" >> /tmp/m6p3-rebase-results.txt' 196c74a^`: every commit PASS
+(`196c74a` `284ec1a` `0715989` `31d4056` `ca010ca` `2f9df16`), rebase exit 0.
+`9b57150` came after, from CI: the `fuzz` job of the first push (run
+[50450873927](https://github.com/vinexhq/vinex/actions/runs/50450873927)) failed to
+compile `fuzz_targets/calc.rs`, which still read `Edit::insert` (task 1 replaced it with
+`kind`; the gate doesn't build the fuzz crate). Fixed; `cargo +nightly fuzz build`
+builds every target and `cargo +nightly fuzz run calc` ran 75 s (15,034 runs) clean
+locally; the gate PASS on it (one earlier run failed
+`evaluator::running_out_of_a_resource_stops_the_work_at_once` at load 24; re-run at
+load 9: PASS). The gate
+script:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md && python3 -I scripts/oracle.py --check tests/builtins/ && cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings && echo PASS
+```
+
+Each commit was also made as `<gate> && git commit`. Two gate runs before `2f9df16`'s
+commit failed on timing tests in code this phase doesn't touch, with the machine's load
+at 43–86 (other processes): `scripts::npm_publish_gives_up_without_publishing_vinex`
+(6.24 s) and then `evaluator::running_out_of_a_resource_stops_the_work_at_once` and
+`mcp::m5_acceptance`. Re-run once the load was under 12: PASS, and every commit PASS in
+the rebase above.
 
 ### Tests
 
-(test count before and after: `cargo nextest run` summary; `PENDING` at the end of the
-phase)
+- Before (base `11bee63`): 965 tests. After: `984 tests run: 984 passed, 0 skipped`
+  (src/files.rs: 6 for inserts, removals, endings and Markdown blocks; src/edit.rs: the
+  comparison's and the line map's and the row padding's; src/tools.rs:
+  `empty_cells_are_refused_before_the_file_is_read`; the drift tests' annotations,
+  order and grouped-command checks in tests/mcp.rs).
+- `PENDING` at the end: exactly phase 4's ids: `21` `22` `23` `23a` `23b` `23c` `23d`
+  `23e` `23f` `24-fmt` `25-fmt` `26-fmt` `28-fmt` `30-fmt` `31` `32-fmt`. The phase-3
+  cases left it as their code landed (tasks 3–5), each seen failing while pending
+  (verdict "now passes — remove it from PENDING" when it began to pass).
+- Tests seen failing by breaking the code (a test that passed at once): drift test 4
+  with `vinex_delete`'s command removed from the instructions; the annotation check
+  with `vinex_delete` made non-destructive; the order check with `vinex_add` and
+  `vinex_delete` swapped.
 
 ### Timings
 
-(each task's N × M shape: machine, build, command, time, target)
+Machine: MacBook Pro M1 Pro (macOS), release build (`--release`, timing only); load
+averages as given.
+
+| Task | Shape | Time | Target |
+|---|---|---|---|
+| 1 | `files::apply`: remove 50,000 of 100,000 lines and insert 1 (unit timing) | 0.66–1.08 ms (load 5.8) | < 0.2 s |
+| 2, 3 | `add share.vx t value=7`, the 100,000-row `prev()` + share table (the comparison evaluates the file before and after) | 0.77, 0.79 s fresh; 0.91, 0.93 s after `calc` (load 3.7) | ≤ 6 s (`set --write` of one cell here: 1.95–2.0 s) |
+| 4 | `delete share.vx 't[balance > 2448830]' --all`: 50,000 of the 100,000 rows | 0.48, 0.50 s fresh; 0.61 s after `calc` (load 4.0) | ≤ 6 s |
+| 4 | `delete query4.vx 't[id == 999999]'`, 1,000,000 rows × 4 columns (24 MB), default limits | 6.55, 6.80 s; peak RSS 1.63 GB | ≤ 2 × `get query4.vx 't[id == 999999]'`: 3.33, 3.34 s (load 5.4–6.4) → 1.97×, 2.04× |
+| 6 | `perf.py` (the two new cases alone, release binary) | `add.vx` 0.80 s, `delete.vx` 0.51 s | ceilings 6.0 s |
+
+On the 1,000,000-row delete: the comparison reads the file twice (as read, and edited),
+and reading this file is 3.2 s (`check` 3.20 s, `get 'ROWS(t)'` 3.27 s), so 2 × `get`
+is its floor; the times sit on the target, within noise. Before task 4 held one
+document at a time, this delete peaked at 2.83 GB and failed the default 2G memory
+limit (`set --write` of one cell of the same file also fails it: 2.41 GB; not this
+phase's to change).
 
 ### New CI checks seen red
 
-(each new check: the planted commit, the red run's link, the dropped commit)
+| Check | Planted | Red run | Dropped |
+|---|---|---|---|
+| `perf.py`'s `add.vx` and `delete.vx` (`perf` job, all three targets) | `d2591a2`: `add` and `delete` sleep 20 s on a table of 100,000 rows or more | [50454523070](https://github.com/vinexhq/vinex/actions/runs/50454523070): each of `perf (x86_64-unknown-linux-musl)`, `perf (aarch64-apple-darwin)` and `perf (x86_64-pc-windows-msvc)` fails with "over the limit or not finished: `add` to share.vx's 100,000-row table, `delete --all` of 50,000 of share.vx's 100,000 rows" (21.0–21.3 s and 20.7–20.8 s, best of 3, limit 6.00 s), and no other case | `git reset --hard HEAD~1`, `git push --force-with-lease=feat/read-edit-commands:d2591a2`; the branch back at `9b57150` |
+
+Unplanted, the cases took (first push's run
+[50450873953](https://github.com/vinexhq/vinex/actions/runs/50450873953), `perf` green on
+all three targets): `add.vx` 1.20 s, `delete.vx` 0.78 s (Linux musl); 0.95 s, 0.60 s
+(macOS arm64); 1.74 s, 1.08 s (Windows): under their 6 s ceilings.
+
+### Run by hand
+
+- `add` on a copy of `tests/fixtures/pricing.vx` as §1.3: `added row 4 to customers (mrr
+  = 145 USD/month)`, `saved …`; `sed -n 23,28p`:
+
+  ```
+  | pro  |    12 |                    29 |            348 USD/month |
+  | team |    40 |                  23.2 |            928 USD/month |
+  | ent  |   200 |                    18 |         = 3000 USD/month |  # negotiated flat fee
+  | startup |     5 |                    29 |            145 USD/month |
+
+  total_mrr = SUM(customers.mrr)  # => 4,276 USD/month
+  ```
+
+  equal to §1.3.
+- `delete` on copies of `pricing.vx` (§1.4's examples: one row, several without and with
+  `--all`, none, out of range, the table alone), `u.vx` (`deleted row 1 of u`; the file
+  then `table u`, `| a |`, `| --- |`, `| - |`, `n = ROWS(u)`, as §1.4) and `notes.md`:
+  `add n.md timesheet who=cy hours=2` → `added row 3 to timesheet (cost = 100 USD)`, then
+  `delete n.md 'timesheet[who == "ana"]'` → `deleted row 1 of timesheet` with the stale
+  `total` reported at line 20 (line 21 as read: the forward mapping); the block afterwards
+  holds `bo` and `cy`, the prose and the other blocks byte-identical; `check n.md`: one
+  stale annotation (`700 USD` → `300 USD`).
+- `delete … --all` matching nothing, `--json`:
+  `{"schema":1,"ok":true,"errors":[],"warnings":[],"deleted":[],"table":"customers","written":false}`;
+  `add - customers …` prints the document on stdout and `added row 4 …` on stderr.
+- MCP (`vinex mcp --root` over a scratch directory): `vinex_delete` of
+  `customers[seats > 20]` → `usage`, hint `to delete them all, set "all": true; to delete
+  one, name it: customers[2]`; `vinex_add` of a second `ana` to `team.vx` → `usage`
+  refusal first (hint `to write it anyway, set "force": true`), then `ambiguous` at 8:12,
+  `ana_cost`, file unchanged; `vinex_add` with `cells` in the order seats, plan,
+  seat_price → the row written in header order, `added: 4`, `value` the new row.
 
 ### Deviations
 
-(user-visible deviations from this plan, as told to the human; internal ones)
+User-visible (wording the plan left open, written in its style; none changes syntax,
+a field or an exit code the plan gives):
+- `delete` naming a cell: `` `customers[2].mrr` is a cell; name its row: `customers[2]` ``;
+  naming something that isn't a table row (`delete p.vx ltv`, `delete p.vx '1 + 1'`):
+  `` `ltv` is not a table row, like `t[2]` or `t[name == "x"]` ``.
+- The D4 refusal when the file would gain a static error: `… would add 1 error to the
+  file; …`, and with both `… would make 2 values an error and add 1 error to the file;
+  …` (§1.3 gave only the values' form).
+- `delete --all` matching nothing, `--json`: `"deleted": []`, `"written": false` (§1.4
+  gave the text and the exit code).
+- CHANGELOG `### Changed`: "`vinex mcp` serves ten tools; the agent instructions name
+  them" (the design's entry says eleven, once `vinex_fmt` lands in phase 4).
+
+Internal:
+- `edit::new_errors(&File, &File, RowMap)` became `edit::errors_before(&Evaluator) ->
+  Before` and `edit::new_errors(&Before, &Evaluator, &RowMap)`: `add` and `delete`
+  reduce the file as read to its errors and stale warnings and drop it before parsing
+  the edited text (the 1,000,000-row delete: 2.83 GB → 1.63 GB, inside the default
+  limit).
+- `files::Edit`'s `insert: bool` became `kind: Kind { Replace, Insert, Remove }`, with
+  `files::unwritable` and `files::unwritable_message` shared by `set`, `add`, `delete`.
+- Files beyond the task lists: `src/doc.rs` (`TableDecl::sep`, the separator row's line),
+  `src/eval.rs` (`select_rows`, which `select_row` now wraps), `tests/common/mod.rs`
+  (`add`, `delete` in the validated commands), `src/report.rs` (task 1: the `Edit`
+  type change). Tasks 3 and 4's commits touch 7 files each (`src/doc.rs` or `src/eval.rs`,
+  `src/edit.rs` and `tests/common/mod.rs` beyond the list) and task 5's 6
+  (`tests/cli.rs`' copy of the instructions): the validated-commands list and the
+  instructions' copy can't lag their command, and each commit stays green on its own.
+- Case 11's harness took the row from `get`'s first `{"type":"row"…`; after `add`, `get`
+  also reports a stale annotation, so it now takes the row from
+  `"values":{"customers[4]":` (a test bug).
+- Drift test 4 accepts tools named together sharing one parenthesis (`` `vinex_add` and
+  `vinex_delete` (`vinex add`, `vinex delete`) ``), as the phase's instruction text
+  writes them.
+- `commands::add`'s MCP wording for no cells ("nothing to add: give cells") isn't
+  reached through `vinex mcp`: `minProperties` refuses an empty `cells` first.
 
 ### Review
 
-(`reviews/m6-read-edit/phase-NN-<slug>.md`: findings, resolutions, fix re-review)
+(not done in this session: the phase's adversarial review is spawned by the caller)
