@@ -568,7 +568,15 @@ fn plan<'a>(
     let mut tables = Vec::new();
     for t in &doc.layout.tables {
         if let Some(&h) = headers.get(&t.header) {
-            let planned = plan_table(file, &unit[h..], t, &spelled, out)?;
+            // Its computed columns, where the document reads the table.
+            let computed: Vec<bool> = doc
+                .tables
+                .iter()
+                .find(|d| d.header == t.header)
+                .map_or_else(Vec::new, |d| {
+                    d.cols.iter().map(|c| c.formula.is_some()).collect()
+                });
+            let planned = plan_table(file, &unit[h..], t, &computed, &spelled, out)?;
             tables.extend(planned.map(|t| Table { h, ..t }));
         }
     }
@@ -751,12 +759,15 @@ impl Table {
 
 /// Rule 7: the table `t`, whose header is `lines[0]`, planned. A table
 /// with a row of more cells than its header (a `parse` error where the
-/// document reads it) keeps its layout, rules 2–4 aside: those are set in
-/// `out` now.
+/// document reads it), or with a cell of a `computed` column that is only
+/// `#`, keeps its layout, rules 2–4 aside: those are set in `out` now.
+/// (Padded, that `#` would start a row comment; quoted, it would no longer
+/// be stale where the column gives the text `#`.)
 fn plan_table(
     file: &File,
     lines: &[SrcLine],
     t: &TableLayout,
+    computed: &[bool],
     spelled: &HashMap<usize, Vec<Rep>>,
     out: &mut Lines,
 ) -> Result<Option<Table>, FmtError> {
@@ -789,6 +800,13 @@ fn plan_table(
             break;
         }
         cell_steps(buf.len())?;
+        let hash = |(k, &c): (usize, &(usize, usize))| {
+            computed.get(k) == Some(&true) && cell(&l.text, c, &[]) == "#"
+        };
+        if buf.iter().enumerate().any(hash) {
+            laid = false;
+            break;
+        }
         for (k, &c) in buf.iter().enumerate() {
             let w = width(&data_cell(&l.text, c, reps(l.no)));
             if w <= CELL_MAX {
@@ -1410,6 +1428,18 @@ big = ROWS(plans where seats > 20)  # => 1
                     | a   |   b |  c  |\n\
                     | --- | --: | :-: |\n\
                     | 1   | \"#\" | \"#\" |\n";
+        assert_eq!(vx(text), want);
+        assert_eq!(vx(want), want);
+    }
+
+    #[test]
+    fn a_computed_cell_that_is_a_lone_hash_keeps_its_tables_layout() {
+        // Padded it would be a row comment, and quoted it would no longer
+        // be stale where the column gives the text `#` (`calc --check`
+        // would pass): its table keeps its layout, rules 2–4 aside, until
+        // `calc` rewrites the cell.
+        let text = "# vinex 0.1\ntable t\n| a | b = sum(a) * 2 |  \n|---|---|\n| 1 |#|\n";
+        let want = "# vinex 0.1\ntable t\n| a | b = SUM(a) * 2 |\n|---|---|\n| 1 |#|\n";
         assert_eq!(vx(text), want);
         assert_eq!(vx(want), want);
     }

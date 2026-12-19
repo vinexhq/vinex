@@ -3212,7 +3212,9 @@ combining marks and other zero-width characters, 1 otherwise, as carets line up
 7. **Tables.** Each row is written `| a | b |`: one space each side of each cell, the
    cell's text without its surrounding spaces and tabs, escapes kept (a data cell
    that is only `#` is written `"#"`, the same text: padded, `| #   |` would start a
-   row comment, [§9.1](#91-syntax)), padded to the
+   row comment, [§9.1](#91-syntax); a table with a computed cell that is only `#`
+   keeps its layout, rules 2–4 aside, until `calc` rewrites that cell: quoted, it
+   would no longer be stale where its column gives the text `#`), padded to the
    column's width — the widest of its header if no wider than 80, and of its cells
    no wider than 40; at least 3 — as the separator row aligns it: `---` and `:--` pad
    on the right, `--:` on the left, `:-:` on both sides (one more on the right when

@@ -1579,7 +1579,10 @@ phase-01-explain.md`):
 - **A data cell that is only `#` is written `"#"`** (user-visible; review B1). §3.6's
   rule 7 padded it to `| #   |`, which reads as a row comment (SPEC §9.1): the meaning
   check refused such a file with `internal`. `"#"` is the same text, as `add` and `calc`
-  write it. SPEC §14.7 rule 7 says so.
+  write it. SPEC §14.7 rule 7 says so. A computed column's cell that is only `#` is
+  not quoted, since that would make a stale cell up to date where the column gives
+  the text `#`: its table keeps its layout, rules 2–4 aside, until `calc` rewrites the
+  cell (fix re-review R1).
 - Rule 7 also says that separator cells beyond the header's are dropped (the table
   reads none of them), and "Size" that `fmt` finds a too-large result before laying out
   blocks and tables (rules 6–8), not before building any text: lines rules 2–5 change
