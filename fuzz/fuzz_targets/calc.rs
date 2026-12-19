@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use std::path::Path;
 use vinex::doc::{parse_doc, Doc, Sev};
 use vinex::eval::Evaluator;
-use vinex::files::{apply, from_text, Edit, Place};
+use vinex::files::{apply, from_text, Edit, Kind, Place};
 use vinex::limits::{self, Counting, Limits};
 use vinex::report::analyze;
 
@@ -106,7 +106,7 @@ fuzz_target!(|data: &[u8]| {
         }
         let text = apply(&file, &edits).expect("calc's edits apply");
         // The version line, when added, moves every line down one.
-        let shift = usize::from(edits.iter().any(|e| e.insert));
+        let shift = usize::from(edits.iter().any(|e| matches!(e.kind, Kind::Insert)));
         let errors: Vec<_> = errors
             .into_iter()
             .map(|(code, line, msg)| (code, line + shift, msg))
