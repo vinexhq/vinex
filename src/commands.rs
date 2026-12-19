@@ -3934,13 +3934,21 @@ pub fn delete(
             return code;
         }
         let (warnings, stale) = stale_warnings(surface, &file, &doc, &base);
+        let content = stdin.then(|| files::apply(&file, &[]).unwrap_or_default());
         if json {
             let table = Json::from(td.name.as_str()).to_string();
-            let fields = [
-                ("deleted", vec!["[]"]),
-                ("table", vec![table.as_str()]),
-                ("written", vec!["false"]),
-            ];
+            let content = content.map(|c| Json::from(c).to_string());
+            let mut fields = vec![("deleted", vec!["[]"])];
+            if let Some(c) = &content {
+                fields.push(("content", vec![c.as_str()]));
+            }
+            fields.push(("table", vec![table.as_str()]));
+            if content.is_some() {
+                fields.push(("stdout", vec!["true"]));
+            }
+            fields.push(("written", vec!["false"]));
+            // In the order the one-row case gives them.
+            fields.sort_by_key(|(k, _)| *k);
             let none: &[Json] = &[];
             print_envelope(out, none, &warnings, &fields);
         } else {
@@ -3951,8 +3959,8 @@ pub fn delete(
                 out.print(&done);
             }
             out.eprint(&stale);
-            if stdin {
-                out.print(&files::apply(&file, &[]).unwrap_or_default());
+            if let Some(c) = content {
+                out.print(&c);
             }
         }
         return 0;

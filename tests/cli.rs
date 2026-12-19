@@ -4481,3 +4481,20 @@ fn an_edit_that_would_make_the_file_too_large_is_refused() {
     assert!(std::fs::read(&path).unwrap() == before);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn delete_from_stdin_matching_nothing_still_gives_the_document() {
+    let text = std::fs::read_to_string(root().join("tests/fixtures/pricing.vx")).unwrap();
+    let rows = "customers[plan == \"zz\"]";
+    let out = common::vinex(["delete", "-", rows, "--all", "--json"])
+        .stdin(text.as_bytes())
+        .run();
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let report: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(report["deleted"], serde_json::json!([]));
+    assert_eq!(report["content"], serde_json::json!(text));
+    assert_eq!(
+        (&report["stdout"], &report["written"]),
+        (&serde_json::json!(true), &serde_json::json!(false))
+    );
+}
