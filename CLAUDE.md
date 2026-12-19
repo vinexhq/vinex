@@ -29,6 +29,7 @@ and fix the spec first if the spec is what changes.
 | `src/explain.rs` | `explain`: a formula's references, the read recorder, the substituted text |
 | `src/units.rs`, `src/num.rs`, `src/dates.rs`, `src/value.rs` | units and rates, rationals, dates, display/JSON |
 | `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, safe file I/O and the write engine, CLI |
+| `src/edit.rs` | what `add` and `delete` share: the before/after comparison (D4) and row edits |
 | `src/commands.rs` | the commands as library functions writing to an `Output` (CLI streams or an MCP buffer) |
 | `src/root.rs` | `vinex mcp`'s root: identity, the refused set (D6), path display; request paths: spellings refused, resolved under the root by identity, checked again once opened (SPEC §15.5) |
 | `src/mcp.rs` | the MCP server: JSON-RPC lines, protocol eras, dispatch, the stdio loop |

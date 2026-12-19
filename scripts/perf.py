@@ -152,6 +152,11 @@ CEILINGS = {
     "exceland.vx": 2.0,
     # M6 phase 2: query reads the file once; 6.2 s with `get` on an M1 Pro.
     "query4.vx": 10.0,
+    # M6 phase 3: `add` and `delete --all` evaluate the file before and after
+    # the edit (D4); 0.8 s and 0.5 s on an M1 Pro (`set --write` of one cell
+    # of share.vx: 2.0 s).
+    "add.vx": 6.0,
+    "delete.vx": 6.0,
 }
 
 # The cases whose CEILINGS entry is roadmap §3's ceiling.
@@ -731,6 +736,15 @@ CASES = [
       "t where amount > 999990 USD sort by amount desc limit 10 select id, amount"],
      "|        id |        amount |\n| --------: | ------------: |\n"
      "| 1,000,000 | 1,000,000 USD |", TIMEOUT_S),
+    # M6 phase 3: the writing commands' before/after comparison (D4), each on
+    # a fresh copy of the file (`run` generates it again for every run).
+    ("`add` to share.vx's 100,000-row table", "add.vx",
+     lambda: table_with_share(100_000), ["add", "{file}", "t", "value=7"],
+     "added row 100001 to t (balance = 4,899,692,", TIMEOUT_S),
+    ("`delete --all` of 50,000 of share.vx's 100,000 rows", "delete.vx",
+     lambda: table_with_share(100_000),
+     ["delete", "{file}", "t[balance > 2448830]", "--all"],
+     "deleted rows 50001, 50002,", TIMEOUT_S),
 ]
 
 

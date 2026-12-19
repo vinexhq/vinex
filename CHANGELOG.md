@@ -13,9 +13,13 @@ compare with the prototype first merged to `main`.
   (`--json`: `explain`); MCP tool `vinex_explain`.
 - `vinex query <file> <table-expr>`: a table expression as a Markdown table, or JSON
   with the declared rows it came from; MCP tool `vinex_query`.
+- `vinex add <file> <table> col=value…` and `vinex delete <file> <table>[<row>]
+  [--all]`: append and delete table rows, refusing an edit that would make a value or
+  cell an error unless `--force`; MCP tools `vinex_add`, `vinex_delete`.
 
 ### Changed
 
+- `vinex mcp` serves ten tools; the agent instructions name them.
 - Tables printed by `get`, `query`, `eval` and `set --get` are padded by display width
   (East Asian wide characters count two columns).
 
