@@ -117,3 +117,56 @@ The Handover's fourth silent choice builds the lines rules 2–5 change before t
 - **N3** fixed in `4d5bdc4`: §14.7 "Size" and §14.6 say `fmt` finds a too-large result before laying out blocks and tables (rules 6–8); design §16 records it.
 - **Verdict, separator cells** in `4d5bdc4`: §14.7 rule 7 says separator cells beyond the header's are dropped.
 - **Verdict, perf `OBSERVED`**: not done here; the CI times of the three `fmt` cases from Release run 50492904670 are in the phase Handover for when `OBSERVED` is collected from ~20 runs.
+
+## Fix re-review
+
+- **Reviewer:** the same reviewer agent, scoped to `git diff a135613..21fc70c` (4d5bdc4..21fc70c) and the Resolution above; about 15 minutes.
+- **Ran:** `cargo build` (debug) and a release build in a scratch target dir; the original scenarios through the binary on scratch copies; the table generator again (800 tables, now with `#`, `=sum(1)`, `=prev(a)<>1`, `=a<>b` cells written compactly against the pipes): no `internal`, no non-idempotent output, no changed `check` result.
+
+### Original findings
+
+- **B1: closed for data cells, but one case is left (R1).** `|#|` in plain, `excel` and typed (`b: USD`) columns, padded or compact, with a row comment, as a short row's only cell, and in an indented Markdown block: written `"#"`, idempotent, `check`/`calc --check` unchanged. An already-quoted `"#"` is left alone. Round trip `fmt` → `calc` → `add b='#'` → `fmt`: `fmt --check` exit 0.
+- **S1: closed.** On the release build, 10 × 32,000 `=sum(1)` takes `fmt --check` 3.36 s (it was 15.2 s), and with `--timeout 2s` it stops at 2.43 s. 1 × 32,000 takes 1.85 s. The `partition_point` slice is right at cell boundaries: the reps don't overlap and are sorted, so their ends rise with their starts and both predicates are monotone. The compact-cell generator found no difference.
+- **S2: closed.** The §14.2 `add` example now has its `saved …` line. The `delete` example matches a real run on a copy of `examples/pricing.vx`: `deleted row 3 of customers` then `saved …`.
+- **N1: closed.** A `short-row` or `pragma` that appears after formatting is now reported. A cell lost from a row that was already short keeps the same `short-row` at the same line, so the diagnostics can't see it. The cell hash still catches it (`Blank` against the lost text, in both `meaning` and the fuzz values), so a lost cell can't go unnoticed.
+- **N2: closed.** `fuzz/Cargo.lock:418` now reads `0.1.0-alpha.3`.
+- **N3: closed.** §14.6 and §14.7 now say "before laying out blocks and tables (rules 6–8)", and the design records it.
+
+### New findings
+
+#### R1 — should-fix: a lone `#` in a computed column's cell still fails with `internal`
+
+`data_cell` quotes any `#` cell, but a computed column's cell is calc output (`CellContent::Output`), which the meaning check compares by its text. `#` and `"#"` are different texts there, so the check fails on a valid file:
+
+```
+# vinex 0.1
+table t
+| a | b = a * 2 |
+|---|---|
+| 1 |#|
+```
+
+```
+$ vinex fmt hq.vx
+error[internal]: internal error: formatting would change what table `t` means; nothing was written (please report this)
+hq.vx: failed
+$ echo $?
+2
+```
+
+`check` passes, and `calc` would replace the cell with `2`. This is B1's class, narrower: a hand-written or stale `#` in a computed column. The generator missed it because it has no computed columns.
+
+Possible fixes:
+- compare an output cell's text with surrounding quotes ignored (it is display text that `calc` rewrites);
+- or quote only data cells and leave a computed cell `#` as written.
+
+Either way, add a unit test and a fuzz seed for this table.
+
+### Parse time of a 128,000-cell row
+
+`fmt --check --timeout 2s` on 1 × 128,000 `=sum(1)` reports `resource` after 19.7 s. `check` behaves the same; the Resolution measured 20.8 s for `check --timeout 2s`. The time is spent in the document's parse, which predates M6 and is quadratic in a row's cell count. `fmt` no longer adds a quadratic term of its own and stops at the first step after the parse.
+
+That is acceptable for this PR, but it should be recorded as a known issue rather than left implicit:
+- add it to the roadmap's risks or to a tracked issue, with the shape and the times;
+- note that it also lets one MCP call overrun the 30 s default on a file of a few MB with one very wide row;
+- schedule a fix (charge or bound the parse per cell) before the 0.1 contract freezes.
