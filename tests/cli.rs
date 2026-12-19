@@ -4182,3 +4182,29 @@ fn explain_of_a_file_for_another_version_names_nothing() {
     );
     assert!(!err.contains("affects"), "{err}");
 }
+
+#[test]
+fn explain_trims_the_name_and_refuses_an_empty_one() {
+    let f = temp_copy("trim.vx", EXPLAINED);
+    for name in [" rate ", "\tt[2].c "] {
+        let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), name]);
+        assert_eq!(code, 0, "{name:?}: {err}");
+        assert!(out.starts_with(name.trim()), "{name:?}: {out}");
+    }
+    for name in ["", "  "] {
+        assert_eq!(
+            explain_refusal(&f, name),
+            "error[usage]: the name is empty; explain takes a value or a table cell\n",
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn explain_of_a_cell_of_a_value_holding_a_table_says_to_explain_the_value() {
+    let f = temp_copy("big.vx", EXPLAINED);
+    assert_eq!(
+        explain_refusal(&f, "big[1].a"),
+        "error[usage]: no table `big`\n  hint: `big` is a value; explain it, or a cell of a table\n"
+    );
+}

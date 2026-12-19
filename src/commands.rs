@@ -1511,6 +1511,12 @@ fn explain_target(
     name: &str,
 ) -> Result<Key, (String, Option<String>)> {
     let doc = ev.doc;
+    // Blanks around a name are not part of it (as `set`'s targets).
+    let name = name.trim();
+    if name.is_empty() {
+        let msg = "the name is empty; explain takes a value or a table cell";
+        return Err((msg.into(), None));
+    }
     // A cell to explain in table `t`: its first computed column, or its
     // first column.
     let example = |t: usize| {
@@ -1572,7 +1578,10 @@ fn explain_target(
                     return expression();
                 };
                 let Some(t) = table(*base) else {
-                    return Err((format!("no table `{tname}`"), None));
+                    let value = doc.value_idx.contains_key(&***tname);
+                    let hint = value
+                        .then(|| format!("`{tname}` is a value; explain it, or a cell of a table"));
+                    return Err((format!("no table `{tname}`"), hint));
                 };
                 let Some(c) = doc.tables[t].col(col) else {
                     return Err((format!("no column `{col}` in `{tname}`"), None));

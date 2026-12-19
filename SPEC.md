@@ -2599,9 +2599,11 @@ range (1 to 3) ``, `` t[since > d].k: comparison with a blank value ``.
 
 **explain.** `<name>` is a value or a table cell as `set` names targets
 (`ltv`, `t[2].b`, `t[plan == "pro"].b`; a cell is shown by its row number).
-Not a table, a row, a column, a function, a grid, a grid cell or an expression
-(`error[usage]`, each saying what it is; an expression's hint is the `eval`
-command for it). The explanation is on stdout: the value's section as a
+Blanks around the name are ignored. Not empty, a table, a row, a column, a
+function, a grid, a grid cell or an expression (`error[usage]`, each saying
+what it is; an expression's hint is the `eval` command for it, quoted for a
+POSIX shell), and not a cell of a value holding a table (`big[1].mrr`: ``no
+table `big` ``, with a hint to explain `big`). The explanation is on stdout: the value's section as a
 `## …` line and its description as `# …` lines, when it has them (a cell: its
 table's); then `<name> = <formula>`, the formula as written on one line
 (comments removed, each line break with the indentation around it one space,
