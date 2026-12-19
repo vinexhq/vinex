@@ -48,6 +48,18 @@ enum Cmd {
         #[arg(required = true)]
         names: Vec<String>,
     },
+    /// Show how a value or table cell is computed
+    Explain {
+        file: PathBuf,
+        /// A value (`ltv`) or a table cell (`customers[2].mrr`)
+        name: String,
+    },
+    /// Evaluate a table expression and print the table
+    Query {
+        file: PathBuf,
+        /// A table expression: `customers where seats > 20 select plan, mrr`
+        query: String,
+    },
     /// What-if: change inputs or table cells in memory (or with --write)
     Set {
         file: PathBuf,
@@ -65,6 +77,37 @@ enum Cmd {
         /// Allow overriding formulas and computed cells
         #[arg(long)]
         force: bool,
+    },
+    /// Append a row to a table and save the file
+    Add {
+        file: PathBuf,
+        /// The table: `customers`
+        table: String,
+        /// `column=value`; a computed column only as an override, `mrr= =600`
+        cells: Vec<String>,
+        /// Write even if the new row makes a value or cell an error
+        #[arg(long)]
+        force: bool,
+    },
+    /// Delete a table row, named by number or condition, and save the file
+    Delete {
+        file: PathBuf,
+        /// The row: `customers[2]`, `customers[-1]`, `customers[plan == "team"]`
+        rows: String,
+        /// Delete every row the condition matches (otherwise it must match one)
+        #[arg(long)]
+        all: bool,
+        /// Write even if deleting makes a value or cell an error
+        #[arg(long)]
+        force: bool,
+    },
+    /// Lay files out canonically (aligned `=` and `# =>`, padded tables)
+    Fmt {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Don't write; exit 3 if any line would change
+        #[arg(long)]
+        check: bool,
     },
     /// Report errors and warnings without writing anything
     Check {
@@ -159,10 +202,18 @@ fn run() -> u8 {
         let paths: Vec<&PathBuf> = match &cli.cmd {
             Cmd::Mcp { .. } | Cmd::AgentInstructions => Vec::new(),
             Cmd::Eval { file, .. } => file.iter().collect(),
-            Cmd::Get { file, .. } | Cmd::Set { file, .. } | Cmd::Inputs { file, .. } => {
+            Cmd::Get { file, .. }
+            | Cmd::Explain { file, .. }
+            | Cmd::Query { file, .. }
+            | Cmd::Set { file, .. }
+            | Cmd::Add { file, .. }
+            | Cmd::Delete { file, .. }
+            | Cmd::Inputs { file, .. } => {
                 vec![file]
             }
-            Cmd::Check { files, .. } | Cmd::Calc { files, .. } => files.iter().collect(),
+            Cmd::Check { files, .. } | Cmd::Calc { files, .. } | Cmd::Fmt { files, .. } => {
+                files.iter().collect()
+            }
         };
         if paths.is_empty() || paths.iter().any(|p| p.as_os_str() != "-") {
             return commands::usage_error(
@@ -195,6 +246,20 @@ fn run() -> u8 {
             &names,
             json,
         ),
+        Cmd::Explain { file, name } => commands::explain(
+            &mut Output::cli(),
+            Surface::Cli,
+            FileArg::Path(&file),
+            &name,
+            json,
+        ),
+        Cmd::Query { file, query } => commands::query(
+            &mut Output::cli(),
+            Surface::Cli,
+            FileArg::Path(&file),
+            &query,
+            json,
+        ),
         Cmd::Set {
             file,
             assignments,
@@ -220,6 +285,44 @@ fn run() -> u8 {
                 json,
             )
         }
+        Cmd::Add {
+            file,
+            table,
+            cells,
+            force,
+        } => {
+            let cells: Vec<_> = cells.into_iter().map(commands::Assign::Text).collect();
+            commands::add(
+                &mut Output::cli(),
+                Surface::Cli,
+                FileArg::Path(&file),
+                &table,
+                &cells,
+                force,
+                json,
+            )
+        }
+        Cmd::Delete {
+            file,
+            rows,
+            all,
+            force,
+        } => commands::delete(
+            &mut Output::cli(),
+            Surface::Cli,
+            FileArg::Path(&file),
+            &rows,
+            all,
+            force,
+            json,
+        ),
+        Cmd::Fmt { files, check } => commands::fmt(
+            &mut Output::cli(),
+            Surface::Cli,
+            &files.iter().map(|f| FileArg::Path(f)).collect::<Vec<_>>(),
+            check,
+            json,
+        ),
         Cmd::Check { files, overrides } => commands::check(
             &mut Output::cli(),
             Surface::Cli,

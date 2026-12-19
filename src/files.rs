@@ -76,6 +76,9 @@ pub enum FileError {
     /// A bug in vinex was caught before writing (e.g. overlapping edits):
     /// exit 2, nothing written.
     Internal(String),
+    /// The edited text is larger than [`MAX_INPUT`], so vinex couldn't
+    /// read it back: `error[limit]`, exit 2, nothing written.
+    WouldBeTooLarge,
 }
 
 /// The most vinex reads from a file or stdin (SPEC §14.6).
@@ -1205,39 +1208,67 @@ fn markdown_units(
     (out, places, diags)
 }
 
-/// A replacement of bytes `start..end` on one line, or a whole new line
-/// inserted before `line` when `insert` is set.
+/// What an [`Edit`] does to its line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// Bytes `start..end` of the line become `text`.
+    Replace,
+    /// `text` is a whole new line, inserted before the line.
+    Insert,
+    /// The line is removed, with its ending.
+    Remove,
+}
+
+/// A change to one line of a file, in unit text (see [`Kind`]).
 #[derive(Clone, Debug)]
 pub struct Edit {
     pub line: usize,
     pub start: usize,
     pub end: usize,
     pub text: String,
-    pub insert: bool,
+    pub kind: Kind,
 }
 
-/// Applies `edits` to the file's lines. Edits that overlap, or that fall
-/// outside their line, are a bug in vinex: they are refused (`Err` with a
-/// message) rather than applied in some order and corrupting the file.
-pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
-    let mut lines: Vec<(String, &str)> = file
-        .lines
+/// The first line (0-based) of a block vinex can't write into (a tab under
+/// an indented fence, [`Place::Unmapped`]) that `edits` would change: the
+/// line edited or removed, or the line a new one would follow.
+pub fn unwritable(file: &File, edits: &[Edit]) -> Option<usize> {
+    edits
         .iter()
-        .cloned()
-        .zip(file.endings.iter().copied())
-        .collect();
-    if file.markdown {
-        if let Some(e) = edits.iter().find(|e| e.insert) {
-            return Err(format!(
-                "a new line in a Markdown file at line {}",
-                e.line + 1
-            ));
-        }
+        .filter_map(|e| match e.kind {
+            Kind::Insert => e.line.checked_sub(1),
+            Kind::Replace | Kind::Remove => Some(e.line),
+        })
+        .find(|&l| file.places.get(l) == Some(&Place::Unmapped))
+}
+
+/// `set --write`'s refusal of a line in a block vinex can't write into.
+pub fn unwritable_message(line: usize) -> String {
+    format!(
+        "line {} is in a block vinex can't write into (see `vinex check`)",
+        line + 1
+    )
+}
+
+/// Applies `edits` to the file's lines, building the text in one pass (no
+/// line is moved twice, however many are inserted). Edits that overlap, or
+/// that fall outside their line, are a bug in vinex: they are refused (`Err`
+/// with a message) rather than applied in some order and corrupting the
+/// file.
+///
+/// A new line takes the ending of the line before it (before the first
+/// line, the first line's), or `\n`. One added after a last line with no
+/// ending gives that line the first line's ending (or `\n`) and ends
+/// without one itself.
+pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
+    let n = file.lines.len();
+    if let Some(line) = unwritable(file, edits) {
+        return Err(unwritable_message(line));
     }
     // Edits are made in unit text: they move to the file's columns, and only
     // into lines vinex may write.
     let mut by_line = Vec::new();
-    for e in edits.iter().filter(|e| !e.insert) {
+    for e in edits.iter().filter(|e| e.kind == Kind::Replace) {
         let Some(&Place::At(at)) = file.places.get(e.line) else {
             return Err(format!(
                 "an edit outside a vinex block at line {}",
@@ -1252,7 +1283,7 @@ pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
     }
     by_line.sort_by_key(|e| (e.line, e.start, e.end));
     for (i, e) in by_line.iter().enumerate() {
-        let valid = lines.get(e.line).is_some_and(|(l, _)| {
+        let valid = file.lines.get(e.line).is_some_and(|l| {
             e.start <= e.end
                 && e.end <= l.len()
                 && l.is_char_boundary(e.start)
@@ -1267,26 +1298,103 @@ pub fn apply(file: &File, edits: &[Edit]) -> Result<String, String> {
             }
         }
     }
-    for e in by_line.iter().rev() {
-        lines[e.line].0.replace_range(e.start..e.end, &e.text);
+    // New lines, before the line they name, in the order given.
+    // In a Markdown block, after the block's content column (the spaces of
+    // the line before it).
+    let mut inserts: Vec<(usize, usize, &str)> = Vec::new();
+    for e in edits.iter().filter(|e| e.kind == Kind::Insert) {
+        if e.line > n {
+            return Err(format!("a new line after the end at line {}", e.line + 1));
+        }
+        let indent = match e.line.checked_sub(1).map(|l| file.places[l]) {
+            _ if !file.markdown => 0,
+            Some(Place::At(c)) => c,
+            _ => {
+                return Err(format!(
+                    "a new line in a Markdown file at line {}",
+                    e.line + 1
+                ))
+            }
+        };
+        inserts.push((e.line, indent, &e.text));
     }
-    // A new line takes the first line's ending, or `\n`.
-    let nl = match file.endings.first() {
+    inserts.sort_by_key(|&(l, _, _)| l);
+    let mut removed = vec![false; n];
+    for e in edits.iter().filter(|e| e.kind == Kind::Remove) {
+        if !matches!(file.places.get(e.line), Some(Place::At(_)) | None) {
+            return Err(format!(
+                "an edit outside a vinex block at line {}",
+                e.line + 1
+            ));
+        }
+        match removed.get_mut(e.line) {
+            Some(r) if !*r => *r = true,
+            _ => {
+                return Err(format!(
+                    "a line removed twice or past the end at line {}",
+                    e.line + 1
+                ))
+            }
+        }
+    }
+    if let Some(e) = by_line.iter().find(|e| removed[e.line]) {
+        return Err(format!("overlapping edits on line {}", e.line + 1));
+    }
+    let first = match file.endings.first() {
         Some(&"\r\n") => "\r\n",
         _ => "\n",
     };
-    let mut inserts: Vec<&Edit> = edits.iter().filter(|e| e.insert).collect();
-    inserts.sort_by_key(|e| std::cmp::Reverse(e.line));
-    for e in inserts {
-        if e.line > lines.len() {
-            return Err(format!("a new line after the end at line {}", e.line + 1));
-        }
-        lines.insert(e.line, (e.text.clone(), nl));
+    let mut out = String::with_capacity(file.lines.iter().map(|l| l.len() + 2).sum::<usize>());
+    if file.bom {
+        out.push('\u{feff}');
     }
-    let bom = if file.bom { "\u{feff}" } else { "" };
-    Ok(std::iter::once(bom)
-        .chain(lines.iter().flat_map(|(l, e)| [l.as_str(), e]))
-        .collect())
+    let (mut ins, mut rep) = (0, 0);
+    for i in 0..=n {
+        let here = ins;
+        while ins < inserts.len() && inserts[ins].0 == i {
+            ins += 1;
+        }
+        let added = &inserts[here..ins];
+        // The ending of the line before these, which they take.
+        let before = match i.checked_sub(1) {
+            None => first,
+            Some(k) => file.endings[k],
+        };
+        let last = added.len().saturating_sub(1);
+        for (k, &(_, indent, text)) in added.iter().enumerate() {
+            out.extend(std::iter::repeat_n(' ', indent));
+            out.push_str(text);
+            out.push_str(match before {
+                "\n" | "\r\n" => before,
+                _ if k == last => before,
+                _ => first,
+            });
+        }
+        if i == n {
+            break;
+        }
+        if removed[i] {
+            continue;
+        }
+        let from = rep;
+        while rep < by_line.len() && by_line[rep].line == i {
+            rep += 1;
+        }
+        let mut line = std::borrow::Cow::Borrowed(file.lines[i].as_str());
+        for e in by_line[from..rep].iter().rev() {
+            line.to_mut().replace_range(e.start..e.end, &e.text);
+        }
+        out.push_str(&line);
+        let ending = file.endings[i];
+        // A last line with no ending gets one when lines follow it.
+        let followed = i + 1 == n && inserts.last().is_some_and(|&(l, _, _)| l == n);
+        out.push_str(match ending {
+            "\n" | "\r\n" => ending,
+            _ if followed => first,
+            _ => ending,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1368,7 +1476,7 @@ mod tests {
             start,
             end,
             text: text.into(),
-            insert: false,
+            kind: Kind::Replace,
         }
     }
 
@@ -1388,7 +1496,7 @@ mod tests {
         assert_eq!(apply(&f, &[edit(0, 4, 5, "1")]).unwrap(), "a = 1\nb\r\nc");
         // A new line takes the first line's ending.
         let mut pragma = edit(0, 0, 0, "# vinex 0.1");
-        pragma.insert = true;
+        pragma.kind = Kind::Insert;
         let f = from_text(Path::new("x.vx"), "a\r\nb\n", false);
         assert_eq!(
             apply(&f, &[pragma.clone()]).unwrap(),
@@ -1399,6 +1507,103 @@ mod tests {
         assert_eq!(apply(&f, &[pragma.clone()]).unwrap(), "# vinex 0.1\n");
         let f = from_text(Path::new("x.vx"), "x = 1", false);
         assert_eq!(apply(&f, &[pragma]).unwrap(), "# vinex 0.1\nx = 1");
+    }
+
+    fn insert(line: usize, text: &str) -> Edit {
+        Edit {
+            kind: Kind::Insert,
+            ..edit(line, 0, 0, text)
+        }
+    }
+
+    #[test]
+    fn a_line_added_after_a_last_line_without_an_ending_ends_without_one() {
+        // The last line takes the first line's ending, or `\n`.
+        let f = from_text(Path::new("x.vx"), "a\r\nb", false);
+        assert_eq!(apply(&f, &[insert(2, "c")]).unwrap(), "a\r\nb\r\nc");
+        let f = from_text(Path::new("x.vx"), "b", false);
+        assert_eq!(apply(&f, &[insert(1, "c")]).unwrap(), "b\nc");
+    }
+
+    #[test]
+    fn a_new_line_takes_the_ending_of_the_line_before_it() {
+        let f = from_text(Path::new("x.vx"), "a\r\nb\r\nc\r\n", false);
+        assert_eq!(
+            apply(&f, &[insert(2, "x")]).unwrap(),
+            "a\r\nb\r\nx\r\nc\r\n"
+        );
+        // Not the first line's.
+        let f = from_text(Path::new("x.vx"), "a\nb\r\nc\n", false);
+        assert_eq!(
+            apply(&f, &[insert(2, "x"), insert(2, "y")]).unwrap(),
+            "a\nb\r\nx\r\ny\r\nc\n"
+        );
+    }
+
+    fn remove(line: usize) -> Edit {
+        Edit {
+            kind: Kind::Remove,
+            ..edit(line, 0, 0, "")
+        }
+    }
+
+    #[test]
+    fn a_removed_line_goes_with_its_ending() {
+        let f = from_text(Path::new("x.vx"), "a\nb\r\nc", false);
+        assert_eq!(apply(&f, &[remove(2)]).unwrap(), "a\nb\r\n");
+        assert_eq!(apply(&f, &[remove(1)]).unwrap(), "a\nc");
+        assert_eq!(apply(&f, &[remove(0), remove(2)]).unwrap(), "b\r\n");
+        // A line removed and edited is a bug in vinex.
+        assert_eq!(
+            apply(&f, &[remove(1), edit(1, 0, 1, "x"), edit(2, 0, 1, "y")]).unwrap_err(),
+            "overlapping edits on line 2"
+        );
+    }
+
+    /// A Markdown document whose `vinex` block is under a fence indented 2
+    /// spaces.
+    const INDENTED: &str =
+        "Prose.\n\n  ```vinex\n  table t\n  | a |\n  | - |\n  | 1 |\n  | 2 |\n  ```\nEnd.\n";
+
+    #[test]
+    fn a_line_of_a_markdown_block_is_removed_and_nothing_else() {
+        let f = from_text(Path::new("d.md"), INDENTED, true);
+        assert_eq!(
+            apply(&f, &[remove(6)]).unwrap(),
+            "Prose.\n\n  ```vinex\n  table t\n  | a |\n  | - |\n  | 2 |\n  ```\nEnd.\n"
+        );
+        assert_eq!(
+            apply(&f, &[remove(0)]).unwrap_err(),
+            "an edit outside a vinex block at line 1"
+        );
+    }
+
+    #[test]
+    fn a_line_inserted_in_a_markdown_block_takes_its_indentation() {
+        let f = from_text(Path::new("d.md"), INDENTED, true);
+        assert_eq!(
+            apply(&f, &[insert(8, "| 3 |")]).unwrap(),
+            "Prose.\n\n  ```vinex\n  table t\n  | a |\n  | - |\n  | 1 |\n  | 2 |\n  | 3 |\n  ```\nEnd.\n"
+        );
+        // After prose or a fence, there is no block to put it in.
+        assert_eq!(
+            apply(&f, &[insert(3, "x")]).unwrap_err(),
+            "a new line in a Markdown file at line 4"
+        );
+    }
+
+    #[test]
+    fn a_line_inserted_or_removed_in_a_block_vinex_cant_map_back_is_refused() {
+        // A tab under a fence indented 2 spaces: CommonMark reads part of it.
+        let src = "  ```vinex\n  table t\n  | a |\n\t| 1 |\n  ```\n";
+        let f = from_text(Path::new("d.md"), src, true);
+        assert_eq!(f.places[3], Place::Unmapped);
+        let refused = "line 4 is in a block vinex can't write into (see `vinex check`)";
+        assert_eq!(apply(&f, &[insert(4, "| 2 |")]).unwrap_err(), refused);
+        assert_eq!(unwritable(&f, &[insert(4, "| 2 |")]), Some(3));
+        assert_eq!(apply(&f, &[remove(3)]).unwrap_err(), refused);
+        assert_eq!(unwritable(&f, &[remove(3)]), Some(3));
+        assert_eq!(unwritable(&f, &[edit(3, 0, 1, "x")]), Some(3));
     }
 
     /// Where `bytes` fail to decode, as `line:col message`.
@@ -1464,7 +1669,7 @@ mod tests {
     #[test]
     fn a_byte_order_mark_is_kept_before_a_new_version_line() {
         let mut pragma = edit(0, 0, 0, "# vinex 0.1");
-        pragma.insert = true;
+        pragma.kind = Kind::Insert;
         let f = from_text(Path::new("x.vx"), "\u{feff}x = 1\n", false);
         assert_eq!(f.lines, ["x = 1"]);
         assert_eq!(
@@ -1517,7 +1722,7 @@ mod tests {
             "x = 1\n```vinex\nz = 2\n```\n"
         );
         let mut pragma = edit(0, 0, 0, "# vinex 0.1");
-        pragma.insert = true;
+        pragma.kind = Kind::Insert;
         assert_eq!(
             apply(&f, &[pragma]).unwrap_err(),
             "a new line in a Markdown file at line 1"

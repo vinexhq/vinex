@@ -150,6 +150,22 @@ CEILINGS = {
     "excelor.vx": 12.0,
     "excelmedian.vx": 8.0,
     "exceland.vx": 2.0,
+    # M6 phase 2: query reads the file once; 6.2 s with `get` on an M1 Pro.
+    "query4.vx": 10.0,
+    # M6 phase 3: `add` and `delete --all` evaluate the file before and after
+    # the edit (D4); 0.8 s and 0.5 s on an M1 Pro (`set --write` of one cell
+    # of share.vx: 2.0 s).
+    "add.vx": 6.0,
+    "delete.vx": 6.0,
+    # M6 phase 4: `fmt` finds a block's widths in one pass, and its meaning
+    # check reads the file twice: decls.vx's 100,000 declarations in one
+    # block, 1.9 s on an M1 Pro; N x W, a 1,000,000-row table with one cell
+    # 45 wide (left out of its column's width), 4.0 s. The design's 3 s and
+    # 6 s are for that laptop: the first CI run took 2.3 s and 5.9 s on
+    # Linux and 3.8 s and 8.8 s on Windows, so the ceilings are about 3
+    # times the laptop, as M3b's are 2.5 times.
+    "fmt_decls.vx": 6.0,
+    "fmt_wide.vx": 15.0,
 }
 
 # The cases whose CEILINGS entry is roadmap §3's ceiling.
@@ -281,6 +297,19 @@ def running_balance(rows):
         "| ----- | -------------------------------------- |",
     ]
     out += [f"| {i % 97 + 1} |  |" for i in range(rows)]
+    return "\n".join(out) + "\n"
+
+
+def four_columns(rows):
+    """`rows` rows of `id`, `amount: USD` (both the row's number) and two
+    text columns, written without padding (about 23 MB for 1,000,000)."""
+    out = [
+        "# vinex 0.1",
+        "table t",
+        "| id | amount: USD | name | region |",
+        "| -- | ----------: | ---- | ------ |",
+    ]
+    out += [f"|{i}|{i}|n{i % 100}|r{i % 7}|" for i in range(1, rows + 1)]
     return "\n".join(out) + "\n"
 
 
@@ -576,6 +605,15 @@ def excel_and_rows(rows):
     return "\n".join(out) + "\n"
 
 
+def wide_cell_table(rows):
+    """`rows` rows of `| 1234567 | x |` (15 MB for 1,000,000), the middle
+    one's `v` 45 characters wide: wider than 40, it sets no column width."""
+    out = ["# vinex 0.1", "table t", "| id | v |", "| -- | - |"]
+    out += ["| 1234567 | x |"] * rows
+    out[4 + rows // 2] = "| 1234567 | " + "y" * 45 + " |"
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -709,6 +747,27 @@ CASES = [
      ["get", "{file}", "total"], "1,000", TIMEOUT_S),
     ("10,000 rows of an excel table each AND(a)", "exceland.vx",
      lambda: excel_and_rows(10_000), ["get", "{file}", "n"], "5,000", TIMEOUT_S),
+    # M6 phase 2: `query` of a 1,000,000-row, 4-column table.
+    ("1,000,000-row, 4-column table, `query` where, sort by, limit, select", "query4.vx",
+     lambda: four_columns(1_000_000),
+     ["query", "{file}",
+      "t where amount > 999990 USD sort by amount desc limit 10 select id, amount"],
+     "|        id |        amount |\n| --------: | ------------: |\n"
+     "| 1,000,000 | 1,000,000 USD |", TIMEOUT_S),
+    # M6 phase 3: the writing commands' before/after comparison (D4), each on
+    # a fresh copy of the file (`run` generates it again for every run).
+    ("`add` to share.vx's 100,000-row table", "add.vx",
+     lambda: table_with_share(100_000), ["add", "{file}", "t", "value=7"],
+     "added row 100001 to t (balance = 4,899,692,", TIMEOUT_S),
+    ("`delete --all` of 50,000 of share.vx's 100,000 rows", "delete.vx",
+     lambda: table_with_share(100_000),
+     ["delete", "{file}", "t[balance > 2448830]", "--all"],
+     "deleted rows 50001, 50002,", TIMEOUT_S),
+    # M6 phase 4: `fmt` writes the file, so each run lays out a fresh copy.
+    ("`fmt` of decls.vx's 100,000 declarations, one block", "fmt_decls.vx",
+     lambda: many_declarations(100_000), ["fmt", "{file}"], None, TIMEOUT_S),
+    ("`fmt` of a 1,000,000-row table with one 45-wide cell", "fmt_wide.vx",
+     lambda: wide_cell_table(1_000_000), ["fmt", "{file}"], None, TIMEOUT_S),
 ]
 
 

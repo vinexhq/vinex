@@ -3,7 +3,7 @@
 
 use crate::doc::{Annot, CellContent, Diag, Doc, Sev, TableDecl};
 use crate::eval::Evaluator;
-use crate::files::Edit;
+use crate::files::{Edit, Kind};
 use crate::value::{display, display_cell, escape_controls, ListErrors, Value};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -237,14 +237,14 @@ fn annotate(name: &str, a: &Annot, new: &str, line_text: &str, out: &mut Analysi
             start: k,
             end: line_text.len(),
             text: format!("# => {new}"),
-            insert: false,
+            kind: Kind::Replace,
         }),
         None => out.edits.push(Edit {
             line: a.line,
             start: a.code_end,
             end: line_text.len(),
             text: format!("{}  # => {new}", line_text[a.code_end..].trim_end()),
-            insert: false,
+            kind: Kind::Replace,
         }),
     }
 }
@@ -316,14 +316,15 @@ fn unannotate(name: &str, a: &Annot, why: &'static str, line_text: &str, out: &m
         start: line_text[..k].trim_end().len(),
         end: line_text.len(),
         text: String::new(),
-        insert: false,
+        kind: Kind::Replace,
     });
 }
 
-/// Text for a computed cell, padded to the existing width when it fits.
+/// Text for a computed cell, padded to the existing width when it fits
+/// (display width, as `fmt` pads, §14.7).
 pub fn cell_text(old: &str, new: &str, right: bool) -> String {
-    let width = old.chars().count();
-    let len = new.chars().count();
+    let width = crate::text::width(old);
+    let len = crate::text::width(new);
     if len + 2 <= width {
         let pad = width - len - 1;
         if right {
@@ -352,7 +353,7 @@ pub fn cell_edit(table: &TableDecl, r: usize, c: usize, line_text: &str, new: &s
         start: cell.start,
         end: cell.end,
         text,
-        insert: false,
+        kind: Kind::Replace,
     }
 }
 
@@ -377,7 +378,7 @@ pub fn complete_row(table: &TableDecl, r: usize, text: impl Fn(usize) -> String)
         start: shape.at,
         end: shape.end,
         text: out,
-        insert: false,
+        kind: Kind::Replace,
     })
 }
 
@@ -619,7 +620,7 @@ fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool
             start: 0,
             end: 0,
             text: "# vinex 0.1".into(),
-            insert: true,
+            kind: Kind::Insert,
         });
     }
     // A line with a character refused anywhere (§4.2) is an error `calc`
@@ -630,7 +631,8 @@ fn analyze_with(doc: &Doc, ev: &Evaluator, markdown: bool, new_annotations: bool
             .entry(l)
             .or_insert_with(|| crate::text::refused_anywhere(text(l)).is_some())
     };
-    out.edits.retain(|e| e.insert || !blocked(e.line));
+    out.edits
+        .retain(|e| e.kind == Kind::Insert || !blocked(e.line));
     out.changes.retain(|c| !blocked(c.line));
     out.diags.sort_by_key(|d| (d.line, d.col));
     out.changes.sort_by_key(|c| c.line);

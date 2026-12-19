@@ -1,0 +1,16 @@
+# vinex 0.1
+table orders
+| customer | amount | top = (orders sort by amount desc)[1].amount | big = ROWS(orders where amount > 1) |
+| -------- | -----: | -------------------------------------------: | ----------------------------------: |
+| 1        |      1 |                                            4 |                                   2 |
+| 3        |      2 |                                            4 |                                   2 |
+| 3        |      4 |                                            4 |                                   2 |
+
+table customers
+| id |
+| -- |
+| 1  |
+| 2  |
+| 3  |
+
+active = (customers where ROWS(orders where customer == id) > 0).id  # => [1, 3]

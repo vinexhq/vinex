@@ -1,0 +1,7 @@
+short = 1  # => 1
+leadsx = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]  # => x
+table t
+| a | n | h = a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a |
+| - | - | - |
+| 1 | ccccccccccccccccccccccccccccccccccccccccc |  |
+| 2 | x |  |

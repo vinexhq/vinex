@@ -1,0 +1,5 @@
+# vinex 0.1
+price = 29 USD/month
+churn = 0%/month
+ltv = price / churn
+total = ltv * 2

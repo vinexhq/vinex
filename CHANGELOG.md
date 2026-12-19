@@ -7,12 +7,37 @@ compare with the prototype first merged to `main`.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.3] - 2026-12-19
+
+### Added
+
+- `vinex explain <file> <name>`: how a value or table cell is computed, step by step
+  (`--json`: `explain`); MCP tool `vinex_explain`.
+- `vinex query <file> <table-expr>`: a table expression as a Markdown table, or JSON
+  with the declared rows it came from; MCP tool `vinex_query`.
+- `vinex add <file> <table> col=value…` and `vinex delete <file> <table>[<row>]
+  [--all]`: append and delete table rows, refusing an edit that would make a value or
+  cell an error unless `--force`; MCP tools `vinex_add`, `vinex_delete`.
+- `vinex fmt <file>… [--check]`: the canonical layout of SPEC §14.7; MCP tool
+  `vinex_fmt`. A fuzz target checks it is idempotent and keeps meaning.
+
 ### Changed
 
+- `vinex mcp` serves eleven tools; the agent instructions name them.
+- Tables printed by `get`, `query`, `eval` and `set --get`, and computed cells written
+  by `calc`, are padded by display width (East Asian wide characters count two
+  columns).
+- `examples/pricing.vx` is formatted with `vinex fmt`.
 - npm: until `@vinexhq/vinex` has a stable version, each prerelease is published under
   the `latest` dist-tag, so `npx -y @vinexhq/vinex` runs the newest one. After the first
   stable release, alphas go back to `alpha` and release candidates to `next`. Until
   then the `alpha` dist-tag stays at `0.1.0-alpha.2`.
+
+### Fixed
+
+- `set --write` and `calc` no longer write a file larger than 50 MB, which vinex then
+  refused to read: the write is refused (`error[limit]`, exit 2) and the file is left as
+  it was. `calc -` and `set - --write` no longer print such a document either.
 
 ## [0.1.0-alpha.2] - 2026-12-18
 

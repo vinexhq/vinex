@@ -26,8 +26,11 @@ and fix the spec first if the spec is what changes.
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | expressions (SPEC §7, Appendix A) |
 | `src/doc.rs` | file structure: declarations, tables, grids, annotations |
 | `src/eval.rs`, `src/ops.rs`, `src/functions.rs` | lazy memoised evaluation, operators, built-ins |
+| `src/explain.rs` | `explain`: a formula's references, the read recorder, the substituted text |
 | `src/units.rs`, `src/num.rs`, `src/dates.rs`, `src/value.rs` | units and rates, rationals, dates, display/JSON |
 | `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, safe file I/O and the write engine, CLI |
+| `src/edit.rs` | what `add` and `delete` share: the before/after comparison (D4) and row edits |
+| `src/fmt.rs` | `vinex fmt`'s canonical layout (SPEC §14.7): the rules, the size bound, the line map and the meaning check |
 | `src/commands.rs` | the commands as library functions writing to an `Output` (CLI streams or an MCP buffer) |
 | `src/root.rs` | `vinex mcp`'s root: identity, the refused set (D6), path display; request paths: spellings refused, resolved under the root by identity, checked again once opened (SPEC §15.5) |
 | `src/mcp.rs` | the MCP server: JSON-RPC lines, protocol eras, dispatch, the stdio loop |
@@ -35,10 +38,12 @@ and fix the spec first if the spec is what changes.
 | `src/markdown.rs` | `vinex` blocks in Markdown, found per CommonMark (`pulldown-cmark`) and mapped back to file bytes (SPEC §14.5) |
 | `tests/cli.rs` | end-to-end tests through the binary |
 | `tests/builtins.rs`, `tests/builtins/` | M3b acceptance test; the built-ins' characterisation files, whose `closed-form` references `scripts/oracle.py` recomputes |
+| `tests/read_edit.rs` | M6 acceptance test: the read and edit commands through the binary (`PENDING` lists the cases not delivered yet) |
+| `tests/fixtures/` | files the M6 acceptance test copies |
 | `tests/safety.rs` | M1a acceptance test: every crash, hang and unsafe-write case, through the binary |
 | `tests/mcp.rs` | M5 acceptance test: the MCP server through the binary (`PENDING` lists the cases not delivered yet; empty since M5 phase 5), and the drift tests that keep the tool table, the instructions, SPEC §15 and the README's client configurations in step |
 | `packaging/` | files for other repositories and tools: the npm launcher (`npm/`), the pinned Verdaccio for npm-check (`verdaccio/`), and the Homebrew tap's files (`homebrew-tap/`), copied to `vinexhq/homebrew-tap` by the maintainer after each change (CONTRIBUTING, "The Homebrew tap's files") |
-| `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown, eval, mcp; run in CI), committed seeds in `fuzz/seeds/<target>/`, known findings in `fuzz/KNOWN.md` |
+| `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown, eval, mcp, fmt; run in CI), committed seeds in `fuzz/seeds/<target>/`, known findings in `fuzz/KNOWN.md` |
 | `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
 | `reviews/` | adversarial reviews for the feature in progress |
 

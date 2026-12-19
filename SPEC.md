@@ -72,8 +72,8 @@ collected in [§17](#17-open-questions).
    doesn't exist; you declare `as_of = 2026-12-07`. `price + 7%` is an error with
    a hint, not a guess.
 4. **One fact per line.** Inputs, formulas and results each live on one line.
-   Commands that change a value (`set`, `add`, `calc`) touch only the lines
-   involved. Only `vinex fmt` realigns neighbouring lines ([§14.6](#146-limits-and-safety)).
+   Commands that change a value (`set`, `add`, `delete`, `calc`) touch only the lines
+   involved. Only `vinex fmt` realigns neighbouring lines ([§14.7](#147-formatting)).
 5. **Computed output is never input.** Results written into the file
    ([§11](#11-result-annotations-and-display)) are ignored by the parser.
    Tools warn when they are stale.
@@ -91,14 +91,14 @@ collected in [§17](#17-open-questions).
 # vinex 0.1
 # Pricing model for the Pro plan
 
-price   = 29 USD/month
-churn   = 4%/month
-cac     = 180 USD
+price = 29 USD/month
+churn = 4%/month
+cac   = 180 USD
 
 # Lifetime value of one customer
-ltv     = price / churn       # => 725 USD
-payback = cac / price         # => 6.2069 months
-ltv_cac = ltv / cac           # => 4.0278
+ltv     = price / churn  # => 725 USD
+payback = cac / price    # => 6.2069 months
+ltv_cac = ltv / cac      # => 4.0278
 
 table customers
 | plan | seats | seat_price: USD/month | mrr = seats * seat_price |
@@ -159,7 +159,8 @@ show up immediately as a nonsensical unit.
     one: nothing else in the file is read, evaluated or written (`calc` and
     `set --write` leave it byte-identical), and `get`, `eval -f` and `set`
     exit 1 with every requested value being that error (a `set` with only
-    `--rate EUR=…` requests `--rate EUR`).
+    `--rate EUR=…` requests `--rate EUR`); `explain` exits 1 with that error
+    alone, naming nothing (the name isn't looked up).
   - A `# vinex 0.1` that isn't the first non-blank line warns `pragma` ("the
     version line must come first", or "a second version line" when the first
     already is one); `calc` doesn't insert a second one.
@@ -658,8 +659,8 @@ a = f(0)  # => 0
 `check` reports each cycle once, at its first member. A cycle inside a
 computed column is reported once for the formula, with the number of cells it
 affects. A table indexing its own rows with a computed index
-(`sales[row() + 1].revenue`) and `INDIRECT`/`OFFSET` in grids
-([§10.3](#103-evaluation)) can make a cycle on some cells only; `prev()` only
+(`sales[ROW() + 1].revenue`) and `INDIRECT`/`OFFSET` in grids
+([§10.3](#103-evaluation)) can make a cycle on some cells only; `PREV()` only
 looks backwards, so it can never make one.
 
 ---
@@ -1369,29 +1370,29 @@ z = ROWS(customers where seats > $n / 50)       # => 2
 
 Row functions:
 
-- `prev(col)`: the previous row's value of `col`; `prev(col, k)`: the value
+- `PREV(col)`: the previous row's value of `col`; `PREV(col, k)`: the value
   `k` rows back. Before the first row the result is `blank`, so a starting
   value is written with `??`.
-- `row()`: the current 1-based row number.
-- Outside a table's computed column or cell formula, `row()` and `prev()` are an
+- `ROW()`: the current 1-based row number.
+- Outside a table's computed column or cell formula, `ROW()` and `PREV()` are an
   `arg` error: "row() only works inside a table's computed column" (`prev()` the same).
-- Inside a row condition, `row()` and `prev()` still mean the row of the
+- Inside a row condition, `ROW()` and `PREV()` still mean the row of the
   computed column or cell formula, never the row being tested (a tested row
   of a filtered or sorted table has no "previous row"):
 
 ```vinex isolated
 # vinex 0.1
 table u
-| k | n = ROWS(u where k <= row()) | p = ROWS(u where k > (prev(k) ?? 0)) |
+| k | n = ROWS(u where k <= ROW()) | p = ROWS(u where k > (PREV(k) ?? 0)) |
 | - | ---------------------------- | ------------------------------------ |
 | 1 |                            1 |                                    3 |
 | 2 |                            2 |                                    2 |
 | 3 |                            3 |                                    1 |
 ```
 
-- A formula may also name its own table: `sales[row() - 12].revenue`.
-  Indexes outside the table give `blank` from `prev` and `ref` from `[ ]`.
-  Looking forward (`row() + 1`) is allowed but can create a runtime `cycle`
+- A formula may also name its own table: `sales[ROW() - 12].revenue`.
+  Indexes outside the table give `blank` from `PREV` and `ref` from `[ ]`.
+  Looking forward (`ROW() + 1`) is allowed but can create a runtime `cycle`
   ([§6.6](#66-dependency-graph)).
 
 ```vinex isolated
@@ -1399,7 +1400,7 @@ table u
 opening = 10_000 USD
 
 table cash
-| month: date | flow: USD | balance = prev(balance) ?? opening + flow |
+| month: date | flow: USD | balance = PREV(balance) ?? opening + flow |
 | ----------- | --------: | ----------------------------------------: |
 | 2027-01-01  |     -5000 |                                 5,000 USD |
 | 2027-02-01  |      1200 |                                 6,200 USD |
@@ -1616,7 +1617,7 @@ formulas give Excel's results:
 - a plain fraction where a whole number is needed is truncated toward zero
   (`LEFT("abc", 1.9)` is `"a"`, `EDATE(d, 1.5)` moves one month; one with a unit is
   `arg`, as outside Excel mode): the arguments
-  [§13.4](#134-numbers-lookups-and-counts) lists, except `prev`'s lag, a list index and
+  [§13.4](#134-numbers-lookups-and-counts) lists, except `PREV`'s lag, a list index and
   `limit`, which aren't Excel's
 - `0^0` and `POWER(0, 0)` are `domain` (Excel's `#NUM!`); the finance `type` is `1`
   when non-zero; `ISNUMBER(date)` is `true`
@@ -1771,14 +1772,18 @@ big = customers where seats > 20   # => table (2 rows)
   declaration or after it, is an ordinary comment.
 - Annotations are **never parsed as input**. Deleting them all changes nothing.
 - Every command that reads a file (`get`, `eval -f`, `set`, `inputs`,
-  `query`, `explain`, `check`, and their MCP equivalents) reports an
+  `query`, `explain`, `add`, `delete`, `check`, and their MCP equivalents) reports an
   annotation that differs from the current value as a `stale-annotation`
   warning, counting every `vinex` block of a Markdown file, `isolated` ones
   included. `check` gives one per annotation, at its `# =>` (or the cell's
   text); the others one summary at the first, with the count and at most 20
   line numbers: `m.vx:5:22: warning[stale-annotation]: 3 stale annotations
   (lines 5, 9, 12)`, hint `` run `vinex calc m.vx` `` ([§12.1](#121-codes)). In JSON every command
-  lists one warning per stale annotation.
+  lists one warning per stale annotation. `set --write`, `add` and `delete`
+  report the annotations that were stale in the file as read, at their lines
+  in the file as it is when the command ends, a cell named by its row there
+  (a computed cell of a deleted row is not reported); the ones their edit makes stale are not listed (the
+  `saved …` line says to run `calc`). `fmt`, which evaluates nothing, doesn't.
 - `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
   keep committed results up to date.
 - A literal input (a literal of [§4.4](#44-literals), optionally negated, or
@@ -1942,16 +1947,22 @@ same    = 1.60694e60 == ROUND(big / 1e55, 0) * 1e55  # => true
 Request-level errors are not about a file's content. They stop work on that
 file (exit 2, [§14.4](#144-exit-codes)); when a command is given several files
 (`check`, `calc`), the others are still processed. With `--json` anywhere on
-the command line they are the JSON report's only error; `--help`, and
+the command line they are the JSON report's only error (except a refused
+`add` or `delete`, [§14.1](#141-commands): its `usage` error comes first,
+followed by the errors the edit would have made; in text these are printed
+first and the refusal last); `--help`, and
 `--version` before the command, are not errors (they print text and exit 0,
 `--json` or not; [§14](#14-cli)):
 
 | Code   | When |
 |--------|------|
-| `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
-| `limit` | A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
-| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)); or a file changed since it was read ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
-| `internal` | A vinex bug caught before writing (e.g. two edits to the same text): `internal error: …; nothing was written (please report this)`. Nothing is written. |
+| `usage` | The command line is wrong: an unknown option or a missing argument (with the command's usage lines), `--markdown` without `-`, or a `set` request it refuses ([§14.1](#141-commands)): a target or value that doesn't parse, a target that isn't an input or a cell, a formula without `--force`, an assignment or `--rate` given twice, a `--rate` refusal, a multi-line or control-character value with `--write`, or a read-back refusal; what `explain` refuses to explain, a `query` that isn't a table, what `add`
+or `delete` refuses (an unknown table or column, a column given twice, a
+row that isn't one row), an `add` or `delete` that would make an error
+without `--force`; an MCP tool's arguments that don't match its schema ([§15.4](#154-results)). `` error[usage]: `nosuch` is not a value in p.vx ``. |
+| `limit` | A write that would make a file larger than 50 MB ([§14.6](#146-limits-and-safety)), no position; `fmt`'s formatted text larger than 50 MB ([§14.7](#147-formatting)), no position. A value given to `set` beyond the literal limits ([§4.4](#44-literals)): no file, its line and column within the value, named by its target (`price`, `t[2].b`, `--rate EUR`); in text `` <value of price>:1:5: error[limit]: … `` with the value and a caret. |
+| `path` | A file vinex won't or can't read or write: refused ([§14.6](#146-limits-and-safety)), missing, unreadable or unwritable; or, for `get`, `set`, `inputs`, `explain`, `query` and `eval -f`, a Markdown file with no shared `vinex` block ([§14.5](#145-markdown-files)); or a root `vinex mcp` refuses ([§15.1](#151-starting-the-server)); or a file outside the MCP root ([§15.5](#155-files)); or a file changed since it was read ([§14.6](#146-limits-and-safety)). Nothing from the file is printed. |
+| `internal` | A vinex bug caught before writing (e.g. two edits to the same text, or `fmt`'s formatted text that wouldn't mean the same, [§14.7](#147-formatting)): `internal error: …; nothing was written (please report this)`. Nothing is written. |
 | `resource` | The work on a file ran out of a resource limit (evaluation steps, memory or time, [§14.6](#146-limits-and-safety)), or the size of an MCP result (`--max-output`): `` `model.vx` needs more than 10,000,000,000 evaluation steps; raise the limit with --max-steps ``, `` `model.vx` took longer than 30s; raise the limit with --timeout ``. Nothing else from the file is printed and it is not written. |
 
 Warnings don't change the exit code:
@@ -2001,7 +2012,7 @@ Warnings don't change the exit code:
   evaluating. `IF`, `IFS` and `SWITCH` evaluate their conditions (`SWITCH`:
   its subject and the cases it tries) and only the branch they return;
   `IFERROR` and `IFNA` their first argument, and the second only when they
-  return it; `XLOOKUP` its fallback only when nothing matches; `prev(col, k)`
+  return it; `XLOOKUP` its fallback only when nothing matches; `PREV(col, k)`
   only `k` and the cell it returns; `and`, `or` and `??` short-circuit
   ([§7.1](#71-operators-highest-precedence-first)). Every other built-in, and
   every user function, evaluates all its arguments before the call
@@ -2330,8 +2341,8 @@ day    = TEXT(2026-03-05, "d mmm yyyy")  # => "5 Mar 2026"
 
 - **Whole-number arguments.** `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `ROUNDBANK` digits,
   `LEFT`/`RIGHT`/`MID` lengths and start, `FIND` start, `SUBSTITUTE` instance, `DATE`'s
-  parts, `EDATE`/`EOMONTH` months, `WEEKDAY`'s type and `prev(col, k)`'s lag must be whole
-  numbers, of any size (`LEFT("abc", 1e30)` is `"abc"`; a `prev` lag beyond the first
+  parts, `EDATE`/`EOMONTH` months, `WEEKDAY`'s type and `PREV(col, k)`'s lag must be whole
+  numbers, of any size (`LEFT("abc", 1e30)` is `"abc"`; a `PREV` lag beyond the first
   row is blank), and so must a list or row index and `limit` (`t limit 1e30` is every
   row; `[1, 2][1e30]` is `ref` "item 1e30 is out of range (1 to 2)"). Outside Excel mode a fraction is `arg`, showing it as it is, not as
   displayed (`LEFT(s, 1.9999999)`: "found 1.9999999"; a fraction whose 34 digits
@@ -2443,7 +2454,7 @@ Built-ins match Excel unless listed here. Characterisation files cite these entr
   (Excel has none);
 - in Excel mode a reference is one only by its syntax ([§10.2](#102-excel-mode)'s
   reference rule): a cell reference, a range, `grid.B2`, or in an `excel` table a
-  column read in its row. A value that reaches a built-in through `IF`, `prev`, a row
+  column read in its row. A value that reaches a built-in through `IF`, `PREV`, a row
   (`t[1].a`) or a user function is a given value, so `SUM(IF(TRUE, A3, 0))` with
   `A3: true` is `1` (Excel's `IF` returns the reference: `0`), and `ROWS(A1)` of one
   cell is `type` (Excel `1`);
@@ -2519,22 +2530,30 @@ Which files vinex reads and writes: [§14.6](#146-limits-and-safety).
 | `vinex calc <file>… [--check]` | Recompute and write annotations, and add a missing version line. `--check`: don't write, exit 3 if stale. The summary says what changed: `model.vx: ok, updated 2 result(s), added the version line`. |
 | `vinex check <file>… [--overrides]` | Parse, resolve and evaluate; report errors and warnings. Never writes. `--overrides` also lists every per-row override ([§9.4](#94-computed-columns-and-overrides)), one line each, `pricing.vx:25:50: override: customers[3].mrr = 3000 USD/month (the column formula gives 3,600 USD/month)`, and counts them in the summary (`pricing.vx: ok, 1 override(s)`); like the rest of `check`'s report, these lines go to stderr (`--json` puts them in `overrides` on stdout). It doesn't change the exit code. |
 | `vinex inputs <file>` | List inputs with their values, sections and descriptions. Every input declaration is listed, one with a static error as that error (`b = !parse`); the file's static errors, the inputs' errors and its stale annotations are reported as `get` reports them. |
-| `vinex explain <file> <name>` | Show how a value is computed, step by step. |
-| `vinex add <file> <table> col=value…` | Append a row. |
-| `vinex delete <file> <table>[<index\|predicate>] [--all]` | Delete a row. A predicate must match exactly one row unless `--all` is given. |
-| `vinex query <file> <table-expr>` | Evaluate a table expression; output as a Markdown table or JSON. |
-| `vinex fmt <file>… [--check]` | Canonical formatting ([§14.6](#146-limits-and-safety)). |
+| `vinex explain <file> <name>` | Show how a value or table cell is computed: its formula, the formula with the values it read, and its value. |
+| `vinex add <file> <table> col=value… [--force]` | Append a row. Refused if it would make a value or cell an error, unless `--force`. |
+| `vinex delete <file> <table>[<index\|condition>] [--all] [--force]` | Delete a row. A condition must match exactly one row unless `--all` is given. Refused if it would make a value or cell an error, unless `--force`. |
+| `vinex query <file> <table-expr>` | Evaluate a table expression; print it as a Markdown table, or with `--json` with the declared rows it came from. |
+| `vinex fmt <file>… [--check]` | Lay files out canonically ([§14.7](#147-formatting)). `--check`: don't write, exit 3 if any line would change. |
 | `vinex import <file.xlsx\|csv> [-o out.vx] [--readable] [--report]` | [§16](#16-excel-import-and-export). |
 | `vinex export <file> -o out.xlsx\|csv` | [§16.6](#166-export). |
 | `vinex fx update <file> [--base USD] [--source …]` | Replace `rate` lines with current rates. This is the only command that uses the network. |
 | `vinex mcp --root <dir> [--max-output SIZE]` | Serve the commands as MCP tools on stdio ([§15](#15-mcp-server-and-agent-integration)). |
 | `vinex agent-instructions` | Print the instructions for agents ([§15.7](#157-agent-instructions)). |
 
-`calc -` and `set - --write` write the updated document to stdout, never to a
-file; status lines, values and diagnostics go to stderr. With `--json`, stdout
-is the JSON report and the document is its `content` field (for `calc`, in the
-file's entry), with `"stdout": true` and `"written": false`, since nothing is
-written to disk. The document is not escaped.
+`calc -`, `set - --write`, `add -`, `delete -` and `fmt -` write the updated
+document to stdout, never to a file; status lines, values and diagnostics go to stderr.
+With `--json`, stdout is the JSON report and the document is its `content`
+field (for `calc` and `fmt`, in the file's entry), with `"stdout": true` and
+`"written": false`, since nothing is written to disk. The document is not
+escaped.
+
+**Streams.** `set --write`, `add` and `delete` print what they changed on
+stdout (on stderr with `-`), then `` saved <file>; run `vinex calc <file>` to
+update annotations `` on stderr (none with `-`); `calc` and `fmt` print their
+report and summary on stderr. `--force` means, on `set`, that a formula may be replaced
+by a value; on `add` and `delete`, that the edit is written though it makes
+an error.
 
 An assignment is split at its first `=` outside strings and brackets that
 isn't part of `==`, `!=`, `<=` or `>=`: `'t[k == "a=b"].v=5'` sets `v`.
@@ -2588,6 +2607,119 @@ doesn't hold the value that was set, or if any other value or cell differs
 from what `set` computed, or the file gains a static error. Each of these refusals is a usage error
 (exit 2) and nothing is written.
 
+**Target rows** (`set`, `explain` and `delete`). A row named by index or
+condition (`t[2]`, `t[-1]`, `t[plan == "pro"]`) must exist and be one row. An
+index out of range, a condition that matches no row, one that matches several
+(for `delete`, unless `--all`), and one that is an error for some row are
+`error[usage]`, exit 2, nothing written: `` t[plan == "x"].b: no row matches ``,
+`` t[b > 1].b: 2 rows match; select one row ``, `` t[9].b: row 9 is out of
+range (1 to 3) ``, `` t[since > d].k: comparison with a blank value ``.
+
+**add.** `vinex add <file> <table> <column>=<value>…` appends one row after
+the table's last row: `added row 4 to customers (mrr = 145 USD/month)`, the
+new row's computed cells in parentheses when it has any. The values are read
+as `set` reads a table cell (above), with its restrictions: one line (`the
+value must be a single line`), text with a control or invisible character
+written as a quoted text with escapes, and the given cells read back from the
+written file as given, or `set`'s refusal. Each column is named once (`` `plan`
+is given more than once ``); an unknown table or column is refused with the
+closest name (`` no column `seat` in `customers` ``, hint `` did you mean
+`seats`? ``); nothing given is `nothing to add: give column=value`. Columns
+not given are blank. A computed column takes only a per-row override, a value
+starting with `=` (`` `customers.mrr` is a computed column; to override it in
+this row, write `mrr= =600` ``). The new row's computed cells are filled with
+their values, as `calc` writes cells; other annotations are left stale. The
+row is padded to the widths of the table's separator row, with its alignment,
+where a value fits: a column's width is the number of dashes and colons in its
+separator cell (`| ----: |` is 5). Nothing else is realigned. A table without
+a separator row gets one first, `| --- |` in each column, so the new row can't
+be read as one ([§9.1](#91-syntax)). In a Markdown file the row is inserted
+inside the block, with the block's indentation. With `--json`: `added`,
+`table`, `value` (the new row) and `written`.
+
+**delete.** `vinex delete <file> <table>[<row>]` removes the rows named by
+index or condition, as `t[…]` reads it ([§7.4](#74-member-and-index-access)), by
+the target-row rule above: one row, or with `--all` every row the condition
+matches: `deleted row 2 of customers`, `deleted rows 2, 3 of customers` (more
+than 20: the first 20 and `and N more`). Several matches without `--all` are
+refused, listing them: `` customers[seats > 20]: 2 rows match (rows 2, 3) ``,
+hint `` to delete them all, give --all; to delete one, name it:
+customers[2] ``. With `--all` and no match, nothing is written and the exit
+code is 0 (`deleted no rows of customers`). A table alone, or a cell, is
+refused (`` `customers` is not a row; name one: `customers[2]` or
+`customers[plan == "pro"]` ``). Each row's line is removed with its line
+ending; a table without a separator row gets one first, as with `add`, so a
+row of dashes can't become it. With `--json`: `deleted`, `table` and
+`written`.
+
+**No new errors** (`add` and `delete`). Before writing, `add` and `delete`
+compare the file's values and cells with what they would be after the edit (a
+deleted row's cells aside, the rows after it matched to their new numbers). If
+any value or cell, or a cell of the new row, would be an error it isn't now,
+or the file would gain a static error, they report those errors and write
+nothing: `` error[usage]: adding this row to staff would make 1 value an
+error; nothing was written `` (`deleting this row from …`, `these rows` for
+several), hint `to write it anyway, give --force`, exit 2. In text the errors
+come first and the refusal last; in JSON the refusal is `errors[0]`. `--force`
+writes anyway, and the exit code is then 1. Positions are in the file as it is
+when the command ends; an error in a new row that wasn't written has no
+position and is named by its cell (`staff[3].rate`). A value or cell holding
+an error in a list counts, named by its path (`l[1]`, `t[2].b[1]`), as
+[§14.4](#144-exit-codes) counts it; an error the list held already is matched
+by where it comes from (the value or cell it passed through last, followed
+through the edit, else where it arose), not by its position, which the edit can
+move (`l = t.b` after deleting `t[1]`). A static error the file had is matched
+by its code, the name it is reported for and its line, followed through the
+edit, never by its message (`rate-conflict` cites lines). Only errors are compared:
+a value that reads the table by position (`staff[1].cost`) and now reads
+another row is not reported.
+
+**explain.** `<name>` is a value or a table cell as `set` names targets
+(`ltv`, `t[2].b`, `t[plan == "pro"].b`; a cell is shown by its row number).
+Blanks around the name are ignored. Not empty, a table, a row, a column, a
+function, a grid, a grid cell or an expression (`error[usage]`, each saying
+what it is; an expression's hint is the `eval` command for it, quoted for a
+POSIX shell), and not a cell of a value holding a table (`big[1].mrr`: ``no
+table `big` ``, with a hint to explain `big`). The explanation is on stdout: the value's section as a
+`## …` line and its description as `# …` lines, when it has them (a cell: its
+table's); then `<name> = <formula>`, the formula as written on one line
+(comments removed, each line break with the indentation around it one space,
+none after `(` or `[` and before `)` or `]`; a data cell's text, `blank`
+when it is empty); then
+`= <formula with values>` when it differs from the formula; then
+`= <value>` when it differs from the line above; a per-row override adds
+`note: a per-row override; the column's formula, <formula>, gives <value>`.
+Continuation lines are indented by the name's display width. A reference — a
+name, `$name`, `@name`, a member or index of one, `PREV(…)`, `ROW()` — is
+replaced by its value's display when evaluating **this formula** read it (not
+when only a value it read did); a reference this evaluation didn't read (in a
+branch `IF` didn't take, right of a `??` whose left had a value) stays as
+written, and so do: a reference that resolves to a row being tested (a column
+of the row a `where`, `[…]` or `sort by` tests, the innermost or an enclosing
+one, [§9.5](#95-name-resolution-inside-a-row) steps 1–2, and `@name` reaching
+such a row); any other reference evaluated with more than one value; a table,
+a function's name and a unit. `@name` reaching the explained cell's own row
+has one value and is replaced. A display starting with `-` is put in
+parentheses; one longer than 200 characters is cut with `…`. Errors and exit
+code as `get` of that one name; a declaration with a static error is shown as
+written after its `=`, then `= !parse`, with no values line.
+
+**query.** `<table-expr>` is evaluated as `get` evaluates one request, and
+must give a table (`where`, `sort by`, `limit`, `select`, [§9.6](#96-table-operators)):
+anything else is `error[usage]`, exit 2, naming its type as JSON does, with the
+`get` command to read it (`` `ltv` is a number, not a table ``, hint
+`` read it with `vinex get pricing.vx ltv` ``; the file and the expression quoted
+for a POSIX shell unless they are plain words, after `--` when one starts with `-`,
+and with `--markdown` for stdin read as Markdown). Errors, warnings and the exit code
+as `get`. The table is printed on stdout as `get` prints a table: one space
+each side of a cell, each column as wide as its widest cell or header in
+display width (as [§12.3](#123-message-format) lines up carets: an East Asian
+wide character takes two columns, a combining mark none), at least 3, all-number
+columns right-aligned (`---:`), the others left; error cells as `!code`. With
+`--json`, `source` names the declared table the rows came from and their row
+numbers (1-based, in the result's order), to name the rows to `set`
+(`customers[3].seats=14`).
+
 ### 14.2 Examples
 
 ```console
@@ -2608,6 +2740,7 @@ $ vinex set model.vx 'customers[plan == "pro"].seats=14' --get total_mrr
 total_mrr = 4,334 USD/month    (was 4,276 USD/month)
 
 $ vinex explain model.vx ltv
+# Lifetime value of one customer
 ltv = price / churn
     = 29 USD/month / 4%/month
     = 725 USD
@@ -2620,6 +2753,11 @@ $ vinex query model.vx "customers where seats > 20 select plan, mrr"
 
 $ vinex add model.vx customers plan=startup seats=5 seat_price=29
 added row 4 to customers (mrr = 145 USD/month)
+
+$ vinex fmt --check draft.vx
+draft.vx:1: would insert: `# vinex 0.1`
+draft.vx:2: would change: `cac = 180 USD` → `cac   = 180 USD`
+draft.vx: failed, 2 line(s) not formatted
 ```
 
 ### 14.3 JSON output
@@ -2627,7 +2765,8 @@ added row 4 to customers (mrr = 145 USD/month)
 With `--json`, every command prints one JSON object, described by the JSON
 Schema (2020-12) [`schema/v1.json`](schema/v1.json): its `$defs` hold the
 envelope of each command (`eval`, `get`, `set`, `check`, `calc`, `inputs`,
-`agent-instructions`, and `request-error`) and the shapes below.
+`explain`, `query`, `add`, `delete`, `fmt`, `agent-instructions`, and
+`request-error`) and the shapes below.
 
 ```console
 $ vinex eval "1 + 1" --json
@@ -2642,22 +2781,29 @@ $ vinex eval "1 + 1" --json
 | `ok` | yes | `true` exactly when `errors` is empty, which is exactly when the exit code is 0 or 3 ([§14.4](#144-exit-codes)): "no errors", not "up to date" (`calc --check` with stale annotations exits 3 with `ok` true) |
 | `errors` | yes | diagnostics that make the exit code 1 or 2 (below) |
 | `warnings` | yes | diagnostics |
-| `value` | `eval` | the value |
+| `value` | `eval`, `query`, `add` | the value; for `query`, the table, never cut (an error value when the expression is one); for `add`, the new row as `get 't[n]' --json` gives it after the write |
+| `source` | `query` | `{"rows", "table"}`: the declared table the result's rows came from, and their row numbers, 1-based, in the result's order (`{"rows": [2, 3], "table": "customers"}`); `null` when the expression is an error |
 | `values` | `get`, `set` | `get`: `{ request: Value }`; `set`: `{ request: {"value": Value, "was": Value} }`; keys are the names or expressions exactly as given |
-| `written` | `set` | whether a file was written |
-| `files` | `check`, `calc` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes, which also has `"removed": true` ([§11.1](#111-annotations)), and for a computed cell that becomes empty |
+| `table` | `add`, `delete` | the table's name |
+| `added` | `add` | the new row's number |
+| `deleted` | `delete` | the deleted rows' numbers before the deletion, ascending (`[]` when `--all` matched none) |
+| `written` | `set`, `add`, `delete` | whether a file was written |
+| `files` | `check`, `calc`, `fmt` | one entry per file argument: `{"file", "ok", "written", "changes"}`, `ok` meaning no error in that file; `changes` are `[{"line", "old", "new"}]`, the annotations and computed cells `calc` writes (or would write); `new` is `""` for an annotation `calc` removes, which also has `"removed": true` ([§11.1](#111-annotations)), and for a computed cell that becomes empty. For `fmt`, `changes` are whole lines ([§14.7](#147-formatting)): `line` is the line in the file as read, and an inserted line has `old` `null` and is listed before the line it is inserted before, with that line's number |
 | `overrides` | `check --overrides` | every per-row override, in file order: `[{"name", "file", "line", "col", "formula", "value", "column_value"}]`; `line`/`col` locate the cell's `=`, `formula` is the text after it as written, `value` the cell's value and `column_value` what the column's formula gives in that row (its `parse` error when it doesn't parse) |
 | `inputs` | `inputs` | `[{"name", "file", "line", "col", "section", "description", "value"}]` |
-| `content`, `stdout` | `calc -`, `set - --write` | the document, and `true` ([§14.1](#141-commands); for `calc`, in the file's entry) |
+| `explain` | `explain` | `{"name", "kind", "file", "line", "col", "section", "description", "formula", "substituted", "reads", "value"}`: `kind` is `input` or `formula` (a value), `data`, `cell-formula`, `computed` or `override` (a cell); `line`/`col` locate a value's name, a cell's text, an override's `=`; `section` and `description` are `null` when absent (the description's lines joined by a space); `substituted` is the formula with each read replaced by its display, `null` when nothing was read; `reads` are `[{"text", "name", "display", "file", "line", "col"}]`, one per reference text evaluating the formula read, in order of first appearance (never a table or a grid, which is neither substituted nor explained): `name` as `get` names it (`customers[2].seats`, `cash[1].balance` for `PREV(balance)`; an item of a value's list, `h[2]`, by the value it is read from, `h`), or `null` with `file`, `line` and `col` when there is none (`PREV(balance)` before the first row, `ROW()`), `display` cut at 200 characters, and where it is declared (a column: its header); `value` is never cut. An override adds `column_formula` and `column_value`, as `overrides` gives them |
+| `content`, `stdout` | `calc -`, `set - --write`, `add -`, `delete -`, `fmt -` | the document, and `true` ([§14.1](#141-commands); for `calc` and `fmt`, in the file's entry) |
 | `instructions` | `agent-instructions` | the instructions for agents ([§15.7](#157-agent-instructions)) |
 
-When an error stops `eval`, `get`, `set` or `inputs` before it produces its
-result, its own fields are absent: a request-level error (`path`,
+When an error stops `eval`, `get`, `set`, `inputs`, `explain`, `query`,
+`add` or `delete` before it produces its result, its own fields are absent: a request-level error (`path`,
 `resource`, `internal`, a usage error, [§12.1](#121-codes)), or an error that
 stops reading the file (the 50 MB `limit`, or `parse` for a file that isn't
-UTF-8 text, both exit 1). Such errors name nothing (`names` is `[]`).
-`check` and `calc` always give each file its entry in `files`, its errors in
-`errors`.
+UTF-8 text, both exit 1), and for `explain`, a file written for another vinex
+version (`parse`, exit 1, [§4.1](#41-files)). Such errors name nothing
+(`names` is `[]`).
+`check`, `calc` and `fmt` always give each file its entry in `files`, its
+errors in `errors`.
 
 **Which errors.** `check` and `calc`: one diagnostic per origin, for every
 static error and every value or cell that is an error, with every affected
@@ -2666,6 +2812,12 @@ error, or that is a table or row holding one (one per erroring cell), the set
 [§14.4](#144-exit-codes) uses for the exit code. Static errors elsewhere in
 the file are not reported by `get` (only `check` sees the whole file).
 `inputs`: one per input whose value is an error, and every static error.
+`explain`: as `get` of the one name. `query`: as `get` of the expression.
+`add` and `delete`: the errors their edit would make, every value or cell
+that would be an error it isn't now and every static error the file would
+gain (refused: after the `usage` refusal; with `--force`, made). `fmt`: the
+file's static `parse`, `limit` and `fence-attribute` errors and the Markdown
+structure warnings, nothing that needs evaluating.
 
 **Diagnostic**: every error and warning has the same fields:
 
@@ -2730,8 +2882,9 @@ the file are not reported by `get` (only `check` sees the whole file).
   frames: every frame of up to 20, else the 10 nearest `names[0]` and the 10
   nearest the origin, with `cause_omitted` counting those left out between
   them (`0` otherwise). An error value inside `values` has no `cause`.
-- `errors_omitted`, `warnings_omitted` (in the envelope), `names_omitted`
-  (in a diagnostic) and `changes_omitted` (in a file entry) are optional
+- `errors_omitted`, `warnings_omitted`, `deleted_omitted` (in the envelope), `names_omitted`
+  (in a diagnostic), `changes_omitted` (in a file entry) and `reads_omitted`
+  (in `explain`) are optional
   integers, each after the list it counts: the items left out after a long
   list's first 1,000. They appear only in `vinex mcp` results, and are
   present only when above 0 ([§15.4](#154-results)); the command line never
@@ -2795,7 +2948,7 @@ tests validate every output against a closed version of the schema.
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. |
+| 1 | The file has errors: any static error, or any top-level value, table cell or grid cell whose value is an error. Errors caught by `IFERROR` and similar are not errors. Output is still produced: `calc` still writes the results, so a file with only a static error (`x = IF(false, nosuch, 1)`) gets `# => 1` written and `calc` exits 1. A list holding an error at any depth (up to 256), as a value or in a cell, counts like a table holding an error cell, named by its path (`x[2]`, `l[2][2]`, `t[2].c[2]`), even though the list is a value, not an error (`IFERROR(x, 0)` is the list); a list another value holds too is looked through once, and each other value holding it is named once by the path to it (`y[1]` for `y = [x]`, `w` for `w = IF(true, x, 0)`), under the shallowest error the list holds. For `get`, `eval` and `set`, a requested value that is an error, or a table, row or list holding one; those cells and items are named in `affects:` ([§12.3](#123-message-format); at most 20 places on stderr; all of them in JSON `errors`, each with its `names` (in `vinex mcp` results, at most 1,000 errors and 1,000 `names` each, with `errors_omitted` and `names_omitted` counting the rest, [§15.4](#154-results)), and `ok` is `false`). `inputs`: any static error, or an input whose value is an error. `explain` and `query`: the value, table cell or table asked for is an error or holds one, as `get`. `add` and `delete` with `--force`: the edit made a value or cell an error. `fmt`: a static `parse`, `limit` or `fence-attribute` error, or formatted text over 50 MB (`limit`); nothing written. |
 | 2 | Usage error, unreadable file, I/O error, or a resource limit exceeded ([§14.6](#146-limits-and-safety)). |
 | 3 | `--check` found stale annotations or unformatted files. |
 
@@ -2899,7 +3052,8 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   takes 1,000 steps; `XLOOKUP` counts the keys it compares and the value it
   returns, so an early match is cheap), with one more for every 100 bytes
   (UTF-8) of a text a built-in is given (alone or in a list) or makes (`LEN` of a 1,000,000-character text takes about
-  10,000). The default is roughly 15 minutes of work: it stops
+  10,000), or a line `fmt` lays out (so `--max-steps`, `--timeout` and an MCP
+  cancellation reach `fmt`, which evaluates nothing). The default is roughly 15 minutes of work: it stops
   runaway formulas, not real models; `--timeout` is the usual way to bound
   time. Once the time is up, every file not yet done fails. Memory is every byte vinex has
   allocated, reading and parsing included, checked at every step and while
@@ -2929,7 +3083,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   A file that is read but isn't UTF-8 text is not a `path` error: it is
   `error[parse]` (exit 1, [§4.1](#41-files)).
 
-- **Writing** (`calc`, `set --write`). vinex writes only files it may read,
+- **Writing** (`calc`, `set --write`, `add`, `delete`, `fmt`). vinex writes only files it may read,
   never `-` (stdin goes to stdout instead, [§14.1](#141-commands)). It refuses,
   with `error[path]` (exit 2) and before evaluating, even when nothing would
   change:
@@ -2964,9 +3118,12 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   that check and the write is still lost.
 
   A write changes only the lines it edits: every other line keeps its bytes
-  and its own line ending (LF or CRLF, even when the file mixes them), and a
-  new line (the version line) takes the first line's ending, or LF. `calc` on
-  an empty `.vx` file writes exactly `# vinex 0.1` and a newline.
+  and its own line ending (LF or CRLF, even when the file mixes them). A new
+  line takes the ending of the line before it (the version line: the first
+  line's), or LF; a row added after a last line with no ending gives that
+  line the first line's ending (or LF) and ends without one. A deleted row's
+  line is removed with its ending. `calc` on an empty `.vx` file writes
+  exactly `# vinex 0.1` and a newline.
 - **Output.** Diagnostics, file paths, source lines, descriptions, headings,
   `# =>` annotations, table cells and displayed values never contain these
   characters raw: C0 controls except tab, DEL, C1 controls (U+0080–U+009F),
@@ -2995,16 +3152,98 @@ Locations in messages refer to lines in the `.md` file. This spec uses
 
 - **Size.** A file or stdin larger than 50 MB (a fixed limit) is a `limit`
   error at line 1 (exit 1): it is not evaluated, nothing from it is printed and
-  it is never written.
+  it is never written. A write that would make a file larger than that
+  (`calc`, `set --write`, `add`, `delete`) is refused, and nothing is
+  written: `` error[limit]: `m.vx` would be larger than 50 MB, the most vinex
+  reads; nothing was written ``, exit 2. A document printed in place of the
+  file (`calc -`, `set - --write`, `add -`, `delete -`) is refused alike, and
+  nothing is printed. `fmt` (and `fmt -`) finds it out before building the
+  text, and it is the file's own `limit` error, exit 1: `` `m.vx` formatted
+  would be larger than 50 MB, the most vinex reads; nothing was written ``
+  ([§14.7](#147-formatting)).
 - Writing commands (`calc`, `set --write`, `add`, `delete`) change only the
-  lines they target, and never realign. A table may be left with uneven
-  padding; it still renders correctly as Markdown.
-- `vinex fmt` is the only command that reformats. Like `gofmt`, it aligns `=`
-  and `# =>` within a **contiguous block** of declarations (lines not
-  separated by a blank line), pads table columns, writes table separator rows,
-  uppercases built-in function names and inserts the version pragma. So a
-  formatted change can touch other lines in the same block. Keep blocks short
-  where minimal diffs matter.
+  lines they target, and never realign: a table may be left with uneven
+  padding, and renders as Markdown all the same. `vinex fmt` is the only
+  command that lays out other lines ([§14.7](#147-formatting)).
+
+### 14.7 Formatting
+
+`vinex fmt` lays a `.vx` file, or each `vinex` and `vinex isolated` block of a Markdown
+file, out canonically. It never changes what the file means and doesn't evaluate it.
+It formats nothing in a file with a static `parse`, `limit` or `fence-attribute` error
+(exit 1). In Markdown, prose, `skip` blocks and the blocks `calc` doesn't write
+([§14.5](#145-markdown-files)) are left as they are. Each line keeps its line ending.
+
+**Width** is display width: 2 for East Asian wide and fullwidth characters, 0 for
+combining marks and other zero-width characters, 1 otherwise, as carets line up
+([§12.3](#123-message-format)).
+
+1. **Version line.** A `.vx` file without one gets `# vinex 0.1` as its first line,
+   as `calc` adds it.
+2. **Trailing spaces** and tabs are removed from every line.
+3. **Built-in functions** are written in uppercase where they are called (`sum(x)` →
+   `SUM(x)`, `prev(b)` → `PREV(b)`), in every formula: values, functions, column
+   headers, cells and grids. Text, comments, `not`, and a name that isn't a call keep
+   their case.
+4. **`<>`**, the operator in a formula, is written `!=` (text, comments and text
+   data cells keep it).
+5. **Declarations.** The first line of a value declaration is its name, spaces, `= `
+   and the rest of the line from its first non-space character (`x=1` → `x = 1`); with
+   nothing after the `=` (a declaration that continues below), the line ends with
+   ` =`.
+6. **Blocks.** A block is a run of lines holding value declarations (all their lines,
+   blank ones inside them included) and comment lines, ended by a blank line, a
+   section heading or any other line (a table, grid, `fn`, `unit`, `rate` or `import`).
+   In each block, every name is followed by spaces to the width of the widest, so the
+   `=` line up; a name wider than 40 isn't padded and doesn't count. Every annotation
+   (`# =>`, [§11.1](#111-annotations)) is on its declaration's last line, which may be
+   a line the declaration continues on; that line's text before the annotation (its
+   spaces and tabs at the end left out) is its **lead**. Each annotation starts two
+   spaces after the widest lead in the block; an annotation whose lead is wider than
+   80 starts two spaces after its lead and doesn't count for the block's width. An
+   annotation on another line of a declaration (stale; `calc` removes it,
+   [§11.1](#111-annotations)) is kept as written: not aligned, and its lead doesn't
+   count.
+7. **Tables.** Each row is written `| a | b |`: one space each side of each cell, the
+   cell's text without its surrounding spaces and tabs, escapes kept, padded to the
+   column's width — the widest of its header if no wider than 80, and of its cells
+   no wider than 40; at least 3 — as the separator row aligns it: `---` and `:--` pad
+   on the right, `--:` on the left, `:-:` on both sides (one more on the right when
+   odd). A cell wider than the column isn't padded. A header wider than 80 sets the
+   width of its own cell and of the separator below it only. The separator row is
+   written with dashes to that width and its colons. A table without one gets one,
+   `---` in each column. A row with fewer cells than the header gets empty cells, and
+   its closing pipe; a row comment follows the closing pipe after two spaces. The
+   `table name` line keeps its text.
+8. **Grids.** Cell lines keep their text; the annotations of each run of cell and
+   comment lines with no blank line between start in one column, as in rule 6 (the
+   same 80 limit).
+9. Everything else is kept as written: comments, headings, blank lines, `fn`, `unit`,
+   `rate` and `import` lines, the lines a declaration continues on (apart from the
+   spaces before an annotation, rule 6), and the spacing inside every expression.
+
+**Size.** Formatted text larger than 50 MB, the file limit
+([§14.6](#146-limits-and-safety)), is a `limit` error and nothing is written; `fmt`
+finds it out before building the text. The limits of rules 6–8 bound what one line
+or cell costs the others, but padding still grows a table by up to 80 columns a
+cell, so a large table of short cells can pass 50 MB: 800,000 rows of
+`| c123 | 42 | 3 |` (about 20 MB) under [§9.5](#95-name-resolution-inside-a-row)'s
+63-wide `customer_total = …` header format to about 70 MB. Such a file stays valid
+and is left as it is; `fmt --check` reports the same `limit` (exit 1).
+
+**Meaning.** Before writing, `fmt` reads its text back: the same declarations, in the
+same order, with the same names, expressions (built-in names compared in any case,
+`<>` as `!=`), table columns and cells (a missing cell as an empty one), annotations,
+descriptions and sections, and the same static diagnostics apart from `pragma` and
+`short-row`. Diagnostics are compared by code, severity, the names they concern and
+their line, each line of the original taken to where formatting moved it (the version
+line and separator rows `fmt` inserts move the lines after them); not by column, which
+alignment moves, nor by message or hint text, which may quote a line number
+(`` `prіce` looks like `price` (line 1) ``). Otherwise it is an `internal` error and
+nothing is written. A second `fmt` changes nothing.
+
+So a formatted change can touch other lines of the same block: keep blocks short
+where minimal diffs matter.
 
 ---
 
@@ -3143,11 +3382,19 @@ including arguments that don't match a tool's schema, is a tool result
 | `vinex_check` | `vinex check <file> [--overrides]` | never |
 | `vinex_calc` | `vinex calc <file> [--check]` | unless `check` is true |
 | `vinex_inputs` | `vinex inputs <file>` | never |
+| `vinex_explain` | `vinex explain <file> <name>` | never |
+| `vinex_query` | `vinex query <file> <query>` | never |
+| `vinex_add` | `vinex add <file> <table> <column>=<value>… [--force]`, in the order the object lists them | always |
+| `vinex_delete` | `vinex delete <file> <rows> [--all] [--force]` | when a row matches |
+| `vinex_fmt` | `vinex fmt <file> [--check]` | unless `check` is true |
 
-Annotations: `vinex_eval`, `vinex_get`, `vinex_check` and `vinex_inputs` are
-`readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint:
+Annotations: `vinex_eval`, `vinex_get`, `vinex_check`, `vinex_inputs`,
+`vinex_explain` and `vinex_query` are `readOnlyHint: true`; `vinex_set`, `vinex_calc` and `vinex_fmt` are `destructiveHint:
 true` (they replace text: `calc` rewrites and removes `# =>` results and
-computed cells) and `idempotentHint: true`; every tool is `openWorldHint:
+computed cells, `fmt` lays lines out again) and `idempotentHint: true`; `vinex_add` is
+`destructiveHint: false` (it only adds a row) and `idempotentHint: false` (a
+retry adds a second row); `vinex_delete` is `destructiveHint: true` and
+`idempotentHint: false`; every tool is `openWorldHint:
 false`. Each tool's `outputSchema` is the report envelope (`schema`, `ok`,
 `errors`, `warnings`). Each `inputSchema` (JSON Schema 2020-12) is exactly
 the following; property descriptions are not part of the contract.
@@ -3241,11 +3488,88 @@ the following; property descriptions are not part of the contract.
 }
 ```
 
+`vinex_explain`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "name": {"type": "string", "description": "A value or table cell: \"ltv\", \"customers[2].mrr\""}
+  },
+  "required": ["file", "name"],
+  "additionalProperties": false
+}
+```
+
+`vinex_query`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "query": {"type": "string", "description": "A table expression: \"customers where seats > 20 sort by mrr desc select plan, mrr\""}
+  },
+  "required": ["file", "query"],
+  "additionalProperties": false
+}
+```
+
+`vinex_add`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "table": {"type": "string", "description": "A table of the file: \"customers\""},
+    "cells": {"type": "object", "additionalProperties": {"type": "string"}, "minProperties": 1,
+              "description": "Column → value, both text: {\"plan\": \"startup\", \"seats\": \"5\"}; a computed column only as an override, \"= 600 USD/month\""},
+    "force": {"type": "boolean", "default": false, "description": "Write even if the new row makes a value or cell an error"}
+  },
+  "required": ["file", "table", "cells"],
+  "additionalProperties": false
+}
+```
+
+`vinex_delete`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "rows": {"type": "string", "description": "A row by number or condition: \"customers[2]\", \"customers[plan == \\\"team\\\"]\""},
+    "all": {"type": "boolean", "default": false, "description": "Delete every row the condition matches (otherwise it must match one)"},
+    "force": {"type": "boolean", "default": false, "description": "Write even if deleting makes a value or cell an error"}
+  },
+  "required": ["file", "rows"],
+  "additionalProperties": false
+}
+```
+
+`vinex_fmt`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "check": {"type": "boolean", "default": false, "description": "Write nothing; list the lines that would change"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
 Values are text: a JSON number where a text is expected is refused, so no
 value passes through binary floating point. `vinex_set`'s `assignments`
 (target → value) and `rates` (currency → rate) are objects of text, applied in
 the order written; with neither, the call is refused before the file is
-read: `nothing to set: give assignments or rates`.
+read: `nothing to set: give assignments or rates`. `vinex_add`'s `cells`
+(column → value) is an object of text like `assignments`; empty, it is
+refused before the file is read: `` `cells` is empty ``.
 
 ### 15.4 Results
 
@@ -3259,16 +3583,20 @@ read: `nothing to set: give assignments or rates`.
   for (exit 1 on the command line), or a request-level error (exit 2):
   `usage`, `path`, `limit`, `resource` or `internal` ([§12.1](#121-codes)).
 - Arguments that don't match the schema (a missing, unknown or mistyped
-  argument, an empty `names`) are a `usage` error, `file` `null`, checked
+  argument, an empty `names` or `cells`) are a `usage` error, `file` `null`, checked
   before any file is read.
 - A report list longer than 1,000 items (`changes`, `errors`, `warnings`, a
-  diagnostic's `names`) keeps its first 1,000, and the object holding it gets
+  diagnostic's `names`, `vinex_explain`'s `reads`, `vinex_delete`'s
+  `deleted`) keeps its first 1,000, and the object holding it gets
   `<list>_omitted`, the number left out, only when that is above 0. What a
   call asks for is never cut (values, `vinex_inputs`' `inputs`,
-  `vinex_check`'s `overrides`): one too large for `--max-output` is
-  `error[resource]`.
-- `vinex_calc` with `check` and stale results (exit 3 on the command line) is
-  not an error; its `changes` list them.
+  `vinex_check`'s `overrides`, `vinex_explain`'s `value`, `vinex_query`'s
+  `value` and `source.rows`, `vinex_add`'s `value`): one too large for `--max-output` is
+  `error[resource]`; for `vinex_query`, with the hint `` the table is never
+  cut; narrow the query with `select` and `limit` ``.
+- `vinex_calc` with `check` and stale results, and `vinex_fmt` with `check`
+  and lines to lay out (exit 3 on the command line), are not errors; their
+  `changes` list them.
 
 ### 15.5 Files
 
@@ -3302,7 +3630,8 @@ read: `nothing to set: give assignments or rates`.
 - `file` in the report is the path as given.
 - If the root was moved or replaced while the server runs, a call fails with
   `path`.
-- A write (`vinex_set` with `write`, `vinex_calc`) goes through the directory
+- A write (`vinex_set` with `write`, `vinex_calc`, `vinex_add`,
+  `vinex_delete`, `vinex_fmt` without `check`) goes through the directory
   the walk holds. It is refused, with `path` and nothing written, when the
   path's last name is a symlink (`` refusing to write through the symlink
   `in/link.vx`; run vinex on its target ``), and when, just before writing,
@@ -3357,10 +3686,15 @@ you have them, otherwise the `vinex` command.
 - One-off: `vinex_eval` with {"expr": "1200 USD * 1.07^3"}
   (`vinex eval "1200 USD * 1.07^3"`).
 - Models and data live in `.vx` files: read results with `vinex_get`
-  (`vinex get`), try scenarios with `vinex_set` and its `get` list
-  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
-  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
-  (`vinex calc`) after editing a file.
+  (`vinex get`), see how one is computed with `vinex_explain`
+  (`vinex explain`), filter and sort a table with `vinex_query`
+  (`vinex query`), list inputs with `vinex_inputs` (`vinex inputs`), and find
+  mistakes with `vinex_check` (`vinex check`).
+- Try scenarios with `vinex_set` and its `get` list (`vinex set --get`).
+- Change a file with `vinex_set` and `write`, add and remove table rows with
+  `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`), then run
+  `vinex_calc` (`vinex calc`) to update its results; `vinex_fmt`
+  (`vinex fmt`) lays it out.
 - Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
 - A month is 1/12 of a year (30.436875 days); for calendar months use
   `EDATE(date, n)`.
@@ -3491,7 +3825,7 @@ per column (`--units col=USD` overrides).
 | other units | dropped from the value, noted in the header (`distance (km)`); `to` becomes multiplication by the conversion factor |
 | `fn` | `LAMBDA` defined names (Excel 365), or inlined at each use with `--no-lambda` |
 | `where`, `sort by`, `select`, `limit` | `FILTER`, `SORTBY`, `CHOOSECOLS`, `TAKE` (Excel 365) |
-| `prev(col, k)` | an `INDEX` into the same column, `k` rows up |
+| `PREV(col, k)` | an `INDEX` into the same column, `k` rows up |
 | `x ?? d` | `IF(ISBLANK(x), d, x)` |
 | exact rationals | binary floating point |
 

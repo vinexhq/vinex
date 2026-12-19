@@ -332,6 +332,11 @@ impl Expr {
         self.root_node().span()
     }
 
+    /// The nodes of the expression, from its root, parents first.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> + '_ {
+        self.reachable(self.root)
+    }
+
     /// The nodes reachable from `id` (itself included), parents first.
     fn reachable(&self, id: NodeId) -> impl Iterator<Item = &Node> + '_ {
         let mut stack = vec![id];
