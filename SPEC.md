@@ -1781,8 +1781,8 @@ big = customers where seats > 20   # => table (2 rows)
   (lines 5, 9, 12)`, hint `` run `vinex calc m.vx` `` ([§12.1](#121-codes)). In JSON every command
   lists one warning per stale annotation. `set --write`, `add` and `delete`
   report the annotations that were stale in the file as read, at their lines
-  in the file as it is when the command ends (a computed cell of a deleted
-  row is not reported); the ones their edit makes stale are not listed (the
+  in the file as it is when the command ends, a cell named by its row there
+  (a computed cell of a deleted row is not reported); the ones their edit makes stale are not listed (the
   `saved …` line says to run `calc`).
 - `vinex calc --check` exits with code 3 if any annotation is stale, so CI can
   keep committed results up to date.

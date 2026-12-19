@@ -4498,3 +4498,23 @@ fn delete_from_stdin_matching_nothing_still_gives_the_document() {
         (&serde_json::json!(true), &serde_json::json!(false))
     );
 }
+
+#[test]
+fn a_stale_cell_after_a_deleted_row_is_named_by_its_row_after_the_edit() {
+    let text = std::fs::read_to_string(root().join("tests/fixtures/pricing.vx"))
+        .unwrap()
+        .replace("928 USD/month |", "999 USD/month |");
+    let path = temp_copy("stale-renamed.vx", &text);
+    let (exit, out, err) = vinex(&["delete", path.to_str().unwrap(), "customers[1]", "--json"]);
+    assert_eq!(exit, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let w = &report["warnings"][0];
+    assert_eq!(
+        (&w["line"], &w["names"]),
+        (
+            &serde_json::json!(23),
+            &serde_json::json!(["customers[1].mrr"])
+        ),
+        "{report}"
+    );
+}

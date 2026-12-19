@@ -846,28 +846,52 @@ pub fn stale_warnings(
     doc: &Doc,
     ev: &Evaluator,
 ) -> (Vec<Json>, String) {
-    stale_warnings_moved(surface, file, doc, ev, &|l| Some(l))
+    stale_warnings_moved(surface, file, doc, ev, &|l| Some(l), None)
 }
+
+/// The rows of a table an edit renumbers: its name, and where each row
+/// (0-based) goes, `None` for one deleted.
+pub type Renumbered<'a> = (&'a str, &'a dyn Fn(usize) -> Option<usize>);
 
 /// [`stale_warnings`], each annotation at line `moved(line)` (0-based) of
 /// the file shown, and left out when that is `None` (a deleted row's
-/// computed cell).
+/// computed cell); a cell of the table `rows` renumbers named by its row
+/// in the file shown.
 pub fn stale_warnings_moved(
     surface: Surface,
     file: &File,
     doc: &Doc,
     ev: &Evaluator,
     moved: &dyn Fn(usize) -> Option<usize>,
+    rows: Option<Renumbered>,
 ) -> (Vec<Json>, String) {
+    // `t[3].b` as `t[2].b` when row 3 moved up.
+    let rename = |name: &mut String| {
+        let Some((table, row)) = rows else { return };
+        let Some(rest) = name.strip_prefix(table).and_then(|r| r.strip_prefix('[')) else {
+            return;
+        };
+        let Some((n, col)) = rest.split_once("].") else {
+            return;
+        };
+        if let Some(to) = n.parse::<usize>().ok().and_then(|n| row(n.checked_sub(1)?)) {
+            *name = format!("{table}[{}].{col}", to + 1);
+        }
+    };
     let mut json = Vec::new();
     let mut lines = Vec::new();
     // The first stale annotation's line and column, and its source line.
     let mut first: Option<(usize, usize, String, (usize, usize))> = None;
-    let mut note = |changes: Vec<report::Change>, d: &Doc| {
+    let mut note = |changes: Vec<report::Change>, d: &Doc, main: bool| {
         let stale: Vec<_> = changes
             .into_iter()
             .filter(|c| c.old.is_some())
-            .filter_map(|c| Some((moved(c.line)?, c)))
+            .filter_map(|mut c| {
+                if main {
+                    rename(&mut c.name);
+                }
+                Some((moved(c.line)?, c))
+            })
             .collect();
         for (line, c) in &stale {
             let mut j = stale_json(surface, std::slice::from_ref(c), d, file);
@@ -882,11 +906,19 @@ pub fn stale_warnings_moved(
             }
         }
     };
-    note(report::analyze_stale(doc, ev, file.markdown).changes, doc);
+    note(
+        report::analyze_stale(doc, ev, file.markdown).changes,
+        doc,
+        true,
+    );
     for unit in file.units.iter().filter(|u| u.mode == Mode::Isolated) {
         let d = parse_doc(&unit.lines);
         let e = Evaluator::new(&d);
-        note(report::analyze_stale(&d, &e, file.markdown).changes, &d);
+        note(
+            report::analyze_stale(&d, &e, file.markdown).changes,
+            &d,
+            false,
+        );
     }
     if let Some(x) = crate::limits::forgive() {
         let msg = format!(
@@ -3622,7 +3654,7 @@ pub fn add(
     // annotations at their lines after the edit. It isn't kept while the
     // edited file is evaluated.
     let before = crate::edit::errors_before(&base);
-    let stale = stale_warnings_moved(surface, &file, &doc, &base, &|l| map.forward(l));
+    let stale = stale_warnings_moved(surface, &file, &doc, &base, &|l| map.forward(l), None);
     if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
     }
@@ -3989,7 +4021,20 @@ pub fn delete(
     let map = crate::edit::LineMap::new(file.lines.len(), inserted, removed);
     // The file as read is done with (see `add`).
     let before = crate::edit::errors_before(&base);
-    let stale = stale_warnings_moved(surface, &file, &doc, &base, &|l| map.forward(l));
+    // The rows after a deleted one move up.
+    let renumbered = |r: usize| {
+        let gone = found.partition_point(|&d| d < r);
+        (found.get(gone) != Some(&r)).then(|| r - gone)
+    };
+    let rows_moved: Renumbered = (&td.name, &renumbered);
+    let stale = stale_warnings_moved(
+        surface,
+        &file,
+        &doc,
+        &base,
+        &|l| map.forward(l),
+        Some(rows_moved),
+    );
     if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
     }
