@@ -3970,10 +3970,12 @@ you have them, otherwise the `vinex` command.
 - Models and data live in `.vx` files: read results with `vinex_get`
   (`vinex get`), see how one is computed with `vinex_explain`
   (`vinex explain`), filter and sort a table with `vinex_query`
-  (`vinex query`), try scenarios with `vinex_set` and its `get` list
-  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
-  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
-  (`vinex calc`) after editing a file.
+  (`vinex query`), list inputs with `vinex_inputs` (`vinex inputs`), and find
+  mistakes with `vinex_check` (`vinex check`).
+- Try scenarios with `vinex_set` and its `get` list (`vinex set --get`).
+- Change a file with `vinex_set` and `write`, add and remove table rows with
+  `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`), then run
+  `vinex_calc` (`vinex calc`) to update its results.
 - Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
 - A month is 1/12 of a year (30.436875 days); for calendar months use
   `EDATE(date, n)`.
@@ -3983,7 +3985,7 @@ you have them, otherwise the `vinex` command.
 
 #[test]
 fn agent_instructions_prints_the_snippet() {
-    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 19);
+    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 21);
     let (code, out, err) = vinex(&["agent-instructions"]);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out, format!("{AGENT_INSTRUCTIONS}\n"));

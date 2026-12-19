@@ -275,19 +275,35 @@ fn tool_order() -> Vec<&'static str> {
 /// `tools/list` lists exactly the tool table's tools, in order, with
 /// §15.3's annotations.
 fn all_tools(list: &Json) -> Outcome {
-    check(tool_names(list) == tool_order(), || {
-        format!("tools: {list}")
-    })?;
+    let names = tool_names(list);
+    check(names == tool_order(), || format!("tools: {list}"))?;
+    // M6's writing tools follow its reading ones (SPEC §15.3).
+    let at = |n: &str| names.iter().position(|m| m == n);
+    let query = at("vinex_query");
+    check(
+        query.is_some()
+            && at("vinex_add") == query.map(|q| q + 1)
+            && at("vinex_delete") == query.map(|q| q + 2),
+        || format!("tools: {names:?}"),
+    )?;
     for t in list["tools"].as_array().into_iter().flatten() {
         let a = &t["annotations"];
-        let writes = t["name"] == "vinex_set" || t["name"] == "vinex_calc";
+        // The writing tools' (destructiveHint, idempotentHint); the rest
+        // only read.
+        let writes = match t["name"].as_str() {
+            Some("vinex_set" | "vinex_calc") => Some((true, true)),
+            Some("vinex_add") => Some((false, false)),
+            Some("vinex_delete") => Some((true, false)),
+            _ => None,
+        };
         let ok = a["openWorldHint"] == false
-            && if writes {
-                a["readOnlyHint"] == false
-                    && a["destructiveHint"] == true
-                    && a["idempotentHint"] == true
-            } else {
-                a["readOnlyHint"] == true
+            && match writes {
+                Some((destructive, idempotent)) => {
+                    a["readOnlyHint"] == false
+                        && a["destructiveHint"] == destructive
+                        && a["idempotentHint"] == idempotent
+                }
+                None => a["readOnlyHint"] == true,
             };
         check(ok, || format!("annotations of {}: {a}", t["name"]))?;
     }
@@ -3442,8 +3458,9 @@ fn drift_3_instructions_name_the_tools() {
     }
 }
 
-/// Drift test 4: after each tool's first mention, before the next tool's,
-/// the instructions give its command: `` (`vinex <command word>``.
+/// Drift test 4: after each tool's first mention (and the tools named with
+/// it), before the next tool's, the instructions give its command in
+/// parentheses: `` (`vinex <command word>`` or `` (…, `vinex <command word>``.
 #[test]
 fn drift_4_instructions_give_each_tools_command() {
     let text = printed_instructions().unwrap();
@@ -3452,10 +3469,20 @@ fn drift_4_instructions_give_each_tools_command() {
         let at = text
             .find(&format!("`{}`", t.name))
             .unwrap_or_else(|| panic!("the instructions don't name `{}`", t.name));
-        let after = &text[at + t.name.len() + 2..];
+        let mut after = &text[at + t.name.len() + 2..];
+        // Tools named together share one parenthesis:
+        // `` `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`) ``.
+        while let Some(rest) = after
+            .strip_prefix(" and `vinex_")
+            .or_else(|| after.strip_prefix(", `vinex_"))
+        {
+            after = &rest[rest.find('`').map_or(rest.len(), |i| i + 1)..];
+        }
         let span = &after[..after.find("`vinex_").unwrap_or(after.len())];
+        let group = span.find("(`vinex ").map_or("", |i| &span[i..]);
+        let group = &group[..group.find(')').map_or(group.len(), |i| i + 1)];
         assert!(
-            span.contains(&format!("(`vinex {word}")),
+            group.contains(&format!("`vinex {word}")),
             "`{}` isn't followed by (`vinex {word}…`) before the next tool: {span:?}",
             t.name
         );
