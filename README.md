@@ -340,7 +340,8 @@ Implemented from the spec:
 - grids with A1 references and ranges, and `table … excel`, in Excel mode
 - error values with codes, locations and hints; cycle detection
 - CLI: `eval`, `get`, `set` (including table cells, `--rate`, `--write`),
-  `check`, `calc`, `inputs`; Markdown files; `--json`; exit codes
+  `check`, `calc`, `inputs`, `explain`, `query`, `add`, `delete`; Markdown
+  files; `--json`; exit codes
 - 73 built-in functions (logic, aggregates, maths, text, dates, `PMT`,
   `PV`, `FV`, `NPV`, `XLOOKUP`, `NUMBER`, `UNITOF`)
 - safety (milestone M1a): no crash or hang on any known input; numbers bounded
