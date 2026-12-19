@@ -160,9 +160,12 @@ CEILINGS = {
     # M6 phase 4: `fmt` finds a block's widths in one pass, and its meaning
     # check reads the file twice: decls.vx's 100,000 declarations in one
     # block, 1.9 s on an M1 Pro; N x W, a 1,000,000-row table with one cell
-    # 45 wide (left out of its column's width), 4.3 s.
-    "fmt_decls.vx": 3.0,
-    "fmt_wide.vx": 6.0,
+    # 45 wide (left out of its column's width), 4.0 s. The design's 3 s and
+    # 6 s are for that laptop: the first CI run took 2.3 s and 5.9 s on
+    # Linux and 3.8 s and 8.8 s on Windows, so the ceilings are about 3
+    # times the laptop, as M3b's are 2.5 times.
+    "fmt_decls.vx": 6.0,
+    "fmt_wide.vx": 15.0,
 }
 
 # The cases whose CEILINGS entry is roadmap §3's ceiling.
