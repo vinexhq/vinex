@@ -20,9 +20,6 @@ use std::time::Duration;
 /// Case ids not yet delivered. M6 is done when this is empty.
 const PENDING: &[&str] = &[
     // Phase 2: query.
-    "7",
-    "8",
-    "9",
     "29-query",
     "30-query",
     "32-query",

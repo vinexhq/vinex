@@ -54,6 +54,12 @@ enum Cmd {
         /// A value (`ltv`) or a table cell (`customers[2].mrr`)
         name: String,
     },
+    /// Evaluate a table expression and print the table
+    Query {
+        file: PathBuf,
+        /// A table expression: `customers where seats > 20 select plan, mrr`
+        query: String,
+    },
     /// What-if: change inputs or table cells in memory (or with --write)
     Set {
         file: PathBuf,
@@ -167,6 +173,7 @@ fn run() -> u8 {
             Cmd::Eval { file, .. } => file.iter().collect(),
             Cmd::Get { file, .. }
             | Cmd::Explain { file, .. }
+            | Cmd::Query { file, .. }
             | Cmd::Set { file, .. }
             | Cmd::Inputs { file, .. } => {
                 vec![file]
@@ -209,6 +216,13 @@ fn run() -> u8 {
             Surface::Cli,
             FileArg::Path(&file),
             &name,
+            json,
+        ),
+        Cmd::Query { file, query } => commands::query(
+            &mut Output::cli(),
+            Surface::Cli,
+            FileArg::Path(&file),
+            &query,
             json,
         ),
         Cmd::Set {

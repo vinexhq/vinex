@@ -4208,3 +4208,74 @@ fn explain_of_a_cell_of_a_value_holding_a_table_says_to_explain_the_value() {
         "error[usage]: no table `big`\n  hint: `big` is a value; explain it, or a cell of a table\n"
     );
 }
+
+/// `vinex query <file> <expr>`'s refusal: its stderr, after checking it
+/// exits 2 with nothing on stdout.
+fn query_refusal(file: &Path, expr: &str) -> String {
+    let (code, out, err) = vinex(&["query", file.to_str().unwrap(), expr]);
+    assert_eq!((code, out.as_str()), (2, ""), "{expr}: {err}");
+    err
+}
+
+#[test]
+fn query_refuses_what_is_not_a_table_naming_its_type() {
+    let f = temp_copy("query-types.vx", EXPLAINED);
+    let shown = f.display().to_string();
+    for (expr, kind, quoted) in [
+        ("rate", "number", "rate".to_string()),
+        ("h", "list", "h".into()),
+        ("t[1]", "row", "\"t[1]\"".into()),
+        ("g", "grid", "g".into()),
+        ("\"a\" & \"b\"", "text", "'\"a\" & \"b\"'".into()),
+        ("rate > 1", "bool", "\"rate > 1\"".into()),
+    ] {
+        assert_eq!(
+            query_refusal(&f, expr),
+            format!(
+                "error[usage]: `{expr}` is a {kind}, not a table\n  hint: read it with `vinex get {shown} {quoted}`\n"
+            ),
+        );
+    }
+}
+
+#[test]
+fn query_reports_errors_as_get_does() {
+    let f = temp_copy("query-errors.vx", "# vinex 0.1\nz = 0\n\ntable t\n| a | b = 1 / (a - 2) |\n| - | --------------- |\n| 1 |                 |\n| 2 |                 |\n");
+    let path = f.to_str().unwrap();
+    // An expression that is an error: no source, the error as `value`.
+    let (code, out, err) = vinex(&["query", path, "nosuch where x > 1", "--json"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["source"], serde_json::Value::Null, "{out}");
+    assert_eq!(j["value"]["type"], "error", "{out}");
+    assert_eq!(j["errors"][0]["code"], "unknown-name", "{out}");
+    assert_eq!(
+        j["errors"][0]["names"],
+        serde_json::json!(["nosuch where x > 1"]),
+        "{out}"
+    );
+    // A table holding an error cell: printed, the cell reported, exit 1.
+    let (code, out, err) = vinex(&["query", path, "t where a > 1"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(
+        out,
+        "|   a | b         |\n| --: | --------- |\n|   2 | !div-zero |\n"
+    );
+    assert!(
+        err.contains("error[div-zero]") && err.contains("affects: t[2].b"),
+        "{err}"
+    );
+    let (code, out, _) = vinex(&["query", path, "t where a > 1", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j["source"],
+        serde_json::json!({"rows": [2], "table": "t"}),
+        "{out}"
+    );
+    assert_eq!(
+        j["errors"][0]["names"],
+        serde_json::json!(["t[2].b"]),
+        "{out}"
+    );
+}

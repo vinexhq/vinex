@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vinex JSON output, schema 1",
-  "description": "What every vinex command prints with --json (SPEC §14.3). The schema is open: clients must ignore properties they don't know, treat a value of unknown `type` as display-only (show `display`), and an unknown `code` by its diagnostic's `severity`. Validate a command's output against its definition in $defs (`eval`, `get`, `set`, `check`, `calc`, `inputs`, `agent-instructions`), or `request-error` when a request-level error stopped the command.",
+  "description": "What every vinex command prints with --json (SPEC §14.3). The schema is open: clients must ignore properties they don't know, treat a value of unknown `type` as display-only (show `display`), and an unknown `code` by its diagnostic's `severity`. Validate a command's output against its definition in $defs (`eval`, `get`, `set`, `check`, `calc`, `inputs`, `explain`, `query`, `agent-instructions`), or `request-error` when a request-level error stopped the command.",
   "$defs": {
     "eval": {
       "description": "vinex eval <expr> --json",
@@ -169,6 +169,42 @@
       },
       "required": ["schema", "ok", "errors", "warnings", "explain"]
     },
+    "query": {
+      "description": "vinex query <file> <table-expr> --json",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "source": {
+          "description": "The declared table the result's rows came from, and their row numbers (1-based, in the result's order); null when the expression is an error",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": { "description": "Never cut", "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                "table": { "type": "string" }
+              },
+              "required": ["rows", "table"]
+            },
+            { "type": "null" }
+          ]
+        },
+        "value": { "description": "The table, never cut; an error value when the expression is one", "$ref": "#/$defs/Value" }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "source", "value"]
+    },
     "agent-instructions": {
       "description": "vinex agent-instructions --json",
       "type": "object",
@@ -185,7 +221,7 @@
       "required": ["schema", "ok", "errors", "warnings", "instructions"]
     },
     "request-error": {
-      "description": "eval, get, set, inputs or explain, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`; for explain, a file written for another vinex version: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",
+      "description": "eval, get, set, inputs, explain or query, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`; for explain, a file written for another vinex version: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",
       "type": "object",
       "properties": {
         "schema": { "$ref": "#/$defs/SchemaVersion" },

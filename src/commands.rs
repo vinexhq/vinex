@@ -1329,6 +1329,130 @@ pub fn get(out: &mut Output, surface: Surface, arg: FileArg, names: &[String], j
     code
 }
 
+/// `vinex query <file> <table-expr>` (SPEC §14.1): a table expression,
+/// evaluated as `get` evaluates it, printed as a Markdown table; returns
+/// the exit code (§14.4).
+pub fn query(out: &mut Output, surface: Surface, arg: FileArg, expr: &str, json: bool) -> u8 {
+    let file = match load(out, arg, json) {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let doc = match main_doc(out, &file, json) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let mut ev = Evaluator::new(&doc);
+    // As `get` reads one request: a name as its NFKC form (§4.3), an
+    // expression as typed.
+    let normal = crate::text::ident(expr).map(|n| n.into_owned());
+    let name = normal.as_deref().unwrap_or(expr);
+    let (v, src, read) = match ev.value_by_name(name) {
+        Some(v) => (v, None, None),
+        None => {
+            let (v, s, read) = eval_text(&mut ev, name);
+            (v, Some(s), read)
+        }
+    };
+    if !matches!(v, Value::Table(_) | Value::Error(_)) {
+        if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+            return code;
+        }
+        let msg = format!("`{name}` is a {}, not a table", v.type_name());
+        let hint = match surface {
+            Surface::Cli => format!(
+                "read it with `vinex get {} {}`",
+                shell_word(&file.display),
+                shell_word(name)
+            ),
+            Surface::Mcp => format!(
+                "call vinex_get with {{\"file\": {}, \"names\": [{}]}}",
+                json!(file.display),
+                json!(name)
+            ),
+        };
+        return usage_error(out, &msg, Some(&hint), json);
+    }
+    let shown = shown_errors(name, &v, &ev);
+    let code = u8::from(!shown.is_empty());
+    // The declared table and its row numbers, 1-based, in one pass.
+    let source = match &v {
+        Value::Table(t) => {
+            let mut rows = String::with_capacity(8 * t.rows.len() + 2);
+            rows.push('[');
+            for i in 0..t.rows.len() {
+                if i > 0 {
+                    rows.push(',');
+                }
+                rows.push_str(&(t.rows.get(i) + 1).to_string());
+            }
+            rows.push(']');
+            let table = json!(doc.tables[t.table].name).to_string();
+            format!("{{\"rows\":{rows},\"table\":{table}}}")
+        }
+        _ => "null".to_string(),
+    };
+    let report = json.then(|| {
+        let errors = errors_json(&shown, &ev, Some(&file.display));
+        let room = out.room().saturating_sub(source.len());
+        (errors, value_json_text(&ev, &v, Some(&file.display), room))
+    });
+    // The request's warnings: those raised before the stale check (§12.1).
+    let raised = ev.warning_count();
+    let mut at = Locator::new(&ev, Some(&file.display));
+    if let Some(src) = src {
+        at = at.labelled(src, "<expr>".into());
+    }
+    let (mut warnings, raised) = request_warnings(&ev, raised, &at);
+    let text = (!json).then(|| {
+        let printed = if v.is_error() {
+            String::new()
+        } else {
+            show_value(&v, &ev, None)
+        };
+        let errors = match src {
+            Some(src) => {
+                let named = relabel(&shown, name, read.as_deref().unwrap_or("<expr>"));
+                errors_text(&named, &at, &[src])
+            }
+            None => errors_text(&shown, &at, &[]),
+        };
+        (printed, errors)
+    });
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+        return code;
+    }
+    if let Some((_, value)) = &report {
+        if source.len() + value.len() > out.room() {
+            // Larger than `--max-output`: never cut, never sent.
+            out.overflow();
+            return 2;
+        }
+    }
+    let (stale, warning) = stale_warnings(surface, &file, &doc, &ev);
+    warnings.extend(stale);
+    if let Some((errors, value)) = report {
+        let fields = [("source", vec![source.as_str()]), ("value", vec![&value])];
+        print_envelope(out, &errors, &warnings, &fields);
+        return code;
+    }
+    if let Some((printed, errors)) = text {
+        out.print(&printed);
+        out.eprint(&format!("{errors}{raised}{warning}"));
+    }
+    code
+}
+
+/// `text` as one word for a POSIX shell: as it is when it holds only
+/// letters, digits and `_./-`, else quoted ([`shell_quoted`]).
+fn shell_word(text: &str) -> std::borrow::Cow<'_, str> {
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '-');
+    if !text.is_empty() && text.chars().all(plain) {
+        text.into()
+    } else {
+        shell_quoted(text).into()
+    }
+}
+
 /// `vinex explain <file> <name>` (SPEC §14.1): how one value or table cell
 /// is computed, from its formula, the values evaluating it read, and its
 /// value; returns the exit code (§14.4).
