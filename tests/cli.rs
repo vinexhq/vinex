@@ -4279,3 +4279,16 @@ fn query_reports_errors_as_get_does() {
         "{out}"
     );
 }
+
+#[test]
+fn get_pads_table_cells_by_display_width() {
+    // `東京` is four columns wide: the column is four wide, `ab` padded
+    // to it, `東京` not padded.
+    let f = temp_copy(
+        "wide.vx",
+        "# vinex 0.1\ntable t\n| c |\n| - |\n| ab |\n| 東京 |\n",
+    );
+    let (code, out, err) = vinex(&["get", f.to_str().unwrap(), "t"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "| c    |\n| ---- |\n| ab   |\n| 東京 |\n");
+}

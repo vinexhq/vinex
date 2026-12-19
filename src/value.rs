@@ -1565,9 +1565,19 @@ fn write_json(
 /// Renders a table value as a Markdown table (for `vinex query`/`get`).
 pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
     let rows = t.loaded();
-    let cells: Vec<Vec<String>> = rows
+    // Each cell's display and its display width (§3.6), found once.
+    let width = |s: &str| s.chars().map(crate::text::display_width).sum::<usize>();
+    let cells: Vec<Vec<(String, usize)>> = rows
         .iter()
-        .map(|r| r.iter().map(|v| display_cell(v, reg, t.table)).collect())
+        .map(|r| {
+            r.iter()
+                .map(|v| {
+                    let s = display_cell(v, reg, t.table);
+                    let w = width(&s);
+                    (s, w)
+                })
+                .collect()
+        })
         .collect();
     let numeric: Vec<bool> = (0..t.cols.len())
         .map(|i| {
@@ -1580,14 +1590,14 @@ pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
         .map(|i| {
             cells
                 .iter()
-                .map(|r| r[i].chars().count())
-                .chain([t.cols[i].chars().count(), 3])
+                .map(|r| r[i].1)
+                .chain([width(&t.cols[i]), 3])
                 .max()
                 .unwrap()
         })
         .collect();
-    let pad = |s: &str, w: usize, right: bool| {
-        let n = w.saturating_sub(s.chars().count());
+    let pad = |(s, sw): (&str, usize), w: usize, right: bool| {
+        let n = w.saturating_sub(sw);
         if right {
             format!("{}{s}", " ".repeat(n))
         } else {
@@ -1600,7 +1610,7 @@ pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
         .cols
         .iter()
         .enumerate()
-        .map(|(i, c)| pad(c, widths[i], numeric[i]))
+        .map(|(i, c)| pad((c, width(c)), widths[i], numeric[i]))
         .collect()));
     out.push_str(&row(widths
         .iter()
@@ -1617,7 +1627,7 @@ pub fn table_markdown(t: &TableVal, reg: &Registry) -> String {
         out.push_str(&row(r
             .iter()
             .enumerate()
-            .map(|(i, c)| pad(c, widths[i], numeric[i]))
+            .map(|(i, (c, w))| pad((c, *w), widths[i], numeric[i]))
             .collect()));
     }
     out
