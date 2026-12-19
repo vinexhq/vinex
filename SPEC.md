@@ -2753,6 +2753,11 @@ $ vinex query model.vx "customers where seats > 20 select plan, mrr"
 
 $ vinex add model.vx customers plan=startup seats=5 seat_price=29
 added row 4 to customers (mrr = 145 USD/month)
+saved model.vx; run `vinex calc model.vx` to update annotations
+
+$ vinex delete model.vx 'customers[plan == "ent"]'
+deleted row 3 of customers
+saved model.vx; run `vinex calc model.vx` to update annotations
 
 $ vinex fmt --check draft.vx
 draft.vx:1: would insert: `# vinex 0.1`
