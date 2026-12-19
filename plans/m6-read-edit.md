@@ -1584,3 +1584,5 @@ phase-01-explain.md`):
   reads none of them), and "Size" that `fmt` finds a too-large result before laying out
   blocks and tables (rules 6–8), not before building any text: lines rules 2–5 change
   are built first, bounded by the input (review N3).
+- A step is charged per table cell `fmt` lays out, as well as per line, so the limits
+  stop a table of wide rows promptly (review S1; SPEC §14.6).

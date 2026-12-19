@@ -115,14 +115,14 @@ pub fn format_within(file: &File, max: u64) -> Result<Formatted, FmtError> {
         size += insert_cost(file, *before, text.len());
     }
     for u in &units {
-        size += u.growth(file);
+        size += u.growth(file)?;
     }
     if size > i128::from(max) {
         return Err(FmtError::TooLarge);
     }
     let mut before = Vec::with_capacity(units.len());
     for u in units {
-        before.push(u.render(file, &mut lines));
+        before.push(u.render(file, &mut lines)?);
     }
     let formatted = lines.build(file);
     same_meaning(file, &formatted, before)?;
@@ -551,7 +551,7 @@ fn plan<'a>(
     let mut tables = Vec::new();
     for t in &doc.layout.tables {
         if let Some(&h) = headers.get(&t.header) {
-            let planned = plan_table(file, &unit[h..], t, &spelled, out);
+            let planned = plan_table(file, &unit[h..], t, &spelled, out)?;
             tables.extend(planned.map(|t| Table { h, ..t }));
         }
     }
@@ -570,7 +570,7 @@ impl Planned<'_> {
     }
 
     /// How many bytes larger the file gets from what is planned.
-    fn growth(&self, file: &File) -> i128 {
+    fn growth(&self, file: &File) -> Result<i128, FmtError> {
         let mut grow = 0;
         for p in &self.pieces {
             let len = p.col + p.text.len() + p.name_pad;
@@ -588,13 +588,13 @@ impl Planned<'_> {
                     Some(no) => len as i128 - file.lines[no].len() as i128,
                     None => insert_cost(file, t.layout.header + 1, len),
                 };
-            });
+            })?;
         }
-        grow
+        Ok(grow)
     }
 
     /// What is planned, written into `out`; what the unit means.
-    fn render(self, file: &File, out: &mut Lines) -> Meaning {
+    fn render(self, file: &File, out: &mut Lines) -> Result<Meaning, FmtError> {
         let mut buf = Vec::new();
         let mut text = String::new();
         for t in &self.tables {
@@ -609,7 +609,7 @@ impl Planned<'_> {
                         out.inserts.push((h + 1, format!("{indent}{text}")));
                     }
                 }
-            });
+            })?;
         }
         for p in self.pieces {
             let mut text = p.text;
@@ -620,7 +620,7 @@ impl Planned<'_> {
             }
             out.set(file, p.no, p.col, &text);
         }
-        self.meaning
+        Ok(self.meaning)
     }
 }
 
@@ -687,7 +687,7 @@ impl Table {
         unit: &Planned,
         buf: &mut Vec<(usize, usize)>,
         mut each: impl FnMut(Option<usize>, &mut dyn FnMut(&mut dyn Sink)),
-    ) {
+    ) -> Result<(), FmtError> {
         let t = &self.layout;
         let lines = &unit.lines[self.h..];
         let head = &lines[0].text;
@@ -720,6 +720,7 @@ impl Table {
             let Some(c) = data_cells(&l.text, n, buf) else {
                 continue;
             };
+            cell_steps(buf.len())?;
             texts.clear();
             texts.extend(buf.iter().map(|&b| data_cell(&l.text, b, unit.reps(l.no))));
             let comment = c.map(|c| &l.text[c..]);
@@ -727,6 +728,7 @@ impl Table {
                 write_row(s, &texts, &self.widths, &self.aligns, comment)
             });
         }
+        Ok(())
     }
 }
 
@@ -740,13 +742,15 @@ fn plan_table(
     t: &TableLayout,
     spelled: &HashMap<usize, Vec<Rep>>,
     out: &mut Lines,
-) -> Option<Table> {
+) -> Result<Option<Table>, FmtError> {
     let reps = |no: usize| spelled.get(&no).map_or(&[][..], Vec::as_slice);
     let start = 1 + usize::from(t.sep.is_some());
     // Its lines, in the unit, as the layout records them.
-    let all = lines.get(..start + t.rows.len())?;
+    let Some(all) = lines.get(..start + t.rows.len()) else {
+        return Ok(None);
+    };
     if all.iter().zip(table_lines(t)).any(|(l, no)| l.no != no) {
-        return None;
+        return Ok(None);
     }
     let head = &all[0].text;
     let header = row_cells(head);
@@ -767,6 +771,7 @@ fn plan_table(
             laid = false;
             break;
         }
+        cell_steps(buf.len())?;
         for (k, &c) in buf.iter().enumerate() {
             let w = width(&data_cell(&l.text, c, reps(l.no)));
             if w <= CELL_MAX {
@@ -779,7 +784,7 @@ fn plan_table(
             let text = respelled(&l.text, 0, reps(l.no));
             out.set(file, l.no, col_of(file, l.no), trimmed(&text));
         }
-        return None;
+        return Ok(None);
     }
     for (s, &w) in seps.iter_mut().zip(&widths) {
         *s = w.max(*s);
@@ -788,13 +793,23 @@ fn plan_table(
     let aligns = (0..n)
         .map(|k| cells.get(k).map_or(Align::Plain, |c| c.0))
         .collect();
-    Some(Table {
+    Ok(Some(Table {
         layout: t.clone(),
         h: 0,
         widths,
         seps,
         aligns,
-    })
+    }))
+}
+
+/// A step per table cell laid out (§14.6): a wide row is as much work as
+/// many lines.
+fn cell_steps(cells: usize) -> Result<(), FmtError> {
+    if crate::limits::step(cells as u64) {
+        Ok(())
+    } else {
+        Err(FmtError::Resource)
+    }
 }
 
 /// A data row's cells (at most `n`; byte ranges) into `out`, as the
@@ -823,12 +838,11 @@ fn data_cells(t: &str, n: usize, out: &mut Vec<(usize, usize)>) -> Option<Option
 /// Bytes `a..b` of `t` (rules 3 and 4 written in) without the spaces and
 /// tabs around them.
 fn cell<'a>(t: &'a str, (a, b): (usize, usize), reps: &[Rep]) -> Cow<'a, str> {
-    let reps: Vec<Rep> = reps
-        .iter()
-        .copied()
-        .filter(|r| r.0 >= a && r.1 <= b)
-        .collect();
-    match respelled(&t[..b], a, &reps) {
+    // `reps` are sorted: the cell's are a slice of them, found by halving,
+    // so a row of many cells costs each cell its own.
+    let from = reps.partition_point(|r| r.0 < a);
+    let to = from + reps[from..].partition_point(|r| r.1 <= b);
+    match respelled(&t[..b], a, &reps[from..to]) {
         Cow::Borrowed(s) => Cow::Borrowed(s.trim_matches([' ', '\t'])),
         Cow::Owned(s) => Cow::Owned(s.trim_matches([' ', '\t']).to_string()),
     }
@@ -1542,6 +1556,27 @@ big = ROWS(plans where seats > 20)  # => 1
             .map(|r| (&*r.diag.code, r.diag.line, r.col))
             .collect();
         assert_eq!(seen, [("parse", 1, 5), ("parse", 7, 7)]);
+    }
+
+    #[test]
+    fn each_table_cell_is_a_step() {
+        // Five lines, 2,000 cells: the limit stops a wide table's layout.
+        let row = format!("|{}\n", " =SUM(1) |".repeat(1000));
+        let head = format!(
+            "|{}\n",
+            (0..1000).map(|k| format!(" c{k} |")).collect::<String>()
+        );
+        let text = format!("# vinex 0.1\ntable t\n{head}{row}{row}");
+        let file = crate::files::from_text(Path::new("t.vx"), &text, false);
+        crate::limits::set(crate::limits::Limits {
+            steps: 1000,
+            ..Default::default()
+        });
+        let r = format(&file);
+        let ran_out = crate::limits::exceeded();
+        crate::limits::set(crate::limits::Limits::default());
+        assert!(matches!(r, Err(FmtError::Resource)), "{:?}", r.err());
+        assert_eq!(ran_out, Some(crate::limits::Exceeded::Steps(1000)));
     }
 
     #[test]

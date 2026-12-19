@@ -3052,7 +3052,7 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   takes 1,000 steps; `XLOOKUP` counts the keys it compares and the value it
   returns, so an early match is cheap), with one more for every 100 bytes
   (UTF-8) of a text a built-in is given (alone or in a list) or makes (`LEN` of a 1,000,000-character text takes about
-  10,000), or a line `fmt` lays out (so `--max-steps`, `--timeout` and an MCP
+  10,000), or a line or table cell `fmt` lays out (so `--max-steps`, `--timeout` and an MCP
   cancellation reach `fmt`, which evaluates nothing). The default is roughly 15 minutes of work: it stops
   runaway formulas, not real models; `--timeout` is the usual way to bound
   time. Once the time is up, every file not yet done fails. Memory is every byte vinex has

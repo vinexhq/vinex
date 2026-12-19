@@ -166,6 +166,10 @@ CEILINGS = {
     # times the laptop, as M3b's are 2.5 times.
     "fmt_decls.vx": 6.0,
     "fmt_wide.vx": 15.0,
+    # M6 phase 4 review S1: each table cell finds its own respellings, so a
+    # row of 32,000 formula cells costs each cell once (15.2 s for 10 such
+    # rows before, quadratic; 3.0 s after on an M1 Pro, `check` 1.7 s).
+    "fmt_cols.vx": 10.0,
 }
 
 # The cases whose CEILINGS entry is roadmap §3's ceiling.
@@ -614,6 +618,15 @@ def wide_cell_table(rows):
     return "\n".join(out) + "\n"
 
 
+def formula_columns(rows, cols):
+    """`rows` rows of `cols` formula cells `=sum(1)`, which `fmt` respells."""
+    out = ["# vinex 0.1", "table t"]
+    out.append("|" + "".join(f" c{k} |" for k in range(cols)))
+    out.append("|" + " - |" * cols)
+    out += ["|" + " =sum(1) |" * cols] * rows
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -768,6 +781,8 @@ CASES = [
      lambda: many_declarations(100_000), ["fmt", "{file}"], None, TIMEOUT_S),
     ("`fmt` of a 1,000,000-row table with one 45-wide cell", "fmt_wide.vx",
      lambda: wide_cell_table(1_000_000), ["fmt", "{file}"], None, TIMEOUT_S),
+    ("`fmt` of 10 rows of 32,000 formula cells", "fmt_cols.vx",
+     lambda: formula_columns(10, 32_000), ["fmt", "{file}"], None, TIMEOUT_S),
 ]
 
 
