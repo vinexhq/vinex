@@ -173,3 +173,64 @@ or a cell of `customers` ``) would help. `customers.mrr[1]`, the same cell as
 
 ## Resolution
 
+
+Fix commits `33021eb..862ef19` (seven, each gated; `git rebase --exec` over them in the
+Handover).
+
+- **F1** (should-fix): fixed in `33021eb`. `explain` forgets the explained key's
+  memoised value before evaluating it with the recorder (`Evaluator::forget`), so a
+  target whose condition read the cell still records its reads. Reproducing unit test
+  `a_value_evaluated_before_it_is_explained_still_records_its_reads` (seen red: `left:
+  None`); `customers[mrr == 928 USD/month].mrr` and the `ROWS(…)` index now print the
+  same three lines as `customers[2].mrr`.
+- **F2** (should-fix): re-timed on release builds of the base (`64d01a8`) and of
+  `862ef19`, `get` where the criterion names `get`; medians of 5 and the machine load
+  in the Handover's Timings (the Handover commit after `862ef19`): every criterion met (task 4: +1.9% and +1.8%, within the 2%). The machine could not be made quiet
+  (other work on it; load recorded with the numbers).
+- **F3** (should-fix): fixed in `862ef19` (with `a870bb1`, `6dd4e6a`, `c1c5903`,
+  `9bec45a` for the deviations those added). Design §1.1 amended and a new §16
+  "Deviations" lists phase 1's; SPEC §14.1 (`blank`, blanks around the name, the
+  refusals, `big[1].mrr`), §14.3 (no tables or grids in `reads`, the version refusal),
+  §4.1 (`explain` and another version), and the schema (`formula`, `ExplainRead`,
+  `request-error`).
+- **F4** (should-fix): fixed in `101aa5b`: `explain_says_what_kind_of_value_or_cell_it_explains`
+  (every `kind`, an override's `column_formula`/`column_value`/`col` at its `=`, a blank
+  data cell in JSON and text), `explain_refuses_what_is_not_a_value_or_a_table_cell`
+  (function, grid, grid cell, unparseable, no table, no column, the CLI hint's single
+  quotes) and the unit test `an_expression_is_quoted_for_a_shell_as_it_is_written`
+  (each of `"` `$` `` ` `` `\` `!`, and `'` inside). Each seen failing by breaking the
+  code: `computed`→`data`, `input`→`formula`, `cell-formula`→`override`,
+  `column_formula` → `"x"`, `blank` → empty, the override's `col` → the line start,
+  each refusal message, the unparseable case → expression, `\` dropped from the
+  special characters, `'` not escaped. Deviation 4's test is `a870bb1`'s (F9).
+- **F5** (nit): fixed in `9bec45a`. In `vinex mcp` results `reads` keeps its first
+  1,000 and `reads_omitted` counts the rest (SPEC §14.3, §15.4, the schema); the command
+  line never cuts it. Unit test in `src/tools.rs` (1,005 reads → 1,000 and
+  `reads_omitted: 5`, after `reads` in key order; `substituted` uncut). `substituted`
+  itself is still up to 200 characters per reference: it is part of what was asked for
+  (the explanation), so a formula like `amp.vx`'s can still be `resource` under a small
+  `--max-output`; that is §15.4's rule for what is asked for.
+- **F6** (nit): not fixed; recorded. The cheap rule (drop a chain holding any name that
+  resolves to a tested row) also drops `customers[plan == "team"].seats`, whose `plan` is
+  tested by the chain's own index and which reads one cell (a unit test pins it
+  substituted). Telling the two apart means comparing, for each name inside a chain,
+  the scope that tested its row with the scope the chain is evaluated in: the recorder
+  would track tested scopes per reference, which is not cheap. SPEC §14.1's words hold
+  ("any other reference evaluated with more than one value"): the values agreed.
+- **F7** (nit): fixed in `c1c5903`. A chain with no key of its own takes the key of the
+  longest reference inside it that starts where it does and read one: `h[2]` and
+  `$h[1]` name `h`, at its declaration; `big[1].seats` already read
+  `customers[2].seats`. Unit test `an_item_of_a_value_is_named_by_the_value_it_is_read_from`
+  (seen red: `-`); SPEC §14.3 and the schema.
+- **F8** (nit): fixed in `6dd4e6a`. The name is trimmed (as `set`'s targets); an empty
+  one is `the name is empty; explain takes a value or a table cell`. Test
+  `explain_trims_the_name_and_refuses_an_empty_one` (seen red).
+- **F9** (nit): fixed in `a870bb1`: the version error names nothing (`names: []`, no
+  `affects:` line), as the errors that stop reading a file; SPEC §4.1, §14.3 and the
+  schema's `request-error` say so. Test `explain_of_a_file_for_another_version_names_nothing`
+  (seen red: `["ltv * 2"]`).
+- **F10** (nit): fixed in `6dd4e6a`: `big[1].mrr` keeps `no table `big`` and adds the
+  hint `` `big` is a value; explain it, or a cell of a table ``. Test
+  `explain_of_a_cell_of_a_value_holding_a_table_says_to_explain_the_value` (seen red).
+  `customers.mrr[1]` stays refused as an expression: SPEC §14.1 names a cell as `set`
+  names targets (`t[row].col`), and `set` doesn't take that form either.

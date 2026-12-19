@@ -1556,7 +1556,7 @@ every pull request; it first runs in CI when phase 2 opens the draft pull reques
 - [x] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
 - [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
 - [x] Timings recorded (tasks 3, 4, 5).
-- [ ] Adversarial review in `reviews/m6-read-edit/phase-01-explain.md` (a fresh reviewer,
+- [x] Adversarial review in `reviews/m6-read-edit/phase-01-explain.md` (a fresh reviewer,
       given `git diff <first>^..<last>`, this file and SPEC §9.5, §11.1, §12.1, §14,
       §15.3–§15.7; not your summary); all blockers and should-fix findings resolved; a
       scoped fix re-review if there were blockers.
@@ -1616,7 +1616,26 @@ Every commit was made with `<gate> && git commit` (PASS each time). Then
 
 ### Timings
 
-Machine: macOS arm64 (Apple silicon), **debug build** (the instructions for this phase
+**Release build (review F2; these are the numbers the criteria are judged on).** Machine:
+macOS arm64 (Apple silicon), `cargo build --release` of the base (`64d01a8`) and of
+`862ef19` (timing only), interleaved runs. The machine was shared with other work and
+could not be made quiet: load average 19.3 at the start of the first set, 8.1 at its
+end, 8.2 → 5.2 over the 11-run re-measure.
+
+| shape | command | median | target |
+|-------|---------|--------|--------|
+| task 4: recorder's check at every reference node | `get share.vx t` (100,000 rows, `perf.py`), 11 runs | base 0.426 s, phase 0.434 s (+1.9%) | ≤ 2% slower |
+| task 4: same | `get balance.vx 't[-1].balance'` (1,000,000 rows), 11 runs | base 2.111 s, phase 2.148 s (+1.8%) | ≤ 2% slower |
+| task 4: filter evaluated once | `x = ROWS(t where amount > 5)`, 1,000,000 rows | `get x` needs exactly `--max-steps 3948453`; `explain x` passes with it; both fail at 3,948,452 | equal step counts |
+| task 5: `x = SUM(t.v)`, 1,000,000-row column, 10,000 annotated readers, 5 runs | `get x` / `explain x` / `explain x --json` | 1.09 / 1.10 / 1.11 s (1.02×); JSON 530 B | ≤ 1.2 × get; JSON < 2 KB |
+| task 5: end of a 1,000,000-row `prev()` chain, 5 runs | `get` / `explain 't[-1].balance'` | 2.16 / 2.16 s (1.00×) | ≤ 1.2 × get |
+| task 5: `x = ROWS(t where amount > 5)`, 1,000,000 rows, 5 runs | `get x` / `explain x` | 1.23 / 1.25 s (1.02×) | ≤ 1.2 × get |
+
+The first 5-run set gave task 4 at two decimals (share 0.44 → 0.45 s, balance 2.14 →
+2.18 s); the 11-run re-measure at three decimals is the one above. Both task-4 shapes
+are within the 2% but close to it, under that load.
+
+Earlier, **debug build** (before the review; kept for the record) (the instructions for this phase
 said debug; the phase file says release for tasks 4 and 5), medians of 5, while the
 machine was shared (load average around 20).
 
@@ -1641,16 +1660,22 @@ User-visible (for the human):
 
 1. **Tables are not listed in `reads`.** Design §1.1 says a table "is listed… but never
    substituted", but case `4a` expects `reads: []` for a formula that reads a table; the
-   case wins (tables and grids are neither substituted nor listed). One of the two
-   should change in the design.
+   case wins (tables and grids are neither substituted nor listed). Design §1.1 now
+   says so (review F3), and SPEC §14.3.
 2. Messages the design doesn't spell out, filled in the style of the ones it does:
    refusing a function, a grid and a grid cell; an unparseable name ("`x` is not a value
    or a table cell in <file>"); the expression hint quotes the expression in single
    quotes on the CLI when it holds `"`, `$`, `` ` ``, `\` or `!`
    (`vinex eval -f pricing.vx '$ltv'`).
 3. A blank data cell's formula line shows `blank` (`t[2].a = blank`).
-4. A file refused for its version (`# vinex 9`) is reported as `get` reports it: errors
-   only, no `explain` field, exit 1.
+4. A file refused for its version (`# vinex 9`): errors only, no `explain` field, exit 1;
+   after review F9 its error names nothing (it was named by the request, as `get`'s).
+5. After the review: the name is trimmed and an empty one refused (F8); `big[1].mrr`
+   gets a hint to explain `big` (F10); a list item read (`h[2]`) is named by its value,
+   `h` (F7); `vinex_explain` keeps 1,000 `reads` with `reads_omitted` (F5).
+
+All are recorded in the design's §16 "Deviations" and in SPEC §4.1, §14.1, §14.3,
+§15.4 and the schema (review F3).
 
 Internal:
 
@@ -1685,7 +1710,30 @@ ltv = price / churn
 
 ### Review
 
-Not done in this run: the instructions for this phase forbade spawning a reviewer. The
-phase's adversarial review (`reviews/m6-read-edit/phase-01-explain.md`, a fresh
-reviewer given `git diff e70eb7b^..fba5948`, this file and the SPEC sections listed
-under Phase acceptance) is still to do.
+`reviews/m6-read-edit/phase-01-explain.md` (`76c052f`): changes requested, no blockers;
+should-fix F1–F4, nits F5–F10. All addressed in `33021eb..862ef19` except F6, recorded
+with its reason (one line per finding in the review's Resolution). No blockers, so no fix
+re-review (phases.md, step 5d).
+
+### Fixes after the review
+
+| sha | message | finding |
+|-----|---------|---------|
+| `33021eb` | fix(explain): record the reads of a cell a target's condition evaluated | F1 |
+| `101aa5b` | test(explain): kinds, overrides, blank cells, refusals and the shell quoting | F4 |
+| `a870bb1` | fix(explain): a file for another version names nothing | F9 (F4's deviation-4 test) |
+| `6dd4e6a` | fix(explain): trim the name, refuse an empty one, hint at a value holding a table | F8, F10 |
+| `c1c5903` | fix(explain): name a list item read by the value it is read from | F7 |
+| `9bec45a` | feat(explain): vinex_explain keeps the first 1,000 reads | F5 |
+| `862ef19` | docs(explain): record phase 1's deviations in the design, SPEC and schema | F3 |
+
+Each was committed after `/tmp/vinex-gate.sh` passed. Then `git rebase --exec
+'/tmp/vinex-gate.sh > /tmp/m6p1-fixrebase.log 2>&1' 76c052f` (the fix commits only):
+PASS at every commit, no re-runs needed, SHAs unchanged; tests 953, 956, 957, 959,
+960, 961, 961. Test count at `862ef19`: **961** (952 before the fixes).
+
+User-visible changes the fixes add (also in the design's §16): `explain` trims the name
+and refuses an empty one; `big[1].mrr` gets a hint to explain `big`; a version-refused
+file's error names nothing (deviation 4 changed: no longer "as `get`"); a list item read
+(`h[2]`) is named `h` with its place; `vinex_explain` caps `reads` at 1,000 with
+`reads_omitted`.
