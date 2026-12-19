@@ -156,7 +156,7 @@ fn calc_writes_annotations_and_is_idempotent() {
     let stripped: String = src
         .lines()
         .map(|l| match l.find("  # =>") {
-            Some(k) => l[..k].to_string(),
+            Some(k) => l[..k].trim_end().to_string(),
             None => l.to_string(),
         })
         .collect::<Vec<_>>()
@@ -168,9 +168,13 @@ fn calc_writes_annotations_and_is_idempotent() {
     assert_eq!(code, 3, "{err}");
     let (code, _, err) = vinex(&["calc", path]);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
     let (code, _, _) = vinex(&["calc", "--check", path]);
     assert_eq!(code, 0);
+    // `calc` writes a new annotation two spaces after its line; `fmt` lines
+    // it up with its block's, as the example is.
+    let (code, _, err) = vinex(&["fmt", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
 }
 
 #[test]
@@ -216,7 +220,7 @@ fn set_write_edits_only_the_target() {
         .filter(|(a, b)| a != b)
         .collect();
     assert_eq!(changed.len(), 2, "{changed:?}");
-    assert!(after.contains("churn   = 5%/month"));
+    assert!(after.contains("churn = 5%/month"));
     assert!(after.contains("| team |    50 |"));
 }
 
@@ -3968,10 +3972,15 @@ you have them, otherwise the `vinex` command.
 - One-off: `vinex_eval` with {\"expr\": \"1200 USD * 1.07^3\"}
   (`vinex eval \"1200 USD * 1.07^3\"`).
 - Models and data live in `.vx` files: read results with `vinex_get`
-  (`vinex get`), try scenarios with `vinex_set` and its `get` list
-  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
-  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
-  (`vinex calc`) after editing a file.
+  (`vinex get`), see how one is computed with `vinex_explain`
+  (`vinex explain`), filter and sort a table with `vinex_query`
+  (`vinex query`), list inputs with `vinex_inputs` (`vinex inputs`), and find
+  mistakes with `vinex_check` (`vinex check`).
+- Try scenarios with `vinex_set` and its `get` list (`vinex set --get`).
+- Change a file with `vinex_set` and `write`, add and remove table rows with
+  `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`), then run
+  `vinex_calc` (`vinex calc`) to update its results; `vinex_fmt`
+  (`vinex fmt`) lays it out.
 - Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
 - A month is 1/12 of a year (30.436875 days); for calendar months use
   `EDATE(date, n)`.
@@ -3981,7 +3990,7 @@ you have them, otherwise the `vinex` command.
 
 #[test]
 fn agent_instructions_prints_the_snippet() {
-    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 17);
+    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 22);
     let (code, out, err) = vinex(&["agent-instructions"]);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out, format!("{AGENT_INSTRUCTIONS}\n"));
@@ -4041,5 +4050,586 @@ fn every_command_in_help_has_a_row_in_spec_14_1() {
             rows.contains(&c),
             "SPEC §14.1 has no row for `vinex {c}`: {rows:?}"
         );
+    }
+}
+
+/// A file with one of each thing `explain` takes or refuses.
+const EXPLAINED: &str = "# vinex 0.1
+rate = 5
+fn double(x) = x * 2
+big = t where a > 0
+h = [7, 8]
+y = h[2] + 1
+
+table t
+| a | b       | c = a * rate |
+| - | -       | -            |
+| 1 | = a + 1 |              |
+| 3 |         | = 7          |
+
+grid g
+  A1: 1
+  B1: = A1 * 2
+";
+
+/// `vinex explain <file> <name> --json`'s `explain` object.
+fn explained_json(file: &Path, name: &str) -> serde_json::Value {
+    let (code, out, err) = vinex(&["explain", file.to_str().unwrap(), name, "--json"]);
+    assert_eq!(code, 0, "{name}: {out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    v["explain"].clone()
+}
+
+#[test]
+fn explain_says_what_kind_of_value_or_cell_it_explains() {
+    let f = temp_copy("kinds.vx", EXPLAINED);
+    let kind = |name: &str| {
+        explained_json(&f, name)["kind"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(kind("rate"), "input");
+    assert_eq!(kind("y"), "formula");
+    assert_eq!(kind("t[1].a"), "data");
+    assert_eq!(kind("t[1].b"), "cell-formula");
+    assert_eq!(kind("t[1].c"), "computed");
+    assert_eq!(kind("t[2].c"), "override");
+    // An override: what the column's formula gives instead, and where its
+    // `=` is.
+    let x = explained_json(&f, "t[2].c");
+    assert_eq!(x["column_formula"], "a * rate");
+    assert_eq!(x["column_value"]["display"], "15");
+    let line = EXPLAINED.lines().nth(11).unwrap();
+    assert_eq!(
+        (x["line"].as_u64(), x["col"].as_u64()),
+        (Some(12), Some(line.find('=').unwrap() as u64 + 1))
+    );
+    for name in ["rate", "y", "t[1].c"] {
+        assert!(
+            explained_json(&f, name).get("column_formula").is_none(),
+            "{name}"
+        );
+    }
+    // A blank data cell's formula is `blank`, and so is its value.
+    assert_eq!(explained_json(&f, "t[2].b")["formula"], "blank");
+    let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), "t[2].b"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (0, "t[2].b = blank\n", "")
+    );
+}
+
+/// `vinex explain <file> <name>`'s refusal: its stderr, after checking it
+/// exits 2 and prints nothing on stdout.
+fn explain_refusal(file: &Path, name: &str) -> String {
+    let (code, out, err) = vinex(&["explain", file.to_str().unwrap(), name]);
+    assert_eq!((code, out.as_str()), (2, ""), "{name}: {err}");
+    err
+}
+
+#[test]
+fn explain_refuses_what_is_not_a_value_or_a_table_cell() {
+    let f = temp_copy("refusals.vx", EXPLAINED);
+    let shown = f.display();
+    for (name, said) in [
+        (
+            "double",
+            "`double` is a function; explain a value that calls it".to_string(),
+        ),
+        (
+            "g",
+            "`g` is a grid; explain takes a value or a table cell".into(),
+        ),
+        (
+            "g.B1",
+            "`g.B1` is a grid cell; explain takes a value or a table cell".into(),
+        ),
+        (
+            "t[",
+            format!("`t[` is not a value or a table cell in {shown}"),
+        ),
+        ("nosuch[1].a", "no table `nosuch`".into()),
+        ("t[1].zz", "no column `zz` in `t`".into()),
+    ] {
+        assert_eq!(
+            explain_refusal(&f, name),
+            format!("error[usage]: {said}\n"),
+            "{name}"
+        );
+    }
+    // An expression's hint is the `eval` command for it, quoted for a shell.
+    assert_eq!(
+        explain_refusal(&f, "$rate * 2"),
+        format!(
+            "error[usage]: explain takes a value or a table cell, not an expression\n  \
+             hint: for an expression, use `vinex eval -f {shown} '$rate * 2'`\n"
+        )
+    );
+}
+
+#[test]
+fn explain_of_a_file_for_another_version_names_nothing() {
+    // The file isn't read, so the name is never looked up: the version
+    // error stops `explain` as one that stops reading the file does.
+    let f = temp_copy("v9.vx", "# vinex 0.9\nx = 1\n");
+    let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), "ltv * 2", "--json"]);
+    assert_eq!(code, 1, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["errors"][0]["names"], serde_json::json!([]), "{out}");
+    assert_eq!(
+        v["errors"][0]["message"],
+        "this file is written for vinex 0.9; this vinex reads 0.1"
+    );
+    assert!(v.get("explain").is_none(), "{out}");
+    let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), "x"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(
+        err.contains("error[parse]: this file is written for vinex 0.9"),
+        "{err}"
+    );
+    assert!(!err.contains("affects"), "{err}");
+}
+
+#[test]
+fn explain_trims_the_name_and_refuses_an_empty_one() {
+    let f = temp_copy("trim.vx", EXPLAINED);
+    for name in [" rate ", "\tt[2].c "] {
+        let (code, out, err) = vinex(&["explain", f.to_str().unwrap(), name]);
+        assert_eq!(code, 0, "{name:?}: {err}");
+        assert!(out.starts_with(name.trim()), "{name:?}: {out}");
+    }
+    for name in ["", "  "] {
+        assert_eq!(
+            explain_refusal(&f, name),
+            "error[usage]: the name is empty; explain takes a value or a table cell\n",
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn explain_of_a_cell_of_a_value_holding_a_table_says_to_explain_the_value() {
+    let f = temp_copy("big.vx", EXPLAINED);
+    assert_eq!(
+        explain_refusal(&f, "big[1].a"),
+        "error[usage]: no table `big`\n  hint: `big` is a value; explain it, or a cell of a table\n"
+    );
+}
+
+/// `vinex query <file> <expr>`'s refusal, run in the file's directory
+/// and naming it by its name: its stderr, after checking it exits 2 with
+/// nothing on stdout.
+fn query_refusal(file: &Path, expr: &str) -> String {
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let out = common::vinex(["query", name, expr])
+        .dir(file.parent().unwrap())
+        .run();
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(2), ""),
+        "{expr}: {}",
+        out.stderr
+    );
+    out.stderr
+}
+
+#[test]
+fn query_refuses_what_is_not_a_table_naming_its_type() {
+    let f = temp_copy("query-types.vx", EXPLAINED);
+    let shown = "query-types.vx";
+    for (expr, kind, quoted) in [
+        ("rate", "number", "rate".to_string()),
+        ("h", "list", "h".into()),
+        ("t[1]", "row", "\"t[1]\"".into()),
+        ("g", "grid", "g".into()),
+        ("\"a\" & \"b\"", "text", "'\"a\" & \"b\"'".into()),
+        ("rate > 1", "bool", "\"rate > 1\"".into()),
+    ] {
+        assert_eq!(
+            query_refusal(&f, expr),
+            format!(
+                "error[usage]: `{expr}` is a {kind}, not a table\n  hint: read it with `vinex get {shown} {quoted}`\n"
+            ),
+        );
+    }
+    // A file name that isn't a plain word is quoted too.
+    let f = temp_copy("query types.vx", EXPLAINED);
+    assert_eq!(
+        query_refusal(&f, "rate"),
+        "error[usage]: `rate` is a number, not a table\n  hint: read it with `vinex get \"query types.vx\" rate`\n"
+    );
+}
+
+#[test]
+fn query_reports_errors_as_get_does() {
+    let f = temp_copy("query-errors.vx", "# vinex 0.1\nz = 0\n\ntable t\n| a | b = 1 / (a - 2) |\n| - | --------------- |\n| 1 |                 |\n| 2 |                 |\n");
+    let path = f.to_str().unwrap();
+    // An expression that is an error: no source, the error as `value`.
+    let (code, out, err) = vinex(&["query", path, "nosuch where x > 1", "--json"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["source"], serde_json::Value::Null, "{out}");
+    assert_eq!(j["value"]["type"], "error", "{out}");
+    assert_eq!(j["errors"][0]["code"], "unknown-name", "{out}");
+    assert_eq!(
+        j["errors"][0]["names"],
+        serde_json::json!(["nosuch where x > 1"]),
+        "{out}"
+    );
+    // A table holding an error cell: printed, the cell reported, exit 1.
+    let (code, out, err) = vinex(&["query", path, "t where a > 1"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(
+        out,
+        "|   a | b         |\n| --: | --------- |\n|   2 | !div-zero |\n"
+    );
+    assert!(
+        err.contains("error[div-zero]") && err.contains("affects: t[2].b"),
+        "{err}"
+    );
+    let (code, out, _) = vinex(&["query", path, "t where a > 1", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j["source"],
+        serde_json::json!({"rows": [2], "table": "t"}),
+        "{out}"
+    );
+    assert_eq!(
+        j["errors"][0]["names"],
+        serde_json::json!(["t[2].b"]),
+        "{out}"
+    );
+}
+
+#[test]
+fn get_pads_table_cells_by_display_width() {
+    // `東京` is four columns wide: the column is four wide, `ab` padded
+    // to it, `東京` not padded.
+    let f = temp_copy(
+        "wide.vx",
+        "# vinex 0.1\ntable t\n| c |\n| - |\n| ab |\n| 東京 |\n",
+    );
+    let (code, out, err) = vinex(&["get", f.to_str().unwrap(), "t"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "| c    |\n| ---- |\n| ab   |\n| 東京 |\n");
+}
+
+#[test]
+fn calc_pads_a_computed_cell_by_display_width() {
+    // A table `fmt` laid out: `東京` is four columns wide, so `calc` pads
+    // it with two spaces fewer than `Paris`'s five characters would need,
+    // and the closing pipes stay in one column.
+    let f = temp_copy(
+        "calc-wide.vx",
+        "# vinex 0.1\n\
+         table t\n\
+         | a   | city = IF(a > 2, \"東京\", \"Paris\") |\n\
+         | --- | --------------------------------- |\n\
+         | 3   | Paris                             |\n",
+    );
+    let (code, _, err) = vinex(&["calc", f.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let after = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(
+        after.lines().nth(4),
+        Some(format!("| 3   | 東京{} |", " ".repeat(29)).as_str()),
+        "{after}"
+    );
+}
+
+#[test]
+fn query_source_rows_follow_the_results_order() {
+    // After `sort by`, `source.rows` name each result row's declared row,
+    // in the result's order: what an agent then edits.
+    let f = temp_copy(
+        "query-sorted.vx",
+        &std::fs::read_to_string(root().join("tests/fixtures/pricing.vx")).unwrap(),
+    );
+    let (code, out, err) = vinex(&[
+        "query",
+        f.to_str().unwrap(),
+        "customers sort by mrr desc select plan",
+        "--json",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["source"]["rows"], serde_json::json!([3, 2, 1]), "{out}");
+    let plans: Vec<&str> = j["value"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[0]["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(plans, ["ent", "team", "pro"], "{out}");
+}
+
+#[test]
+fn query_reports_stale_annotations_as_get_does() {
+    let pricing = std::fs::read_to_string(root().join("tests/fixtures/pricing.vx")).unwrap();
+    let stale = pricing.replace("# => 725 USD", "# => 700 USD");
+    assert_ne!(stale, pricing);
+    let f = temp_copy("query-stale.vx", &stale);
+    let path = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["query", path, "big select plan"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "| plan |\n| ---- |\n| team |\n| ent  |\n");
+    assert!(
+        err.contains("warning[stale-annotation]: 1 stale annotation (line 14)"),
+        "{err}"
+    );
+    let (code, out, err) = vinex(&["query", path, "big select plan", "--json"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let w = &j["warnings"];
+    assert_eq!(w.as_array().map(Vec::len), Some(1), "{out}");
+    assert_eq!(
+        (&w[0]["code"], &w[0]["line"]),
+        (
+            &serde_json::json!("stale-annotation"),
+            &serde_json::json!(14)
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn query_refusal_hints_a_get_command_that_runs() {
+    // A leading `-` would be read as an option: `--` comes first.
+    let f = temp_copy("query-dash.vx", EXPLAINED);
+    let out = common::vinex(["query", "query-dash.vx", "--", "-rate"])
+        .dir(f.parent().unwrap())
+        .run();
+    assert_eq!(out.code, Some(2), "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        "error[usage]: `-rate` is a number, not a table\n  hint: read it with `vinex get -- query-dash.vx -rate`\n"
+    );
+    let f = temp_copy("-dash.vx", EXPLAINED);
+    let out = common::vinex(["query", "--", "-dash.vx", "rate"])
+        .dir(f.parent().unwrap())
+        .run();
+    assert_eq!(
+        out.stderr,
+        "error[usage]: `rate` is a number, not a table\n  hint: read it with `vinex get -- -dash.vx rate`\n"
+    );
+    // Stdin read as Markdown is read so again.
+    let md = "# Notes\n\n```vinex\nhourly = 50 USD/h\n```\n";
+    let out = common::vinex(["query", "--markdown", "-", "hourly"])
+        .stdin(md.as_bytes())
+        .run();
+    assert_eq!(
+        out.stderr,
+        "error[usage]: `hourly` is a number, not a table\n  hint: read it with `vinex get --markdown - hourly`\n"
+    );
+    // The hints run.
+    let out = common::vinex(["get", "--markdown", "-", "hourly"])
+        .stdin(md.as_bytes())
+        .run();
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "50 USD/h\n"),
+        "{}",
+        out.stderr
+    );
+    let out = common::vinex(["get", "--", "-dash.vx", "-rate"])
+        .dir(f.parent().unwrap())
+        .run();
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "-5\n"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn add_refuses_a_row_that_makes_a_list_hold_an_error() {
+    let text = "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n| 2 |\n\nl = [10 / (SUM(t.a) - 8)]\n";
+    let path = temp_copy("list-error.vx", text);
+    let file = path.to_str().unwrap();
+    let (exit, out, err) = vinex(&["add", file, "t", "a=5"]);
+    assert_eq!((exit, out.as_str()), (2, ""), "{err}");
+    assert!(
+        err.contains("error[div-zero]") && err.contains("affects: l[1]"),
+        "{err}"
+    );
+    assert!(err.contains("would make 1 value an error"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn an_error_the_file_had_does_not_refuse_an_edit_that_moves_its_lines() {
+    // `rate-conflict` cites the rates' lines; adding a row above moves them.
+    let text = "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n\nrate EUR = 1.1 USD\nrate GBP = 1.2 EUR\nrate USD = 0.5 GBP\nx = 1\n";
+    let path = temp_copy("moved-static.vx", text);
+    let file = path.to_str().unwrap();
+    let (exit, out, err) = vinex(&["add", file, "t", "a=2"]);
+    assert_eq!((exit, out.as_str()), (0, "added row 2 to t\n"), "{err}");
+    let (exit, _, err) = vinex(&["delete", file, "t[1]"]);
+    assert_eq!(exit, 0, "{err}");
+    assert!(!err.contains("error"), "{err}");
+}
+
+/// A file `n` bytes short of the 50 MB vinex reads: a table `t` of one
+/// column `a` and a long comment.
+fn nearly_too_large(name: &str, n: usize) -> PathBuf {
+    let head = "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n\nx = 1\n# ";
+    let fill = 50 * 1024 * 1024 - n - head.len() - 1;
+    temp_copy(name, &format!("{head}{}\n", "c".repeat(fill)))
+}
+
+#[test]
+fn an_edit_that_would_make_the_file_too_large_is_refused() {
+    let path = nearly_too_large("too-large-add.vx", 100);
+    let file = path.to_str().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let value = format!("a={}", "z".repeat(200));
+    let (exit, out, err) = vinex(&["add", file, "t", &value]);
+    assert_eq!((exit, out.as_str()), (2, ""), "{err}");
+    let msg = format!(
+        "error[limit]: `{file}` would be larger than 50 MB, the most vinex reads; nothing was written\n"
+    );
+    assert_eq!(err, msg);
+    assert!(std::fs::read(&path).unwrap() == before);
+    let (exit, out, _) = vinex(&["add", file, "t", &value, "--json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &report["errors"][0];
+    assert_eq!(
+        (exit, &e["code"], &e["line"]),
+        (2, &serde_json::json!("limit"), &serde_json::Value::Null)
+    );
+    assert!(std::fs::read(&path).unwrap() == before);
+    // `set --write` alike.
+    let value = format!("t[1].a={}", "z".repeat(200));
+    let (exit, _, err) = vinex(&["set", file, &value, "--write"]);
+    assert_eq!(exit, 2, "{err}");
+    assert!(err.ends_with(&msg), "{err}");
+    assert!(std::fs::read(&path).unwrap() == before);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn an_edit_that_would_print_a_document_too_large_is_refused() {
+    let path = nearly_too_large("too-large-stdin.vx", 100);
+    let text = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let msg =
+        "error[limit]: `-` would be larger than 50 MB, the most vinex reads; nothing was written\n";
+    let value = format!("a={}", "z".repeat(200));
+    let out = common::vinex(["add", "-", "t", &value])
+        .stdin(&text[..])
+        .run();
+    // The document is never printed (nor shown here, failing).
+    let printed = out.stdout.len();
+    assert_eq!((out.code, printed), (Some(2), 0), "{}", out.stderr);
+    assert_eq!(out.stderr, msg);
+    // `set - --write` alike.
+    let value = format!("t[1].a={}", "z".repeat(200));
+    let out = common::vinex(["set", "-", &value, "--write"])
+        .stdin(&text[..])
+        .run();
+    let printed = out.stdout.len();
+    assert_eq!((out.code, printed), (Some(2), 0), "{}", out.stderr);
+    assert!(out.stderr.ends_with(msg), "{}", out.stderr);
+    // And `calc -`, whose result (`123,456,789` for `1`) is more than the 5
+    // bytes left.
+    let path = nearly_too_large("too-large-calc.vx", 24);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replacen("x = 1\n", "x = 123456789 * 1 # => 1\n", 1);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(text.len(), 50 * 1024 * 1024 - 5);
+    let text = text.into_bytes();
+    let out = common::vinex(["calc", "-"]).stdin(&text[..]).run();
+    let printed = out.stdout.len();
+    assert_eq!((out.code, printed), (Some(2), 0), "{}", out.stderr);
+    assert!(out.stderr.starts_with(msg), "{}", out.stderr);
+}
+
+#[test]
+fn delete_from_stdin_matching_nothing_still_gives_the_document() {
+    let text = std::fs::read_to_string(root().join("tests/fixtures/pricing.vx")).unwrap();
+    let rows = "customers[plan == \"zz\"]";
+    let out = common::vinex(["delete", "-", rows, "--all", "--json"])
+        .stdin(text.as_bytes())
+        .run();
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let report: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(report["deleted"], serde_json::json!([]));
+    assert_eq!(report["content"], serde_json::json!(text));
+    assert_eq!(
+        (&report["stdout"], &report["written"]),
+        (&serde_json::json!(true), &serde_json::json!(false))
+    );
+}
+
+#[test]
+fn a_stale_cell_after_a_deleted_row_is_named_by_its_row_after_the_edit() {
+    let text = std::fs::read_to_string(root().join("tests/fixtures/pricing.vx"))
+        .unwrap()
+        .replace("928 USD/month |", "999 USD/month |");
+    let path = temp_copy("stale-renamed.vx", &text);
+    let (exit, out, err) = vinex(&["delete", path.to_str().unwrap(), "customers[1]", "--json"]);
+    assert_eq!(exit, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let w = &report["warnings"][0];
+    assert_eq!(
+        (&w["line"], &w["names"]),
+        (
+            &serde_json::json!(23),
+            &serde_json::json!(["customers[1].mrr"])
+        ),
+        "{report}"
+    );
+}
+
+#[test]
+fn add_hints_the_formula_for_a_doubled_equals() {
+    let path = temp_copy(
+        "add-doubled.vx",
+        "# vinex 0.1\nd = 1\ntable t\n| k | since |\n| - | ----- |\n| a | 1 |\n",
+    );
+    let (exit, _, err) = vinex(&["add", path.to_str().unwrap(), "t", "k=c", "since==d"]);
+    assert_eq!(exit, 2, "{err}");
+    assert_eq!(
+        err,
+        "error[usage]: `since==d` is not an assignment; write `column=value`\n  hint: to write a formula, write `since= =d`\n"
+    );
+}
+
+#[test]
+fn delete_names_what_it_was_given_when_it_is_not_a_row() {
+    let file = root().join("tests/fixtures/pricing.vx");
+    let file = file.to_str().unwrap();
+    let refused = |rows: &str| {
+        let (exit, _, err) = vinex(&["delete", file, rows]);
+        assert_eq!(exit, 2, "{err}");
+        err
+    };
+    assert_eq!(
+        refused(""),
+        "error[usage]: the row is empty; name one, like `t[2]` or `t[name == \"x\"]`\n"
+    );
+    assert_eq!(
+        refused("customers.mrr"),
+        "error[usage]: `customers.mrr` is a column; name a row: `customers[2]`\n"
+    );
+}
+
+#[test]
+fn delete_says_a_table_has_no_rows() {
+    let path = temp_copy("empty-table.vx", "# vinex 0.1\ntable e\n| a |\n| - |\n");
+    let file = path.to_str().unwrap();
+    for (rows, msg) in [
+        ("e", "error[usage]: `e` has no rows\n"),
+        ("e[1]", "error[usage]: e[1]: `e` has no rows\n"),
+    ] {
+        let (exit, _, err) = vinex(&["delete", file, rows]);
+        assert_eq!((exit, err.as_str()), (2, msg));
+    }
+    for rows in ["e[a == 1]", "e[1]"] {
+        let (exit, out, _) = vinex(&["delete", file, rows, "--all"]);
+        assert_eq!((exit, out.as_str()), (0, "deleted no rows of e\n"));
     }
 }

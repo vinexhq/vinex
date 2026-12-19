@@ -1,0 +1,10 @@
+price=29 USD/month   
+discount = 10%
+net_price = price*(1-discount)  # => 26.10 USD/month
+label = if(net_price <> price, "discounted", "full")  # => "discounted"
+
+table plans
+| name | seats | total = seats*net_price
+| pro | 12 | 313.20 USD/month
+| team | 40 |
+big = rows(plans where seats > 20)  # => 1

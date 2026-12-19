@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vinex JSON output, schema 1",
-  "description": "What every vinex command prints with --json (SPEC §14.3). The schema is open: clients must ignore properties they don't know, treat a value of unknown `type` as display-only (show `display`), and an unknown `code` by its diagnostic's `severity`. Validate a command's output against its definition in $defs (`eval`, `get`, `set`, `check`, `calc`, `inputs`, `agent-instructions`), or `request-error` when a request-level error stopped the command.",
+  "description": "What every vinex command prints with --json (SPEC §14.3). The schema is open: clients must ignore properties they don't know, treat a value of unknown `type` as display-only (show `display`), and an unknown `code` by its diagnostic's `severity`. Validate a command's output against its definition in $defs (`eval`, `get`, `set`, `check`, `calc`, `inputs`, `explain`, `query`, `add`, `delete`, `fmt`, `agent-instructions`), or `request-error` when a request-level error stopped the command.",
   "$defs": {
     "eval": {
       "description": "vinex eval <expr> --json",
@@ -147,6 +147,156 @@
       },
       "required": ["schema", "ok", "errors", "warnings", "inputs"]
     },
+    "explain": {
+      "description": "vinex explain <file> <name> --json",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "explain": { "$ref": "#/$defs/Explanation" }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "explain"]
+    },
+    "query": {
+      "description": "vinex query <file> <table-expr> --json",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "source": {
+          "description": "The declared table the result's rows came from, and their row numbers (1-based, in the result's order); null when the expression is an error",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "rows": { "description": "Never cut", "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                "table": { "type": "string" }
+              },
+              "required": ["rows", "table"]
+            },
+            { "type": "null" }
+          ]
+        },
+        "value": { "description": "The table, never cut; an error value when the expression is one", "$ref": "#/$defs/Value" }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "source", "value"]
+    },
+    "add": {
+      "description": "vinex add <file> <table> col=value… --json: the row added. When the row would make a value or cell an error and --force isn't given, nothing is written: `errors` holds the `usage` refusal, then the errors the row would make (located in the file as read; one in the new row has no line), and the command's fields are absent",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "added": { "description": "The new row's number (1-based)", "type": "integer", "minimum": 1 },
+        "content": { "description": "add - …: the updated document (not escaped)", "type": "string" },
+        "stdout": { "description": "add - …: the document is in `content`", "const": true },
+        "table": { "description": "The table, as it is declared", "type": "string" },
+        "value": { "description": "The new row, as `get '<table>[<added>]'` gives it afterwards; never cut", "$ref": "#/$defs/Value" },
+        "written": { "description": "whether a file was written", "type": "boolean" }
+      },
+      "required": ["schema", "ok", "errors", "warnings"],
+      "anyOf": [
+        { "required": ["added", "table", "value", "written"] },
+        { "properties": { "ok": { "const": false } } }
+      ]
+    },
+    "delete": {
+      "description": "vinex delete <file> <table>[<row>] --json: the rows deleted. When deleting would make a value or cell an error and --force isn't given, nothing is written: `errors` holds the `usage` refusal, then the errors the deletion would make (located in the file as read), and the command's fields are absent",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "content": { "description": "delete - …: the updated document (not escaped)", "type": "string" },
+        "deleted": {
+          "description": "The rows deleted, by their numbers before the deletion (1-based, ascending); empty when --all matched none (nothing is written)",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "deleted_omitted": {
+          "description": "rows left out of `deleted` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "stdout": { "description": "delete - …: the document is in `content`", "const": true },
+        "table": { "description": "The table, as it is declared", "type": "string" },
+        "written": { "description": "whether a file was written", "type": "boolean" }
+      },
+      "required": ["schema", "ok", "errors", "warnings"],
+      "anyOf": [
+        { "required": ["deleted", "table", "written"] },
+        { "properties": { "ok": { "const": false } } }
+      ]
+    },
+    "fmt": {
+      "description": "vinex fmt <file>… --json: one entry in `files` per file argument, as `check`; `changes` are the whole lines fmt wrote (or, with --check, would write). Diagnostics are the file's static `parse`, `limit` and `fence-attribute` errors (nothing is written) and its Markdown structure warnings",
+      "type": "object",
+      "properties": {
+        "schema": { "$ref": "#/$defs/SchemaVersion" },
+        "ok": { "$ref": "#/$defs/Ok" },
+        "errors": { "$ref": "#/$defs/Diagnostics" },
+        "errors_omitted": {
+          "description": "errors left out of `errors` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": { "$ref": "#/$defs/Diagnostics" },
+        "warnings_omitted": {
+          "description": "warnings left out of `warnings` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/FmtFileReport" } }
+      },
+      "required": ["schema", "ok", "errors", "warnings", "files"]
+    },
     "agent-instructions": {
       "description": "vinex agent-instructions --json",
       "type": "object",
@@ -163,7 +313,7 @@
       "required": ["schema", "ok", "errors", "warnings", "instructions"]
     },
     "request-error": {
-      "description": "eval, get, set or inputs, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set`, which names its target. (Otherwise check and calc always give each file its entry in `files`.)",
+      "description": "eval, get, set, inputs, explain, query, add or delete, when an error stopped the command before it produced its result: a request-level error (`path`, `resource`, `internal`, `usage`, a `limit` in a value given on the command line) or one that stops reading the file (the 50 MB `limit`, a file that isn't UTF-8 text: `parse`; for explain, a file written for another vinex version: `parse`); and any command whose command line is wrong (`usage`). The command's own fields are absent; such errors name nothing, except a `limit` in a value given to `set` or `add`, which names its target. (Otherwise check, calc and fmt always give each file its entry in `files`.)",
       "type": "object",
       "properties": {
         "schema": { "$ref": "#/$defs/SchemaVersion" },
@@ -182,7 +332,7 @@
                 ]
               },
               "names": {
-                "description": "Empty, except for a `limit` in a value given to `set`: its target (`price`, `t[2].b`, `--rate EUR`)",
+                "description": "Empty, except for a `limit` in a value given to `set` or `add`: its target (`price`, `t[2].b`, `--rate EUR`)",
                 "maxItems": 1
               }
             }
@@ -501,6 +651,33 @@
       },
       "required": ["line", "old", "new"]
     },
+    "FmtFileReport": {
+      "type": "object",
+      "properties": {
+        "file": { "description": "the path as given", "type": "string" },
+        "ok": { "description": "no error in this file", "type": "boolean" },
+        "written": { "type": "boolean" },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/FmtChange" } },
+        "changes_omitted": {
+          "description": "changes left out of `changes` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0",
+          "type": "integer",
+          "minimum": 1
+        },
+        "content": { "description": "fmt -: the formatted document (not escaped)", "type": "string" },
+        "stdout": { "description": "fmt -: the document is in `content`", "const": true }
+      },
+      "required": ["file", "ok", "written", "changes"]
+    },
+    "FmtChange": {
+      "description": "A whole line fmt changes or inserts (or would), in file order; an inserted line comes before the line it is inserted before, and has its number",
+      "type": "object",
+      "properties": {
+        "line": { "description": "the line in the file as read (1-based)", "type": "integer", "minimum": 1 },
+        "old": { "description": "the line as read; null for an inserted line", "type": ["string", "null"] },
+        "new": { "type": "string" }
+      },
+      "required": ["line", "old", "new"]
+    },
     "Override": {
       "description": "A per-row override of a computed column (check --overrides)",
       "type": "object",
@@ -527,6 +704,40 @@
         "value": { "$ref": "#/$defs/Value" }
       },
       "required": ["name", "file", "line", "col", "section", "description", "value"]
+    },
+    "Explanation": {
+      "description": "How one value or table cell is computed (vinex explain)",
+      "type": "object",
+      "properties": {
+        "name": { "description": "As get names it; a cell by its row number (`customers[3].mrr`)", "type": "string" },
+        "kind": { "enum": ["input", "formula", "data", "cell-formula", "computed", "override"] },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "col": { "description": "A value at its name, a cell where its text starts, an override at its `=`", "type": "integer", "minimum": 1 },
+        "section": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] },
+        "formula": { "description": "As written, on one line; a data cell's text, `blank` when empty", "type": "string" },
+        "substituted": { "description": "The formula with each reference in `reads` replaced by its display; null when nothing was read", "type": ["string", "null"] },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/ExplainRead" } },
+        "reads_omitted": { "description": "reads left out of `reads` after its first 1,000; only in vinex mcp results (SPEC §15.4), when above 0", "type": "integer", "minimum": 1 },
+        "value": { "description": "Never cut", "$ref": "#/$defs/Value" },
+        "column_formula": { "description": "An override: its column's formula", "type": "string" },
+        "column_value": { "description": "An override: what its column's formula gives", "$ref": "#/$defs/Value" }
+      },
+      "required": ["name", "kind", "file", "line", "col", "section", "description", "formula", "substituted", "reads", "value"]
+    },
+    "ExplainRead": {
+      "description": "A reference the formula's evaluation read, once per text, in order of first appearance; never a table or a grid",
+      "type": "object",
+      "properties": {
+        "text": { "description": "As written", "type": "string" },
+        "name": { "description": "As get names it (an item of a value's list, `h[2]`, by the value it is read from, `h`); null when it has none (`prev(balance)` before the first row, `row()`)", "type": ["string", "null"] },
+        "display": { "description": "Cut at 200 characters with `…`", "type": "string" },
+        "file": { "type": ["string", "null"] },
+        "line": { "$ref": "#/$defs/Position" },
+        "col": { "$ref": "#/$defs/Position" }
+      },
+      "required": ["text", "name", "display", "file", "line", "col"]
     }
   }
 }

@@ -167,6 +167,15 @@ pub fn display_width(c: char) -> usize {
     }
 }
 
+/// The columns `s` takes on a terminal: the sum of [`display_width`], with
+/// a fast path for ASCII.
+pub fn width(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.len();
+    }
+    s.chars().map(display_width).sum()
+}
+
 /// East Asian Wide and Fullwidth ranges (UAX #11): CJK, Hangul, kana,
 /// fullwidth forms and the emoji presented wide. In order.
 const WIDE: &[(u32, u32)] = &[

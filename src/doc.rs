@@ -188,6 +188,10 @@ pub struct TableDecl {
     pub rows: Vec<Vec<Cell>>,
     pub shapes: Vec<RowShape>,
     pub line: usize,
+    /// The header row's line.
+    pub header: usize,
+    /// The separator row's line (`| --- |`), if it has one (§9.1).
+    pub sep: Option<usize>,
     pub desc: Vec<String>,
     pub section: Option<String>,
 }
@@ -272,6 +276,64 @@ pub struct Doc {
     /// [`MARK_BYTES`] bytes, built when a column is first asked for: many
     /// errors on one long line each cost a bounded count.
     char_marks: RefCell<HashMap<usize, Vec<(usize, usize)>>>,
+    /// What `vinex fmt` lays out.
+    pub layout: Layout,
+}
+
+/// What `vinex fmt` lays out (SPEC §14.7), recorded while the unit is read:
+/// every value declaration, table and grid written, whether the document
+/// accepts it or not (a duplicate name is still laid out). Lines are file
+/// lines; byte columns are in the unit's text of the line.
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    pub decls: Vec<DeclLayout>,
+    pub tables: Vec<TableLayout>,
+    pub grids: Vec<GridLayout>,
+}
+
+/// A value declaration's lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclLayout {
+    pub first: usize,
+    /// Its last line: where its annotation goes (§11.1).
+    pub last: usize,
+    /// Bytes `0..name` of the first line write the name; `eq` is just past
+    /// its `=`.
+    pub name: usize,
+    pub eq: usize,
+    /// Where its annotation (`# =>`) starts on its last line, if it has one.
+    pub annot: Option<usize>,
+}
+
+/// How a separator cell aligns its column (§9.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    /// `---`
+    Plain,
+    /// `:--`
+    Left,
+    /// `--:`
+    Right,
+    /// `:-:`
+    Center,
+}
+
+/// A table's lines: its `table name` line, header row, separator row (with
+/// each cell's alignment and how many dashes and colons it has) and rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableLayout {
+    pub head: usize,
+    pub header: usize,
+    pub sep: Option<(usize, Vec<(Align, usize)>)>,
+    pub rows: Vec<usize>,
+}
+
+/// A grid's cell lines, in runs: a blank line ends a run (comment lines
+/// don't). Each cell line with where its annotation starts, if it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridLayout {
+    pub head: usize,
+    pub runs: Vec<Vec<(usize, Option<usize>)>>,
 }
 
 /// A literal cell: table, row and column, or grid, row and column.
@@ -309,6 +371,45 @@ pub enum NameKind {
 }
 
 impl Doc {
+    /// The document as parsing its text without rows `rows` (0-based,
+    /// ascending) of table `t` would make it, its other lines keeping
+    /// their numbers as read: what `delete` evaluates (SPEC §14.1), so the
+    /// file needn't be parsed twice. A row's cells, its shape, its literal
+    /// conventions and the diagnostics on its line go with it; the rows
+    /// after it move up.
+    pub fn remove_rows(&mut self, t: usize, rows: &[usize]) {
+        let table = &mut self.tables[t];
+        let lines: std::collections::HashSet<usize> =
+            rows.iter().map(|&r| table.rows[r][0].line).collect();
+        let mut k = 0;
+        table.rows.retain(|_| {
+            k += 1;
+            rows.binary_search(&(k - 1)).is_err()
+        });
+        let mut k = 0;
+        table.shapes.retain(|_| {
+            k += 1;
+            rows.binary_search(&(k - 1)).is_err()
+        });
+        if self
+            .lit_conventions
+            .keys()
+            .any(|at| matches!(at, LitAt::Cell(lt, ..) if *lt == t))
+        {
+            self.lit_conventions = std::mem::take(&mut self.lit_conventions)
+                .into_iter()
+                .filter_map(|(at, v)| match at {
+                    LitAt::Cell(lt, r, c) if lt == t => {
+                        let gone = rows.partition_point(|&d| d < r);
+                        (rows.get(gone) != Some(&r)).then_some((LitAt::Cell(lt, r - gone, c), v))
+                    }
+                    _ => Some((at, v)),
+                })
+                .collect();
+        }
+        self.diags.retain(|d| !lines.contains(&d.line));
+    }
+
     /// The declared table node `id` of `e` names (`u` or `$u`), if any.
     pub fn table_named(&self, e: &crate::ast::Expr, id: crate::ast::NodeId) -> Option<usize> {
         match &e[id] {
@@ -778,7 +879,7 @@ fn pipes(text: &str) -> Vec<usize> {
 /// comment starts (§9.1): an unquoted `#` that is the first non-space
 /// character after a pipe starts it when a space, a tab or the end of the
 /// line follows, or when no `|` follows it on the line.
-fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
+pub(crate) fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
     let all = pipes(text);
     let b = text.as_bytes();
     for (k, &p) in all.iter().enumerate() {
@@ -798,7 +899,7 @@ fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
 /// A header or separator row's cells (byte ranges), before its row
 /// comment: between pipes, and after the last one when the row omits its
 /// closing pipe (§9.1).
-fn row_cells(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn row_cells(text: &str) -> Vec<(usize, usize)> {
     let (p, comment) = row_pipes(text);
     let end = comment.unwrap_or(text.len());
     let mut cells: Vec<(usize, usize)> = p.windows(2).map(|w| (w[0] + 1, w[1])).collect();
@@ -814,6 +915,25 @@ fn is_sep_cell(s: &str) -> bool {
     let t = s.trim();
     let core = t.trim_start_matches(':').trim_end_matches(':');
     !core.is_empty() && core.chars().all(|c| c == '-')
+}
+
+/// A separator row's cells (§9.1), each with how it aligns its column and
+/// how many dashes and colons it has; `None` if the row isn't one.
+fn separator(text: &str) -> Option<Vec<(Align, usize)>> {
+    let segs: Vec<&str> = row_cells(text)
+        .into_iter()
+        .map(|(a, b)| text[a..b].trim())
+        .collect();
+    if segs.is_empty() || !segs.iter().all(|c| is_sep_cell(c)) {
+        return None;
+    }
+    let kind = |s: &str| match (s.starts_with(':'), s.ends_with(':')) {
+        (true, true) => Align::Center,
+        (false, true) => Align::Right,
+        (true, false) => Align::Left,
+        (false, false) => Align::Plain,
+    };
+    Some(segs.iter().map(|s| (kind(s), s.len())).collect())
 }
 
 /// Applies a column's type or unit to a literal data cell (§9.2). A `bare`
@@ -986,6 +1106,7 @@ pub(crate) fn parse_doc_with_max_rows(lines: &[SrcLine], max_rows: usize) -> Doc
         lit_conventions: HashMap::new(),
         convention_pairs: Vec::new(),
         char_marks: RefCell::new(HashMap::new()),
+        layout: Layout::default(),
     };
     let mut b = Builder {
         lines,
@@ -1783,6 +1904,13 @@ impl<'a> Builder<'a> {
                 return next;
             }
         };
+        self.doc.layout.decls.push(DeclLayout {
+            first: no,
+            last: annot.line,
+            name: toks[0].end,
+            eq: toks[1].end,
+            annot: annot.at,
+        });
         if !self.claim_name(&name, no) {
             return next;
         }
@@ -2017,6 +2145,19 @@ impl<'a> Builder<'a> {
             }
             j += 1;
         }
+        // The separator row, if the row after the header is one.
+        let sep_cells = rows
+            .get(1)
+            .and_then(|&s| separator(&self.lines[s].text).map(|c| (s, c)));
+        if let Some(&h) = rows.first() {
+            let body = &rows[1 + usize::from(sep_cells.is_some())..];
+            self.doc.layout.tables.push(TableLayout {
+                head: no,
+                header: self.lines[h].no,
+                sep: (sep_cells.as_ref()).map(|(s, c)| (self.lines[*s].no, c.clone())),
+                rows: body.iter().map(|&r| self.lines[r].no).collect(),
+            });
+        }
         if !valid || !self.claim_name(&name, no) {
             return j;
         }
@@ -2070,21 +2211,16 @@ impl<'a> Builder<'a> {
         }
         let n = cols.len();
         let mut body = &rows[1..];
+        let mut sep = None;
         // Separator row.
-        if let Some(&s) = body.first() {
-            let sl = &self.lines[s];
-            let segs: Vec<&str> = row_cells(&sl.text)
-                .into_iter()
-                .map(|(a, b)| &sl.text[a..b])
-                .collect();
-            if !segs.is_empty() && segs.iter().all(|c| is_sep_cell(c)) {
-                for (k, seg) in segs.iter().enumerate() {
-                    if let Some(c) = cols.get_mut(k) {
-                        c.right = seg.trim().ends_with(':');
-                    }
+        if let Some((s, cells)) = &sep_cells {
+            for (k, (kind, _)) in cells.iter().enumerate() {
+                if let Some(c) = cols.get_mut(k) {
+                    c.right = matches!(kind, Align::Right | Align::Center);
                 }
-                body = &body[1..];
             }
+            body = &body[1..];
+            sep = Some(self.lines[*s].no);
         }
         let mut table_rows = Vec::new();
         let mut shapes = Vec::new();
@@ -2196,6 +2332,8 @@ impl<'a> Builder<'a> {
             rows: table_rows,
             shapes,
             line: no,
+            header: hl_no,
+            sep,
             desc,
             section,
         });
@@ -2432,6 +2570,8 @@ impl<'a> Builder<'a> {
         let mut j = i + 1;
         let mut cells = BTreeMap::new();
         let mut invisible_warned = false;
+        // Its cell lines, in runs that blank lines end (for `fmt`).
+        let mut runs: Vec<Vec<(usize, Option<usize>)>> = vec![Vec::new()];
         let block = self.lines[i].block;
         while j < self.lines.len() && self.lines[j].block == block {
             let l = &self.lines[j];
@@ -2445,6 +2585,7 @@ impl<'a> Builder<'a> {
                 match more {
                     Some(k) if self.lines[j + 1 + k].text.starts_with(char::is_whitespace) => {
                         j += 1 + k;
+                        runs.push(Vec::new());
                         continue;
                     }
                     _ => break,
@@ -2550,6 +2691,9 @@ impl<'a> Builder<'a> {
                 let lit = CellContent::Lit(self.located(v, value, l.no, vstart));
                 (lit, Some(annot_for(&l.text, l.no)))
             };
+            if let Some(run) = runs.last_mut() {
+                run.push((l.no, annot.as_ref().and_then(|a| a.at)));
+            }
             if cells
                 .insert(
                     (pos.1, pos.0),
@@ -2576,6 +2720,8 @@ impl<'a> Builder<'a> {
             }
             j += 1;
         }
+        runs.retain(|r| !r.is_empty());
+        self.doc.layout.grids.push(GridLayout { head: no, runs });
         if valid && self.claim_name(&name, no) {
             let at = words[1].as_ptr() as usize - head.as_ptr() as usize;
             self.site(&name, NameKind::Grid, no, at, at + words[1].len());
@@ -3700,6 +3846,70 @@ mod tests {
                 ("x", Column(0), 4, 10, 3),
                 ("g", Grid, 6, 5, 1),
             ]
+        );
+    }
+
+    const ML: &str =
+        "# vinex 0.1\na = 2 * 1  # => 2\nb = (2 +\n  3)  # => 5\nlonger_name = a + b  # => 7\n";
+
+    #[test]
+    fn the_layout_records_a_declarations_lines_and_its_annotation() {
+        let doc = doc_of(ML);
+        let b = &doc.layout.decls[1];
+        assert_eq!(
+            (b.first, b.last, b.name, b.eq, b.annot),
+            (2, 3, 1, 3, Some(6))
+        );
+    }
+
+    #[test]
+    fn the_layout_records_a_tables_lines_and_its_separators_alignment() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/pricing.vx"
+        ))
+        .unwrap();
+        let doc = doc_of(&text);
+        let t = &doc.layout.tables[0];
+        assert_eq!(
+            (t.head, t.header, t.rows.clone()),
+            (19, 20, vec![22, 23, 24])
+        );
+        use Align::*;
+        let sep = (21, vec![(Plain, 4), (Right, 5), (Right, 21), (Right, 24)]);
+        assert_eq!(t.sep, Some(sep));
+    }
+
+    #[test]
+    fn a_compact_separator_counts_its_dashes_and_colons() {
+        let doc = doc_of("table t\n|a|b|\n|---|---:|\n|1|2|\n");
+        let sep = doc.layout.tables[0].sep.clone();
+        assert_eq!(sep, Some((2, vec![(Align::Plain, 3), (Align::Right, 4)])));
+    }
+
+    #[test]
+    fn the_layout_records_a_grids_cell_lines_in_runs() {
+        let doc = doc_of(
+            "grid g\n  A1: 1\n  A2: = A1 * 2  # => 2\n  # note\n  A3: = A2 + 1  # => 3\n\n  B1: = A3  # => 3\nx = 1\n",
+        );
+        let g = &doc.layout.grids[0];
+        let runs = vec![
+            vec![(1, None), (2, Some(16)), (4, Some(16))],
+            vec![(6, Some(12))],
+        ];
+        assert_eq!((g.head, g.runs.clone()), (0, runs));
+    }
+
+    #[test]
+    fn the_layout_records_declarations_the_document_refuses() {
+        let doc = doc_of(
+            "x = 1\nx = 2\ntable t\n| a |\ntable t\n| b |\ngrid g\n  A1: 1\ngrid g\n  A1: 2\n",
+        );
+        let l = &doc.layout;
+        assert_eq!((l.decls.len(), l.tables.len(), l.grids.len()), (2, 2, 2));
+        assert_eq!(
+            (doc.values.len(), doc.tables.len(), doc.grids.len()),
+            (1, 1, 1)
         );
     }
 }

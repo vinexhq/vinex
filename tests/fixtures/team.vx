@@ -1,0 +1,9 @@
+# vinex 0.1
+table staff
+| name | rate: USD/h | hours: h | cost = rate * hours |
+| ---- | ----------: | -------: | ------------------: |
+| ana  |          50 |       10 |             500 USD |
+| bo   |          40 |       20 |             800 USD |
+
+ana_cost = staff[name == "ana"].cost  # => 500 USD
+total    = SUM(staff.cost)            # => 1,300 USD

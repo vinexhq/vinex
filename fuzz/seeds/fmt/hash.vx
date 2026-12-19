@@ -1,0 +1,6 @@
+# vinex 0.1
+table t
+| a | b | c |
+|---|--:|:-:|
+| 1 |#|	 #|
+| 2 |#x|  # a comment

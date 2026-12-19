@@ -267,29 +267,44 @@ fn tool_names(list: &Json) -> Vec<String> {
         .collect()
 }
 
-const SIX: [&str; 6] = [
-    "vinex_eval",
-    "vinex_get",
-    "vinex_set",
-    "vinex_check",
-    "vinex_calc",
-    "vinex_inputs",
-];
+/// The tools `tools/list` lists, in order: the tool table's.
+fn tool_order() -> Vec<&'static str> {
+    vinex::tools::TOOLS.iter().map(|t| t.name).collect()
+}
 
-/// `tools/list` lists exactly the six tools, in order, with §15.3's
-/// annotations.
-fn six_tools(list: &Json) -> Outcome {
-    check(tool_names(list) == SIX, || format!("tools: {list}"))?;
+/// `tools/list` lists exactly the tool table's tools, in order, with
+/// §15.3's annotations.
+fn all_tools(list: &Json) -> Outcome {
+    let names = tool_names(list);
+    check(names == tool_order(), || format!("tools: {list}"))?;
+    // M6's writing tools follow its reading ones (SPEC §15.3).
+    let at = |n: &str| names.iter().position(|m| m == n);
+    let query = at("vinex_query");
+    check(
+        query.is_some()
+            && at("vinex_add") == query.map(|q| q + 1)
+            && at("vinex_delete") == query.map(|q| q + 2)
+            && at("vinex_fmt") == query.map(|q| q + 3),
+        || format!("tools: {names:?}"),
+    )?;
     for t in list["tools"].as_array().into_iter().flatten() {
         let a = &t["annotations"];
-        let writes = t["name"] == "vinex_set" || t["name"] == "vinex_calc";
+        // The writing tools' (destructiveHint, idempotentHint); the rest
+        // only read.
+        let writes = match t["name"].as_str() {
+            Some("vinex_set" | "vinex_calc" | "vinex_fmt") => Some((true, true)),
+            Some("vinex_add") => Some((false, false)),
+            Some("vinex_delete") => Some((true, false)),
+            _ => None,
+        };
         let ok = a["openWorldHint"] == false
-            && if writes {
-                a["readOnlyHint"] == false
-                    && a["destructiveHint"] == true
-                    && a["idempotentHint"] == true
-            } else {
-                a["readOnlyHint"] == true
+            && match writes {
+                Some((destructive, idempotent)) => {
+                    a["readOnlyHint"] == false
+                        && a["destructiveHint"] == destructive
+                        && a["idempotentHint"] == idempotent
+                }
+                None => a["readOnlyHint"] == true,
             };
         check(ok, || format!("annotations of {}: {a}", t["name"]))?;
     }
@@ -593,7 +608,7 @@ fn cases() -> Vec<Case> {
                 let (s, _) = tool_result(&lines[1])?;
                 check(s["written"] == true, || format!("set: {s}"))?;
                 let text = String::from_utf8(cx.read("pricing.vx")).unwrap_or_default();
-                check(text.contains("churn   = 3%/month"), || {
+                check(text.contains("churn = 3%/month"), || {
                     format!("not written: {text}")
                 })
             },
@@ -718,7 +733,7 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let mut m = cx.session(&[])?;
                 let r = m.call(request(2, "tools/list", None));
-                six_tools(result_of(&r)?)
+                all_tools(result_of(&r)?)
             },
         },
         Case {
@@ -736,7 +751,9 @@ fn cases() -> Vec<Case> {
                 let r = m.call(request(2, "tools/list", None));
                 let list = result_of(&r)?;
                 let spec = spec_input_schemas()?;
-                check(spec.len() == 6, || format!("SPEC §15.3 schemas: {spec:?}"))?;
+                check(spec.len() == tool_order().len(), || {
+                    format!("SPEC §15.3 schemas: {spec:?}")
+                })?;
                 for (name, schema) in spec {
                     let tool = listed(list, &name)?;
                     check(tool["inputSchema"] == schema, || {
@@ -800,7 +817,7 @@ fn cases() -> Vec<Case> {
             run: |cx| {
                 let mut m = cx.start(&[]);
                 let r = m.call(request(1, "tools/list", Some(json!({"_meta": meta()}))));
-                six_tools(result_of(&r)?)
+                all_tools(result_of(&r)?)
             },
         },
         Case {
@@ -1997,11 +2014,11 @@ fn cases() -> Vec<Case> {
                 let mut m = cx.session(&[])?;
                 let r = m.call(request(1, "resources/list", None));
                 error_of(&r, -32601)?;
-                let r = m.call(tool_call(2, "vinex_explain", json!({})));
+                let r = m.call(tool_call(2, "vinex_nosuch", json!({})));
                 let e = error_of(&r, -32602)?;
                 check(
                     e["message"].as_str().is_some_and(|m| {
-                        m.starts_with("unknown tool `vinex_explain`; the tools are vinex_eval")
+                        m.starts_with("unknown tool `vinex_nosuch`; the tools are vinex_eval")
                     }),
                     || format!("message: {r}"),
                 )?;
@@ -2755,8 +2772,15 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// The reading tools phase 3 serves, in order.
-const READ_TOOLS: [&str; 4] = ["vinex_eval", "vinex_get", "vinex_check", "vinex_inputs"];
+/// The reading tools, in order: M5 phase 3's, then M6's.
+const READ_TOOLS: [&str; 6] = [
+    "vinex_eval",
+    "vinex_get",
+    "vinex_check",
+    "vinex_inputs",
+    "vinex_explain",
+    "vinex_query",
+];
 
 /// `tools/list` lists [`READ_TOOLS`] in order, each with its `inputSchema`
 /// (SPEC §15.3), `readOnlyHint` and the envelope `outputSchema`.
@@ -2785,6 +2809,18 @@ fn read_tools(list: &Json) -> Outcome {
         json!({"type": "object",
                "properties": {"file": {"type": "string", "description": "A .vx or Markdown file under the root"}},
                "required": ["file"],
+               "additionalProperties": false}),
+        json!({"type": "object",
+               "properties": {
+                   "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+                   "name": {"type": "string", "description": "A value or table cell: \"ltv\", \"customers[2].mrr\""}},
+               "required": ["file", "name"],
+               "additionalProperties": false}),
+        json!({"type": "object",
+               "properties": {
+                   "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+                   "query": {"type": "string", "description": "A table expression: \"customers where seats > 20 sort by mrr desc select plan, mrr\""}},
+               "required": ["file", "query"],
                "additionalProperties": false}),
     ];
     for (name, schema) in READ_TOOLS.iter().zip(schemas) {
@@ -3088,7 +3124,7 @@ fn spec_input_schemas() -> Result<Vec<(String, Json)>, String> {
             out.len()
         ));
     }
-    for name in SIX {
+    for name in tool_order() {
         let n = out.iter().filter(|(t, _)| t == name).count();
         if n != 1 {
             return Err(format!("SPEC §15.3 has {n} blocks for `{name}`"));
@@ -3113,7 +3149,7 @@ fn scratch(id: &'static str) -> Cx {
 fn drift_2_spec_schemas_are_tools_lists() {
     let spec = spec_input_schemas().unwrap();
     let names: Vec<&str> = spec.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, SIX, "SPEC §15.3's blocks");
+    assert_eq!(names, tool_order(), "SPEC §15.3's blocks");
     let cx = scratch("drift-2");
     let mut m = cx.session(&[]).unwrap();
     let r = m.call(request(2, "tools/list", None));
@@ -3423,8 +3459,9 @@ fn drift_3_instructions_name_the_tools() {
     }
 }
 
-/// Drift test 4: after each tool's first mention, before the next tool's,
-/// the instructions give its command: `` (`vinex <command word>``.
+/// Drift test 4: after each tool's first mention (and the tools named with
+/// it), before the next tool's, the instructions give its command in
+/// parentheses: `` (`vinex <command word>`` or `` (…, `vinex <command word>``.
 #[test]
 fn drift_4_instructions_give_each_tools_command() {
     let text = printed_instructions().unwrap();
@@ -3433,10 +3470,20 @@ fn drift_4_instructions_give_each_tools_command() {
         let at = text
             .find(&format!("`{}`", t.name))
             .unwrap_or_else(|| panic!("the instructions don't name `{}`", t.name));
-        let after = &text[at + t.name.len() + 2..];
+        let mut after = &text[at + t.name.len() + 2..];
+        // Tools named together share one parenthesis:
+        // `` `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`) ``.
+        while let Some(rest) = after
+            .strip_prefix(" and `vinex_")
+            .or_else(|| after.strip_prefix(", `vinex_"))
+        {
+            after = &rest[rest.find('`').map_or(rest.len(), |i| i + 1)..];
+        }
         let span = &after[..after.find("`vinex_").unwrap_or(after.len())];
+        let group = span.find("(`vinex ").map_or("", |i| &span[i..]);
+        let group = &group[..group.find(')').map_or(group.len(), |i| i + 1)];
         assert!(
-            span.contains(&format!("(`vinex {word}")),
+            group.contains(&format!("`vinex {word}")),
             "`{}` isn't followed by (`vinex {word}…`) before the next tool: {span:?}",
             t.name
         );

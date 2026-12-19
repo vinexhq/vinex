@@ -1,0 +1,5 @@
+table u
+| a |
+| x |
+| - |
+n = ROWS(u)

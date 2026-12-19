@@ -11,6 +11,19 @@ Everything else found by fuzzing is fixed in M1a.
 None open. (Long operator chains, which overflowed the stack, were fixed by M1b's arena AST
 and explicit-stack evaluation.)
 
+## Known issues found outside fuzzing
+
+- **A very wide table row parses in quadratic time, and the parse can't be
+  interrupted.** One row of 128,000 `=sum(1)` cells (2.4 MB, release build, M1 Pro):
+  `check` takes 21.0 s and `fmt --check` 41.1 s; with `--timeout 2s`, `check` stops at
+  20.8 s and `fmt --check` at 20.4 s, because the limits are first checked after the
+  document's parse. A file of a few MB with one such row can therefore hold one
+  `vinex mcp` call past its 30 s default. The inputs the fuzz targets get (at most
+  4,096 bytes) are too small to show it. Found by M6 phase 4's review (`fmt` no longer
+  adds a quadratic term of its own: 10 rows of 32,000 cells take 3.0 s). **To fix
+  before the 0.1 contract freezes** (roadmap §13): charge the parse a step per cell, or
+  bound its cost per cell, so the limits stop it.
+
 ## Not fuzzed yet
 
 - **`set --write`.** The `calc` target covers the write engine, row completion and cell
@@ -29,10 +42,17 @@ and explicit-stack evaluation.)
 - **Seeds** that must survive a cold cache are committed in `fuzz/seeds/<target>/`; CI
   passes that directory as a second corpus, which libFuzzer reads but never writes. The
   `mcp` target's three seeds are one session each: 2025-11-25, 2026-07-28, and errors.
+  The `fmt` target's seeds are the layouts its rules have to get right: a messy file,
+  `pricing.vx`, an annotation on a continuation line, a confusable name, no version line,
+  CRLF endings (`crlf.vx`, kept as CRLF by `.gitattributes`), a byte order mark, an
+  indented Markdown fence, wide characters, widths just over the limits, a blank line
+  inside a declaration, and a table with no separator.
 - **Dictionaries** live next to the targets as `fuzz/<target>.dict` and CI passes them with
   `-dict=`. `markdown.dict` holds fence, container and vinex tokens so a cold corpus reaches
   vinex blocks quickly; `mcp.dict` holds the protocol's methods, keys and revisions, the
-  tools and their arguments, and the fuzz world's paths.
+  tools and their arguments, and the fuzz world's paths; `fmt.dict` holds table, annotation
+  and operator tokens, CRLF, a tab, a wide character, a byte order mark, and a cell and a
+  lead just over their width limits.
 
 ## The `mcp` target
 

@@ -16,10 +16,15 @@ you have them, otherwise the `vinex` command.
 - One-off: `vinex_eval` with {\"expr\": \"1200 USD * 1.07^3\"}
   (`vinex eval \"1200 USD * 1.07^3\"`).
 - Models and data live in `.vx` files: read results with `vinex_get`
-  (`vinex get`), try scenarios with `vinex_set` and its `get` list
-  (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
-  mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
-  (`vinex calc`) after editing a file.
+  (`vinex get`), see how one is computed with `vinex_explain`
+  (`vinex explain`), filter and sort a table with `vinex_query`
+  (`vinex query`), list inputs with `vinex_inputs` (`vinex inputs`), and find
+  mistakes with `vinex_check` (`vinex check`).
+- Try scenarios with `vinex_set` and its `get` list (`vinex set --get`).
+- Change a file with `vinex_set` and `write`, add and remove table rows with
+  `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`), then run
+  `vinex_calc` (`vinex calc`) to update its results; `vinex_fmt`
+  (`vinex fmt`) lays it out.
 - Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
 - A month is 1/12 of a year (30.436875 days); for calendar months use
   `EDATE(date, n)`.
@@ -160,6 +165,101 @@ pub const TOOLS: &[Tool] = &[
         cli: "vinex inputs <file>",
         run: run_inputs,
     },
+    Tool {
+        name: "vinex_explain",
+        title: "Explain a value",
+        description: "Show how one value or table cell of a .vx or Markdown file under the root is computed: its formula, the formula with the values it read, and its value, computed exactly. Returns vinex's JSON report (schema 1); explain a name in reads to go further.",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "name": {"type": "string", "description": "A value or table cell: \"ltv\", \"customers[2].mrr\""}
+  },
+  "required": ["file", "name"],
+  "additionalProperties": false}"#,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex explain <file> <name>",
+        run: run_explain,
+    },
+    Tool {
+        name: "vinex_query",
+        title: "Query a table",
+        description: "Evaluate a table expression (where, sort by, limit, select) on a .vx or Markdown file under the root, computed exactly. Returns vinex's JSON report (schema 1): the table, and source with the declared rows it came from, to use with vinex_set or vinex_delete.",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "query": {"type": "string", "description": "A table expression: \"customers where seats > 20 sort by mrr desc select plan, mrr\""}
+  },
+  "required": ["file", "query"],
+  "additionalProperties": false}"#,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex query <file> <query>",
+        run: run_query,
+    },
+    Tool {
+        name: "vinex_add",
+        title: "Add a table row",
+        description: "Append one row to a table of a .vx or Markdown file under the root and save the file. Refused if it would make a value or cell an error, unless force. Then run vinex_calc to update its # => results. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "table": {"type": "string", "description": "A table of the file: \"customers\""},
+    "cells": {"type": "object", "additionalProperties": {"type": "string"}, "minProperties": 1,
+              "description": "Column → value, both text: {\"plan\": \"startup\", \"seats\": \"5\"}; a computed column only as an override, \"= 600 USD/month\""},
+    "force": {"type": "boolean", "default": false, "description": "Write even if the new row makes a value or cell an error"}
+  },
+  "required": ["file", "table", "cells"],
+  "additionalProperties": false}"#,
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+        cli: "vinex add <file> <table> <column>=<value>… [--force]",
+        run: run_add,
+    },
+    Tool {
+        name: "vinex_delete",
+        title: "Delete table rows",
+        description: "Delete a row, named by number or condition, from a table of a .vx or Markdown file under the root and save the file; all deletes every row the condition matches. Refused if it would make a value or cell an error, unless force. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "rows": {"type": "string", "description": "A row by number or condition: \"customers[2]\", \"customers[plan == \\\"team\\\"]\""},
+    "all": {"type": "boolean", "default": false, "description": "Delete every row the condition matches (otherwise it must match one)"},
+    "force": {"type": "boolean", "default": false, "description": "Write even if deleting makes a value or cell an error"}
+  },
+  "required": ["file", "rows"],
+  "additionalProperties": false}"#,
+        read_only: false,
+        destructive: true,
+        idempotent: false,
+        cli: "vinex delete <file> <rows> [--all] [--force]",
+        run: run_delete,
+    },
+    Tool {
+        name: "vinex_fmt",
+        title: "Format a file",
+        description: "Lay a .vx or Markdown file under the root out canonically (aligned = and # =>, padded tables) without changing what it means, and save it; with check, write nothing and list the lines that would change. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "check": {"type": "boolean", "default": false, "description": "Write nothing; list the lines that would change"}
+  },
+  "required": ["file"],
+  "additionalProperties": false}"#,
+        read_only: false,
+        destructive: true,
+        idempotent: true,
+        cli: "vinex fmt <file> [--check]",
+        run: run_fmt,
+    },
 ];
 
 /// Every tool's `outputSchema`: the report envelope (schema 1).
@@ -262,14 +362,20 @@ pub fn call(
             crate::limits::show_size(out_limit)
         );
         let file = args.get("file").and_then(Json::as_str);
+        let mut e = commands::resource_json(&msg, file);
+        // A query's table is never cut: the way out is a smaller query.
+        if t.name == "vinex_query" {
+            e["hint"] = json!("the table is never cut; narrow the query with `select` and `limit`");
+        }
         out = Output::buffer(usize::MAX);
-        commands::print_envelope(&mut out, &[commands::resource_json(&msg, file)], &[], &[]);
+        commands::print_envelope(&mut out, &[e], &[], &[]);
     }
     Some(report(out))
 }
 
 /// Checks `args` against the tool's `inputSchema` (SPEC §15.4), in this
-/// order: an unknown argument, a missing one, a wrong type, an empty list.
+/// order: an unknown argument, a missing one, a wrong type, an empty list
+/// or object.
 /// `Err`: the `usage` error's message and hint.
 fn check_arguments(t: &Tool, args: &Map<String, Json>) -> Result<(), (String, String)> {
     let schema = t.schema();
@@ -302,6 +408,10 @@ fn check_arguments(t: &Tool, args: &Map<String, Json>) -> Result<(), (String, St
                 format!("`{k}` is empty"),
                 "give at least one name or expression".into(),
             ));
+        }
+        let min = props[k]["minProperties"].as_u64().unwrap_or(0);
+        if v.as_object().is_some_and(|o| (o.len() as u64) < min) {
+            return Err((format!("`{k}` is empty"), "give at least one column".into()));
         }
     }
     Ok(())
@@ -535,6 +645,60 @@ fn run_inputs(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order
     commands::inputs(out, Surface::Mcp, FileArg::Request(&file), true);
 }
 
+fn run_explain(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let name = text(args, "name").unwrap_or_default();
+    commands::explain(out, Surface::Mcp, FileArg::Request(&file), name, true);
+}
+
+fn run_query(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let query = text(args, "query").unwrap_or_default();
+    commands::query(out, Surface::Mcp, FileArg::Request(&file), query, true);
+}
+
+fn run_add(out: &mut Output, root: &Root, args: &Map<String, Json>, order: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let table = text(args, "table").unwrap_or_default();
+    let cells = pairs(args, order, "cells");
+    let force = args.get("force").and_then(Json::as_bool).unwrap_or(false);
+    let file = FileArg::Request(&file);
+    commands::add(out, Surface::Mcp, file, table, &cells, force, true);
+}
+
+fn run_delete(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let rows = text(args, "rows").unwrap_or_default();
+    let flag = |k: &str| args.get(k).and_then(Json::as_bool).unwrap_or(false);
+    let file = FileArg::Request(&file);
+    commands::delete(
+        out,
+        Surface::Mcp,
+        file,
+        rows,
+        flag("all"),
+        flag("force"),
+        true,
+    );
+}
+
+fn run_fmt(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let check = args.get("check").and_then(Json::as_bool).unwrap_or(false);
+    let files = [FileArg::Request(&file)];
+    commands::fmt(out, Surface::Mcp, &files, check, true);
+}
+
 /// A report's bytes and whether its `ok` is false.
 fn report(out: Output) -> (Vec<u8>, bool) {
     let bytes = out.into_json();
@@ -604,6 +768,101 @@ mod tests {
                 Some("its arguments are expr (text) and file (text)")
             )
         );
+    }
+
+    #[test]
+    fn explaining_an_expression_hints_the_mcp_call_for_it() {
+        let (r, is_error) = run(
+            "vinex_explain",
+            json!({"file": "pricing.vx", "name": "ltv * \"x\""}),
+        );
+        assert!(is_error);
+        assert_eq!(
+            usage(&r),
+            (
+                "explain takes a value or a table cell, not an expression",
+                Some(r#"call vinex_eval with {"expr": "ltv * \"x\"", "file": "pricing.vx"}"#)
+            )
+        );
+    }
+
+    #[test]
+    fn querying_what_is_not_a_table_hints_the_mcp_call_to_read_it() {
+        let (r, is_error) = run(
+            "vinex_query",
+            json!({"file": "pricing.vx", "query": "ltv * 2"}),
+        );
+        assert!(is_error);
+        assert_eq!(
+            usage(&r),
+            (
+                "`ltv * 2` is a number, not a table",
+                Some(r#"call vinex_get with {"file": "pricing.vx", "names": ["ltv * 2"]}"#)
+            )
+        );
+    }
+
+    #[test]
+    fn explain_keeps_the_first_1000_reads_and_counts_the_rest() {
+        let s = scratch();
+        let mut text = String::from("# vinex 0.1\n");
+        for i in 0..1005 {
+            text.push_str(&format!("a{i} = {i}\n"));
+        }
+        let sum: Vec<String> = (0..1005).map(|i| format!("a{i}")).collect();
+        text.push_str(&format!("x = {}\n", sum.join(" + ")));
+        std::fs::write(s.0.join("many.vx"), text).unwrap();
+        let args = json!({"file": "many.vx", "name": "x"});
+        let root = Root::scratch(&s.0);
+        let (bytes, is_error) = call(
+            "vinex_explain",
+            args.as_object().unwrap(),
+            &Order::new(),
+            &root,
+            usize::MAX,
+        )
+        .unwrap();
+        assert!(!is_error);
+        let raw = String::from_utf8(bytes).unwrap();
+        let r: Json = serde_json::from_str(&raw).unwrap();
+        let x = &r["explain"];
+        assert_eq!(x["reads"].as_array().unwrap().len(), 1000);
+        assert_eq!(x["reads"][999]["name"], "a999");
+        assert_eq!(x["reads_omitted"], 5);
+        assert!(raw.contains(r#"}],"reads_omitted":5,"section":"#), "{raw}");
+        // What was asked for is never cut.
+        assert!(x["substituted"]
+            .as_str()
+            .unwrap()
+            .ends_with("1,003 + 1,004"));
+    }
+
+    #[test]
+    fn fmt_keeps_the_first_1000_changes_and_counts_the_rest() {
+        let s = scratch();
+        let mut text = String::from("# vinex 0.1\n");
+        for i in 0..1005 {
+            text.push_str(&format!("a{i}=1\n\n"));
+        }
+        std::fs::write(s.0.join("many.vx"), text).unwrap();
+        let args = json!({"file": "many.vx", "check": true});
+        let root = Root::scratch(&s.0);
+        let (bytes, is_error) = call(
+            "vinex_fmt",
+            args.as_object().unwrap(),
+            &Order::new(),
+            &root,
+            usize::MAX,
+        )
+        .unwrap();
+        assert!(!is_error);
+        let raw = String::from_utf8(bytes).unwrap();
+        let r: Json = serde_json::from_str(&raw).unwrap();
+        let f = &r["files"][0];
+        assert_eq!(f["changes"].as_array().unwrap().len(), 1000);
+        assert_eq!(f["changes"][999]["new"], "a999 = 1");
+        assert_eq!(f["changes_omitted"], 5);
+        assert!(raw.contains(r#"}],"changes_omitted":5,"file":"#), "{raw}");
     }
 
     #[test]
@@ -731,6 +990,16 @@ mod tests {
                 ("nothing to set: give assignments or rates", None)
             );
         }
+    }
+
+    #[test]
+    fn empty_cells_are_refused_before_the_file_is_read() {
+        let args = json!({"file": PANIC_IF_READ, "table": "customers", "cells": {}});
+        let (r, _) = run("vinex_add", args);
+        assert_eq!(
+            usage(&r),
+            ("`cells` is empty", Some("give at least one column"))
+        );
     }
 
     #[test]

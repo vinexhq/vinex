@@ -1,0 +1,8 @@
+# vinex 0.1
+opening = 10_000 USD
+
+table cash
+| month: date | flow: USD | balance = prev(balance) ?? opening + flow |
+| ----------- | --------: | ----------------------------------------: |
+| 2027-01-01  |     -5000 |                                 5,000 USD |
+| 2027-02-01  |      1200 |                                 6,200 USD |
