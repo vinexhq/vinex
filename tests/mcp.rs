@@ -2756,12 +2756,13 @@ fn cases() -> Vec<Case> {
 }
 
 /// The reading tools, in order: M5 phase 3's, then M6's.
-const READ_TOOLS: [&str; 5] = [
+const READ_TOOLS: [&str; 6] = [
     "vinex_eval",
     "vinex_get",
     "vinex_check",
     "vinex_inputs",
     "vinex_explain",
+    "vinex_query",
 ];
 
 /// `tools/list` lists [`READ_TOOLS`] in order, each with its `inputSchema`
@@ -2797,6 +2798,12 @@ fn read_tools(list: &Json) -> Outcome {
                    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
                    "name": {"type": "string", "description": "A value or table cell: \"ltv\", \"customers[2].mrr\""}},
                "required": ["file", "name"],
+               "additionalProperties": false}),
+        json!({"type": "object",
+               "properties": {
+                   "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+                   "query": {"type": "string", "description": "A table expression: \"customers where seats > 20 sort by mrr desc select plan, mrr\""}},
+               "required": ["file", "query"],
                "additionalProperties": false}),
     ];
     for (name, schema) in READ_TOOLS.iter().zip(schemas) {

@@ -17,7 +17,8 @@ you have them, otherwise the `vinex` command.
   (`vinex eval \"1200 USD * 1.07^3\"`).
 - Models and data live in `.vx` files: read results with `vinex_get`
   (`vinex get`), see how one is computed with `vinex_explain`
-  (`vinex explain`), try scenarios with `vinex_set` and its `get` list
+  (`vinex explain`), filter and sort a table with `vinex_query`
+  (`vinex query`), try scenarios with `vinex_set` and its `get` list
   (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
   mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
   (`vinex calc`) after editing a file.
@@ -179,6 +180,24 @@ pub const TOOLS: &[Tool] = &[
         cli: "vinex explain <file> <name>",
         run: run_explain,
     },
+    Tool {
+        name: "vinex_query",
+        title: "Query a table",
+        description: "Evaluate a table expression (where, sort by, limit, select) on a .vx or Markdown file under the root, computed exactly. Returns vinex's JSON report (schema 1): the table, and source with the declared rows it came from, to use with vinex_set or vinex_delete.",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "query": {"type": "string", "description": "A table expression: \"customers where seats > 20 sort by mrr desc select plan, mrr\""}
+  },
+  "required": ["file", "query"],
+  "additionalProperties": false}"#,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        cli: "vinex query <file> <query>",
+        run: run_query,
+    },
 ];
 
 /// Every tool's `outputSchema`: the report envelope (schema 1).
@@ -281,8 +300,13 @@ pub fn call(
             crate::limits::show_size(out_limit)
         );
         let file = args.get("file").and_then(Json::as_str);
+        let mut e = commands::resource_json(&msg, file);
+        // A query's table is never cut: the way out is a smaller query.
+        if t.name == "vinex_query" {
+            e["hint"] = json!("the table is never cut; narrow the query with `select` and `limit`");
+        }
         out = Output::buffer(usize::MAX);
-        commands::print_envelope(&mut out, &[commands::resource_json(&msg, file)], &[], &[]);
+        commands::print_envelope(&mut out, &[e], &[], &[]);
     }
     Some(report(out))
 }
@@ -562,6 +586,14 @@ fn run_explain(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Orde
     commands::explain(out, Surface::Mcp, FileArg::Request(&file), name, true);
 }
 
+fn run_query(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let query = text(args, "query").unwrap_or_default();
+    commands::query(out, Surface::Mcp, FileArg::Request(&file), query, true);
+}
+
 /// A report's bytes and whether its `ok` is false.
 fn report(out: Output) -> (Vec<u8>, bool) {
     let bytes = out.into_json();
@@ -645,6 +677,22 @@ mod tests {
             (
                 "explain takes a value or a table cell, not an expression",
                 Some(r#"call vinex_eval with {"expr": "ltv * \"x\"", "file": "pricing.vx"}"#)
+            )
+        );
+    }
+
+    #[test]
+    fn querying_what_is_not_a_table_hints_the_mcp_call_to_read_it() {
+        let (r, is_error) = run(
+            "vinex_query",
+            json!({"file": "pricing.vx", "query": "ltv * 2"}),
+        );
+        assert!(is_error);
+        assert_eq!(
+            usage(&r),
+            (
+                "`ltv * 2` is a number, not a table",
+                Some(r#"call vinex_get with {"file": "pricing.vx", "names": ["ltv * 2"]}"#)
             )
         );
     }

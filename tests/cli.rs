@@ -3969,7 +3969,8 @@ you have them, otherwise the `vinex` command.
   (`vinex eval \"1200 USD * 1.07^3\"`).
 - Models and data live in `.vx` files: read results with `vinex_get`
   (`vinex get`), see how one is computed with `vinex_explain`
-  (`vinex explain`), try scenarios with `vinex_set` and its `get` list
+  (`vinex explain`), filter and sort a table with `vinex_query`
+  (`vinex query`), try scenarios with `vinex_set` and its `get` list
   (`vinex set --get`), list inputs with `vinex_inputs` (`vinex inputs`), find
   mistakes with `vinex_check` (`vinex check`), and run `vinex_calc`
   (`vinex calc`) after editing a file.
@@ -3982,7 +3983,7 @@ you have them, otherwise the `vinex` command.
 
 #[test]
 fn agent_instructions_prints_the_snippet() {
-    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 18);
+    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 19);
     let (code, out, err) = vinex(&["agent-instructions"]);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out, format!("{AGENT_INSTRUCTIONS}\n"));
