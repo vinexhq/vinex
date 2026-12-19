@@ -167,3 +167,59 @@ Handover).
   nightly or cargo-fuzz needed): 5.8 s cold in its own target directory, 0.1–0.4 s warm
   plus re-checking `vinex` after a change; with the old `e.insert` restored it fails with
   the E0609 that broke CI's fuzz job.
+
+## Fix re-review
+
+- **Reviewer:** the same reviewer agent (Claude Opus 5.5), scoped re-review
+- **Fix range:** eceaa57..684a515 (`git diff a94ff88..684a515`); Resolution and Handover in 7709db3
+- **Date:** 2026-12-19
+- **Method:** `cargo build`, then the original scenarios through the binary on scratch copies, plus regression scenarios for the three areas named. Heavy timings not repeated (S4's numbers are the author's).
+
+### Original findings
+- **B1: closed.** `lh.vx` `add t a=5` gives exit 2 with `affects: l[1]` and the file unchanged. `lh2.vx` `delete 't[1]'` is refused the same way. A cell list (`b = [10 / (SUM(t.a) - a - 3)]`, delete `t[1]`) is refused as `t[2].b[1]`, which is right: old row 3 becomes the error, and old row 2's existing error is not reported. The fix opens R1 below.
+- **S1: closed.** `rl3.vx` `add t a=2` exits 0 and writes. `rl4.vx` `delete 't[1]' --json` gives `ok: true`, `errors: []`, `written: true`.
+- **S2: closed.** Each was refused with exit 2, `` error[limit]: `x.vx` would be larger than 50 MB, the most vinex reads; nothing was written ``, and the file byte-identical:
+  - `add` 949 bytes under the limit with a 1,000-character value (text and `--json`, `line`/`col` null);
+  - `set --write` with the same value;
+  - `calc` adding 30 annotations to a file 269 bytes under the limit.
+
+  The `-` paths aren't covered (R2).
+- **S3: closed.** `delete - 'customers[plan == "zz"]' --all --json` now has `content` and `"stdout": true`.
+- **S4: closed on the author's numbers.** 1.13–1.25× `get`, 1.46 GB, from evaluating the read document minus the rows. Not re-timed. I looked for a case where `Doc::remove_rows` and a re-parse disagree in what `delete` reports and found none:
+  - forced deletes on `team.vx` (`not-found` at 7:12 in the written file) and a Markdown block (`n.md:9:5`, right line);
+  - a table with no separator, where the inserted separator keeps the remaining rows as read (`ns.vx:6:5`);
+  - prev()/`ROW()`, units inferred across rows, decimal-comma cells, a pre-existing `rate-conflict`.
+
+  The convention and invisible-character warnings are given once per column at the first cell. After deleting that cell's row, a re-parse would move the warning to the next such cell and the patched document drops it. `delete` never prints the edited file's warnings, so nobody sees the difference. The `too-many-rows` cut-off (10,000,000 rows) would also differ, but a file that size is near the 50 MB limit; I didn't test it.
+- **N1: closed.** `ps2.vx` `delete 'customers[1]' --json` now gives `"line":23`, `"names":["customers[1].mrr"]`. `rename` matches the table name followed by `[`, so other tables and value names are left alone (`c` vs `customers` checked by reading the code).
+- **N2: closed.** Wording verdicts:
+  - `` `e` has no rows `` and `` e[1]: `e` has no rows ``: accept. `--all` on an empty table gives `deleted no rows of e`, exit 0, which is consistent.
+  - `` the row is empty; name one, like `t[2]` or `t[name == "x"]` ``: accept.
+  - `` `customers.mrr` is a column; name a row: `customers[2]` ``: accept.
+  - `` hint: to write a formula, write `since= =d` ``: accept. It also matches `set`'s form.
+- **N3: closed.** The 7-file commits are recorded as a deviation, the README names the four commands, and the fuzz-crate check was measured and left to the coordinator.
+
+### New findings
+
+**R1, should-fix (a regression from the B1 fix): an existing error that moves inside a list is reported as new, so harmless edits are refused.** List errors are keyed by value name and path (`l[3]`), and the path isn't followed through the edit. Every error a column list carries changes index when a row before it is deleted, or when an add changes a sorted order.
+
+```
+# vinex 0.1
+table t
+| a | b = 10 / (a - 3) |
+| - | ---------------- |
+| 1 | |
+| 2 | |
+| 3 | |
+| 4 | |
+
+l = t.b
+```
+`check` before: `affects: l[3], t[3].b`. `delete lp.vx 't[1]'` gives exit 2: `affects: l[2] (through t[2].b)`, `deleting this row from t would make 1 value an error`. The only error is the same `div-zero` in the same cell, now row 2, and the cell itself is correctly matched as not new. With `--force` it writes and exits 1. `add` too: with `top = (t sort by a desc).b` over rows `1` and `3`, `add t a=9` is refused (`affects: top[2] (through t[2].b)`), though `top[1]` held that error before.
+
+Fix suggestion: an item error that comes through a cell (the `through t[k].c` chain `check` already finds) should be matched by that cell under `RowMap`, not by its index in the list. Or compare each value's list errors as a count per code and origin, not per path. Keep a test for both scenarios.
+
+**R2, nit: the 50 MB check is only in `save`, so `-` still prints a document vinex can't read back.** `add - t a=<1,000 z> < h0.vx` (h0.vx 949 bytes under the limit) gives exit 0 and 52,428,856 bytes on stdout, which `vinex check -` then refuses as `limit`. `calc -` and `set - --write` take the same path. Either refuse there too, or say in SPEC §14.6 "Size" that `-` output is not bounded.
+
+### Verdict
+B1, S1–S4 and N1–N3 are closed. R1 (should-fix) needs a fix and a scoped re-check. R2 is a nit.
