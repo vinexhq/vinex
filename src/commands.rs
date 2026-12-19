@@ -3686,7 +3686,7 @@ pub fn add(
     };
     let mut after = Evaluator::new(&after_doc);
     let rows = crate::edit::RowMap::Added { table: t, row: n };
-    let new = crate::edit::new_errors(&before, &after, &rows);
+    let new = crate::edit::new_errors(&before, &after, &rows, &|l| map.back(l));
     drop(before);
     if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
@@ -3982,7 +3982,7 @@ pub fn delete(
         table: t,
         rows: found.clone(),
     };
-    let new = crate::edit::new_errors(&before, &after, &rows_map);
+    let new = crate::edit::new_errors(&before, &after, &rows_map, &|l| map.back(l));
     drop(before);
     let (shown, left) = cap(found.len(), out.caps());
     let numbers: Vec<String> = found[..shown].iter().map(|r| (r + 1).to_string()).collect();

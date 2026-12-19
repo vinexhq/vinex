@@ -4430,3 +4430,16 @@ fn add_refuses_a_row_that_makes_a_list_hold_an_error() {
     assert!(err.contains("would make 1 value an error"), "{err}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }
+
+#[test]
+fn an_error_the_file_had_does_not_refuse_an_edit_that_moves_its_lines() {
+    // `rate-conflict` cites the rates' lines; adding a row above moves them.
+    let text = "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n\nrate EUR = 1.1 USD\nrate GBP = 1.2 EUR\nrate USD = 0.5 GBP\nx = 1\n";
+    let path = temp_copy("moved-static.vx", text);
+    let file = path.to_str().unwrap();
+    let (exit, out, err) = vinex(&["add", file, "t", "a=2"]);
+    assert_eq!((exit, out.as_str()), (0, "added row 2 to t\n"), "{err}");
+    let (exit, _, err) = vinex(&["delete", file, "t[1]"]);
+    assert_eq!(exit, 0, "{err}");
+    assert!(!err.contains("error"), "{err}");
+}

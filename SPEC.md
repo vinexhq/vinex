@@ -2663,7 +2663,11 @@ several), hint `to write it anyway, give --force`, exit 2. In text the errors
 come first and the refusal last; in JSON the refusal is `errors[0]`. `--force`
 writes anyway, and the exit code is then 1. Positions are in the file as it is
 when the command ends; an error in a new row that wasn't written has no
-position and is named by its cell (`staff[3].rate`). Only errors are compared:
+position and is named by its cell (`staff[3].rate`). A value or cell holding
+an error in a list counts, named by its path (`l[1]`, `t[2].b[1]`), as
+[§14.4](#144-exit-codes) counts it. A static error the file had is matched
+by its code, the name it is reported for and its line, followed through the
+edit, never by its message (`rate-conflict` cites lines). Only errors are compared:
 a value that reads the table by position (`staff[1].cost`) and now reads
 another row is not reported.
 

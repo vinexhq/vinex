@@ -41,9 +41,14 @@ pub struct Before {
     /// Each grid cell that is an error or holds one: its grid's name, row,
     /// column and the path in it (`""`, `"[2]"`).
     grids: HashSet<(String, usize, usize, String)>,
-    /// The static errors, by code and message, and how many of each.
-    statics: HashMap<(String, String), usize>,
+    /// The static errors, by code, name and line (a message can cite
+    /// lines, which an edit moves: `rate-conflict`), and how many of each.
+    statics: HashMap<StaticKey, usize>,
 }
+
+/// A static error as the comparison knows it: its code, the name it is
+/// reported for, and its line in the file as read.
+type StaticKey = (String, Option<String>, usize);
 
 /// A table of the file as read, found by name: its index, its columns by
 /// name, and its cells (row, column, the path in the cell: `""` for the
@@ -147,7 +152,7 @@ pub fn errors_before(ev: &Evaluator) -> Before {
     }
     for d in doc.diags.iter().filter(|d| d.sev == Sev::Error) {
         *b.statics
-            .entry((d.code.clone(), d.msg.clone()))
+            .entry((d.code.clone(), d.name.clone(), d.line))
             .or_default() += 1;
     }
     b
@@ -156,8 +161,15 @@ pub fn errors_before(ev: &Evaluator) -> Before {
 /// The values and cells of the file after the edit (`after`) that are
 /// errors or hold one and weren't or didn't before (`before`), with a cell
 /// of a row the edit added always new; and the static errors `after`'s
-/// file gains.
-pub fn new_errors(before: &Before, after: &Evaluator, rows: &RowMap) -> Vec<NewError> {
+/// file gains: one is the one it was when its code and name are, at its
+/// line as read (`back` maps a line of `after`'s file to it; `None` for a
+/// line the edit wrote).
+pub fn new_errors(
+    before: &Before,
+    after: &Evaluator,
+    rows: &RowMap,
+    back: &dyn Fn(usize) -> Option<usize>,
+) -> Vec<NewError> {
     let mut out = Vec::new();
     let doc = after.doc;
     each_error(after, |place, path, e| {
@@ -192,10 +204,10 @@ pub fn new_errors(before: &Before, after: &Evaluator, rows: &RowMap) -> Vec<NewE
     if out_of() {
         return out;
     }
-    // A static error is the one it was when its code and message are.
     let mut had = before.statics.clone();
     for d in doc.diags.iter().filter(|d| d.sev == Sev::Error) {
-        match had.get_mut(&(d.code.clone(), d.msg.clone())) {
+        let was = back(d.line).and_then(|l| had.get_mut(&(d.code.clone(), d.name.clone(), l)));
+        match was {
             Some(n) if *n > 0 => *n -= 1,
             _ => out.push(NewError::Static(d.clone())),
         }
@@ -376,7 +388,27 @@ total    = SUM(staff.cost)            # => 1,300 USD
         };
         let (bd, ad) = (doc(before), doc(after));
         let (be, ae) = (Evaluator::new(&bd), Evaluator::new(&ad));
-        new_errors(&errors_before(&be), &ae, &rows)
+        // The lines the edit inserts or removes, from the table as read.
+        let lines = before.lines().count();
+        let map = match &rows {
+            RowMap::Added { table, .. } => {
+                let t = &bd.tables[*table];
+                let last = t
+                    .rows
+                    .last()
+                    .map_or(t.sep.unwrap_or(t.header), |r| r[0].line);
+                LineMap::new(lines, vec![last + 1], Vec::new())
+            }
+            RowMap::Deleted { table, rows } => {
+                let t = &bd.tables[*table];
+                LineMap::new(
+                    lines,
+                    Vec::new(),
+                    rows.iter().map(|&r| t.rows[r][0].line).collect(),
+                )
+            }
+        };
+        new_errors(&errors_before(&be), &ae, &rows, &|l| map.back(l))
             .into_iter()
             .map(|e| match e {
                 NewError::Value(name, Value::Error(x)) => {
@@ -478,6 +510,29 @@ total    = SUM(staff.cost)            # => 1,300 USD
         let after = insert_line(TEAM, 7, "| cy | 10 | 1 | |");
         let found = compare_with(TEAM, &after, RowMap::Added { table: 0, row: 2 }, 2);
         assert!(found.contains(&"static limit 7".to_string()), "{found:?}");
+    }
+
+    #[test]
+    fn a_static_error_whose_lines_moved_is_not_new() {
+        // `rate-conflict`'s message cites the rates' lines, which move.
+        let before = "# vinex 0.1\ntable t\n| a |\n| - |\n| 1 |\n\nrate EUR = 1.1 USD\nrate GBP = 1.2 EUR\nrate USD = 0.5 GBP\nx = 1\n";
+        let after = insert_line(before, 6, "| 2 |");
+        assert_eq!(
+            compare(before, &after, RowMap::Added { table: 0, row: 1 }),
+            Vec::<String>::new()
+        );
+        let after = before.replace("| 1 |\n", "");
+        assert_eq!(
+            compare(
+                before,
+                &after,
+                RowMap::Deleted {
+                    table: 0,
+                    rows: vec![0]
+                }
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
