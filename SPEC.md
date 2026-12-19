@@ -2632,7 +2632,8 @@ must give a table (`where`, `sort by`, `limit`, `select`, [§9.6](#96-table-oper
 anything else is `error[usage]`, exit 2, naming its type as JSON does, with the
 `get` command to read it (`` `ltv` is a number, not a table ``, hint
 `` read it with `vinex get pricing.vx ltv` ``; the file and the expression quoted
-for a POSIX shell unless they are plain words). Errors, warnings and the exit code
+for a POSIX shell unless they are plain words, after `--` when one starts with `-`,
+and with `--markdown` for stdin read as Markdown). Errors, warnings and the exit code
 as `get`. The table is printed on stdout as `get` prints a table: one space
 each side of a cell, each column as wide as its widest cell or header in
 display width (as [§12.3](#123-message-format) lines up carets: an East Asian

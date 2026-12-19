@@ -1359,11 +1359,27 @@ pub fn query(out: &mut Output, surface: Surface, arg: FileArg, expr: &str, json:
         }
         let msg = format!("`{name}` is a {}, not a table", v.type_name());
         let hint = match surface {
-            Surface::Cli => format!(
-                "read it with `vinex get {} {}`",
-                shell_word(&file.display),
-                shell_word(name)
-            ),
+            Surface::Cli => {
+                // A command that runs: stdin read as Markdown is read so
+                // again, and an argument starting with `-` (stdin aside)
+                // comes after `--`, not read as an option.
+                let markdown = if file.display == "-" && stdin_markdown() {
+                    "--markdown "
+                } else {
+                    ""
+                };
+                let dash = |a: &str| a.starts_with('-') && a != "-";
+                let end = if dash(&file.display) || dash(name) {
+                    "-- "
+                } else {
+                    ""
+                };
+                format!(
+                    "read it with `vinex get {markdown}{end}{} {}`",
+                    shell_word(&file.display),
+                    shell_word(name)
+                )
+            }
             Surface::Mcp => format!(
                 "call vinex_get with {{\"file\": {}, \"names\": [{}]}}",
                 json!(file.display),

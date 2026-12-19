@@ -4363,3 +4363,53 @@ fn query_reports_stale_annotations_as_get_does() {
         "{out}"
     );
 }
+
+#[test]
+fn query_refusal_hints_a_get_command_that_runs() {
+    // A leading `-` would be read as an option: `--` comes first.
+    let f = temp_copy("query-dash.vx", EXPLAINED);
+    let out = common::vinex(["query", "query-dash.vx", "--", "-rate"])
+        .dir(f.parent().unwrap())
+        .run();
+    assert_eq!(out.code, Some(2), "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        "error[usage]: `-rate` is a number, not a table\n  hint: read it with `vinex get -- query-dash.vx -rate`\n"
+    );
+    let f = temp_copy("-dash.vx", EXPLAINED);
+    let out = common::vinex(["query", "--", "-dash.vx", "rate"])
+        .dir(f.parent().unwrap())
+        .run();
+    assert_eq!(
+        out.stderr,
+        "error[usage]: `rate` is a number, not a table\n  hint: read it with `vinex get -- -dash.vx rate`\n"
+    );
+    // Stdin read as Markdown is read so again.
+    let md = "# Notes\n\n```vinex\nhourly = 50 USD/h\n```\n";
+    let out = common::vinex(["query", "--markdown", "-", "hourly"])
+        .stdin(md.as_bytes())
+        .run();
+    assert_eq!(
+        out.stderr,
+        "error[usage]: `hourly` is a number, not a table\n  hint: read it with `vinex get --markdown - hourly`\n"
+    );
+    // The hints run.
+    let out = common::vinex(["get", "--markdown", "-", "hourly"])
+        .stdin(md.as_bytes())
+        .run();
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "50 USD/h\n"),
+        "{}",
+        out.stderr
+    );
+    let out = common::vinex(["get", "--", "-dash.vx", "-rate"])
+        .dir(f.parent().unwrap())
+        .run();
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), "-5\n"),
+        "{}",
+        out.stderr
+    );
+}
