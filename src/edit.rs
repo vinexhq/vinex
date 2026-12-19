@@ -1,0 +1,283 @@
+//! What `add` and `delete` share: the before/after comparison that refuses
+//! an edit making a value or cell an error (SPEC §14.1, "add and delete, no
+//! new errors"), and row edits.
+
+use crate::doc::{Diag, Sev};
+use crate::eval::Evaluator;
+use crate::value::Value;
+use std::collections::HashMap;
+
+/// How the rows of the edited table move between the file before the edit
+/// and after it. Every other table keeps its rows.
+pub enum RowMap {
+    /// Row `row` (0-based) of table `table` is new; the rows before it
+    /// keep their numbers.
+    Added { table: usize, row: usize },
+    /// These rows (0-based, ascending) of table `table` are gone; the rows
+    /// after each move up.
+    Deleted { table: usize, rows: Vec<usize> },
+}
+
+/// A value or cell the edit would make an error, or a static error it would
+/// add to the file.
+#[derive(Debug)]
+pub enum NewError {
+    /// Its name (`ana_cost`, `staff[3].rate`) and the error, located in the
+    /// file after the edit.
+    Value(String, Value),
+    /// A static error of the file after the edit, at its line there.
+    Static(Diag),
+}
+
+/// The values and cells of the file after the edit (`after`) that are
+/// errors and weren't before (`before`), with a cell of a row the edit
+/// added always new; and the static errors `after`'s file gains.
+pub fn new_errors(before: &Evaluator, after: &Evaluator, rows: &RowMap) -> Vec<NewError> {
+    let error = |v: &Value| matches!(v, Value::Error(_));
+    // Out of a resource, the caller reports it (nothing is written).
+    let out_of = || crate::limits::exceeded().is_some();
+    let mut out = Vec::new();
+    for (i, d) in after.doc.values.iter().enumerate() {
+        if out_of() {
+            return out;
+        }
+        let v = after.value(i);
+        if !error(&v) {
+            continue;
+        }
+        let was = before.doc.value_idx.get(&d.name).map(|&j| before.value(j));
+        if !was.is_some_and(|w| error(&w)) {
+            out.push(NewError::Value(d.name.clone(), v));
+        }
+    }
+    for (t, table) in after.doc.tables.iter().enumerate() {
+        let was_t = before.doc.table_idx.get(&table.name).copied();
+        for r in 0..table.rows.len() {
+            if out_of() {
+                return out;
+            }
+            let was_r = was_t.and_then(|bt| rows.before(bt, r).map(|br| (bt, br)));
+            for (c, col) in table.cols.iter().enumerate() {
+                let v = after.cell(t, r, c);
+                if !error(&v) {
+                    continue;
+                }
+                let was = was_r.and_then(|(bt, br)| {
+                    let bc = before.doc.tables[bt].col(&col.name)?;
+                    Some(before.cell(bt, br, bc))
+                });
+                if !was.is_some_and(|w| error(&w)) {
+                    let name = format!("{}[{}].{}", table.name, r + 1, col.name);
+                    out.push(NewError::Value(name, v));
+                }
+            }
+        }
+    }
+    for (g, grid) in after.doc.grids.iter().enumerate() {
+        let was_g = before.doc.grid_idx.get(&grid.name).copied();
+        for &(row, col) in grid.cells.keys() {
+            if out_of() {
+                return out;
+            }
+            let v = after.grid_cell(g, row, col);
+            if !error(&v) {
+                continue;
+            }
+            let was = was_g.map(|bg| before.grid_cell(bg, row, col));
+            if !was.is_some_and(|w| error(&w)) {
+                let name = format!("{}.{}", grid.name, grid.cells[&(row, col)].0);
+                out.push(NewError::Value(name, v));
+            }
+        }
+    }
+    // A static error is the one it was when its code and message are.
+    let mut had: HashMap<(&str, &str), usize> = HashMap::new();
+    for d in before.doc.diags.iter().filter(|d| d.sev == Sev::Error) {
+        *had.entry((&d.code, &d.msg)).or_default() += 1;
+    }
+    for d in after.doc.diags.iter().filter(|d| d.sev == Sev::Error) {
+        match had.get_mut(&(d.code.as_str(), d.msg.as_str())) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => out.push(NewError::Static(d.clone())),
+        }
+    }
+    out
+}
+
+impl RowMap {
+    /// Row `r` (0-based) after the edit of the table that is `bt` before
+    /// it: its number before the edit, or `None` for a new row.
+    fn before(&self, bt: usize, r: usize) -> Option<usize> {
+        match self {
+            RowMap::Added { table, row } if *table == bt => (r != *row).then_some(r),
+            // The first row number `b` with `r` rows kept before it.
+            RowMap::Deleted { table, rows } if *table == bt => {
+                let mut k = 0;
+                loop {
+                    let b = r + k;
+                    let gone = rows.partition_point(|&d| d <= b);
+                    if gone == k {
+                        return Some(b);
+                    }
+                    k = gone;
+                }
+            }
+            _ => Some(r),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    const TEAM: &str = "# vinex 0.1
+table staff
+| name | rate: USD/h | hours: h | cost = rate * hours |
+| ---- | ----------: | -------: | ------------------: |
+| ana  |          50 |       10 |             500 USD |
+| bo   |          40 |       20 |             800 USD |
+
+ana_cost = staff[name == \"ana\"].cost  # => 500 USD
+total    = SUM(staff.cost)            # => 1,300 USD
+";
+
+    /// The new errors of `after` against `before`: `name code line`, the
+    /// line 1-based in `after` (0 for none).
+    fn compare(before: &str, after: &str, rows: RowMap) -> Vec<String> {
+        compare_with(before, after, rows, crate::doc::MAX_ROWS)
+    }
+
+    /// [`compare`] with tables of at most `max_rows` rows.
+    fn compare_with(before: &str, after: &str, rows: RowMap, max_rows: usize) -> Vec<String> {
+        let doc = |t: &str| {
+            let f = crate::files::from_text(Path::new("x.vx"), t, false);
+            crate::doc::parse_doc_with_max_rows(&f.units[0].lines, max_rows)
+        };
+        let (bd, ad) = (doc(before), doc(after));
+        let (be, ae) = (Evaluator::new(&bd), Evaluator::new(&ad));
+        new_errors(&be, &ae, &rows)
+            .into_iter()
+            .map(|e| match e {
+                NewError::Value(name, Value::Error(x)) => {
+                    let line = x
+                        .origin
+                        .map_or(0, |(src, span)| ae.source(src).loc(span.0).0 + 1);
+                    format!("{name} {} {line}", x.code)
+                }
+                NewError::Value(name, v) => format!("{name} not an error: {v:?}"),
+                NewError::Static(d) => format!("static {} {}", d.code, d.line + 1),
+            })
+            .collect()
+    }
+
+    /// `text` with `line` inserted so that it is line `n` (1-based).
+    fn insert_line(text: &str, n: usize, line: &str) -> String {
+        let mut lines: Vec<String> = text.lines().map(|l| format!("{l}\n")).collect();
+        lines.insert(n - 1, format!("{line}\n"));
+        lines.concat()
+    }
+
+    #[test]
+    fn a_second_matching_row_makes_a_lookup_ambiguous() {
+        let after = insert_line(TEAM, 7, "| ana | 60 | 1 | |");
+        assert_eq!(
+            compare(TEAM, &after, RowMap::Added { table: 0, row: 2 }),
+            ["ana_cost ambiguous 9"]
+        );
+    }
+
+    #[test]
+    fn deleting_the_row_a_lookup_finds_makes_it_not_found() {
+        let after = TEAM.replace(
+            "| ana  |          50 |       10 |             500 USD |\n",
+            "",
+        );
+        assert_eq!(
+            compare(
+                TEAM,
+                &after,
+                RowMap::Deleted {
+                    table: 0,
+                    rows: vec![0]
+                }
+            ),
+            ["ana_cost not-found 7"]
+        );
+    }
+
+    #[test]
+    fn the_cells_of_a_new_row_are_compared_with_nothing() {
+        let after = insert_line(TEAM, 7, "| cy | 1 + | 1 | |");
+        assert_eq!(
+            compare(TEAM, &after, RowMap::Added { table: 0, row: 2 }),
+            [
+                "total type 7",
+                "staff[3].rate type 7",
+                "staff[3].cost type 7"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_error_that_was_one_already_is_not_new() {
+        let before = format!("{TEAM}broken = 1 / 0\n");
+        let after = insert_line(&before, 7, "| cy | 10 | 1 | |");
+        assert!(compare(&before, &after, RowMap::Added { table: 0, row: 2 }).is_empty());
+        // Nor a value that changes without becoming an error.
+        assert!(compare(
+            TEAM,
+            &insert_line(TEAM, 7, "| cy | 10 | 1 | |"),
+            RowMap::Added { table: 0, row: 2 }
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn rows_after_a_deleted_one_are_compared_under_their_new_numbers() {
+        let before = TEAM.replace("| bo   |          40 |", "| bo   |        1 + |");
+        let after = before.replace(
+            "| ana  |          50 |       10 |             500 USD |\n",
+            "",
+        );
+        assert_eq!(
+            compare(
+                &before,
+                &after,
+                RowMap::Deleted {
+                    table: 0,
+                    rows: vec![0]
+                }
+            ),
+            ["ana_cost not-found 7"]
+        );
+    }
+
+    #[test]
+    fn a_static_error_the_file_gains_is_new() {
+        let after = insert_line(TEAM, 7, "| cy | 10 | 1 | |");
+        let found = compare_with(TEAM, &after, RowMap::Added { table: 0, row: 2 }, 2);
+        assert!(found.contains(&"static limit 7".to_string()), "{found:?}");
+    }
+
+    #[test]
+    fn grid_cells_are_compared_too() {
+        let before = format!("{TEAM}grid g\n  A1: = staff[2].cost\n");
+        let after = before.replace(
+            "| bo   |          40 |       20 |             800 USD |\n",
+            "",
+        );
+        assert_eq!(
+            compare(
+                &before,
+                &after,
+                RowMap::Deleted {
+                    table: 0,
+                    rows: vec![1]
+                }
+            ),
+            ["g.A1 ref 10"]
+        );
+    }
+}

@@ -4,6 +4,7 @@ pub mod ast;
 pub mod commands;
 pub mod dates;
 pub mod doc;
+pub mod edit;
 pub mod emoji;
 pub mod eval;
 pub mod explain;
