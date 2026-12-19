@@ -112,3 +112,58 @@ Design §5: `delete 't[id == 999999]'` over 1,000,000 rows ≤ 2 × `get`. Hando
 
 ## Resolution
 
+Fix range `eceaa57..684a515` (8 commits on `a94ff88`), each from a reproducing test seen
+failing first; the gate on every fix commit by `git rebase --exec` (see the phase file's
+Handover).
+
+- **B1** (`eceaa57`): the comparison finds errors with `check`'s walk (`ListErrors`): a
+  value, cell or grid cell holding an error in a list counts, named by its path (`l[1]`,
+  `t[2].b[1]`), rows followed through the edit. Tests: `edit::tests::
+  a_list_that_comes_to_hold_an_error_is_new` (value and cell), `cli::
+  add_refuses_a_row_that_makes_a_list_hold_an_error` (the review's `lh.vx`: exit 2,
+  `affects: l[1]`, file unchanged).
+- **S1** (`3fbaf30`): a static error is matched by code, name and line followed back
+  through the edit (`LineMap::back`), never by message; so `--force` no longer reports a
+  pre-existing one. SPEC §14.1 says so. Tests: `edit::tests::
+  a_static_error_whose_lines_moved_is_not_new` (add and delete), `cli::
+  an_error_the_file_had_does_not_refuse_an_edit_that_moves_its_lines` (the review's
+  `rl3.vx`).
+- **S2** (`19a76ce`): the shared `save` refuses text over 50 MB before writing:
+  `` error[limit]: `m.vx` would be larger than 50 MB, the most vinex reads; nothing was
+  written ``, exit 2, no position; covers `calc`, `set --write`, `add`, `delete`. SPEC
+  §12.1 (request-level `limit` row), §14.6 (Size); CHANGELOG `### Fixed` for `set
+  --write` and `calc`. Test: `cli::an_edit_that_would_make_the_file_too_large_is_refused`
+  (`add`, `add --json`, `set --write`; a file 100 bytes under the limit, a 200-byte value).
+- **S3** (`febaba1`): `delete - … --all --json` with no match gives `content` and
+  `"stdout": true`, fields in the one-row case's order. Test: `cli::
+  delete_from_stdin_matching_nothing_still_gives_the_document`.
+- **S4** (`62820f5`): `delete` no longer parses the edited text: it evaluates the document
+  as read with the rows removed (`Doc::remove_rows`: their cells, shapes, literal
+  conventions and diagnostics go, the rows after move up, line numbers stay as read;
+  positions kept for a refusal, moved forward for a written edit). Test: `edit::tests::
+  removing_rows_from_a_parsed_file_is_parsing_it_without_them` (every value, cell and
+  `check` diagnostic alike against parsing the edited text; seen failing with the
+  conventions' re-keying or the diagnostics' removal broken). `delete 't[id == 999999]'`
+  over 1,000,000 rows: 3.75–4.27 s against `get` 3.32–3.43 s, **1.13×–1.25×** (target
+  ≤ 2×); peak RSS **1.46 GB** (was 1.63 GB; `get` 1.42 GB; default limit 2G). Release
+  build, M1 Pro, load 8–12.
+- **N1** (`f9996c5`): `delete`'s stale warnings name a cell of the edited table by its
+  row after the deletion (SPEC §11.1). Test: `cli::
+  a_stale_cell_after_a_deleted_row_is_named_by_its_row_after_the_edit` (the review's
+  `ps2.vx`: line 23, `customers[1].mrr`).
+- **N2** (`4a2ec99`): empty table "`e` has no rows" (`e[1]: `e` has no rows`; with `--all`
+  nothing deleted, exit 0); empty target "the row is empty; name one, like `t[2]` or
+  `t[name == "x"]`"; a column "`customers.mrr` is a column; name a row:
+  `customers[2]`"; `add … since==d` hint "to write a formula, write `since= =d`". Tests:
+  `cli::delete_says_a_table_has_no_rows`, `cli::
+  delete_names_what_it_was_given_when_it_is_not_a_row`, `cli::
+  add_hints_the_formula_for_a_doubled_equals`.
+- **N3**: the 7-file commits (0715989, 31d4056) are recorded as a deviation in the
+  Handover (not the type-change exception; the helpers could have been their own
+  commits). README's "Implemented from the spec" names `explain`, `query`, `add`,
+  `delete` (`684a515`; phase 4's plan touches only the tool list and "Not built yet").
+  Fuzz crate check, found and not added to the gate (the coordinator's call): `cargo
+  check --manifest-path fuzz/Cargo.toml --bins` works on the pinned stable toolchain (no
+  nightly or cargo-fuzz needed): 5.8 s cold in its own target directory, 0.1–0.4 s warm
+  plus re-checking `vinex` after a change; with the old `e.insert` restored it fails with
+  the E0609 that broke CI's fuzz job.

@@ -1125,7 +1125,7 @@ again. Link the red run in the Handover.
 - [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
 - [x] Timings recorded (tasks 1–4, 6).
 - [x] The red `perf` run linked; CI green on the pull request.
-- [ ] Adversarial review in `reviews/m6-read-edit/phase-03-add-delete.md` (a fresh
+- [x] Adversarial review in `reviews/m6-read-edit/phase-03-add-delete.md` (a fresh
       reviewer, given the phase diff, this file and SPEC §9.1, §11.1, §12.1, §14.1,
       §14.6, §15.3–§15.7); all blockers and should-fix findings resolved.
 - [x] User-visible deviations listed for the human.
@@ -1146,7 +1146,20 @@ On `feat/read-edit-commands`, base `11bee63` (phase 2's handover):
 | `2f9df16` | docs(add,delete): SPEC §2, §11.1, §12.1, §14; CHANGELOG; perf cases | 6 |
 | `9b57150` | fix(fuzz): the calc target reads an inserted line from Edit::kind | 1 (CI) |
 
-(plus this handover commit, `plans/` only.)
+(plus the handover commit `3305781`, `plans/` only.)
+
+Review fixes, on the review commit `a94ff88`:
+
+| sha | message | finding |
+|---|---|---|
+| `eceaa57` | fix(edit): D4 counts a list that holds an error, as check does | B1 |
+| `3fbaf30` | fix(edit): match a static error by code, name and line, not its message | S1 |
+| `62820f5` | perf(delete): evaluate the read document without the rows, not a re-parse | S4 |
+| `19a76ce` | fix(files): refuse a write that would make a file larger than 50 MB | S2 |
+| `febaba1` | fix(delete): `delete - --all` matching nothing still gives the document | S3 |
+| `f9996c5` | fix(delete): a stale cell after a deleted row is named by its row now | N1 |
+| `4a2ec99` | fix(add,delete): refusal wording at the edges | N2 |
+| `684a515` | docs(readme): explain, query, add and delete are implemented | N3 |
 
 ### Gate (per commit)
 
@@ -1176,6 +1189,13 @@ at 43–86 (other processes): `scripts::npm_publish_gives_up_without_publishing_
 `mcp::m5_acceptance`. Re-run once the load was under 12: PASS, and every commit PASS in
 the rebase above.
 
+Review fixes: `git rebase --exec '<gate> && echo "$(git rev-parse --short HEAD) PASS" >>
+/tmp/m6p3-fix-results.txt' eceaa57^`: every fix commit PASS. On `f9996c5` the first run
+failed `evaluator::running_out_of_a_resource_stops_the_work_at_once` (3.5 s with
+`--max-steps 1000` against 7.0 s without; a timing test in code these commits don't
+touch) at load 14.6; re-run at load 9.2: PASS, and the rebase continued (`4a2ec99`,
+`684a515` PASS).
+
 ### Tests
 
 - Before (base `11bee63`): 965 tests. After: `984 tests run: 984 passed, 0 skipped`
@@ -1183,6 +1203,8 @@ the rebase above.
   comparison's and the line map's and the row padding's; src/tools.rs:
   `empty_cells_are_refused_before_the_file_is_read`; the drift tests' annotations,
   order and grouped-command checks in tests/mcp.rs).
+- After the review fixes: `995 tests run: 995 passed, 0 skipped` (11 new: 3 in
+  src/edit.rs, 8 in tests/cli.rs; see the review's Resolution).
 - `PENDING` at the end: exactly phase 4's ids: `21` `22` `23` `23a` `23b` `23c` `23d`
   `23e` `23f` `24-fmt` `25-fmt` `26-fmt` `28-fmt` `30-fmt` `31` `32-fmt`. The phase-3
   cases left it as their code landed (tasks 3–5), each seen failing while pending
@@ -1205,12 +1227,21 @@ averages as given.
 | 4 | `delete query4.vx 't[id == 999999]'`, 1,000,000 rows × 4 columns (24 MB), default limits | 6.55, 6.80 s; peak RSS 1.63 GB | ≤ 2 × `get query4.vx 't[id == 999999]'`: 3.33, 3.34 s (load 5.4–6.4) → 1.97×, 2.04× |
 | 6 | `perf.py` (the two new cases alone, release binary) | `add.vx` 0.80 s, `delete.vx` 0.51 s | ceilings 6.0 s |
 
-On the 1,000,000-row delete: the comparison reads the file twice (as read, and edited),
-and reading this file is 3.2 s (`check` 3.20 s, `get 'ROWS(t)'` 3.27 s), so 2 × `get`
-is its floor; the times sit on the target, within noise. Before task 4 held one
-document at a time, this delete peaked at 2.83 GB and failed the default 2G memory
-limit (`set --write` of one cell of the same file also fails it: 2.41 GB; not this
-phase's to change).
+On the 1,000,000-row delete as first handed over: the comparison parsed the file twice
+(as read, and edited), and reading this file is 3.2 s (`check` 3.20 s, `get 'ROWS(t)'`
+3.27 s), so 2 × `get` was its floor; the review (S4) held the 2.04× run a miss. Before
+task 4 held one document at a time, this delete peaked at 2.83 GB and failed the
+default 2G memory limit (`set --write` of one cell of the same file also fails it:
+2.41 GB; not this phase's to change).
+
+After the review fixes (`684a515`, release build, M1 Pro, load 8–12): `delete` evaluates
+the document as read without the rows (S4) instead of parsing the edited text.
+
+| Shape | Time | Target |
+|---|---|---|
+| `delete query4.vx 't[id == 999999]'`, 1,000,000 rows | 4.27, 3.88, 3.75 s; peak RSS 1.46 GB | ≤ 2 × `get` (3.43, 3.36, 3.32 s; 1.42 GB): **1.13×–1.25×** |
+| `add share.vx t value=7` | 0.80, 0.80 s | ≤ 6 s |
+| `delete share.vx 't[balance > 2448830]' --all` | 0.46, 0.46 s | ≤ 6 s |
 
 ### New CI checks seen red
 
@@ -1271,7 +1302,21 @@ a field or an exit code the plan gives):
 - CHANGELOG `### Changed`: "`vinex mcp` serves ten tools; the agent instructions name
   them" (the design's entry says eleven, once `vinex_fmt` lands in phase 4).
 
+Process (review N3): tasks 3 and 4's commits (`0715989`, `31d4056`) touch 7 files each,
+over phases.md's 5; its exception is a type change that can't compile in fewer files,
+which these weren't: the `doc.rs`/`eval.rs` helpers and the validated-commands list could
+have been their own commits.
+
+From the review fixes (user-visible):
+- A write that would make a file larger than 50 MB is refused, `error[limit]`, exit 2,
+  nothing written (S2), for `calc` and `set --write` too (CHANGELOG `### Fixed`).
+- Refusal wording (N2): `` `e` has no rows ``; `the row is empty; name one, like `t[2]` or
+  `t[name == "x"]``; `` `customers.mrr` is a column; name a row: `customers[2]` ``; `add`'s
+  hint `` to write a formula, write `since= =d` ``.
+
 Internal:
+- `delete` evaluates the document it read with the rows removed (`Doc::remove_rows`)
+  rather than parsing the edited text (S4); `add` still parses its edited text.
 - `edit::new_errors(&File, &File, RowMap)` became `edit::errors_before(&Evaluator) ->
   Before` and `edit::new_errors(&Before, &Evaluator, &RowMap)`: `add` and `delete`
   reduce the file as read to its errors and stale warnings and drop it before parsing
@@ -1297,4 +1342,6 @@ Internal:
 
 ### Review
 
-(not done in this session: the phase's adversarial review is spawned by the caller)
+`reviews/m6-read-edit/phase-03-add-delete.md` (`a94ff88`): 1 blocker (B1), 4 should-fix
+(S1–S4), 3 nits (N1–N3); all fixed in `eceaa57..684a515`, one line each in its
+Resolution. No fix re-review yet.

@@ -1569,3 +1569,8 @@ phase-01-explain.md`):
 - `edit::new_errors` takes what the file as read leaves (`errors_before`) rather than
   both files, so the 1,000,000-row `delete` of §5 fits the default 2G memory limit
   (internal).
+- After the review (`reviews/m6-read-edit/phase-03-add-delete.md`): a write that would
+  make a file larger than 50 MB is refused (`error[limit]`, exit 2), for `calc` and
+  `set --write` too; refusal wording for an empty table, an empty target, a column and
+  `add`'s `col==value`; `delete` evaluates the document as read without the rows instead
+  of parsing the edited text (internal).
