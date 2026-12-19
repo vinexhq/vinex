@@ -20,8 +20,7 @@ use std::time::Duration;
 /// Case ids not yet delivered. M6 is done when this is empty.
 const PENDING: &[&str] = &[
     // Phase 4: fmt.
-    "21", "22", "23", "23a", "23b", "23c", "23d", "23e", "23f", "24-fmt", "25-fmt", "26-fmt",
-    "28-fmt", "30-fmt", "31", "32-fmt",
+    "23b", "30-fmt", "31", "32-fmt",
 ];
 
 /// Cases about symlinks, file modes and hard links: elsewhere than on

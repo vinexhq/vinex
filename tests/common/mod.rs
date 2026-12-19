@@ -264,6 +264,7 @@ pub const VALIDATED: &[&str] = &[
     "query",
     "add",
     "delete",
+    "fmt",
     "agent-instructions",
 ];
 

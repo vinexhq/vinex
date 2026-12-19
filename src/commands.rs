@@ -2282,6 +2282,286 @@ pub fn check(
     code
 }
 
+/// `vinex fmt <file>… [--check]` (§14.7): each file laid out canonically,
+/// or with `check` the lines that would change; returns the exit code
+/// (0–3, §14.4). Streams as `calc`: the report and each file's summary on
+/// stderr, `fmt -`'s document on stdout.
+pub fn fmt(out: &mut Output, surface: Surface, args: &[FileArg], check: bool, json: bool) -> u8 {
+    let caps = out.caps();
+    let mut code = 0u8;
+    let mut reports = Vec::new();
+    let mut all_errors: Vec<Json> = Vec::new();
+    let mut all_warnings: Vec<Json> = Vec::new();
+    let (mut errors_left, mut warnings_left) = (0usize, 0usize);
+    let failed_entry =
+        |file: &str| json!({"file": file, "ok": false, "written": false, "changes": []});
+    // For MCP, the writes wait until the report is built (SPEC §15.6).
+    let mut writes: Vec<(usize, FileArg, Dest, String, File)> = Vec::new();
+    for arg in args {
+        let path = arg.path();
+        // A file that can't be read or written gets an entry and that one
+        // error; the other files are still processed.
+        let refused = |out: &mut Output,
+                       e: FileError,
+                       reports: &mut Vec<Json>,
+                       errors: &mut Vec<Json>|
+         -> u8 {
+            let (exit, j, text) = file_error(&arg.display(), e);
+            if json {
+                reports.push(failed_entry(&arg.display()));
+                errors.push(j);
+            } else {
+                out.eprint(&format!("{text}\n"));
+                if exit == 1 {
+                    let file = esc(&arg.display()).into_owned();
+                    out.eprint(&format!(
+                        "{file}: failed, 1 error(s); nothing was written\n"
+                    ));
+                }
+            }
+            exit
+        };
+        crate::limits::start_file();
+        let file = match arg.load() {
+            Ok(f) => f,
+            Err(e) => {
+                code = combine(code, refused(out, e, &mut reports, &mut all_errors));
+                continue;
+            }
+        };
+        // Every refusal holds even when nothing would change (§14.6).
+        let mut dest = None;
+        if !check && path.as_os_str() != "-" {
+            match arg.writable() {
+                Ok(d) => dest = Some(d),
+                Err(e) => {
+                    code = combine(code, refused(out, e, &mut reports, &mut all_errors));
+                    continue;
+                }
+            }
+        }
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        let (mut file_errors_left, mut file_warnings_left) = (0usize, 0usize);
+        let mut text_out = String::new();
+        let (mut n_errors, mut n_warnings) = (0, 0);
+        let mut push = |d: &Diag, j: &dyn Fn() -> Json, text: String| {
+            if d.sev == Sev::Error {
+                n_errors += 1;
+                if caps && all_errors.len() + errors.len() >= LIST_CAP {
+                    file_errors_left += 1;
+                } else {
+                    errors.push(j());
+                }
+            } else {
+                n_warnings += 1;
+                if caps && all_warnings.len() + warnings.len() >= LIST_CAP {
+                    file_warnings_left += 1;
+                } else {
+                    warnings.push(j());
+                }
+            }
+            text_out.push_str(&text);
+        };
+        // The Markdown structure: a `fence-attribute` error refuses the
+        // file (D7); its warnings are reported.
+        for d in &file.diags {
+            let line = file.lines.get(d.line).map_or("", String::as_str);
+            let col = report::char_col(line, d.col);
+            let j = || report::diag_json_on(d, &file.display, col, caps);
+            push(d, &j, report::render_on(d, &file.display, line, col));
+        }
+        let formatted = match file.diags.iter().any(|d| d.sev == Sev::Error) {
+            true => Err(crate::fmt::FmtError::Refused(Vec::new())),
+            false => crate::fmt::format(&file),
+        };
+        if let Err(crate::fmt::FmtError::Refused(list)) = &formatted {
+            for r in list {
+                let d = &r.diag;
+                let j = || report::diag_json_on(d, &file.display, r.col, caps);
+                push(d, &j, report::render_on(d, &file.display, &r.text, r.col));
+            }
+        }
+        // Out of a resource: the file fails with that one error, unwritten.
+        crate::limits::check();
+        if let Some(x) = crate::limits::exceeded() {
+            let msg = x.message(&format!("`{}`", file.display), surface);
+            if json {
+                reports.push(failed_entry(&file.display));
+                all_errors.push(resource_json(&msg, Some(&file.display)));
+            } else {
+                out.eprint(&format!("error[resource]: {}\n", esc(&msg)));
+            }
+            code = combine(code, 2);
+            continue;
+        }
+        let mut file_code = 0;
+        let mut changes = Vec::new();
+        let mut n_changes = 0;
+        let mut wrote = false;
+        // MCP: the text to write, once the report is built.
+        let mut write = None;
+        // `fmt -` writes the document to stdout instead of a file.
+        let mut document = None;
+        let failed = |e: FileError, errors: &mut Vec<Json>, text_out: &mut String| {
+            let (exit, j, text) = file_error(&file.display, e);
+            errors.push(j);
+            text_out.push_str(&text);
+            text_out.push('\n');
+            exit
+        };
+        match formatted {
+            Err(crate::fmt::FmtError::Refused(_)) => file_code = 1,
+            Err(crate::fmt::FmtError::TooLarge) => {
+                let msg = format!(
+                    "`{}` formatted would be larger than 50 MB, the most vinex reads; nothing was written",
+                    file.display
+                );
+                errors.push(diagnostic(
+                    "limit",
+                    &msg,
+                    None,
+                    Some(&file.display),
+                    None,
+                    None,
+                ));
+                text_out.push_str(&format!("error[limit]: {}\n", esc(&msg)));
+                n_errors += 1;
+                file_code = 1;
+            }
+            Err(crate::fmt::FmtError::Internal(m)) => {
+                file_code = failed(FileError::Internal(m), &mut errors, &mut text_out);
+            }
+            // Ran out of a resource: reported above.
+            Err(crate::fmt::FmtError::Resource) => {}
+            Ok(f) => {
+                n_changes = f.changes.len();
+                for c in &f.changes {
+                    let old = c.old.as_deref().map(esc);
+                    if json {
+                        changes.push(json!({"line": c.line + 1, "old": old, "new": esc(&c.new)}));
+                    } else if check {
+                        let what = match &old {
+                            Some(o) => format!("would change: `{o}` → `{}`", esc(&c.new)),
+                            None => format!("would insert: `{}`", esc(&c.new)),
+                        };
+                        let file = esc(&file.display);
+                        text_out.push_str(&format!("{file}:{}: {what}\n", c.line + 1));
+                    }
+                }
+                if check {
+                    if n_changes > 0 {
+                        file_code = 3;
+                    }
+                } else if path.as_os_str() == "-" {
+                    document = Some(f.text);
+                } else if n_changes > 0 {
+                    let saved = match dest.take() {
+                        // Written once the report is built.
+                        Some(d) if caps => {
+                            write = Some((d, f.text));
+                            Ok(())
+                        }
+                        Some(d) => save(*arg, &d, &file, &f.text),
+                        None => Err(FileError::Internal("no file to write".into())),
+                    };
+                    match saved {
+                        Ok(()) => wrote = true,
+                        Err(e) => file_code = failed(e, &mut errors, &mut text_out),
+                    }
+                }
+            }
+        }
+        code = combine(code, file_code);
+        if json {
+            let mut report = json!({
+                "file": file.display,
+                "ok": n_errors == 0 && errors.is_empty(),
+                "written": wrote,
+                "changes": changes,
+            });
+            all_errors.append(&mut errors);
+            all_warnings.append(&mut warnings);
+            errors_left += file_errors_left;
+            warnings_left += file_warnings_left;
+            if let Some(d) = document {
+                report["content"] = json!(d);
+                report["stdout"] = json!(true);
+            }
+            reports.push(report);
+            if let Some((dest, text)) = write {
+                writes.push((reports.len() - 1, *arg, dest, text, file));
+            }
+        } else {
+            if let Some(d) = document {
+                out.print(&d);
+            }
+            out.eprint(&text_out);
+            let mut summary = vec![];
+            if n_errors > 0 {
+                summary.push(format!("{n_errors} error(s)"));
+            }
+            if n_warnings > 0 {
+                summary.push(format!("{n_warnings} warning(s)"));
+            }
+            match file_code {
+                0 if n_changes > 0 => summary.push(format!("reformatted {n_changes} line(s)")),
+                3 => summary.push(format!("{n_changes} line(s) not formatted")),
+                _ => {}
+            }
+            let mark = if file_code == 0 { "ok" } else { "failed" };
+            let mut line = format!("{}: {mark}", esc(&file.display));
+            if !summary.is_empty() {
+                line.push_str(&format!(", {}", summary.join(", ")));
+            }
+            if file_code == 1 {
+                line.push_str("; nothing was written");
+            }
+            out.eprint(&format!("{line}\n"));
+        }
+    }
+    if json {
+        let print = |out: &mut Output, reports: &[Json], all_errors: &[Json]| {
+            let files = Json::from(reports).to_string();
+            let fields = [("files", vec![files.as_str()])];
+            print_report(
+                out,
+                (all_errors, errors_left),
+                (&all_warnings, warnings_left),
+                &fields,
+            );
+        };
+        print(out, &reports, &all_errors);
+        // MCP: the report fits; now the files are written, unless the call
+        // ran out of time meanwhile. A write that fails is reported.
+        if !writes.is_empty() && !out.overflowed() {
+            last_check();
+            let mut failed = false;
+            for (i, arg, dest, text, file) in writes {
+                if let Some(x) = crate::limits::exceeded() {
+                    let msg = x.message(&format!("`{}`", file.display), surface);
+                    reports[i] = failed_entry(&file.display);
+                    all_errors.push(resource_json(&msg, Some(&file.display)));
+                    code = combine(code, 2);
+                    failed = true;
+                } else if let Err(e) = save(arg, &dest, &file, &text) {
+                    let (exit, j, _) = file_error(&file.display, e);
+                    reports[i]["written"] = json!(false);
+                    reports[i]["ok"] = json!(false);
+                    all_errors.push(j);
+                    code = combine(code, exit);
+                    failed = true;
+                }
+            }
+            if failed {
+                out.reset();
+                print(out, &reports, &all_errors);
+            }
+        }
+    }
+    code
+}
+
 /// `vinex inputs <file>`; returns the exit code (0–2, §14.4).
 pub fn inputs(out: &mut Output, surface: Surface, arg: FileArg, json: bool) -> u8 {
     let caps = out.caps();

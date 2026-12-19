@@ -101,6 +101,14 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Lay files out canonically (aligned `=` and `# =>`, padded tables)
+    Fmt {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Don't write; exit 3 if any line would change
+        #[arg(long)]
+        check: bool,
+    },
     /// Report errors and warnings without writing anything
     Check {
         #[arg(required = true)]
@@ -203,7 +211,9 @@ fn run() -> u8 {
             | Cmd::Inputs { file, .. } => {
                 vec![file]
             }
-            Cmd::Check { files, .. } | Cmd::Calc { files, .. } => files.iter().collect(),
+            Cmd::Check { files, .. } | Cmd::Calc { files, .. } | Cmd::Fmt { files, .. } => {
+                files.iter().collect()
+            }
         };
         if paths.is_empty() || paths.iter().any(|p| p.as_os_str() != "-") {
             return commands::usage_error(
@@ -304,6 +314,13 @@ fn run() -> u8 {
             &rows,
             all,
             force,
+            json,
+        ),
+        Cmd::Fmt { files, check } => commands::fmt(
+            &mut Output::cli(),
+            Surface::Cli,
+            &files.iter().map(|f| FileArg::Path(f)).collect::<Vec<_>>(),
+            check,
             json,
         ),
         Cmd::Check { files, overrides } => commands::check(

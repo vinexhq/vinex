@@ -3,7 +3,8 @@
 
 use crate::ast::{BinOp, Expr, Node};
 use crate::doc::{
-    parse_doc, row_cells, row_pipes, Align, CellContent, DeclLayout, Doc, SrcLine, TableLayout,
+    parse_doc, row_cells, row_pipes, Align, CellContent, DeclLayout, Diag, Doc, Sev, SrcLine,
+    TableLayout,
 };
 use crate::files::{File, Place};
 use crate::functions::BUILTINS;
@@ -47,6 +48,17 @@ pub enum FmtError {
     /// The text wouldn't mean what the file means: a bug in `fmt`
     /// (§14.7, "Meaning"); what differs.
     Internal(String),
+    /// The file has static `parse` or `limit` errors (D7): each one.
+    Refused(Vec<Refusal>),
+}
+
+/// A static error that keeps `fmt` from laying a file out, with what its
+/// text shows: its source line and its 1-based file column.
+#[derive(Debug)]
+pub struct Refusal {
+    pub diag: Diag,
+    pub text: String,
+    pub col: usize,
 }
 
 /// The version line rule 1 adds.
@@ -82,8 +94,16 @@ pub fn format_within(file: &File, max: u64) -> Result<Formatted, FmtError> {
     // What each file line is, for the rules that lay out several lines.
     let mut kind = vec![Kind::Other; file.lines.len()];
     let mut units = Vec::with_capacity(file.units.len());
+    let mut refused = Vec::new();
     for unit in &file.units {
-        units.push(plan(file, &unit.lines, &mut kind, &mut lines)?);
+        match plan(file, &unit.lines, &mut kind, &mut lines) {
+            Ok(u) => units.push(u),
+            Err(FmtError::Refused(r)) => refused.extend(r),
+            Err(e) => return Err(e),
+        }
+    }
+    if !refused.is_empty() {
+        return Err(FmtError::Refused(refused));
     }
     let mut size = 3 * i128::from(file.bom);
     for (l, e) in file.lines.iter().zip(&file.endings) {
@@ -113,7 +133,7 @@ pub fn format_within(file: &File, max: u64) -> Result<Formatted, FmtError> {
 fn same_meaning(file: &File, f: &Formatted, before: Vec<Meaning>) -> Result<(), FmtError> {
     let out = crate::files::from_text(&file.path, &f.text, file.markdown);
     let moved = |line: usize| f.map.get(line).copied().unwrap_or(line);
-    let said = |diags: &[crate::doc::Diag], at: &dyn Fn(usize) -> usize| {
+    let said = |diags: &[Diag], at: &dyn Fn(usize) -> usize| {
         let mut said: Vec<Said> = diags.iter().filter_map(|d| said(d, at)).collect();
         said.sort();
         said
@@ -133,7 +153,8 @@ fn same_meaning(file: &File, f: &Formatted, before: Vec<Meaning>) -> Result<(), 
         if crate::limits::exceeded().is_some() {
             return Err(FmtError::Resource);
         }
-        let now = meaning(&doc);
+        let found = crate::resolve::check(&doc);
+        let now = meaning(&doc, found);
         if let Some(k) = (0..was.parts.len().max(now.parts.len()))
             .find(|&k| was.parts.get(k) != now.parts.get(k))
         {
@@ -172,11 +193,11 @@ fn same_meaning(file: &File, f: &Formatted, before: Vec<Meaning>) -> Result<(), 
 /// `short-row`, which formatting fixes, left out.
 type Said = (usize, String, bool, Option<String>);
 
-fn said(d: &crate::doc::Diag, line: &dyn Fn(usize) -> usize) -> Option<Said> {
+fn said(d: &Diag, line: &dyn Fn(usize) -> usize) -> Option<Said> {
     if d.code == "pragma" || d.code == "short-row" {
         return None;
     }
-    let err = d.sev == crate::doc::Sev::Error;
+    let err = d.sev == Sev::Error;
     Some((line(d.line), d.code.clone(), err, d.name.clone()))
 }
 
@@ -189,7 +210,7 @@ struct Meaning {
     diags: Vec<Said>,
 }
 
-fn meaning(doc: &Doc) -> Meaning {
+fn meaning(doc: &Doc, found: Vec<Diag>) -> Meaning {
     let mut parts = Vec::new();
     let mut part = |what: String, each: &mut dyn FnMut(&mut DefaultHasher)| {
         let mut h = DefaultHasher::new();
@@ -249,11 +270,12 @@ fn meaning(doc: &Doc) -> Meaning {
             }
         });
     }
-    let found = [crate::resolve::check(doc), crate::lookalike::check(doc)];
+    let like = crate::lookalike::check(doc);
     let diags = doc
         .diags
         .iter()
-        .chain(found.iter().flatten())
+        .chain(&found)
+        .chain(&like)
         .filter_map(|d| said(d, &|l| l))
         .collect();
     Meaning { parts, diags }
@@ -392,6 +414,22 @@ fn plan<'a>(
     out: &mut Lines,
 ) -> Result<Planned<'a>, FmtError> {
     let doc = parse_doc(unit);
+    let found = crate::resolve::check(&doc);
+    // D7: a static `parse` or `limit` error, and nothing is laid out.
+    let refusals: Vec<Refusal> = doc
+        .diags
+        .iter()
+        .chain(&found)
+        .filter(|d| d.sev == Sev::Error && matches!(d.code.as_str(), "parse" | "limit"))
+        .map(|d| Refusal {
+            diag: d.clone(),
+            text: doc.line_text.get(&d.line).cloned().unwrap_or_default(),
+            col: doc.file_col(d.line, d.col),
+        })
+        .collect();
+    if !refusals.is_empty() {
+        return Err(FmtError::Refused(refusals));
+    }
     // Rule 1: a `.vx` file without its version line gets one, as `calc`
     // adds it.
     if !file.markdown && !doc.pragma && doc.refused.is_none() {
@@ -521,7 +559,7 @@ fn plan<'a>(
         pieces,
         tables,
         spelled,
-        meaning: meaning(&doc),
+        meaning: meaning(&doc, found),
     })
 }
 
@@ -1283,7 +1321,7 @@ big = ROWS(plans where seats > 20)  # => 1
     #[test]
     fn a_name_over_40_or_a_lead_over_80_is_left_out_of_the_alignment() {
         let long = "n".repeat(41);
-        let list = format!("[{}]", "1, ".repeat(30));
+        let list = format!("[{}1]", "1, ".repeat(30));
         let text = format!(
             "# vinex 0.1\na = 1\nbb = 2\n{long} = 3\n\nd = 1 # => 1\nee = 2  # => 2\nf = {list} # => x\n"
         );
@@ -1462,6 +1500,32 @@ big = ROWS(plans where seats > 20)  # => 1
         let c = fixture("c.vx");
         let bare = c.strip_prefix("# vinex 0.1\n").unwrap();
         assert_eq!(vx(bare), vx(&c));
+    }
+
+    #[test]
+    fn a_static_parse_or_limit_error_refuses_the_file() {
+        let file = crate::files::from_text(Path::new("b.vx"), &fixture("broken.vx"), false);
+        let Err(FmtError::Refused(r)) = format(&file) else {
+            panic!("not refused");
+        };
+        let seen: Vec<_> = r
+            .iter()
+            .map(|r| (&*r.diag.code, r.diag.line, r.col, &*r.text))
+            .collect();
+        assert_eq!(seen, [("parse", 1, 5, "a = (1 + 2")]);
+        // In Markdown, each block's; a cell reference past the sheet is one
+        // too (found resolving names).
+        let text =
+            "```vinex\na = (1\n```\n\n  ```vinex\n  grid g\n    A1: 1\n  x = g.XFE1\n  ```\n";
+        let file = crate::files::from_text(Path::new("b.md"), text, true);
+        let Err(FmtError::Refused(r)) = format(&file) else {
+            panic!("not refused");
+        };
+        let seen: Vec<_> = r
+            .iter()
+            .map(|r| (&*r.diag.code, r.diag.line, r.col))
+            .collect();
+        assert_eq!(seen, [("parse", 1, 5), ("parse", 7, 7)]);
     }
 
     #[test]
