@@ -3300,11 +3300,12 @@ including arguments that don't match a tool's schema, is a tool result
 | `vinex_query` | `vinex query <file> <query>` | never |
 | `vinex_add` | `vinex add <file> <table> <column>=<value>… [--force]`, in the order the object lists them | always |
 | `vinex_delete` | `vinex delete <file> <rows> [--all] [--force]` | when a row matches |
+| `vinex_fmt` | `vinex fmt <file> [--check]` | unless `check` is true |
 
 Annotations: `vinex_eval`, `vinex_get`, `vinex_check`, `vinex_inputs`,
-`vinex_explain` and `vinex_query` are `readOnlyHint: true`; `vinex_set` and `vinex_calc` are `destructiveHint:
+`vinex_explain` and `vinex_query` are `readOnlyHint: true`; `vinex_set`, `vinex_calc` and `vinex_fmt` are `destructiveHint:
 true` (they replace text: `calc` rewrites and removes `# =>` results and
-computed cells) and `idempotentHint: true`; `vinex_add` is
+computed cells, `fmt` lays lines out again) and `idempotentHint: true`; `vinex_add` is
 `destructiveHint: false` (it only adds a row) and `idempotentHint: false` (a
 retry adds a second row); `vinex_delete` is `destructiveHint: true` and
 `idempotentHint: false`; every tool is `openWorldHint:
@@ -3462,6 +3463,20 @@ the following; property descriptions are not part of the contract.
 }
 ```
 
+`vinex_fmt`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "check": {"type": "boolean", "default": false, "description": "Write nothing; list the lines that would change"}
+  },
+  "required": ["file"],
+  "additionalProperties": false
+}
+```
+
 Values are text: a JSON number where a text is expected is refused, so no
 value passes through binary floating point. `vinex_set`'s `assignments`
 (target → value) and `rates` (currency → rate) are objects of text, applied in
@@ -3493,8 +3508,9 @@ refused before the file is read: `` `cells` is empty ``.
   `value` and `source.rows`, `vinex_add`'s `value`): one too large for `--max-output` is
   `error[resource]`; for `vinex_query`, with the hint `` the table is never
   cut; narrow the query with `select` and `limit` ``.
-- `vinex_calc` with `check` and stale results (exit 3 on the command line) is
-  not an error; its `changes` list them.
+- `vinex_calc` with `check` and stale results, and `vinex_fmt` with `check`
+  and lines to lay out (exit 3 on the command line), are not errors; their
+  `changes` list them.
 
 ### 15.5 Files
 
@@ -3529,7 +3545,7 @@ refused before the file is read: `` `cells` is empty ``.
 - If the root was moved or replaced while the server runs, a call fails with
   `path`.
 - A write (`vinex_set` with `write`, `vinex_calc`, `vinex_add`,
-  `vinex_delete`) goes through the directory
+  `vinex_delete`, `vinex_fmt` without `check`) goes through the directory
   the walk holds. It is refused, with `path` and nothing written, when the
   path's last name is a symlink (`` refusing to write through the symlink
   `in/link.vx`; run vinex on its target ``), and when, just before writing,
@@ -3591,7 +3607,8 @@ you have them, otherwise the `vinex` command.
 - Try scenarios with `vinex_set` and its `get` list (`vinex set --get`).
 - Change a file with `vinex_set` and `write`, add and remove table rows with
   `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`), then run
-  `vinex_calc` (`vinex calc`) to update its results.
+  `vinex_calc` (`vinex calc`) to update its results; `vinex_fmt`
+  (`vinex fmt`) lays it out.
 - Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
 - A month is 1/12 of a year (30.436875 days); for calendar months use
   `EDATE(date, n)`.

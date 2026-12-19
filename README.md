@@ -217,9 +217,10 @@ of the test suite.
 ## Agents (MCP)
 
 `vinex mcp --root <dir>` serves vinex to agents over the
-[Model Context Protocol](https://modelcontextprotocol.io) (stdio), as ten tools:
+[Model Context Protocol](https://modelcontextprotocol.io) (stdio), as eleven tools:
 `vinex_eval`, `vinex_get`, `vinex_set`, `vinex_check`, `vinex_calc`,
-`vinex_inputs`, `vinex_explain`, `vinex_query`, `vinex_add` and `vinex_delete`. Each runs its command and returns the JSON that command prints
+`vinex_inputs`, `vinex_explain`, `vinex_query`, `vinex_add`, `vinex_delete` and
+`vinex_fmt`. Each runs its command and returns the JSON that command prints
 with `--json`. `--root` is required and names one project directory: every file
 a tool reads or writes must be inside it ([SPEC §15](SPEC.md#15-mcp-server-and-agent-integration)).
 
@@ -392,7 +393,7 @@ Implemented from the spec:
 
 Not built yet:
 
-- `import` between files, `vinex fmt`, `fx update`
+- `import` between files, `fx update`
 - Excel and CSV import/export
 - `OFFSET`, `INDIRECT`, `INDEX`, `MATCH`, `VLOOKUP`, `HLOOKUP`, the
   conditional aggregates (`SUMIFS`, …), most statistics,

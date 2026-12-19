@@ -23,7 +23,8 @@ you have them, otherwise the `vinex` command.
 - Try scenarios with `vinex_set` and its `get` list (`vinex set --get`).
 - Change a file with `vinex_set` and `write`, add and remove table rows with
   `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`), then run
-  `vinex_calc` (`vinex calc`) to update its results.
+  `vinex_calc` (`vinex calc`) to update its results; `vinex_fmt`
+  (`vinex fmt`) lays it out.
 - Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
 - A month is 1/12 of a year (30.436875 days); for calendar months use
   `EDATE(date, n)`.
@@ -240,6 +241,24 @@ pub const TOOLS: &[Tool] = &[
         idempotent: false,
         cli: "vinex delete <file> <rows> [--all] [--force]",
         run: run_delete,
+    },
+    Tool {
+        name: "vinex_fmt",
+        title: "Format a file",
+        description: "Lay a .vx or Markdown file under the root out canonically (aligned = and # =>, padded tables) without changing what it means, and save it; with check, write nothing and list the lines that would change. Returns vinex's JSON report (schema 1).",
+        input_schema: r#"{
+  "type": "object",
+  "properties": {
+    "file": {"type": "string", "description": "A .vx or Markdown file under the root"},
+    "check": {"type": "boolean", "default": false, "description": "Write nothing; list the lines that would change"}
+  },
+  "required": ["file"],
+  "additionalProperties": false}"#,
+        read_only: false,
+        destructive: true,
+        idempotent: true,
+        cli: "vinex fmt <file> [--check]",
+        run: run_fmt,
     },
 ];
 
@@ -671,6 +690,15 @@ fn run_delete(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order
     );
 }
 
+fn run_fmt(out: &mut Output, root: &Root, args: &Map<String, Json>, _: &Order) {
+    let Some(file) = resolve(out, root, text(args, "file").unwrap_or_default()) else {
+        return;
+    };
+    let check = args.get("check").and_then(Json::as_bool).unwrap_or(false);
+    let files = [FileArg::Request(&file)];
+    commands::fmt(out, Surface::Mcp, &files, check, true);
+}
+
 /// A report's bytes and whether its `ok` is false.
 fn report(out: Output) -> (Vec<u8>, bool) {
     let bytes = out.into_json();
@@ -807,6 +835,34 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with("1,003 + 1,004"));
+    }
+
+    #[test]
+    fn fmt_keeps_the_first_1000_changes_and_counts_the_rest() {
+        let s = scratch();
+        let mut text = String::from("# vinex 0.1\n");
+        for i in 0..1005 {
+            text.push_str(&format!("a{i}=1\n\n"));
+        }
+        std::fs::write(s.0.join("many.vx"), text).unwrap();
+        let args = json!({"file": "many.vx", "check": true});
+        let root = Root::scratch(&s.0);
+        let (bytes, is_error) = call(
+            "vinex_fmt",
+            args.as_object().unwrap(),
+            &Order::new(),
+            &root,
+            usize::MAX,
+        )
+        .unwrap();
+        assert!(!is_error);
+        let raw = String::from_utf8(bytes).unwrap();
+        let r: Json = serde_json::from_str(&raw).unwrap();
+        let f = &r["files"][0];
+        assert_eq!(f["changes"].as_array().unwrap().len(), 1000);
+        assert_eq!(f["changes"][999]["new"], "a999 = 1");
+        assert_eq!(f["changes_omitted"], 5);
+        assert!(raw.contains(r#"}],"changes_omitted":5,"file":"#), "{raw}");
     }
 
     #[test]

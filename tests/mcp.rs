@@ -283,7 +283,8 @@ fn all_tools(list: &Json) -> Outcome {
     check(
         query.is_some()
             && at("vinex_add") == query.map(|q| q + 1)
-            && at("vinex_delete") == query.map(|q| q + 2),
+            && at("vinex_delete") == query.map(|q| q + 2)
+            && at("vinex_fmt") == query.map(|q| q + 3),
         || format!("tools: {names:?}"),
     )?;
     for t in list["tools"].as_array().into_iter().flatten() {
@@ -291,7 +292,7 @@ fn all_tools(list: &Json) -> Outcome {
         // The writing tools' (destructiveHint, idempotentHint); the rest
         // only read.
         let writes = match t["name"].as_str() {
-            Some("vinex_set" | "vinex_calc") => Some((true, true)),
+            Some("vinex_set" | "vinex_calc" | "vinex_fmt") => Some((true, true)),
             Some("vinex_add") => Some((false, false)),
             Some("vinex_delete") => Some((true, false)),
             _ => None,

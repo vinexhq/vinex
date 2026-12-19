@@ -3975,7 +3975,8 @@ you have them, otherwise the `vinex` command.
 - Try scenarios with `vinex_set` and its `get` list (`vinex set --get`).
 - Change a file with `vinex_set` and `write`, add and remove table rows with
   `vinex_add` and `vinex_delete` (`vinex add`, `vinex delete`), then run
-  `vinex_calc` (`vinex calc`) to update its results.
+  `vinex_calc` (`vinex calc`) to update its results; `vinex_fmt`
+  (`vinex fmt`) lays it out.
 - Write units on every quantity (`29 USD/month`, `4%/month`, `5 km`).
 - A month is 1/12 of a year (30.436875 days); for calendar months use
   `EDATE(date, n)`.
@@ -3985,7 +3986,7 @@ you have them, otherwise the `vinex` command.
 
 #[test]
 fn agent_instructions_prints_the_snippet() {
-    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 21);
+    assert_eq!(AGENT_INSTRUCTIONS.lines().count(), 22);
     let (code, out, err) = vinex(&["agent-instructions"]);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out, format!("{AGENT_INSTRUCTIONS}\n"));

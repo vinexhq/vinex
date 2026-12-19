@@ -2396,7 +2396,10 @@ pub fn fmt(out: &mut Output, surface: Surface, args: &[FileArg], check: bool, js
             continue;
         }
         let mut file_code = 0;
+        // The changes as JSON; for MCP, the first `LIST_CAP`, the rest
+        // counted (§15.4).
         let mut changes = Vec::new();
+        let mut changes_omitted = 0usize;
         let mut n_changes = 0;
         let mut wrote = false;
         // MCP: the text to write, once the report is built.
@@ -2438,7 +2441,9 @@ pub fn fmt(out: &mut Output, surface: Surface, args: &[FileArg], check: bool, js
                 n_changes = f.changes.len();
                 for c in &f.changes {
                     let old = c.old.as_deref().map(esc);
-                    if json {
+                    if json && caps && changes.len() == LIST_CAP {
+                        changes_omitted += 1;
+                    } else if json {
                         changes.push(json!({"line": c.line + 1, "old": old, "new": esc(&c.new)}));
                     } else if check {
                         let what = match &old {
@@ -2480,6 +2485,9 @@ pub fn fmt(out: &mut Output, surface: Surface, args: &[FileArg], check: bool, js
                 "written": wrote,
                 "changes": changes,
             });
+            if changes_omitted > 0 {
+                report["changes_omitted"] = json!(changes_omitted);
+            }
             all_errors.append(&mut errors);
             all_warnings.append(&mut warnings);
             errors_left += file_errors_left;
