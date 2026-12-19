@@ -32,7 +32,7 @@ compare with the prototype first merged to `main`.
 
 - `set --write` and `calc` no longer write a file larger than 50 MB, which vinex then
   refused to read: the write is refused (`error[limit]`, exit 2) and the file is left as
-  it was.
+  it was. `calc -` and `set - --write` no longer print such a document either.
 
 ## [0.1.0-alpha.2] - 2026-12-18
 

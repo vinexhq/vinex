@@ -3146,7 +3146,9 @@ Locations in messages refer to lines in the `.md` file. This spec uses
   it is never written. A write that would make a file larger than that
   (`calc`, `set --write`, `add`, `delete`) is refused, and nothing is
   written: `` error[limit]: `m.vx` would be larger than 50 MB, the most vinex
-  reads; nothing was written ``, exit 2.
+  reads; nothing was written ``, exit 2. A document printed in place of the
+  file (`calc -`, `set - --write`, `add -`, `delete -`) is refused alike, and
+  nothing is printed.
 - Writing commands (`calc`, `set --write`, `add`, `delete`) change only the
   lines they target, and never realign. A table may be left with uneven
   padding; it still renders correctly as Markdown.

@@ -4483,6 +4483,43 @@ fn an_edit_that_would_make_the_file_too_large_is_refused() {
 }
 
 #[test]
+fn an_edit_that_would_print_a_document_too_large_is_refused() {
+    let path = nearly_too_large("too-large-stdin.vx", 100);
+    let text = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let msg =
+        "error[limit]: `-` would be larger than 50 MB, the most vinex reads; nothing was written\n";
+    let value = format!("a={}", "z".repeat(200));
+    let out = common::vinex(["add", "-", "t", &value])
+        .stdin(&text[..])
+        .run();
+    // The document is never printed (nor shown here, failing).
+    let printed = out.stdout.len();
+    assert_eq!((out.code, printed), (Some(2), 0), "{}", out.stderr);
+    assert_eq!(out.stderr, msg);
+    // `set - --write` alike.
+    let value = format!("t[1].a={}", "z".repeat(200));
+    let out = common::vinex(["set", "-", &value, "--write"])
+        .stdin(&text[..])
+        .run();
+    let printed = out.stdout.len();
+    assert_eq!((out.code, printed), (Some(2), 0), "{}", out.stderr);
+    assert!(out.stderr.ends_with(msg), "{}", out.stderr);
+    // And `calc -`, whose result (`123,456,789` for `1`) is more than the 5
+    // bytes left.
+    let path = nearly_too_large("too-large-calc.vx", 24);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replacen("x = 1\n", "x = 123456789 * 1 # => 1\n", 1);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(text.len(), 50 * 1024 * 1024 - 5);
+    let text = text.into_bytes();
+    let out = common::vinex(["calc", "-"]).stdin(&text[..]).run();
+    let printed = out.stdout.len();
+    assert_eq!((out.code, printed), (Some(2), 0), "{}", out.stderr);
+    assert!(out.stderr.starts_with(msg), "{}", out.stderr);
+}
+
+#[test]
 fn delete_from_stdin_matching_nothing_still_gives_the_document() {
     let text = std::fs::read_to_string(root().join("tests/fixtures/pricing.vx")).unwrap();
     let rows = "customers[plan == \"zz\"]";

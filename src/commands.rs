@@ -235,14 +235,20 @@ pub fn save(arg: FileArg, dest: &Dest, file: &File, text: &str) -> Result<(), Fi
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
-    // A file vinex wouldn't read back is never written (§14.6).
-    if text.len() as u64 > files::MAX_INPUT {
-        return Err(FileError::WouldBeTooLarge);
-    }
+    fits(text)?;
     if let FileArg::Request(r) = arg {
         r.recheck()?;
     }
     files::save(dest, file, text)
+}
+
+/// A document vinex wouldn't read back is never written, to a file or to
+/// stdout (§14.6).
+fn fits(text: &str) -> Result<(), FileError> {
+    if text.len() as u64 > files::MAX_INPUT {
+        return Err(FileError::WouldBeTooLarge);
+    }
+    Ok(())
 }
 
 pub fn load(out: &mut Output, arg: FileArg, json: bool) -> Result<File, u8> {
@@ -2120,13 +2126,16 @@ pub fn check(
             Some(true) if n_changes > 0 || edits.iter().any(|e| e.kind == files::Kind::Insert) => {
                 file_code = combine(file_code, 3)
             }
-            Some(false) if file.path.as_os_str() == "-" => match files::apply(&file, &edits) {
+            Some(false) if file.path.as_os_str() == "-" => match files::apply(&file, &edits)
+                .map_err(FileError::Internal)
+                .and_then(|d| fits(&d).map(|()| d))
+            {
                 Ok(d) => {
                     document = Some(d);
                     changed = !edits.is_empty();
                 }
-                Err(m) => {
-                    let (exit, j, text) = file_error(&file.display, FileError::Internal(m));
+                Err(e) => {
+                    let (exit, j, text) = file_error(&file.display, e);
                     file_code = exit;
                     errors.push(j);
                     text_out.push_str(&text);
@@ -3129,10 +3138,13 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
         (Some(text), Some(dest)) if !to_stdout && !edits.is_empty() => Some((dest, text)),
         _ => None,
     };
-    if let (false, Some((dest, text))) = (out.caps(), saving) {
-        if let Err(e) = save(arg, dest, &file, text) {
-            return load_failed(out, &file.display, e, json);
-        }
+    let saved = match (out.caps(), saving, &new_text) {
+        (false, Some((dest, text)), _) => save(arg, dest, &file, text),
+        (_, _, Some(text)) if to_stdout => fits(text),
+        _ => Ok(()),
+    };
+    if let Err(e) = saved {
+        return load_failed(out, &file.display, e, json);
     }
     for (to_stdout, text) in printed {
         if to_stdout {
@@ -3443,10 +3455,13 @@ fn finish_row_edit(out: &mut Output, e: RowEdit) -> u8 {
     // The CLI saves before it prints: a write refused (a file changed since
     // it was read) prints nothing from the file (§12.1). MCP builds its
     // result first and writes after (SPEC §15.6).
-    if let (false, Some(dest)) = (out.caps(), &e.dest) {
-        if let Err(err) = save(e.arg, dest, file, &e.text) {
-            return load_failed(out, &file.display, err, json);
-        }
+    let saved = match (out.caps(), &e.dest) {
+        (false, Some(dest)) => save(e.arg, dest, file, &e.text),
+        _ if stdin => fits(&e.text),
+        _ => Ok(()),
+    };
+    if let Err(err) = saved {
+        return load_failed(out, &file.display, err, json);
     }
     if json {
         let mut fields = e.fields;
