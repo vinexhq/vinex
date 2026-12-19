@@ -608,7 +608,7 @@ fn cases() -> Vec<Case> {
                 let (s, _) = tool_result(&lines[1])?;
                 check(s["written"] == true, || format!("set: {s}"))?;
                 let text = String::from_utf8(cx.read("pricing.vx")).unwrap_or_default();
-                check(text.contains("churn   = 3%/month"), || {
+                check(text.contains("churn = 3%/month"), || {
                     format!("not written: {text}")
                 })
             },

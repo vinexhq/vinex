@@ -18,10 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Case ids not yet delivered. M6 is done when this is empty.
-const PENDING: &[&str] = &[
-    // Phase 4: fmt.
-    "23b",
-];
+const PENDING: &[&str] = &[];
 
 /// Cases about symlinks, file modes and hard links: elsewhere than on
 /// Unix they are not run, pending or delivered, so they can't pass there

@@ -156,7 +156,7 @@ fn calc_writes_annotations_and_is_idempotent() {
     let stripped: String = src
         .lines()
         .map(|l| match l.find("  # =>") {
-            Some(k) => l[..k].to_string(),
+            Some(k) => l[..k].trim_end().to_string(),
             None => l.to_string(),
         })
         .collect::<Vec<_>>()
@@ -168,9 +168,13 @@ fn calc_writes_annotations_and_is_idempotent() {
     assert_eq!(code, 3, "{err}");
     let (code, _, err) = vinex(&["calc", path]);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
     let (code, _, _) = vinex(&["calc", "--check", path]);
     assert_eq!(code, 0);
+    // `calc` writes a new annotation two spaces after its line; `fmt` lines
+    // it up with its block's, as the example is.
+    let (code, _, err) = vinex(&["fmt", path]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
 }
 
 #[test]
@@ -216,7 +220,7 @@ fn set_write_edits_only_the_target() {
         .filter(|(a, b)| a != b)
         .collect();
     assert_eq!(changed.len(), 2, "{changed:?}");
-    assert!(after.contains("churn   = 5%/month"));
+    assert!(after.contains("churn = 5%/month"));
     assert!(after.contains("| team |    50 |"));
 }
 

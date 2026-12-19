@@ -5,12 +5,12 @@ diff and trust. Spreadsheets, the way Markdown does documents.
 
 ```vinex skip
 # vinex 0.1
-price   = 29 USD/month
-churn   = 4%/month
-cac     = 180 USD
+price = 29 USD/month
+churn = 4%/month
+cac   = 180 USD
 
-ltv     = price / churn   # => 725 USD
-payback = cac / price     # => 6.2069 months
+ltv     = price / churn  # => 725 USD
+payback = cac / price    # => 6.2069 months
 
 table customers
 | plan | seats | seat_price: USD/month | mrr = seats * seat_price |
