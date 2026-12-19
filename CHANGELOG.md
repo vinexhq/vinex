@@ -16,12 +16,16 @@ compare with the prototype first merged to `main`.
 - `vinex add <file> <table> col=value…` and `vinex delete <file> <table>[<row>]
   [--all]`: append and delete table rows, refusing an edit that would make a value or
   cell an error unless `--force`; MCP tools `vinex_add`, `vinex_delete`.
+- `vinex fmt <file>… [--check]`: the canonical layout of SPEC §14.7; MCP tool
+  `vinex_fmt`. A fuzz target checks it is idempotent and keeps meaning.
 
 ### Changed
 
-- `vinex mcp` serves ten tools; the agent instructions name them.
-- Tables printed by `get`, `query`, `eval` and `set --get` are padded by display width
-  (East Asian wide characters count two columns).
+- `vinex mcp` serves eleven tools; the agent instructions name them.
+- Tables printed by `get`, `query`, `eval` and `set --get`, and computed cells written
+  by `calc`, are padded by display width (East Asian wide characters count two
+  columns).
+- `examples/pricing.vx` is formatted with `vinex fmt`.
 
 - npm: until `@vinexhq/vinex` has a stable version, each prerelease is published under
   the `latest` dist-tag, so `npx -y @vinexhq/vinex` runs the newest one. After the first

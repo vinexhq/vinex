@@ -29,10 +29,17 @@ and explicit-stack evaluation.)
 - **Seeds** that must survive a cold cache are committed in `fuzz/seeds/<target>/`; CI
   passes that directory as a second corpus, which libFuzzer reads but never writes. The
   `mcp` target's three seeds are one session each: 2025-11-25, 2026-07-28, and errors.
+  The `fmt` target's seeds are the layouts its rules have to get right: a messy file,
+  `pricing.vx`, an annotation on a continuation line, a confusable name, no version line,
+  CRLF endings (`crlf.vx`, kept as CRLF by `.gitattributes`), a byte order mark, an
+  indented Markdown fence, wide characters, widths just over the limits, a blank line
+  inside a declaration, and a table with no separator.
 - **Dictionaries** live next to the targets as `fuzz/<target>.dict` and CI passes them with
   `-dict=`. `markdown.dict` holds fence, container and vinex tokens so a cold corpus reaches
   vinex blocks quickly; `mcp.dict` holds the protocol's methods, keys and revisions, the
-  tools and their arguments, and the fuzz world's paths.
+  tools and their arguments, and the fuzz world's paths; `fmt.dict` holds table, annotation
+  and operator tokens, CRLF, a tab, a wide character, a byte order mark, and a cell and a
+  lead just over their width limits.
 
 ## The `mcp` target
 

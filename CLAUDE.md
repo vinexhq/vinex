@@ -30,6 +30,7 @@ and fix the spec first if the spec is what changes.
 | `src/units.rs`, `src/num.rs`, `src/dates.rs`, `src/value.rs` | units and rates, rationals, dates, display/JSON |
 | `src/report.rs`, `src/files.rs`, `src/main.rs` | `check`/`calc` analysis, safe file I/O and the write engine, CLI |
 | `src/edit.rs` | what `add` and `delete` share: the before/after comparison (D4) and row edits |
+| `src/fmt.rs` | `vinex fmt`'s canonical layout (SPEC §14.7): the rules, the size bound, the line map and the meaning check |
 | `src/commands.rs` | the commands as library functions writing to an `Output` (CLI streams or an MCP buffer) |
 | `src/root.rs` | `vinex mcp`'s root: identity, the refused set (D6), path display; request paths: spellings refused, resolved under the root by identity, checked again once opened (SPEC §15.5) |
 | `src/mcp.rs` | the MCP server: JSON-RPC lines, protocol eras, dispatch, the stdio loop |
@@ -42,7 +43,7 @@ and fix the spec first if the spec is what changes.
 | `tests/safety.rs` | M1a acceptance test: every crash, hang and unsafe-write case, through the binary |
 | `tests/mcp.rs` | M5 acceptance test: the MCP server through the binary (`PENDING` lists the cases not delivered yet; empty since M5 phase 5), and the drift tests that keep the tool table, the instructions, SPEC §15 and the README's client configurations in step |
 | `packaging/` | files for other repositories and tools: the npm launcher (`npm/`), the pinned Verdaccio for npm-check (`verdaccio/`), and the Homebrew tap's files (`homebrew-tap/`), copied to `vinexhq/homebrew-tap` by the maintainer after each change (CONTRIBUTING, "The Homebrew tap's files") |
-| `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown, eval, mcp; run in CI), committed seeds in `fuzz/seeds/<target>/`, known findings in `fuzz/KNOWN.md` |
+| `fuzz/` | `cargo-fuzz` targets (lexer, expr, document, calc, markdown, eval, mcp, fmt; run in CI), committed seeds in `fuzz/seeds/<target>/`, known findings in `fuzz/KNOWN.md` |
 | `plans/` | roadmaps, design docs and phase plans (see rules); active roadmap: `plans/roadmap-0.1.md` |
 | `reviews/` | adversarial reviews for the feature in progress |
 

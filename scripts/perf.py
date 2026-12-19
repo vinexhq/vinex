@@ -157,6 +157,12 @@ CEILINGS = {
     # of share.vx: 2.0 s).
     "add.vx": 6.0,
     "delete.vx": 6.0,
+    # M6 phase 4: `fmt` finds a block's widths in one pass, and its meaning
+    # check reads the file twice: decls.vx's 100,000 declarations in one
+    # block, 1.9 s on an M1 Pro; N x W, a 1,000,000-row table with one cell
+    # 45 wide (left out of its column's width), 4.3 s.
+    "fmt_decls.vx": 3.0,
+    "fmt_wide.vx": 6.0,
 }
 
 # The cases whose CEILINGS entry is roadmap §3's ceiling.
@@ -596,6 +602,15 @@ def excel_and_rows(rows):
     return "\n".join(out) + "\n"
 
 
+def wide_cell_table(rows):
+    """`rows` rows of `| 1234567 | x |` (15 MB for 1,000,000), the middle
+    one's `v` 45 characters wide: wider than 40, it sets no column width."""
+    out = ["# vinex 0.1", "table t", "| id | v |", "| -- | - |"]
+    out += ["| 1234567 | x |"] * rows
+    out[4 + rows // 2] = "| 1234567 | " + "y" * 45 + " |"
+    return "\n".join(out) + "\n"
+
+
 def operator_chain(terms):
     """One declaration `x = 1+1+…+1` (2 bytes a term: 25,000,000 is 50 MB)."""
     return "# vinex 0.1\nx = " + "1+" * (terms - 1) + "1\n"
@@ -745,6 +760,11 @@ CASES = [
      lambda: table_with_share(100_000),
      ["delete", "{file}", "t[balance > 2448830]", "--all"],
      "deleted rows 50001, 50002,", TIMEOUT_S),
+    # M6 phase 4: `fmt` writes the file, so each run lays out a fresh copy.
+    ("`fmt` of decls.vx's 100,000 declarations, one block", "fmt_decls.vx",
+     lambda: many_declarations(100_000), ["fmt", "{file}"], None, TIMEOUT_S),
+    ("`fmt` of a 1,000,000-row table with one 45-wide cell", "fmt_wide.vx",
+     lambda: wide_cell_table(1_000_000), ["fmt", "{file}"], None, TIMEOUT_S),
 ]
 
 
