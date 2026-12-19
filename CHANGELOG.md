@@ -7,6 +7,8 @@ compare with the prototype first merged to `main`.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.3] - 2026-12-19
+
 ### Added
 
 - `vinex explain <file> <name>`: how a value or table cell is computed, step by step
@@ -26,7 +28,6 @@ compare with the prototype first merged to `main`.
   by `calc`, are padded by display width (East Asian wide characters count two
   columns).
 - `examples/pricing.vx` is formatted with `vinex fmt`.
-
 - npm: until `@vinexhq/vinex` has a stable version, each prerelease is published under
   the `latest` dist-tag, so `npx -y @vinexhq/vinex` runs the newest one. After the first
   stable release, alphas go back to `alpha` and release candidates to `next`. Until

@@ -26,7 +26,7 @@ The language is defined in [SPEC.md](SPEC.md). This repository holds the
 
 ## Install
 
-vinex 0.1.0-alpha.2 is an alpha. Alphas are GitHub *prereleases*, which
+vinex 0.1.0-alpha.3 is an alpha. Alphas are GitHub *prereleases*, which
 `releases/latest` never serves, so every command below names its tag.
 
 ### macOS and Linux
@@ -34,11 +34,11 @@ vinex 0.1.0-alpha.2 is an alpha. Alphas are GitHub *prereleases*, which
 Download the installer, then run it (it fails loudly if the download does):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.3/vinex-installer.sh -o vinex-installer.sh && sh vinex-installer.sh
 ```
 
 ```console
-downloading vinex 0.1.0-alpha.2 aarch64-apple-darwin
+downloading vinex 0.1.0-alpha.3 aarch64-apple-darwin
 installing to /Users/alice/.local/bin
   vinex
 everything's installed!
@@ -47,7 +47,7 @@ everything's installed!
 Or pipe it to `sh`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.3/vinex-installer.sh | sh
 ```
 
 Careful in scripts: when the tag doesn't exist (a mistyped version), `curl` fails, `sh`
@@ -77,7 +77,7 @@ and vinex's formula has none. The shell installer above installs vinex alone.
 In PowerShell or `cmd`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.3/vinex-installer.ps1 | iex"
 ```
 
 This is the way to install on Windows. It puts `vinex.exe` in `.local\bin` under
@@ -92,7 +92,7 @@ the sh installer would run there, but untested, and without adding vinex to the 
 `PATH` or shell file edits.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.2/vinex-installer.sh -o vinex-installer.sh && VINEX_UNMANAGED_INSTALL="$HOME/bin" sh vinex-installer.sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/vinexhq/vinex/releases/download/v0.1.0-alpha.3/vinex-installer.sh -o vinex-installer.sh && VINEX_UNMANAGED_INSTALL="$HOME/bin" sh vinex-installer.sh
 ```
 
 `<dir>` is created if needed, and isn't added to `PATH`: in GitHub Actions, append it
@@ -170,7 +170,7 @@ one-liners don't set it. What the installers and releases guarantee is in
 With a Rust toolchain (1.100 or newer); `--version` is needed for a prerelease:
 
 ```sh
-cargo install vinex --version 0.1.0-alpha.2 --locked
+cargo install vinex --version 0.1.0-alpha.3 --locked
 ```
 
 ## Build
@@ -228,7 +228,7 @@ a tool reads or writes must be inside it ([SPEC §15](SPEC.md#15-mcp-server-and-
 vinex instead of in its head; paste it into `CLAUDE.md` or `AGENTS.md`. The
 server also gives it to clients as its instructions.
 
-Install for agents with npm (`npx -y @vinexhq/vinex@0.1.0-alpha.2 …`, no install
+Install for agents with npm (`npx -y @vinexhq/vinex@0.1.0-alpha.3 …`, no install
 script), with the installer above, or with `cargo install`. Every configuration below
 pins the version and passes `--root`.
 
@@ -243,13 +243,13 @@ Claude Code is started from a terminal and inherits its `PATH`. The project's
     "vinex": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "."]
+      "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.3", "mcp", "--root", "."]
     }
   }
 }
 ```
 
-or, to write that file, `claude mcp add --scope project vinex -- npx -y @vinexhq/vinex@0.1.0-alpha.2 mcp --root .`.
+or, to write that file, `claude mcp add --scope project vinex -- npx -y @vinexhq/vinex@0.1.0-alpha.3 mcp --root .`.
 Claude Code asks you to approve a project's server the first time.
 
 The root is the directory Claude Code was started in. Start Claude Code at the
@@ -285,7 +285,7 @@ and paste what it prints (the installer puts vinex in `~/.local/bin`); add the
     "mcpServers": {
       "vinex": {
         "command": "/opt/homebrew/bin/npx",
-        "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.2", "mcp", "--root", "/Users/alice/projects/pricing"],
+        "args": ["-y", "@vinexhq/vinex@0.1.0-alpha.3", "mcp", "--root", "/Users/alice/projects/pricing"],
         "env": { "PATH": "/opt/homebrew/bin:/usr/bin:/bin" }
       }
     }
@@ -296,7 +296,7 @@ and paste what it prints (the installer puts vinex in `~/.local/bin`); add the
   `"args": ["mcp", "--root", "C:\\Users\\alice\\projects\\pricing"]`.
 
 Quit Claude Desktop and start it again after editing the file. Not yet checked by
-hand with 0.1.0-alpha.2.
+hand with 0.1.0-alpha.3.
 
 ### Cursor
 
@@ -328,7 +328,7 @@ committed to a project.
 
 ## Prototype status
 
-The second alpha, **0.1.0-alpha.2**, is installable (above). It is a prototype: the
+The third alpha, **0.1.0-alpha.3**, is installable (above). It is a prototype: the
 format and the CLI may still change before 0.1.0.
 
 Implemented from the spec:
@@ -341,8 +341,8 @@ Implemented from the spec:
 - grids with A1 references and ranges, and `table … excel`, in Excel mode
 - error values with codes, locations and hints; cycle detection
 - CLI: `eval`, `get`, `set` (including table cells, `--rate`, `--write`),
-  `check`, `calc`, `inputs`, `explain`, `query`, `add`, `delete`; Markdown
-  files; `--json`; exit codes
+  `check`, `calc`, `inputs`, `explain`, `query`, `add`, `delete`, `fmt`;
+  Markdown files; `--json`; exit codes
 - 73 built-in functions (logic, aggregates, maths, text, dates, `PMT`,
   `PV`, `FV`, `NPV`, `XLOOKUP`, `NUMBER`, `UNITOF`)
 - safety (milestone M1a): no crash or hang on any known input; numbers bounded
@@ -390,6 +390,11 @@ Implemented from the spec:
   default), memory and output (`--max-output`, 4M), and cancellable;
   `vinex agent-instructions`; `calc` and `set --write` refuse to write a file
   that changed since vinex read it; npm packages and a Homebrew tap
+- reading and editing (milestone M6): `explain` shows how a value or cell is
+  computed, `query` evaluates a table expression, `add` and `delete` edit table
+  rows (refusing an edit that would make an error, unless `--force`), and `fmt`
+  lays files out canonically (aligned `=` and `# =>`, padded tables), checking
+  that nothing changes meaning; each is an MCP tool too
 
 Not built yet:
 
