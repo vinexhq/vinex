@@ -1670,5 +1670,53 @@ passed but Windows `perf` (the ceilings, above). The PR stays a draft.
 
 ### Review
 
-Not done in this hand-over: the adversarial review, task 16 (the finish) and the human
-gates (tasks 17–18) come next.
+`reviews/m6-read-edit/phase-04-fmt.md` (`a135613`): 1 blocker, 2 should-fix, 3 nits, all
+fixed; one line each in its Resolution. Fix commits, on `a135613`:
+
+| sha | message | finding |
+|---|---|---|
+| `4d5bdc4` | fix(fmt): write a data cell that is only # as "#" | B1, N3, verdict (separator cells) |
+| `7d03b12` | fix(fmt): linear in a row's cells, and a step per cell | S1 |
+| `af9b426` | fix(fmt): a short-row or pragma may go, never come | N1 |
+| `e625de4` | docs(spec): §14.2's add prints two lines; a delete example | S2 |
+| `21fc70c` | chore(fuzz): the fuzz crate's lock file names vinex 0.1.0-alpha.3 | N2 |
+
+Gate: `git rebase --exec '<gate> && echo "<sha> PASS …" >> /tmp/m6p4-fix-results.txt'
+a135613`, rebase exit 0, each PASS at the first run (load 15–25): `4d5bdc4` 1030 tests,
+`7d03b12` 1031, `af9b426` `e625de4` `21fc70c` 1032. `cargo check --manifest-path
+fuzz/Cargo.toml --bins` before each commit touching `src/` or `fuzz/`; fuzz 150 s after
+N1: 59,408 runs, no finding.
+
+User-visible deviation, recorded in design §16: a data cell that is only `#` is written
+`"#"` (B1).
+
+S1 timings, release, M1 Pro, load 10–11 (median of 3; one run for 128,000):
+
+| shape | `fmt --check` | `check` | target |
+|---|---|---|---|
+| 10 rows × 32,000 `=sum(1)` cells (3.6 MB) | 2.96 s (15.2 s in the review) | 1.73 s | close to `check` |
+| 1 row × 32,000 | 1.87 s | 0.95 s | |
+| 1 row × 128,000 | 41.1 s | 21.0 s | (the parse's own cost, below) |
+| 10 × 32,000 with `--timeout 2s` | stopped at 2.47 s, exit 2 | | about 2 s |
+| 1 × 128,000 with `--timeout 2s` | 20.4 s | `check --timeout 2s`: 20.8 s | |
+
+The 128,000-cell row's cost is the document's parse of it, which `check` pays alike and
+can't interrupt: older than this phase (the review says so too), and not changed here.
+`perf.py` gains the 10 × 32,000 shape as `fmt_cols.vx` (ceiling 10 s; 2.92 s locally).
+
+CI after the fixes: green on `21fc70c` (CI
+[50492904629](https://github.com/vinexhq/vinex/actions/runs/50492904629), Dependencies
+[50492904677](https://github.com/vinexhq/vinex/actions/runs/50492904677), Release
+[50492904670](https://github.com/vinexhq/vinex/actions/runs/50492904670)). The `fmt`
+cases' times in that Release run's `perf` jobs, for `OBSERVED` once ~20 runs are
+collected (`perf.py`'s docstring):
+
+| case (limit) | macOS | Linux | Windows |
+|---|---|---|---|
+| `fmt_decls.vx` (6.0 s) | 2.01 s | 1.54 s | 4.67 s |
+| `fmt_wide.vx` (15.0 s) | 4.56 s | 3.61 s | 8.88 s |
+| `fmt_cols.vx` (10.0 s) | 3.07 s | 2.29 s | 5.22 s |
+
+(Speeds: macOS 0.79, Linux 0.73, Windows 1.02 times the observed medians.) Windows'
+`fmt_decls.vx` took 3.77 s on the first run and 4.67 s on this one, 78% of its limit:
+the closest of the three to its ceiling.
