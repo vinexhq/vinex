@@ -3465,10 +3465,34 @@ impl<'d> Evaluator<'d> {
         sel: NodeId,
         src: usize,
     ) -> Result<usize, Value> {
+        let found = self.select_rows(t, ast, sel, src)?;
+        match found.len() {
+            1 => Ok(found[0]),
+            0 => Err(Value::err("not-found", "no row matches")),
+            k => Err(Value::err(
+                "ambiguous",
+                format!("{k} rows match; select one row"),
+            )),
+        }
+    }
+
+    /// The rows (0-based, ascending) of table `t` that the selector `sel`
+    /// of `ast` names: the one an index names, or every row a condition
+    /// matches (`delete --all`). An index out of range, or a condition that
+    /// is an error for some row, is the error.
+    pub fn select_rows(
+        &self,
+        t: usize,
+        ast: &Expr,
+        sel: NodeId,
+        src: usize,
+    ) -> Result<Vec<usize>, Value> {
         let ctx = Ctx::top(src);
         let view = Rc::new(self.view(t));
         if !ast.is_condition_with(sel, &view.cols, &self.cols_of(ast)) {
-            return self.row_of(t, &self.eval_at(ast, sel, ctx), ast, sel, src);
+            return self
+                .row_of(t, &self.eval_at(ast, sel, ctx), ast, sel, src)
+                .map(|r| vec![r]);
         }
         let mut found = Vec::new();
         for i in 0..view.rows.len() {
@@ -3484,14 +3508,7 @@ impl<'d> Evaluator<'d> {
                 found.push(i);
             }
         }
-        match found.len() {
-            1 => Ok(found[0]),
-            0 => Err(Value::err("not-found", "no row matches")),
-            k => Err(Value::err(
-                "ambiguous",
-                format!("{k} rows match; select one row"),
-            )),
-        }
+        Ok(found)
     }
 }
 

@@ -3251,17 +3251,17 @@ fn read_cell(
 
 /// What `add` or `delete` would write, checked for new errors (D4), and how
 /// to report it (SPEC §14.1).
-struct RowEdit<'a, 'b, 'c> {
+struct RowEdit<'a, 'b> {
     surface: Surface,
     arg: FileArg<'a>,
     json: bool,
     force: bool,
     file: &'a File,
-    doc: &'a Doc,
-    /// The file as read, evaluated (its stale annotations are reported).
-    base: &'a Evaluator<'b>,
+    /// The stale annotations of the file as read, at their lines after the
+    /// edit: as JSON warnings and as text.
+    stale: (Vec<Json>, String),
     /// The file after the edit, evaluated.
-    after: &'a Evaluator<'c>,
+    after: &'a Evaluator<'b>,
     /// Where it is written; `None` for `-`.
     dest: Option<Dest>,
     /// The file's text after the edit.
@@ -3386,11 +3386,7 @@ fn finish_row_edit(out: &mut Output, e: RowEdit) -> u8 {
     let mut errors_json_now = errors_json_at(&values, &at);
     errors_json_now.extend(statics_json());
     // The file's annotations as it was read, at their lines now.
-    let forward = |l: usize| e.map.forward(l);
-    let (warnings, stale) = stale_warnings_moved(surface, file, e.doc, e.base, &forward);
-    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
-        return code;
-    }
+    let (warnings, stale) = e.stale;
     // The CLI saves before it prints: a write refused (a file changed since
     // it was read) prints nothing from the file (§12.1). MCP builds its
     // result first and writes after (SPEC §15.6).
@@ -3574,15 +3570,7 @@ pub fn add(
     let sep_line = td
         .sep
         .map(|l| doc.line_text.get(&l).cloned().unwrap_or_default());
-    let new_sep = if td.sep.is_none() {
-        let mut s = String::from("|");
-        for _ in &td.cols {
-            s.push_str(" --- |");
-        }
-        Some(s)
-    } else {
-        None
-    };
+    let new_sep = td.sep.is_none().then(|| separator_row(td.cols.len()));
     let sep_text = sep_line.or_else(|| new_sep.clone());
     let last = td
         .rows
@@ -3590,24 +3578,13 @@ pub fn add(
         .map(|r| r[0].line)
         .or(td.sep)
         .unwrap_or(td.header);
+    let header = td.header;
     let edits_for = |row: &str| {
         let mut edits = Vec::new();
         if let Some(s) = &new_sep {
-            edits.push(files::Edit {
-                line: td.header + 1,
-                start: 0,
-                end: 0,
-                text: s.clone(),
-                kind: files::Kind::Insert,
-            });
+            edits.push(insert_line(header + 1, s));
         }
-        edits.push(files::Edit {
-            line: last + 1,
-            start: 0,
-            end: 0,
-            text: row.to_string(),
-            kind: files::Kind::Insert,
-        });
+        edits.push(insert_line(last + 1, row));
         edits
     };
     let row1 = crate::edit::row_text(&written, sep_text.as_deref());
@@ -3615,6 +3592,27 @@ pub fn add(
     if let Some(line) = files::unwritable(&file, &edits) {
         return fail(out, files::unwritable_message(line), None);
     }
+    let mut inserted = vec![last + 1];
+    if new_sep.is_some() {
+        inserted.push(header + 1);
+    }
+    let map = crate::edit::LineMap::new(file.lines.len(), inserted, Vec::new());
+    // The file as read is done with: what was an error, and its stale
+    // annotations at their lines after the edit. It isn't kept while the
+    // edited file is evaluated.
+    let before = crate::edit::errors_before(&base);
+    let stale = stale_warnings_moved(surface, &file, &doc, &base, &|l| map.forward(l));
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+        return code;
+    }
+    let tname = td.name.clone();
+    let cols: Vec<(String, bool)> = td
+        .cols
+        .iter()
+        .map(|c| (c.name.clone(), c.formula.is_some()))
+        .collect();
+    drop(base);
+    drop(doc);
     let text1 = match files::apply(&file, &edits) {
         Ok(t) => t,
         Err(m) => return load_failed(out, &file.display, FileError::Internal(m), json),
@@ -3624,10 +3622,12 @@ pub fn add(
         Ok(d) => d,
         Err(c) => return c,
     };
-    let ev1 = Evaluator::new(&doc1);
+    drop(file1);
     let has_row = doc1.tables.get(t).is_some_and(|x| x.rows.len() == n + 1);
-    // The given cells read back from the file as given (as `set`).
+    let mut filled = written.clone();
     if has_row {
+        let ev1 = Evaluator::new(&doc1);
+        // The given cells read back from the file as given (as `set`).
         let mut given_ev = Evaluator::new(&doc1);
         for (c, g) in given.iter().enumerate() {
             let Some((_, read)) = g else { continue };
@@ -3654,77 +3654,60 @@ pub fn add(
             };
             if !same && crate::limits::exceeded().is_none() {
                 let msg = format!(
-                    "`{}[{}].{}` would not read back from the file as the value given; nothing was written",
-                    td.name,
+                    "`{tname}[{}].{}` would not read back from the file as the value given; nothing was written",
                     n + 1,
-                    td.cols[c].name
+                    cols[c].0
                 );
                 return fail(out, msg, None);
             }
         }
-    }
-    // The new row's computed cells, filled with their values (as `calc`).
-    let mut filled = written.clone();
-    if has_row {
-        for (c, col) in td.cols.iter().enumerate() {
-            if col.formula.is_some() && given[c].is_none() {
+        // The new row's computed cells, filled with their values (as
+        // `calc`).
+        for (c, (_, computed)) in cols.iter().enumerate() {
+            if *computed && given[c].is_none() {
                 filled[c] = display_cell(&ev1.cell(t, n, c), &ev1.reg, t);
             }
         }
     }
     let row2 = crate::edit::row_text(&filled, sep_text.as_deref());
-    let (doc2, text) = if row2 == row1 {
-        (None, text1)
+    let (after_doc, text) = if row2 == row1 {
+        (doc1, text1)
     } else {
+        drop(doc1);
         let text2 = match files::apply(&file, &edits_for(&row2)) {
             Ok(t) => t,
             Err(m) => return load_failed(out, &file.display, FileError::Internal(m), json),
         };
         let file2 = files::from_text(&file.path, &text2, file.markdown);
         match main_doc(out, &file2, json) {
-            Ok(d) => (Some(d), text2),
+            Ok(d) => (d, text2),
             Err(c) => return c,
         }
     };
-    let mut after = match &doc2 {
-        Some(d) => Evaluator::new(d),
-        None => ev1,
-    };
+    let mut after = Evaluator::new(&after_doc);
     let rows = crate::edit::RowMap::Added { table: t, row: n };
-    let new = crate::edit::new_errors(&base, &after, &rows);
+    let new = crate::edit::new_errors(&before, &after, &rows);
+    drop(before);
     if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
         return code;
     }
-    let mut inserted = vec![last + 1];
-    if new_sep.is_some() {
-        inserted.push(td.header + 1);
-    }
-    let map = crate::edit::LineMap::new(file.lines.len(), inserted, Vec::new());
     // What was added: the row's number and its computed cells.
-    let computed: Vec<String> = td
-        .cols
+    let computed: Vec<String> = cols
         .iter()
         .enumerate()
-        .filter(|(_, col)| col.formula.is_some())
-        .filter(|_| has_row)
-        .map(|(c, col)| {
-            format!(
-                "{} = {}",
-                col.name,
-                display(&after.cell(t, n, c), &after.reg)
-            )
-        })
+        .filter(|(_, (_, computed))| *computed && has_row)
+        .map(|(c, (name, _))| format!("{name} = {}", display(&after.cell(t, n, c), &after.reg)))
         .collect();
-    let mut done = format!("added row {} to {}", n + 1, td.name);
+    let mut done = format!("added row {} to {tname}", n + 1);
     if !computed.is_empty() {
         done.push_str(&format!(" ({})", computed.join(", ")));
     }
     let mut fields = vec![
         ("added", (n + 1).to_string()),
-        ("table", Json::from(td.name.as_str()).to_string()),
+        ("table", Json::from(tname.as_str()).to_string()),
     ];
     if json {
-        let (row, _, _) = eval_text(&mut after, &format!("{}[{}]", td.name, n + 1));
+        let (row, _, _) = eval_text(&mut after, &format!("{tname}[{}]", n + 1));
         fields.push((
             "value",
             value_json(&after, &row, Some(&file.display)).to_string(),
@@ -3738,15 +3721,299 @@ pub fn add(
             json,
             force,
             file: &file,
-            doc: &doc,
-            base: &base,
+            stale,
             after: &after,
             dest,
             text,
             map,
             new,
             done,
-            refusal: format!("adding this row to {}", td.name),
+            refusal: format!("adding this row to {tname}"),
+            fields,
+        },
+    )
+}
+
+/// A separator row of `n` columns, `| --- |` each (§9.1).
+fn separator_row(n: usize) -> String {
+    let mut s = String::from("|");
+    for _ in 0..n {
+        s.push_str(" --- |");
+    }
+    s
+}
+
+/// The edit inserting `text` as a new line before `line`.
+fn insert_line(line: usize, text: &str) -> files::Edit {
+    files::Edit {
+        line,
+        start: 0,
+        end: 0,
+        text: text.to_string(),
+        kind: files::Kind::Insert,
+    }
+}
+
+/// Row numbers (0-based) as a list for text, 1-based: `2, 3`; past 20,
+/// the first 20 and `and N more`.
+fn rows_listed(rows: &[usize]) -> String {
+    const SHOWN: usize = 20;
+    let mut s = rows
+        .iter()
+        .take(SHOWN)
+        .map(|r| (r + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if rows.len() > SHOWN {
+        let more = crate::num::group_thousands(&(rows.len() - SHOWN).to_string());
+        s.push_str(&format!(" and {more} more"));
+    }
+    s
+}
+
+/// How to name a row of table `t`, as `delete` takes it: by number and,
+/// when its first row has a plain first cell, by a condition.
+fn row_examples(ev: &Evaluator, t: usize) -> String {
+    let td = &ev.doc.tables[t];
+    let index = format!("`{}[{}]`", td.name, td.rows.len().clamp(1, 2));
+    let first = (!td.rows.is_empty() && !td.cols.is_empty()).then(|| ev.cell(t, 0, 0));
+    match first {
+        Some(v @ (Value::Text(_) | Value::Num(_) | Value::Bool(_))) => format!(
+            "{index} or `{}[{} == {}]`",
+            td.name,
+            td.cols[0].name,
+            display(&v, &ev.reg)
+        ),
+        _ => index,
+    }
+}
+
+/// `vinex delete <file> <table>[<row>] [--all] [--force]`: deletes the row
+/// an index or condition names, or with `all` every row the condition
+/// matches (SPEC §14.1); returns the exit code (0–2, §14.4).
+pub fn delete(
+    out: &mut Output,
+    surface: Surface,
+    arg: FileArg,
+    rows: &str,
+    all: bool,
+    force: bool,
+    json: bool,
+) -> u8 {
+    let file = match load(out, arg, json) {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    let stdin = arg.path().as_os_str() == "-";
+    let dest = if stdin {
+        None
+    } else {
+        match arg.writable() {
+            Ok(d) => Some(d),
+            Err(e) => return load_failed(out, &arg.display(), e, json),
+        }
+    };
+    let doc = match main_doc(out, &file, json) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    let mut base = Evaluator::new(&doc);
+    if let Some(code) = version_refused(out, &file, &base, json) {
+        return code;
+    }
+    let fail = |out: &mut Output, msg: String, hint: Option<String>| {
+        if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+            return code;
+        }
+        usage_error(out, &msg, hint.as_deref(), json)
+    };
+    let target = rows.trim();
+    let table_of = |name: &str| {
+        crate::text::ident(name)
+            .ok()
+            .and_then(|n| doc.table_idx.get(n.as_ref()).copied())
+    };
+    let no_table = |name: &str| {
+        let hint = crate::util::closest(name, doc.table_idx.keys())
+            .first()
+            .map(|c| format!("did you mean `{c}`?"));
+        (format!("no table `{name}`"), hint)
+    };
+    let not_a_row = format!("`{target}` is not a table row, like `t[2]` or `t[name == \"x\"]`");
+    let e = match parse_expression(target, &base.reg) {
+        Ok(e) => e,
+        Err(_) => return fail(out, not_a_row, None),
+    };
+    let (t, sel) = match e.root_node() {
+        Node::Index(base_node, sel, _) => match &e[*base_node] {
+            Node::Name(n, _) => match table_of(n) {
+                Some(t) => (t, *sel),
+                None => {
+                    let (msg, hint) = no_table(n);
+                    return fail(out, msg, hint);
+                }
+            },
+            _ => return fail(out, not_a_row, None),
+        },
+        Node::Name(n, _) => match table_of(n) {
+            Some(t) => {
+                let msg = format!(
+                    "`{target}` is not a row; name one: {}",
+                    row_examples(&base, t)
+                );
+                return fail(out, msg, None);
+            }
+            None => {
+                let hint = no_table(n).1;
+                return fail(out, not_a_row, hint);
+            }
+        },
+        Node::Member(inner, _, _) => match &e[*inner] {
+            Node::Index(b, _, _) if matches!(&e[*b], Node::Name(n, _) if table_of(n).is_some()) => {
+                let row = target
+                    .rsplit_once('.')
+                    .map_or(target, |(r, _)| r.trim_end());
+                let msg = format!("`{target}` is a cell; name its row: `{row}`");
+                return fail(out, msg, None);
+            }
+            _ => return fail(out, not_a_row, None),
+        },
+        _ => return fail(out, not_a_row, None),
+    };
+    let td = &doc.tables[t];
+    let src = base.add_source(Source {
+        text: target.to_string(),
+        map: vec![(0, usize::MAX, 0)],
+    });
+    let found = match base.select_rows(t, &e, sel, src) {
+        Ok(f) => f,
+        Err(v) => return fail(out, format!("{target}: {}", display_err(&v)), None),
+    };
+    if found.len() > 1 && !all {
+        let k = crate::num::group_thousands(&found.len().to_string());
+        let msg = format!("{target}: {k} rows match (rows {})", rows_listed(&found));
+        let all_wording = match surface {
+            Surface::Cli => "give --all",
+            Surface::Mcp => "set \"all\": true",
+        };
+        let hint = format!(
+            "to delete them all, {all_wording}; to delete one, name it: {}[{}]",
+            td.name,
+            found[0] + 1
+        );
+        return fail(out, msg, Some(hint));
+    }
+    if found.is_empty() && !all {
+        return fail(out, format!("{target}: no row matches"), None);
+    }
+    if found.is_empty() {
+        // Nothing to delete: nothing is written (exit 0).
+        if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+            return code;
+        }
+        let (warnings, stale) = stale_warnings(surface, &file, &doc, &base);
+        if json {
+            let table = Json::from(td.name.as_str()).to_string();
+            let fields = [
+                ("deleted", vec!["[]"]),
+                ("table", vec![table.as_str()]),
+                ("written", vec!["false"]),
+            ];
+            let none: &[Json] = &[];
+            print_envelope(out, none, &warnings, &fields);
+        } else {
+            let done = format!("deleted no rows of {}\n", esc(&td.name));
+            if stdin {
+                out.eprint(&done);
+            } else {
+                out.print(&done);
+            }
+            out.eprint(&stale);
+            if stdin {
+                out.print(&files::apply(&file, &[]).unwrap_or_default());
+            }
+        }
+        return 0;
+    }
+    // A table without a separator row gets one first (§9.1): otherwise a
+    // row of dashes could become it.
+    let mut edits = Vec::new();
+    let mut inserted = Vec::new();
+    if td.sep.is_none() {
+        edits.push(insert_line(td.header + 1, &separator_row(td.cols.len())));
+        inserted.push(td.header + 1);
+    }
+    let removed: Vec<usize> = found.iter().map(|&r| td.rows[r][0].line).collect();
+    for &line in &removed {
+        edits.push(files::Edit {
+            line,
+            start: 0,
+            end: 0,
+            text: String::new(),
+            kind: files::Kind::Remove,
+        });
+    }
+    if let Some(line) = files::unwritable(&file, &edits) {
+        return fail(out, files::unwritable_message(line), None);
+    }
+    let map = crate::edit::LineMap::new(file.lines.len(), inserted, removed);
+    // The file as read is done with (see `add`).
+    let before = crate::edit::errors_before(&base);
+    let stale = stale_warnings_moved(surface, &file, &doc, &base, &|l| map.forward(l));
+    if let Some(code) = ran_out(out, surface, Some(&file.display), json) {
+        return code;
+    }
+    let tname = td.name.clone();
+    drop(base);
+    drop(doc);
+    let text = match files::apply(&file, &edits) {
+        Ok(t) => t,
+        Err(m) => return load_failed(out, &file.display, FileError::Internal(m), json),
+    };
+    drop(edits);
+    let after_file = files::from_text(&file.path, &text, file.markdown);
+    let after_doc = match main_doc(out, &after_file, json) {
+        Ok(d) => d,
+        Err(c) => return c,
+    };
+    drop(after_file);
+    let after = Evaluator::new(&after_doc);
+    let rows_map = crate::edit::RowMap::Deleted {
+        table: t,
+        rows: found.clone(),
+    };
+    let new = crate::edit::new_errors(&before, &after, &rows_map);
+    drop(before);
+    let (shown, left) = cap(found.len(), out.caps());
+    let numbers: Vec<String> = found[..shown].iter().map(|r| (r + 1).to_string()).collect();
+    let mut fields = vec![
+        ("deleted", format!("[{}]", numbers.join(","))),
+        ("table", Json::from(tname.as_str()).to_string()),
+    ];
+    if left > 0 {
+        fields.push(("deleted_omitted", left.to_string()));
+    }
+    let (one, these) = if found.len() == 1 {
+        ("row", "this row")
+    } else {
+        ("rows", "these rows")
+    };
+    finish_row_edit(
+        out,
+        RowEdit {
+            surface,
+            arg,
+            json,
+            force,
+            file: &file,
+            stale,
+            after: &after,
+            dest,
+            text,
+            map,
+            new,
+            done: format!("deleted {one} {} of {tname}", rows_listed(&found)),
+            refusal: format!("deleting {these} from {tname}"),
             fields,
         },
     )

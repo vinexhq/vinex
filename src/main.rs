@@ -89,6 +89,18 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Delete a table row, named by number or condition, and save the file
+    Delete {
+        file: PathBuf,
+        /// The row: `customers[2]`, `customers[-1]`, `customers[plan == "team"]`
+        rows: String,
+        /// Delete every row the condition matches (otherwise it must match one)
+        #[arg(long)]
+        all: bool,
+        /// Write even if deleting makes a value or cell an error
+        #[arg(long)]
+        force: bool,
+    },
     /// Report errors and warnings without writing anything
     Check {
         #[arg(required = true)]
@@ -187,6 +199,7 @@ fn run() -> u8 {
             | Cmd::Query { file, .. }
             | Cmd::Set { file, .. }
             | Cmd::Add { file, .. }
+            | Cmd::Delete { file, .. }
             | Cmd::Inputs { file, .. } => {
                 vec![file]
             }
@@ -279,6 +292,20 @@ fn run() -> u8 {
                 json,
             )
         }
+        Cmd::Delete {
+            file,
+            rows,
+            all,
+            force,
+        } => commands::delete(
+            &mut Output::cli(),
+            Surface::Cli,
+            FileArg::Path(&file),
+            &rows,
+            all,
+            force,
+            json,
+        ),
         Cmd::Check { files, overrides } => commands::check(
             &mut Output::cli(),
             Surface::Cli,

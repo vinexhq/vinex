@@ -5,7 +5,7 @@
 use crate::doc::{Diag, Sev};
 use crate::eval::Evaluator;
 use crate::value::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How the rows of the edited table move between the file before the edit
 /// and after it. Every other table keeps its rows.
@@ -29,44 +29,124 @@ pub enum NewError {
     Static(Diag),
 }
 
+/// What was an error in the file before the edit, by name: so the file as
+/// read needn't be kept while the edited one is evaluated (a large file
+/// held twice would need twice the memory).
+#[derive(Default)]
+pub struct Before {
+    values: HashSet<String>,
+    tables: HashMap<String, TableErrors>,
+    /// Each grid cell that is an error: its grid's name, row and column.
+    grids: HashSet<(String, usize, usize)>,
+    /// The static errors, by code and message, and how many of each.
+    statics: HashMap<(String, String), usize>,
+}
+
+/// A table of the file as read, found by name: its index, its columns by
+/// name, and its cells (row, column) that are errors.
+struct TableErrors {
+    index: usize,
+    cols: HashMap<String, usize>,
+    errors: HashSet<(usize, usize)>,
+}
+
+fn is_error(v: &Value) -> bool {
+    matches!(v, Value::Error(_))
+}
+
+/// Out of a resource, the work stops; the caller reports it (nothing is
+/// written).
+fn out_of() -> bool {
+    crate::limits::exceeded().is_some()
+}
+
+/// Evaluates every value, table cell and grid cell of `ev`'s file, and
+/// records which are errors.
+pub fn errors_before(ev: &Evaluator) -> Before {
+    let mut b = Before::default();
+    for (i, d) in ev.doc.values.iter().enumerate() {
+        if out_of() {
+            return b;
+        }
+        if is_error(&ev.value(i)) {
+            b.values.insert(d.name.clone());
+        }
+    }
+    for (t, table) in ev.doc.tables.iter().enumerate() {
+        let cols = table
+            .cols
+            .iter()
+            .enumerate()
+            .map(|(c, col)| (col.name.clone(), c))
+            .collect();
+        let mut errors = HashSet::new();
+        for r in 0..table.rows.len() {
+            if out_of() {
+                return b;
+            }
+            for c in 0..table.cols.len() {
+                if is_error(&ev.cell(t, r, c)) {
+                    errors.insert((r, c));
+                }
+            }
+        }
+        let te = TableErrors {
+            index: t,
+            cols,
+            errors,
+        };
+        b.tables.insert(table.name.clone(), te);
+    }
+    for (g, grid) in ev.doc.grids.iter().enumerate() {
+        for &(row, col) in grid.cells.keys() {
+            if out_of() {
+                return b;
+            }
+            if is_error(&ev.grid_cell(g, row, col)) {
+                b.grids.insert((grid.name.clone(), row, col));
+            }
+        }
+    }
+    for d in ev.doc.diags.iter().filter(|d| d.sev == Sev::Error) {
+        *b.statics
+            .entry((d.code.clone(), d.msg.clone()))
+            .or_default() += 1;
+    }
+    b
+}
+
 /// The values and cells of the file after the edit (`after`) that are
 /// errors and weren't before (`before`), with a cell of a row the edit
 /// added always new; and the static errors `after`'s file gains.
-pub fn new_errors(before: &Evaluator, after: &Evaluator, rows: &RowMap) -> Vec<NewError> {
-    let error = |v: &Value| matches!(v, Value::Error(_));
-    // Out of a resource, the caller reports it (nothing is written).
-    let out_of = || crate::limits::exceeded().is_some();
+pub fn new_errors(before: &Before, after: &Evaluator, rows: &RowMap) -> Vec<NewError> {
     let mut out = Vec::new();
     for (i, d) in after.doc.values.iter().enumerate() {
         if out_of() {
             return out;
         }
         let v = after.value(i);
-        if !error(&v) {
-            continue;
-        }
-        let was = before.doc.value_idx.get(&d.name).map(|&j| before.value(j));
-        if !was.is_some_and(|w| error(&w)) {
+        if is_error(&v) && !before.values.contains(&d.name) {
             out.push(NewError::Value(d.name.clone(), v));
         }
     }
     for (t, table) in after.doc.tables.iter().enumerate() {
-        let was_t = before.doc.table_idx.get(&table.name).copied();
+        let was_t = before.tables.get(&table.name);
         for r in 0..table.rows.len() {
             if out_of() {
                 return out;
             }
-            let was_r = was_t.and_then(|bt| rows.before(bt, r).map(|br| (bt, br)));
+            let was_r = was_t.and_then(|te| Some((rows.before(te.index, r)?, te)));
             for (c, col) in table.cols.iter().enumerate() {
                 let v = after.cell(t, r, c);
-                if !error(&v) {
+                if !is_error(&v) {
                     continue;
                 }
-                let was = was_r.and_then(|(bt, br)| {
-                    let bc = before.doc.tables[bt].col(&col.name)?;
-                    Some(before.cell(bt, br, bc))
+                let was = was_r.is_some_and(|(br, te)| {
+                    te.cols
+                        .get(&col.name)
+                        .is_some_and(|&bc| te.errors.contains(&(br, bc)))
                 });
-                if !was.is_some_and(|w| error(&w)) {
+                if !was {
                     let name = format!("{}[{}].{}", table.name, r + 1, col.name);
                     out.push(NewError::Value(name, v));
                 }
@@ -74,29 +154,21 @@ pub fn new_errors(before: &Evaluator, after: &Evaluator, rows: &RowMap) -> Vec<N
         }
     }
     for (g, grid) in after.doc.grids.iter().enumerate() {
-        let was_g = before.doc.grid_idx.get(&grid.name).copied();
         for &(row, col) in grid.cells.keys() {
             if out_of() {
                 return out;
             }
             let v = after.grid_cell(g, row, col);
-            if !error(&v) {
-                continue;
-            }
-            let was = was_g.map(|bg| before.grid_cell(bg, row, col));
-            if !was.is_some_and(|w| error(&w)) {
+            if is_error(&v) && !before.grids.contains(&(grid.name.clone(), row, col)) {
                 let name = format!("{}.{}", grid.name, grid.cells[&(row, col)].0);
                 out.push(NewError::Value(name, v));
             }
         }
     }
     // A static error is the one it was when its code and message are.
-    let mut had: HashMap<(&str, &str), usize> = HashMap::new();
-    for d in before.doc.diags.iter().filter(|d| d.sev == Sev::Error) {
-        *had.entry((&d.code, &d.msg)).or_default() += 1;
-    }
+    let mut had = before.statics.clone();
     for d in after.doc.diags.iter().filter(|d| d.sev == Sev::Error) {
-        match had.get_mut(&(d.code.as_str(), d.msg.as_str())) {
+        match had.get_mut(&(d.code.clone(), d.msg.clone())) {
             Some(n) if *n > 0 => *n -= 1,
             _ => out.push(NewError::Static(d.clone())),
         }
@@ -277,7 +349,7 @@ total    = SUM(staff.cost)            # => 1,300 USD
         };
         let (bd, ad) = (doc(before), doc(after));
         let (be, ae) = (Evaluator::new(&bd), Evaluator::new(&ad));
-        new_errors(&be, &ae, &rows)
+        new_errors(&errors_before(&be), &ae, &rows)
             .into_iter()
             .map(|e| match e {
                 NewError::Value(name, Value::Error(x)) => {

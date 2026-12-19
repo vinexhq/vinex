@@ -20,16 +20,6 @@ use std::time::Duration;
 /// Case ids not yet delivered. M6 is done when this is empty.
 const PENDING: &[&str] = &[
     // Phase 3: add and delete.
-    "11a",
-    "16",
-    "17",
-    "18",
-    "18a",
-    "19",
-    "20",
-    "24-delete",
-    "25-delete",
-    "26-delete",
     "29-delete",
     "30-add",
     "30-delete",
