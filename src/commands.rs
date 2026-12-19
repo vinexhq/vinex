@@ -2015,7 +2015,7 @@ pub fn check(
         // `calc -` writes the document to stdout instead of a file.
         let mut document = None;
         match calc {
-            Some(true) if n_changes > 0 || edits.iter().any(|e| e.insert) => {
+            Some(true) if n_changes > 0 || edits.iter().any(|e| e.kind == files::Kind::Insert) => {
                 file_code = combine(file_code, 3)
             }
             Some(false) if file.path.as_os_str() == "-" => match files::apply(&file, &edits) {
@@ -2100,7 +2100,7 @@ pub fn check(
                     if n_changes > 0 {
                         summary.push(format!("updated {n_changes} result(s)"));
                     }
-                    if edits.iter().any(|e| e.insert) {
+                    if edits.iter().any(|e| e.kind == files::Kind::Insert) {
                         summary.push("added the version line".into());
                     }
                 }
@@ -2607,7 +2607,7 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
                         start,
                         end,
                         text: format!(" {value}"),
-                        insert: false,
+                        kind: files::Kind::Replace,
                     }),
                     None => {
                         return fail(
@@ -2866,7 +2866,7 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
                             start: 0,
                             end: d.end,
                             text: format!("rate {code} = {value}"),
-                            insert: false,
+                            kind: files::Kind::Replace,
                         }),
                         [] => {
                             let other = lines(&|d| d.from == code);
@@ -3029,17 +3029,8 @@ pub fn set(out: &mut Output, surface: Surface, arg: FileArg, a: &SetArgs, json: 
                 }
             }));
         }
-        if let Some(e) = edits
-            .iter()
-            .find(|e| file.places.get(e.line) == Some(&files::Place::Unmapped))
-        {
-            return fail(
-                out,
-                format!(
-                    "line {} is in a block vinex can't write into (see `vinex check`)",
-                    e.line + 1
-                ),
-            );
+        if let Some(line) = files::unwritable(&file, &edits) {
+            return fail(out, files::unwritable_message(line));
         }
         let text = match files::apply(&file, &edits) {
             Ok(t) => t,
