@@ -6,8 +6,9 @@
 //! 2. meaning: every value's and cell's JSON, and every error, is the same
 //!    before and after, as SPEC §14.7 compares diagnostics: lines taken
 //!    through `fmt`'s line map, columns left out, an error by its code,
-//!    severity, names and line, not by message or hint (but `pragma` and
-//!    `short-row`, which rules 1 and 7 remove);
+//!    severity, names and line, not by message or hint; `pragma` and
+//!    `short-row`, which rules 1 and 7 remove, may go but never come (a
+//!    `short-row` that appears is a lost cell);
 //! 3. `fmt`'s own meaning check never fails: an `internal` answer would be a
 //!    bug in its rules.
 #![no_main]
@@ -56,9 +57,7 @@ fn on_stack(work: impl FnOnce() + Send + 'static) {
 type Said = (usize, String, bool, Option<String>);
 
 /// Every value and cell (JSON), and every diagnostic `check` reports, of
-/// each unit of `file`, but the two `fmt` removes on purpose (`pragma`, the
-/// missing version line, and `short-row`); lines through `line` (1-based
-/// in, 1-based out).
+/// each unit of `file`; lines through `line` (1-based in, 1-based out).
 fn observe(file: &File, line: &dyn Fn(u64) -> u64) -> (Vec<Json>, Vec<Said>) {
     let mut values = Vec::new();
     let mut errors = Vec::new();
@@ -79,15 +78,10 @@ fn observe(file: &File, line: &dyn Fn(u64) -> u64) -> (Vec<Json>, Vec<Said>) {
                 values.push(ev.json(&ev.grid_cell(g, row, col)));
             }
         }
-        errors.extend(
-            a.diags
-                .iter()
-                .filter(|d| d.code != "pragma" && d.code != "short-row")
-                .map(|d| {
-                    let at = line(d.line as u64 + 1) as usize;
-                    (at, d.code.clone(), d.sev == Sev::Error, d.name.clone())
-                }),
-        );
+        errors.extend(a.diags.iter().map(|d| {
+            let at = line(d.line as u64 + 1) as usize;
+            (at, d.code.clone(), d.sev == Sev::Error, d.name.clone())
+        }));
     }
     for v in &mut values {
         located(v, line);
@@ -180,9 +174,23 @@ fn check(src: &str, markdown: bool) {
         "fmt changed a value:\n{src}\n---\n{}",
         f.text
     );
+    let fixed = |s: &&Said| s.1 == "pragma" || s.1 == "short-row";
+    let kept = |v: &[Said]| v.iter().filter(|s| !fixed(s)).cloned().collect::<Vec<_>>();
     assert_eq!(
-        before.1, after.1,
+        kept(&before.1),
+        kept(&after.1),
         "fmt changed an error:\n{src}\n---\n{}",
+        f.text
+    );
+    let came: Vec<&Said> = after
+        .1
+        .iter()
+        .filter(fixed)
+        .filter(|s| !before.1.contains(s))
+        .collect();
+    assert!(
+        came.is_empty(),
+        "fmt made {came:?}:\n{src}\n---\n{}",
         f.text
     );
 }

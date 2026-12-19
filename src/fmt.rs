@@ -135,11 +135,11 @@ fn same_meaning(file: &File, f: &Formatted, before: Vec<Meaning>) -> Result<(), 
     let out = crate::files::from_text(&file.path, &f.text, file.markdown);
     let moved = |line: usize| f.map.get(line).copied().unwrap_or(line);
     let said = |diags: &[Diag], at: &dyn Fn(usize) -> usize| {
-        let mut said: Vec<Said> = diags.iter().filter_map(|d| said(d, at)).collect();
+        let mut said: Vec<Said> = diags.iter().map(|d| said(d, at)).collect();
         said.sort();
         said
     };
-    if said(&file.diags, &moved) != said(&out.diags, &|l| l) {
+    if changed(&said(&file.diags, &moved), &said(&out.diags, &|l| l)).is_some() {
         return Err(FmtError::Internal(
             "formatting would change the file's blocks".into(),
         ));
@@ -172,14 +172,7 @@ fn same_meaning(file: &File, f: &Formatted, before: Vec<Meaning>) -> Result<(), 
         was_said.sort();
         let mut now_said = now.diags;
         now_said.sort();
-        if let Some((l, code, ..)) = was_said
-            .iter()
-            .zip(&now_said)
-            .find(|(a, b)| a != b)
-            .map(|(a, _)| a)
-            .or(was_said.get(now_said.len()))
-            .or(now_said.get(was_said.len()))
-        {
+        if let Some((l, code, ..)) = changed(&was_said, &now_said) {
             return Err(FmtError::Internal(format!(
                 "formatting would change the diagnostics (`{code}` at line {})",
                 l + 1
@@ -190,16 +183,40 @@ fn same_meaning(file: &File, f: &Formatted, before: Vec<Meaning>) -> Result<(), 
 }
 
 /// A static diagnostic as the meaning check compares it: line, code,
-/// whether it is an error, and the name it concerns; `pragma` and
-/// `short-row`, which formatting fixes, left out.
+/// whether it is an error, and the name it concerns.
 type Said = (usize, String, bool, Option<String>);
 
-fn said(d: &Diag, line: &dyn Fn(usize) -> usize) -> Option<Said> {
-    if d.code == "pragma" || d.code == "short-row" {
-        return None;
+fn said(d: &Diag, line: &dyn Fn(usize) -> usize) -> Said {
+    (
+        line(d.line),
+        d.code.clone(),
+        d.sev == Sev::Error,
+        d.name.clone(),
+    )
+}
+
+/// The diagnostics formatting fixes: it may remove them, never add one (a
+/// `short-row` it made would be a lost cell).
+fn fixed(s: &Said) -> bool {
+    s.1 == "pragma" || s.1 == "short-row"
+}
+
+/// The first diagnostic that differs between `was` and `now` (each sorted):
+/// any other than [`fixed`] ones that isn't in both, or a fixed one that
+/// `now` has and `was` hasn't.
+fn changed<'a>(was: &'a [Said], now: &'a [Said]) -> Option<&'a Said> {
+    let mut a = was.iter().filter(|s| !fixed(s));
+    let mut b = now.iter().filter(|s| !fixed(s));
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => break,
+            (x, y) if x == y => {}
+            (x, y) => return x.or(y),
+        }
     }
-    let err = d.sev == Sev::Error;
-    Some((line(d.line), d.code.clone(), err, d.name.clone()))
+    now.iter()
+        .filter(|s| fixed(s))
+        .find(|s| was.binary_search(s).is_err())
 }
 
 /// What a unit means, as the meaning check compares it: each value,
@@ -277,7 +294,7 @@ fn meaning(doc: &Doc, found: Vec<Diag>) -> Meaning {
         .iter()
         .chain(&found)
         .chain(&like)
-        .filter_map(|d| said(d, &|l| l))
+        .map(|d| said(d, &|l| l))
         .collect();
     Meaning { parts, diags }
 }
@@ -1556,6 +1573,19 @@ big = ROWS(plans where seats > 20)  # => 1
             .map(|r| (&*r.diag.code, r.diag.line, r.col))
             .collect();
         assert_eq!(seen, [("parse", 1, 5), ("parse", 7, 7)]);
+    }
+
+    #[test]
+    fn a_short_row_or_pragma_may_go_but_not_come() {
+        let d = |l: usize, code: &str| (l, code.to_string(), false, None);
+        let was = [d(1, "pragma"), d(4, "short-row"), d(6, "case-name")];
+        // Formatting removes the two it fixes: the same meaning.
+        assert_eq!(changed(&was, &[d(6, "case-name")]), None);
+        // A short row it makes is a lost cell.
+        let now = [d(5, "short-row"), d(6, "case-name")];
+        assert_eq!(changed(&was, &now), Some(&d(5, "short-row")));
+        // Any other diagnostic must stay.
+        assert_eq!(changed(&was, &[]), Some(&d(6, "case-name")));
     }
 
     #[test]
