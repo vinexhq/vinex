@@ -650,6 +650,41 @@ mod tests {
     }
 
     #[test]
+    fn explain_keeps_the_first_1000_reads_and_counts_the_rest() {
+        let s = scratch();
+        let mut text = String::from("# vinex 0.1\n");
+        for i in 0..1005 {
+            text.push_str(&format!("a{i} = {i}\n"));
+        }
+        let sum: Vec<String> = (0..1005).map(|i| format!("a{i}")).collect();
+        text.push_str(&format!("x = {}\n", sum.join(" + ")));
+        std::fs::write(s.0.join("many.vx"), text).unwrap();
+        let args = json!({"file": "many.vx", "name": "x"});
+        let root = Root::scratch(&s.0);
+        let (bytes, is_error) = call(
+            "vinex_explain",
+            args.as_object().unwrap(),
+            &Order::new(),
+            &root,
+            usize::MAX,
+        )
+        .unwrap();
+        assert!(!is_error);
+        let raw = String::from_utf8(bytes).unwrap();
+        let r: Json = serde_json::from_str(&raw).unwrap();
+        let x = &r["explain"];
+        assert_eq!(x["reads"].as_array().unwrap().len(), 1000);
+        assert_eq!(x["reads"][999]["name"], "a999");
+        assert_eq!(x["reads_omitted"], 5);
+        assert!(raw.contains(r#"}],"reads_omitted":5,"section":"#), "{raw}");
+        // What was asked for is never cut.
+        assert!(x["substituted"]
+            .as_str()
+            .unwrap()
+            .ends_with("1,003 + 1,004"));
+    }
+
+    #[test]
     fn every_input_schema_is_json() {
         for t in TOOLS {
             let j: Json = serde_json::from_str(t.input_schema).unwrap();

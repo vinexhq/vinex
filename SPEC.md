@@ -2774,7 +2774,8 @@ the file are not reported by `get` (only `check` sees the whole file).
   nearest the origin, with `cause_omitted` counting those left out between
   them (`0` otherwise). An error value inside `values` has no `cause`.
 - `errors_omitted`, `warnings_omitted` (in the envelope), `names_omitted`
-  (in a diagnostic) and `changes_omitted` (in a file entry) are optional
+  (in a diagnostic), `changes_omitted` (in a file entry) and `reads_omitted`
+  (in `explain`) are optional
   integers, each after the list it counts: the items left out after a long
   list's first 1,000. They appear only in `vinex mcp` results, and are
   present only when above 0 ([§15.4](#154-results)); the command line never
@@ -3320,7 +3321,7 @@ read: `nothing to set: give assignments or rates`.
   argument, an empty `names`) are a `usage` error, `file` `null`, checked
   before any file is read.
 - A report list longer than 1,000 items (`changes`, `errors`, `warnings`, a
-  diagnostic's `names`) keeps its first 1,000, and the object holding it gets
+  diagnostic's `names`, `vinex_explain`'s `reads`) keeps its first 1,000, and the object holding it gets
   `<list>_omitted`, the number left out, only when that is above 0. What a
   call asks for is never cut (values, `vinex_inputs`' `inputs`,
   `vinex_check`'s `overrides`, `vinex_explain`'s `value`): one too large for

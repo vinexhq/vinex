@@ -1426,9 +1426,12 @@ pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, jso
             ev.load_cells(v);
             crate::value::to_json_at(v, &ev.reg, &|x| at.at(x))
         };
+        // MCP keeps the first `LIST_CAP` (§15.4).
+        let (shown_reads, reads_omitted) = cap(x.reads.len(), out.caps());
         let reads: Vec<Json> = x
             .reads
             .iter()
+            .take(shown_reads)
             .map(|r| {
                 let place = r.key.and_then(|k| crate::explain::declared_at(&doc, k));
                 let (file, line, col) = match place {
@@ -1448,6 +1451,9 @@ pub fn explain(out: &mut Output, surface: Surface, arg: FileArg, name: &str, jso
             "section": section.as_deref().map(esc),
             "description": if desc.is_empty() { Json::Null } else { json!(esc(&desc.join(" "))) },
         });
+        if reads_omitted > 0 {
+            head["reads_omitted"] = json!(reads_omitted);
+        }
         if let Some((formula, v)) = &override_of {
             head["column_formula"] = json!(esc(formula));
             head["column_value"] = value(v);
