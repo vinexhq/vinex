@@ -8,8 +8,12 @@ use crate::doc::{
 use crate::files::{File, Place};
 use crate::functions::BUILTINS;
 use crate::lexer::{Lexer, Tok};
+use crate::value::Value;
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
 
 /// A line `fmt` changes or inserts.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +44,9 @@ pub enum FmtError {
     Resource,
     /// The text would be larger than the file limit (§14.7, "Size").
     TooLarge,
+    /// The text wouldn't mean what the file means: a bug in `fmt`
+    /// (§14.7, "Meaning"); what differs.
+    Internal(String),
 }
 
 /// The version line rule 1 adds.
@@ -92,10 +99,256 @@ pub fn format_within(file: &File, max: u64) -> Result<Formatted, FmtError> {
     if size > i128::from(max) {
         return Err(FmtError::TooLarge);
     }
+    let mut before = Vec::with_capacity(units.len());
     for u in units {
-        u.render(file, &mut lines);
+        before.push(u.render(file, &mut lines));
     }
-    Ok(lines.build(file))
+    let formatted = lines.build(file);
+    same_meaning(file, &formatted, before)?;
+    Ok(formatted)
+}
+
+/// The meaning check (§14.7): `f`'s text read back means what `file`
+/// means, unit by unit (`before`, each unit's meaning as read).
+fn same_meaning(file: &File, f: &Formatted, before: Vec<Meaning>) -> Result<(), FmtError> {
+    let out = crate::files::from_text(&file.path, &f.text, file.markdown);
+    let moved = |line: usize| f.map.get(line).copied().unwrap_or(line);
+    let said = |diags: &[crate::doc::Diag], at: &dyn Fn(usize) -> usize| {
+        let mut said: Vec<Said> = diags.iter().filter_map(|d| said(d, at)).collect();
+        said.sort();
+        said
+    };
+    if said(&file.diags, &moved) != said(&out.diags, &|l| l) {
+        return Err(FmtError::Internal(
+            "formatting would change the file's blocks".into(),
+        ));
+    }
+    if out.units.len() != before.len() {
+        return Err(FmtError::Internal(
+            "formatting would change the file's blocks".into(),
+        ));
+    }
+    for (unit, was) in out.units.iter().zip(before) {
+        let doc = parse_doc(&unit.lines);
+        if crate::limits::exceeded().is_some() {
+            return Err(FmtError::Resource);
+        }
+        let now = meaning(&doc);
+        if let Some(k) = (0..was.parts.len().max(now.parts.len()))
+            .find(|&k| was.parts.get(k) != now.parts.get(k))
+        {
+            let what = was.parts.get(k).or(now.parts.get(k)).map_or("", |p| &p.0);
+            return Err(FmtError::Internal(format!(
+                "formatting would change what {what} means"
+            )));
+        }
+        let mut was_said: Vec<Said> = was
+            .diags
+            .into_iter()
+            .map(|(l, code, err, name)| (moved(l), code, err, name))
+            .collect();
+        was_said.sort();
+        let mut now_said = now.diags;
+        now_said.sort();
+        if let Some((l, code, ..)) = was_said
+            .iter()
+            .zip(&now_said)
+            .find(|(a, b)| a != b)
+            .map(|(a, _)| a)
+            .or(was_said.get(now_said.len()))
+            .or(now_said.get(was_said.len()))
+        {
+            return Err(FmtError::Internal(format!(
+                "formatting would change the diagnostics (`{code}` at line {})",
+                l + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A static diagnostic as the meaning check compares it: line, code,
+/// whether it is an error, and the name it concerns; `pragma` and
+/// `short-row`, which formatting fixes, left out.
+type Said = (usize, String, bool, Option<String>);
+
+fn said(d: &crate::doc::Diag, line: &dyn Fn(usize) -> usize) -> Option<Said> {
+    if d.code == "pragma" || d.code == "short-row" {
+        return None;
+    }
+    let err = d.sev == crate::doc::Sev::Error;
+    Some((line(d.line), d.code.clone(), err, d.name.clone()))
+}
+
+/// What a unit means, as the meaning check compares it: each value,
+/// function, table and grid (what it is, and a hash of what it holds), and
+/// its static diagnostics.
+#[derive(Debug, Default)]
+struct Meaning {
+    parts: Vec<(String, u64)>,
+    diags: Vec<Said>,
+}
+
+fn meaning(doc: &Doc) -> Meaning {
+    let mut parts = Vec::new();
+    let mut part = |what: String, each: &mut dyn FnMut(&mut DefaultHasher)| {
+        let mut h = DefaultHasher::new();
+        each(&mut h);
+        parts.push((what, h.finish()));
+    };
+    part("the file".into(), &mut |h| {
+        doc.refused.is_some().hash(h);
+        for r in &doc.rates {
+            (&r.from, &r.to, r.accepted).hash(h);
+        }
+    });
+    for v in &doc.values {
+        part(format!("`{}`", v.name), &mut |h| {
+            v.name.hash(h);
+            hash_parsed(&v.expr, h);
+            v.annot.existing.hash(h);
+            for a in &v.stray {
+                a.existing.hash(h);
+            }
+            (&v.desc, &v.section).hash(h);
+        });
+    }
+    let mut fns: Vec<_> = doc.fns.values().collect();
+    fns.sort_by(|a, b| a.name.cmp(&b.name));
+    for f in fns {
+        part(format!("function `{}`", f.name), &mut |h| {
+            (&f.name, &f.params).hash(h);
+            hash_parsed(&f.body, h);
+        });
+    }
+    for t in &doc.tables {
+        part(format!("table `{}`", t.name), &mut |h| {
+            (&t.name, t.excel, t.too_many_rows, &t.desc, &t.section).hash(h);
+            for c in &t.cols {
+                (&c.name, c.right).hash(h);
+                debug(h, &c.spec);
+                if let Some((e, _)) = &c.formula {
+                    hash_parsed(e, h);
+                }
+            }
+            for row in &t.rows {
+                row.len().hash(h);
+                for cell in row {
+                    hash_content(&cell.content, h);
+                }
+            }
+        });
+    }
+    for g in &doc.grids {
+        part(format!("grid `{}`", g.name), &mut |h| {
+            (&g.name, g.last).hash(h);
+            for (at, (r, cell)) in &g.cells {
+                (at, r).hash(h);
+                hash_content(&cell.content, h);
+                cell.annot.as_ref().map(|a| &a.existing).hash(h);
+            }
+        });
+    }
+    let found = [crate::resolve::check(doc), crate::lookalike::check(doc)];
+    let diags = doc
+        .diags
+        .iter()
+        .chain(found.iter().flatten())
+        .filter_map(|d| said(d, &|l| l))
+        .collect();
+    Meaning { parts, diags }
+}
+
+/// Hashes `x` as `Debug` writes it.
+fn debug(h: &mut DefaultHasher, x: &dyn std::fmt::Debug) {
+    struct Out<'a>(&'a mut DefaultHasher);
+    impl std::fmt::Write for Out<'_> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let _ = write!(Out(h), "{x:?}");
+}
+
+fn hash_parsed(e: &Result<Expr, crate::parser::ParseError>, h: &mut DefaultHasher) {
+    match e {
+        Ok(e) => hash_expr(e, h),
+        // A parse error is refused before formatting (D7).
+        Err(_) => "error".hash(h),
+    }
+}
+
+/// An expression's tree, not where it is written: built-in names in
+/// uppercase, `<>` and `!=` the same operator.
+fn hash_expr(e: &Expr, h: &mut DefaultHasher) {
+    for node in e.nodes() {
+        std::mem::discriminant(node).hash(h);
+        match node {
+            Node::Num(k, _) => debug(h, &**e.num(*k)),
+            Node::Str(s, _) | Node::Name(s, _) | Node::Top(s, _) | Node::At(s, _) => s.hash(h),
+            Node::Bool(b, _) => b.hash(h),
+            Node::Date(d, _) => d.hash(h),
+            Node::List(items, _) => items.len().hash(h),
+            Node::Bin(op, ..) => (*op as u8).hash(h),
+            Node::To { unit, hint, .. } => {
+                debug(h, &unit.0);
+                debug(h, hint);
+            }
+            Node::Call(c, _) => {
+                let upper = c.name.to_uppercase();
+                match BUILTINS.contains(&upper.as_str()) {
+                    true => upper.hash(h),
+                    false => c.name.hash(h),
+                }
+                c.args.len().hash(h);
+            }
+            Node::Member(_, name, _) => name.hash(h),
+            Node::Range(r, _) => (r.grid.is_some(), &r.from, &r.to).hash(h),
+            Node::Sort(_, keys, _) => {
+                keys.len().hash(h);
+                for (k, desc, _) in keys.iter() {
+                    (k, desc).hash(h);
+                }
+            }
+            Node::Select(_, cols, _) => {
+                cols.len().hash(h);
+                for (c, _) in cols.iter() {
+                    c.hash(h);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A cell's content; a literal by its value (an error by its code).
+fn hash_content(c: &CellContent, h: &mut DefaultHasher) {
+    std::mem::discriminant(c).hash(h);
+    match c {
+        CellContent::Blank => {}
+        CellContent::Formula(e, _) => hash_parsed(e, h),
+        CellContent::Output(s) => s.hash(h),
+        CellContent::Lit(v) => {
+            // A list's items without recursing.
+            let mut stack = vec![v];
+            while let Some(v) = stack.pop() {
+                std::mem::discriminant(v).hash(h);
+                match v {
+                    Value::Num(n) => debug(h, &**n),
+                    Value::Text(s) => s.hash(h),
+                    Value::Bool(b) => b.hash(h),
+                    Value::Date(d) => d.hash(h),
+                    Value::Error(e) => e.code.hash(h),
+                    Value::List(items) => {
+                        items.len().hash(h);
+                        stack.extend(items.iter().rev());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// The bytes a line of `len` bytes inserted before line `before` adds,
@@ -126,6 +379,8 @@ struct Planned<'a> {
     pieces: Vec<Piece>,
     tables: Vec<Table>,
     spelled: HashMap<usize, Vec<Rep>>,
+    /// What the unit means as read.
+    meaning: Meaning,
 }
 
 /// Rules 1–8 on a unit: the lines no other line sets the layout of are set
@@ -266,6 +521,7 @@ fn plan<'a>(
         pieces,
         tables,
         spelled,
+        meaning: meaning(&doc),
     })
 }
 
@@ -298,8 +554,8 @@ impl Planned<'_> {
         grow
     }
 
-    /// What is planned, written into `out`.
-    fn render(self, file: &File, out: &mut Lines) {
+    /// What is planned, written into `out`; what the unit means.
+    fn render(self, file: &File, out: &mut Lines) -> Meaning {
         let mut buf = Vec::new();
         let mut text = String::new();
         for t in &self.tables {
@@ -325,6 +581,7 @@ impl Planned<'_> {
             }
             out.set(file, p.no, p.col, &text);
         }
+        self.meaning
     }
 }
 
@@ -664,6 +921,22 @@ fn width(s: &str) -> usize {
     s.chars().map(crate::text::display_width).sum()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's planted bug: rule 4 writes `<>` as `==`, which the meaning
+    /// check must catch.
+    static PLANT_EQ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Rule 4's `!=`, or a test's planted bug.
+fn not_equal() -> &'static str {
+    #[cfg(test)]
+    if PLANT_EQ.get() {
+        return "==";
+    }
+    "!="
+}
+
 /// Bytes `.0..1` of a line's unit text written `.2` instead.
 type Rep = (usize, usize, &'static str);
 
@@ -702,7 +975,7 @@ fn spelling(doc: &Doc) -> HashMap<usize, Vec<Rep>> {
                     };
                     let ne = Lexer::new(gap).flatten().find(|t| t.tok == Tok::Sym("<>"));
                     if let Some(t) = ne {
-                        put(from + t.start, 2, "!=");
+                        put(from + t.start, 2, not_equal());
                     }
                 }
                 _ => {}
@@ -1162,6 +1435,33 @@ big = ROWS(plans where seats > 20)  # => 1
             let r = format_within(&file, size - 1);
             assert!(matches!(r, Err(FmtError::TooLarge)), "{text}: {r:?}");
         }
+    }
+
+    #[test]
+    fn a_rule_that_would_change_the_meaning_is_caught() {
+        let file =
+            crate::files::from_text(Path::new("t.vx"), "# vinex 0.1\nx = 1\ny = x <> 2\n", false);
+        PLANT_EQ.set(true);
+        let r = format(&file);
+        PLANT_EQ.set(false);
+        match r {
+            Err(FmtError::Internal(m)) => assert!(m.contains("`y`"), "{m}"),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    #[test]
+    fn diagnostics_that_move_or_quote_a_line_keep_their_meaning() {
+        // `conf.vx`'s look-alike names: the message quotes line 1, which
+        // becomes line 2.
+        assert_eq!(
+            vx(&fixture("conf.vx")),
+            format!("# vinex 0.1\n{}", fixture("conf.vx"))
+        );
+        // `c.vx` without its version line: every line moves down one.
+        let c = fixture("c.vx");
+        let bare = c.strip_prefix("# vinex 0.1\n").unwrap();
+        assert_eq!(vx(bare), vx(&c));
     }
 
     #[test]
