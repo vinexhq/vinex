@@ -68,6 +68,11 @@ const PENDING: &[&str] = &[
     "32-fmt",
 ];
 
+/// Cases about symlinks, file modes and hard links: elsewhere than on
+/// Unix they are not run, pending or delivered, so they can't pass there
+/// without checking anything.
+const UNIX_ONLY: &[&str] = &["24-add", "24-delete", "24-fmt", "27"];
+
 /// "No hang": a delivered case's commands each finish within this.
 const NO_HANG: Duration = Duration::from_secs(120);
 /// Pending cases are only run to see them fail; don't wait long.
@@ -2051,6 +2056,9 @@ fn verdict(id: &str, pending: bool, run: Run) -> Outcome {
 }
 
 fn judge(c: &Case) -> Outcome {
+    if !cfg!(unix) && UNIX_ONLY.contains(&c.id) {
+        return Ok(());
+    }
     let pending = PENDING.contains(&c.id);
     let limit = if pending { PENDING_LIMIT } else { NO_HANG };
     let (mut run, timed_out) = run_case(c, limit);
@@ -2101,10 +2109,10 @@ fn remove_case_dir(dir: &Path) {
 #[test]
 fn m6_acceptance() {
     let cases = cases();
-    for id in PENDING {
+    for id in PENDING.iter().chain(UNIX_ONLY) {
         assert!(
             cases.iter().any(|c| c.id == *id),
-            "PENDING names unknown case {id}"
+            "PENDING or UNIX_ONLY names unknown case {id}"
         );
     }
     let mut ids: Vec<&str> = cases.iter().map(|c| c.id).collect();
