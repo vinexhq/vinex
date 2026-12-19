@@ -281,6 +281,15 @@ impl<'d> Evaluator<'d> {
         }
     }
 
+    /// Forgets `key`'s value, if it has one, so that the next read
+    /// evaluates it again (`explain`, after a target's condition read it).
+    pub(crate) fn forget(&self, key: Key) {
+        let mut memo = self.memo.borrow_mut();
+        if let Some(Slot::Done(_)) = memo.get(&key) {
+            memo.remove(&key);
+        }
+    }
+
     /// Forgets every value, without recursing through values that hold
     /// each other.
     pub fn reset(&self) {

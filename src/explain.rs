@@ -69,6 +69,9 @@ pub fn explain(ev: &mut Evaluator, key: Key) -> Explained {
     });
     let refs = match formula {
         Some((refs, text, from, recorder)) => {
+            // Evaluated again if it was already (a target's condition may
+            // have read it), so that its reads are recorded.
+            ev.forget(key);
             ev.recorder = Some(recorder);
             Some((refs, text, from))
         }
@@ -530,6 +533,20 @@ mod tests {
                 ]])
             )
         );
+    }
+
+    #[test]
+    fn a_value_evaluated_before_it_is_explained_still_records_its_reads() {
+        // As when a target's condition (`customers[mrr == …]`) reads it.
+        let doc = doc_of(PRICING);
+        let mut ev = Evaluator::new(&doc);
+        let Key::Cell(t, r, c) = key_of(&doc, "customers[2].mrr") else {
+            unreachable!()
+        };
+        ev.cell(t, r, c);
+        let x = explain(&mut ev, Key::Cell(t, r, c));
+        assert_eq!(x.substituted.as_deref(), Some("40 * 23.20 USD/month"));
+        assert_eq!(x.reads.len(), 2);
     }
 
     #[test]
