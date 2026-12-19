@@ -4210,18 +4210,27 @@ fn explain_of_a_cell_of_a_value_holding_a_table_says_to_explain_the_value() {
     );
 }
 
-/// `vinex query <file> <expr>`'s refusal: its stderr, after checking it
-/// exits 2 with nothing on stdout.
+/// `vinex query <file> <expr>`'s refusal, run in the file's directory
+/// and naming it by its name: its stderr, after checking it exits 2 with
+/// nothing on stdout.
 fn query_refusal(file: &Path, expr: &str) -> String {
-    let (code, out, err) = vinex(&["query", file.to_str().unwrap(), expr]);
-    assert_eq!((code, out.as_str()), (2, ""), "{expr}: {err}");
-    err
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let out = common::vinex(["query", name, expr])
+        .dir(file.parent().unwrap())
+        .run();
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(2), ""),
+        "{expr}: {}",
+        out.stderr
+    );
+    out.stderr
 }
 
 #[test]
 fn query_refuses_what_is_not_a_table_naming_its_type() {
     let f = temp_copy("query-types.vx", EXPLAINED);
-    let shown = f.display().to_string();
+    let shown = "query-types.vx";
     for (expr, kind, quoted) in [
         ("rate", "number", "rate".to_string()),
         ("h", "list", "h".into()),
@@ -4237,6 +4246,12 @@ fn query_refuses_what_is_not_a_table_naming_its_type() {
             ),
         );
     }
+    // A file name that isn't a plain word is quoted too.
+    let f = temp_copy("query types.vx", EXPLAINED);
+    assert_eq!(
+        query_refusal(&f, "rate"),
+        "error[usage]: `rate` is a number, not a table\n  hint: read it with `vinex get \"query types.vx\" rate`\n"
+    );
 }
 
 #[test]
