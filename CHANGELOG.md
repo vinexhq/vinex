@@ -16,8 +16,8 @@ compare with the prototype first merged to `main`.
 
 ### Changed
 
-- Tables printed by `get` and `query` are padded by display width (East Asian wide
-  characters count two columns).
+- Tables printed by `get`, `query`, `eval` and `set --get` are padded by display width
+  (East Asian wide characters count two columns).
 
 - npm: until `@vinexhq/vinex` has a stable version, each prerelease is published under
   the `latest` dist-tag, so `npx -y @vinexhq/vinex` runs the newest one. After the first
