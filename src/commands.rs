@@ -3262,6 +3262,10 @@ struct RowEdit<'a, 'b> {
     stale: (Vec<Json>, String),
     /// The file after the edit, evaluated.
     after: &'a Evaluator<'b>,
+    /// Whether `after`'s lines are numbered as the file was read (`delete`
+    /// evaluates the document it read, without the rows) rather than as
+    /// written (`add` parses the edited text).
+    as_read: bool,
     /// Where it is written; `None` for `-`.
     dest: Option<Dest>,
     /// The file's text after the edit.
@@ -3302,8 +3306,13 @@ fn finish_row_edit(out: &mut Output, e: RowEdit) -> u8 {
     // Positions are in the file as it is when the command ends: as read
     // when the edit is refused, as written otherwise.
     let back = |l: usize| e.map.back(l);
+    let forward = |l: usize| e.map.forward(l);
     let same = |l: usize| Some(l);
-    let moved: &dyn Fn(usize) -> Option<usize> = if refused { &back } else { &same };
+    let moved: &dyn Fn(usize) -> Option<usize> = match (refused, e.as_read) {
+        (true, false) => &back,
+        (false, true) => &forward,
+        _ => &same,
+    };
     let at = Locator::new(e.after, Some(&file.display)).moved(moved);
     let mut values: Vec<(String, Value)> = Vec::new();
     let mut statics: Vec<&Diag> = Vec::new();
@@ -3723,6 +3732,7 @@ pub fn add(
             file: &file,
             stale,
             after: &after,
+            as_read: false,
             dest,
             text,
             map,
@@ -3813,7 +3823,7 @@ pub fn delete(
             Err(e) => return load_failed(out, &arg.display(), e, json),
         }
     };
-    let doc = match main_doc(out, &file, json) {
+    let mut doc = match main_doc(out, &file, json) {
         Ok(d) => d,
         Err(c) => return c,
     };
@@ -3964,25 +3974,22 @@ pub fn delete(
         return code;
     }
     let tname = td.name.clone();
-    drop(base);
-    drop(doc);
     let text = match files::apply(&file, &edits) {
         Ok(t) => t,
         Err(m) => return load_failed(out, &file.display, FileError::Internal(m), json),
     };
     drop(edits);
-    let after_file = files::from_text(&file.path, &text, file.markdown);
-    let after_doc = match main_doc(out, &after_file, json) {
-        Ok(d) => d,
-        Err(c) => return c,
-    };
-    drop(after_file);
-    let after = Evaluator::new(&after_doc);
+    // The file without the rows is the document without them: not parsed
+    // again (a large file would take twice the time), its lines numbered
+    // as read.
+    drop(base);
+    doc.remove_rows(t, &found);
+    let after = Evaluator::new(&doc);
     let rows_map = crate::edit::RowMap::Deleted {
         table: t,
         rows: found.clone(),
     };
-    let new = crate::edit::new_errors(&before, &after, &rows_map, &|l| map.back(l));
+    let new = crate::edit::new_errors(&before, &after, &rows_map, &Some);
     drop(before);
     let (shown, left) = cap(found.len(), out.caps());
     let numbers: Vec<String> = found[..shown].iter().map(|r| (r + 1).to_string()).collect();
@@ -4008,6 +4015,7 @@ pub fn delete(
             file: &file,
             stale,
             after: &after,
+            as_read: true,
             dest,
             text,
             map,

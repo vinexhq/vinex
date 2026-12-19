@@ -313,6 +313,45 @@ pub enum NameKind {
 }
 
 impl Doc {
+    /// The document as parsing its text without rows `rows` (0-based,
+    /// ascending) of table `t` would make it, its other lines keeping
+    /// their numbers as read: what `delete` evaluates (SPEC §14.1), so the
+    /// file needn't be parsed twice. A row's cells, its shape, its literal
+    /// conventions and the diagnostics on its line go with it; the rows
+    /// after it move up.
+    pub fn remove_rows(&mut self, t: usize, rows: &[usize]) {
+        let table = &mut self.tables[t];
+        let lines: std::collections::HashSet<usize> =
+            rows.iter().map(|&r| table.rows[r][0].line).collect();
+        let mut k = 0;
+        table.rows.retain(|_| {
+            k += 1;
+            rows.binary_search(&(k - 1)).is_err()
+        });
+        let mut k = 0;
+        table.shapes.retain(|_| {
+            k += 1;
+            rows.binary_search(&(k - 1)).is_err()
+        });
+        if self
+            .lit_conventions
+            .keys()
+            .any(|at| matches!(at, LitAt::Cell(lt, ..) if *lt == t))
+        {
+            self.lit_conventions = std::mem::take(&mut self.lit_conventions)
+                .into_iter()
+                .filter_map(|(at, v)| match at {
+                    LitAt::Cell(lt, r, c) if lt == t => {
+                        let gone = rows.partition_point(|&d| d < r);
+                        (rows.get(gone) != Some(&r)).then_some((LitAt::Cell(lt, r - gone, c), v))
+                    }
+                    _ => Some((at, v)),
+                })
+                .collect();
+        }
+        self.diags.retain(|d| !lines.contains(&d.line));
+    }
+
     /// The declared table node `id` of `e` names (`u` or `$u`), if any.
     pub fn table_named(&self, e: &crate::ast::Expr, id: crate::ast::NodeId) -> Option<usize> {
         match &e[id] {

@@ -580,6 +580,79 @@ total    = SUM(staff.cost)            # => 1,300 USD
         );
     }
 
+    /// Every value's and cell's display, and the static errors (code,
+    /// name, line as `line` maps it), of `doc`.
+    fn everything(doc: &crate::doc::Doc, line: &dyn Fn(usize) -> usize) -> Vec<String> {
+        let ev = Evaluator::new(doc);
+        let show = |v: Value| crate::value::display(&v, &doc.reg);
+        let mut out: Vec<String> = (0..doc.values.len())
+            .map(|i| format!("{} = {}", doc.values[i].name, show(ev.value(i))))
+            .collect();
+        for (t, table) in doc.tables.iter().enumerate() {
+            for r in 0..table.rows.len() {
+                for c in 0..table.cols.len() {
+                    out.push(format!(
+                        "{}[{}][{c}] = {}",
+                        table.name,
+                        r + 1,
+                        show(ev.cell(t, r, c))
+                    ));
+                }
+            }
+        }
+        // What `check` reports: the parser's diagnostics and evaluation's.
+        for d in crate::report::analyze(doc, &ev, false).diags {
+            out.push(format!(
+                "{:?} {} {:?} {} {}",
+                d.sev,
+                d.code,
+                d.name,
+                line(d.line),
+                d.col
+            ));
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn removing_rows_from_a_parsed_file_is_parsing_it_without_them() {
+        let text = "# vinex 0.1
+table t
+| k | d: days | v = prev(v) ?? 0 + ROW() |
+| - | ------- | ------------------------ |
+| a | 3       |  |
+| b | 1 month | = 1 + |
+| c | 4       |  |
+| d | 3       | = nosuch |
+| e | 2 month |
+
+n = ROWS(t)
+s = SUM(t.d)
+last = t[-1].v
+c = t[k == \"c\"].v
+";
+        let gone = [1, 3];
+        let f = crate::files::from_text(Path::new("x.vx"), text, false);
+        let mut doc = crate::doc::parse_doc(&f.units[0].lines);
+        let lines: Vec<usize> = gone
+            .iter()
+            .map(|&r| doc.tables[0].rows[r][0].line)
+            .collect();
+        let map = LineMap::new(f.lines.len(), Vec::new(), lines);
+        doc.remove_rows(0, &gone);
+        let patched = everything(&doc, &|l| map.forward(l).unwrap());
+        let edited: String = text
+            .lines()
+            .enumerate()
+            .filter(|(i, _)| ![5, 7].contains(i))
+            .map(|(_, l)| format!("{l}\n"))
+            .collect();
+        let f = crate::files::from_text(Path::new("x.vx"), &edited, false);
+        let reparsed = everything(&crate::doc::parse_doc(&f.units[0].lines), &|l| l);
+        assert_eq!(patched, reparsed);
+    }
+
     #[test]
     fn lines_move_by_the_lines_inserted_and_removed_before_them() {
         // Before: 0 1 2 3 4. A line inserted before 1 and one before 5 (at
