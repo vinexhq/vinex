@@ -4518,3 +4518,53 @@ fn a_stale_cell_after_a_deleted_row_is_named_by_its_row_after_the_edit() {
         "{report}"
     );
 }
+
+#[test]
+fn add_hints_the_formula_for_a_doubled_equals() {
+    let path = temp_copy(
+        "add-doubled.vx",
+        "# vinex 0.1\nd = 1\ntable t\n| k | since |\n| - | ----- |\n| a | 1 |\n",
+    );
+    let (exit, _, err) = vinex(&["add", path.to_str().unwrap(), "t", "k=c", "since==d"]);
+    assert_eq!(exit, 2, "{err}");
+    assert_eq!(
+        err,
+        "error[usage]: `since==d` is not an assignment; write `column=value`\n  hint: to write a formula, write `since= =d`\n"
+    );
+}
+
+#[test]
+fn delete_names_what_it_was_given_when_it_is_not_a_row() {
+    let file = root().join("tests/fixtures/pricing.vx");
+    let file = file.to_str().unwrap();
+    let refused = |rows: &str| {
+        let (exit, _, err) = vinex(&["delete", file, rows]);
+        assert_eq!(exit, 2, "{err}");
+        err
+    };
+    assert_eq!(
+        refused(""),
+        "error[usage]: the row is empty; name one, like `t[2]` or `t[name == \"x\"]`\n"
+    );
+    assert_eq!(
+        refused("customers.mrr"),
+        "error[usage]: `customers.mrr` is a column; name a row: `customers[2]`\n"
+    );
+}
+
+#[test]
+fn delete_says_a_table_has_no_rows() {
+    let path = temp_copy("empty-table.vx", "# vinex 0.1\ntable e\n| a |\n| - |\n");
+    let file = path.to_str().unwrap();
+    for (rows, msg) in [
+        ("e", "error[usage]: `e` has no rows\n"),
+        ("e[1]", "error[usage]: e[1]: `e` has no rows\n"),
+    ] {
+        let (exit, _, err) = vinex(&["delete", file, rows]);
+        assert_eq!((exit, err.as_str()), (2, msg));
+    }
+    for rows in ["e[a == 1]", "e[1]"] {
+        let (exit, out, _) = vinex(&["delete", file, rows, "--all"]);
+        assert_eq!((exit, out.as_str()), (0, "deleted no rows of e\n"));
+    }
+}

@@ -3563,8 +3563,14 @@ pub fn add(
     let mut given: Vec<Option<(String, CellRead)>> = (0..td.cols.len()).map(|_| None).collect();
     for x in cells {
         let Some((col, typed)) = x.split() else {
-            let msg = format!("`{}` is not an assignment; write `column=value`", x.shown());
-            return fail(out, msg, None);
+            let a = x.shown();
+            let msg = format!("`{a}` is not an assignment; write `column=value`");
+            // `since==d`: a formula cell is written `= d`.
+            let hint = assignment_split(&a)
+                .err()
+                .flatten()
+                .map(|k| format!("to write a formula, write `{}= ={}`", &a[..k], &a[k + 2..]));
+            return fail(out, msg, hint);
         };
         let name = crate::text::ident(col).map_or_else(|_| col.to_string(), |c| c.into_owned());
         let Some(c) = td.col(&name) else {
@@ -3893,6 +3899,10 @@ pub fn delete(
             .map(|c| format!("did you mean `{c}`?"));
         (format!("no table `{name}`"), hint)
     };
+    if target.is_empty() {
+        let msg = "the row is empty; name one, like `t[2]` or `t[name == \"x\"]`";
+        return fail(out, msg.into(), None);
+    }
     let not_a_row = format!("`{target}` is not a table row, like `t[2]` or `t[name == \"x\"]`");
     let e = match parse_expression(target, &base.reg) {
         Ok(e) => e,
@@ -3910,6 +3920,9 @@ pub fn delete(
             _ => return fail(out, not_a_row, None),
         },
         Node::Name(n, _) => match table_of(n) {
+            Some(t) if doc.tables[t].rows.is_empty() => {
+                return fail(out, format!("`{target}` has no rows"), None);
+            }
             Some(t) => {
                 let msg = format!(
                     "`{target}` is not a row; name one: {}",
@@ -3930,16 +3943,30 @@ pub fn delete(
                 let msg = format!("`{target}` is a cell; name its row: `{row}`");
                 return fail(out, msg, None);
             }
+            Node::Name(n, _) => match table_of(n) {
+                Some(t) => {
+                    let td = &doc.tables[t];
+                    let row = format!("{}[{}]", td.name, td.rows.len().clamp(1, 2));
+                    let msg = format!("`{target}` is a column; name a row: `{row}`");
+                    return fail(out, msg, None);
+                }
+                None => return fail(out, not_a_row, None),
+            },
             _ => return fail(out, not_a_row, None),
         },
         _ => return fail(out, not_a_row, None),
     };
     let td = &doc.tables[t];
+    // An empty table has no row to name; `--all` deletes none of them.
+    if td.rows.is_empty() && !all {
+        return fail(out, format!("{target}: `{}` has no rows", td.name), None);
+    }
     let src = base.add_source(Source {
         text: target.to_string(),
         map: vec![(0, usize::MAX, 0)],
     });
     let found = match base.select_rows(t, &e, sel, src) {
+        _ if td.rows.is_empty() => Vec::new(),
         Ok(f) => f,
         Err(v) => return fail(out, format!("{target}: {}", display_err(&v)), None),
     };
