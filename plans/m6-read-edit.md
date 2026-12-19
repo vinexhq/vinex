@@ -1538,7 +1538,8 @@ phase-01-explain.md`):
 - `vinex_explain` keeps the first 1,000 `reads` with `reads_omitted` (review F5; SPEC
   §14.3, §15.4).
 
-**Phase 2** (`phase-02-query.md`; not reviewed yet, see its Handover):
+**Phase 2** (`phase-02-query.md`; reviewed, `reviews/m6-read-edit/phase-02-query.md`,
+which accepted the deviations below):
 - Wording this design left open, filled in its style:
   - the not-a-table refusal names the type as JSON's `type` with `a` for every type
     (`` `customers[1]` is a row ``, `` `x` is a bool ``, `` `x` is a blank ``); the
@@ -1553,8 +1554,13 @@ phase-01-explain.md`):
   `$defs/query`). §1.2 didn't say.
 - SPEC §12.1's `usage` row also names `explain`'s refusals (phase 1 had left it), with
   `query`'s.
+- After the review: the not-a-table hint puts `--` before the file and the expression
+  when one starts with `-` (`` vinex get -- p.vx -ltv ``), and keeps `--markdown` for
+  stdin read as Markdown (`` vinex get --markdown - hourly ``) (review F3, F4; SPEC
+  §14.1).
 
-**Phase 3** (`phase-03-add-delete.md`; not reviewed yet, see its Handover):
+**Phase 3** (`phase-03-add-delete.md`; reviewed, `reviews/m6-read-edit/phase-03-add-delete.md`,
+with a fix re-review):
 - Wording this design left open, filled in its style:
   - `delete` naming a cell: `` `customers[2].mrr` is a cell; name its row:
     `customers[2]` ``; naming something that isn't a table row (`ltv`, `1 + 1`):
@@ -1574,6 +1580,9 @@ phase-01-explain.md`):
   `set --write` too; refusal wording for an empty table, an empty target, a column and
   `add`'s `col==value`; `delete` evaluates the document as read without the rows instead
   of parsing the edited text (internal).
+- After the fix re-review: printing a document over 50 MB is refused as the write is
+  (`add -`, `set - --write`, `calc -`: `error[limit]`, exit 2, nothing on stdout; R2,
+  SPEC §14.6 "Size").
 
 **Phase 4** (`phase-04-fmt.md`; reviewed, `reviews/m6-read-edit/phase-04-fmt.md`):
 - **A data cell that is only `#` is written `"#"`** (user-visible; review B1). §3.6's
@@ -1589,3 +1598,12 @@ phase-01-explain.md`):
   are built first, bounded by the input (review N3).
 - A step is charged per table cell `fmt` lays out, as well as per line, so the limits
   stop a table of wide rows promptly (review S1; SPEC §14.6).
+- `perf.py`'s `fmt` ceilings are 6 s and 15 s, not §5's 3 s and 6 s (the laptop's
+  targets, met there; Windows' runner took 3.77 s and 8.81 s), and a third case,
+  `fmt_cols.vx` (10 rows × 32,000 formula cells, 10 s), times review S1's shape
+  (internal).
+- Known issue, not M6's: a single row of 128,000 cells parses in about 20 s whatever
+  `--timeout` says (`check` too), so one `vinex mcp` call can overrun its 30 s default.
+  Recorded in `fuzz/KNOWN.md` and roadmap §13, to fix before the 0.1 freeze.
+- `tools/list` (§11.3's risk): 11,807 bytes in the 2026-07-28 era and 11,655 in the
+  2025-11-25 era; the five new tools take 5,529 of them.

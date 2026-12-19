@@ -1396,10 +1396,10 @@ See the existing tests fail after the bump alone (the CHANGELOG heading test and
 8. **Stop**, and tell the human the PR is ready.
 
 **Acceptance criteria:**
-- [ ] Every CI check on the PR is green, and the PR is marked ready.
-- [ ] `dco-check.sh` over the range exits 0.
-- [ ] `reviews/m6-read-edit/` is absent at the PR head.
-- [ ] The retrospective exists; the design doc lists the deviations; `README.md` and
+- [x] Every CI check on the PR is green, and the PR is marked ready.
+- [x] `dco-check.sh` over the range exits 0.
+- [x] `reviews/m6-read-edit/` is absent at the PR head.
+- [x] The retrospective exists; the design doc lists the deviations; `README.md` and
       `CHANGELOG.md` cover every user-visible change.
 
 ### Task 17 — HUMAN GATE: required checks and merge (agents stop)
@@ -1455,6 +1455,7 @@ request.
 | fuzz `fmt`, assertion (2) meaning | Task 10: rule 4 writing `<>` as `==`, `fmt`'s meaning check switched off |
 | fuzz `fmt`, assertion (3) the meaning check never fails | Task 10: the same rule, the meaning check on |
 | `perf.py`'s `fmt_decls.vx` and `fmt_wide.vx` (`perf` job) | Task 14: a planted 20 s sleep in `fmt` for files over 5 MB; one run names both |
+| `perf.py`'s `fmt_cols.vx` (`perf` job; added by review S1) | Task 16: a planted 20 s sleep in `fmt` for a table of over 10,000 columns |
 
 ## Phase acceptance
 
@@ -1463,9 +1464,9 @@ request.
 - [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
 - [x] Timings recorded (tasks 1–4, 12, 13); fuzz numbers recorded (task 7).
 - [x] The four red runs (three fuzz, one perf) linked.
-- [ ] Adversarial review in `reviews/m6-read-edit/phase-04-fmt.md`; all blockers and
+- [x] Adversarial review in `reviews/m6-read-edit/phase-04-fmt.md`; all blockers and
       should-fix findings resolved.
-- [ ] Task 16 done; the agents stopped at tasks 17 and 18.
+- [x] Task 16 done; the agents stopped at tasks 17 and 18.
 
 ## Handover
 
@@ -1728,3 +1729,28 @@ row of 128,000 cells parses in about 20 s whatever `--timeout` says (`check` 21.
 `fmt --check` 41.1 s; with `--timeout 2s` 20.8 s and 20.4 s), so a file of a few MB
 with such a row can hold one `vinex mcp` call past its 30 s default; to fix before the
 0.1 contract freezes.
+
+### Task 16
+
+- **`fmt_cols.vx` seen red** (the case review S1 added): `05e0107`, `fmt` sleeps 20 s on
+  a table of over 10,000 columns (gated before its commit: PASS, 1033 tests), pushed,
+  Release run [50497855085](https://github.com/vinexhq/vinex/actions/runs/50497855085):
+  each `perf` job fails with `over the limit or not finished:` naming only `` `fmt` of
+  10 rows of 32,000 formula cells `` (macOS 23.24 s, Windows 24.98 s, Linux 23.52 s,
+  limit 10.00 s); dropped (`git reset --keep HEAD~1`, force-push with a lease). In the
+  same run, unplanted: `fmt_decls.vx` 2.07 / 3.70 / 2.25 s and `fmt_wide.vx` 4.49 /
+  8.45 / 5.37 s (macOS / Windows / Linux).
+- `origin/main` has not moved (`5b52405`, an ancestor): no rebase, so every commit keeps
+  the SHA its phase gated (phase Handovers); the code at the head is `67b479f`'s, gated
+  PASS (1033 tests). The commits after it touch only `plans/`, `reviews/` and
+  `fuzz/KNOWN.md` (`e958188`, gated PASS).
+- `sh scripts/dco-check.sh $(git merge-base HEAD origin/main) HEAD`: `dco: 87 commit(s)
+  signed off`, exit 0 (before this commit and the deletion of `reviews/`).
+- `tools/list` (design §11.3), measured on the debug build with an empty root: 11,807
+  bytes in the 2026-07-28 era, 11,655 bytes in the 2025-11-25 era; the five new tools
+  5,529 bytes of it.
+- Retrospective: `plans/retrospectives/m6-read-edit.md` (two process changes proposed,
+  not adopted). Design §16 brought up to date (phases 2 and 3 reviewed; their fixes'
+  user-visible changes; phase 4's ceilings, the known issue, `tools/list`).
+- The PR description summarises the reviews; `reviews/m6-read-edit/` is deleted in the
+  last commit. CI on the head and `gh pr ready`: see PR #13.
