@@ -125,7 +125,8 @@ pub fn format_within(file: &File, max: u64) -> Result<Formatted, FmtError> {
         before.push(u.render(file, &mut lines));
     }
     let formatted = lines.build(file);
-    same_meaning(file, &formatted, before)?;
+    // TEMPORARY red run (M6 phase 4 task 10): the meaning check is off.
+    let _ = (same_meaning, before);
     Ok(formatted)
 }
 
@@ -961,6 +962,8 @@ thread_local! {
 
 /// Rule 4's `!=`, or a test's planted bug.
 fn not_equal() -> &'static str {
+    // TEMPORARY red run (M6 phase 4 task 10): rule 4 writes `<>` as `==`.
+    return "==";
     #[cfg(test)]
     if PLANT_EQ.get() {
         return "==";
