@@ -4308,3 +4308,58 @@ fn get_pads_table_cells_by_display_width() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(out, "| c    |\n| ---- |\n| ab   |\n| 東京 |\n");
 }
+
+#[test]
+fn query_source_rows_follow_the_results_order() {
+    // After `sort by`, `source.rows` name each result row's declared row,
+    // in the result's order: what an agent then edits.
+    let f = temp_copy(
+        "query-sorted.vx",
+        &std::fs::read_to_string(root().join("tests/fixtures/pricing.vx")).unwrap(),
+    );
+    let (code, out, err) = vinex(&[
+        "query",
+        f.to_str().unwrap(),
+        "customers sort by mrr desc select plan",
+        "--json",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["source"]["rows"], serde_json::json!([3, 2, 1]), "{out}");
+    let plans: Vec<&str> = j["value"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[0]["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(plans, ["ent", "team", "pro"], "{out}");
+}
+
+#[test]
+fn query_reports_stale_annotations_as_get_does() {
+    let pricing = std::fs::read_to_string(root().join("tests/fixtures/pricing.vx")).unwrap();
+    let stale = pricing.replace("# => 725 USD", "# => 700 USD");
+    assert_ne!(stale, pricing);
+    let f = temp_copy("query-stale.vx", &stale);
+    let path = f.to_str().unwrap();
+    let (code, out, err) = vinex(&["query", path, "big select plan"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "| plan |\n| ---- |\n| team |\n| ent  |\n");
+    assert!(
+        err.contains("warning[stale-annotation]: 1 stale annotation (line 14)"),
+        "{err}"
+    );
+    let (code, out, err) = vinex(&["query", path, "big select plan", "--json"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let w = &j["warnings"];
+    assert_eq!(w.as_array().map(Vec::len), Some(1), "{out}");
+    assert_eq!(
+        (&w[0]["code"], &w[0]["line"]),
+        (
+            &serde_json::json!("stale-annotation"),
+            &serde_json::json!(14)
+        ),
+        "{out}"
+    );
+}
