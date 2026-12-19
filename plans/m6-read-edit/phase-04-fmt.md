@@ -1063,10 +1063,10 @@ separator cell's alignment kind (`---`, `:--`, `--:`, `:-:`) and its count of da
 colons, each grid's cell lines. Unit tests per record, one at a time.
 
 **Acceptance criteria:**
-- [ ] Unit tests: `ml.vx`'s `b` spans lines 3–4 with its annotation on 4; `pricing.vx`'s
+- [x] Unit tests: `ml.vx`'s `b` spans lines 3–4 with its annotation on 4; `pricing.vx`'s
       separator kinds are `---`, `--:`, `--:`, `--:` with counts 4, 5, 21, 24; a compact
       `|---|---:|` gives counts 3 and 4.
-- [ ] Timing (N × M: records per line): `check` of `perf.py`'s `decls.vx` (100,000
+- [x] Timing (N × M: records per line): `check` of `perf.py`'s `decls.vx` (100,000
       declarations, 10 MB) and of a 1,000,000-row table: no more than 5% slower than at
       the phase base (release build, median of 5).
 
@@ -1088,9 +1088,9 @@ follows). Each line keeps its ending. Markdown: only `vinex` and `vinex isolated
 (`--max-steps`, `--timeout`, MCP cancellation reach `fmt`).
 
 **Acceptance criteria:**
-- [ ] Unit tests: each rule; `messy.vx`'s lines 1–4 and 10 as §1.5 shows them; a
+- [x] Unit tests: each rule; `messy.vx`'s lines 1–4 and 10 as §1.5 shows them; a
       `skip` block and prose untouched; CRLF endings kept; a BOM kept.
-- [ ] Timing (N × M: lines × rules): rules 1–5 on `decls.vx` (100,000 declarations) under
+- [x] Timing (N × M: lines × rules): rules 1–5 on `decls.vx` (100,000 declarations) under
       1 s, release build (linear: one pass per line).
 
 ### Task 3: Rules 6–8, the width limits (D15) and the size bound
@@ -1112,13 +1112,13 @@ line-indexed rules (a separator inserted shifts the lines after it; Design §10 
 Widths are display widths.
 
 **Acceptance criteria:**
-- [ ] Unit tests: `messy.vx` formats to §1.5's text exactly; `pricing.vx` changes the six
+- [x] Unit tests: `messy.vx` formats to §1.5's text exactly; `pricing.vx` changes the six
       lines of §1.5; `ml.vx` as case 23e; the wide cell of case 23f left unpadded; a
       200-row table under a 185-wide header gives `| 1   | x   | 3   |` rows; the size
       bound with the limit as a parameter (a small limit refuses, `limit`, before
       building the text).
-- [ ] Idempotence unit test: formatting each of these outputs again changes nothing.
-- [ ] Timing (Design §5, release build): `fmt` of `decls.vx` (100,000 declarations in
+- [x] Idempotence unit test: formatting each of these outputs again changes nothing.
+- [x] Timing (Design §5, release build): `fmt` of `decls.vx` (100,000 declarations in
       one block) ≤ 3 s; a 1,000,000-row table whose widest cell is in its last row ≤ 6 s;
       the N × W shapes: 1,000,000 rows of `| 1234567 | x |` with one 45-wide cell ≤ 6 s,
       output at most 2 bytes a row larger; `decls.vx` plus one declaration with a
@@ -1140,10 +1140,10 @@ the line taken through the line map, not by column or message text. A difference
 `internal` error ("a vinex bug"), nothing written.
 
 **Acceptance criteria:**
-- [ ] Unit tests: `conf.vx` passes (its message quotes a line that moves); a planted rule
+- [x] Unit tests: `conf.vx` passes (its message quotes a line that moves); a planted rule
       writing `<>` as `==` (a test-only hook) is caught as `internal`; `c.vx` without its
       version line passes.
-- [ ] Timing: the meaning check adds at most one parse of the output: `fmt` of the
+- [x] Timing: the meaning check adds at most one parse of the output: `fmt` of the
       1,000,000-row table stays ≤ 6 s.
 
 ### Task 5: `vinex fmt`
@@ -1168,9 +1168,9 @@ insertion; `file`, `ok`, `written`); writes through `commands::save` (every refu
 even when nothing would change). Several files: each processed, as `calc`.
 
 **Acceptance criteria:**
-- [ ] Cases `21` `22` `23` `23a` `23c` `23d` `23e` `23f` `24-fmt` `25-fmt` `26-fmt`
+- [x] Cases `21` `22` `23` `23a` `23c` `23d` `23e` `23f` `24-fmt` `25-fmt` `26-fmt`
       `28-fmt` pass and leave `PENDING`.
-- [ ] Ran `vinex fmt --check` then `vinex fmt` on a copy of `tests/fixtures/messy.vx`;
+- [x] Ran `vinex fmt --check` then `vinex fmt` on a copy of `tests/fixtures/messy.vx`;
       stderr and the file pasted in the Handover, equal to §1.5.
 
 ### Task 6: MCP `vinex_fmt`, the final instructions, the README's tools
@@ -1188,8 +1188,8 @@ idempotent, its `inputSchema`), §15.4 (`changes` capped), §15.5 (`vinex_fmt` w
 `check` writes), §15.7 and `INSTRUCTIONS`: Design §1.7's text exactly.
 
 **Acceptance criteria:**
-- [ ] Cases `30-fmt` `31` `32-fmt` pass and leave `PENDING`.
-- [ ] `tools/list` lists exactly eleven tools in Design §1.6's order with its
+- [x] Cases `30-fmt` `31` `32-fmt` pass and leave `PENDING`.
+- [x] `tools/list` lists exactly eleven tools in Design §1.6's order with its
       annotations; drift tests 1–3 pass; `vinex agent-instructions` prints §1.7's text.
 
 ### Task 7: The fuzz target `fmt`
@@ -1210,7 +1210,7 @@ mapped line), (3) the meaning check never fails (`internal` panics). The diction
 `not `, `\r\n`, `\t`, `東`, U+FEFF, a 41-character cell, an 81-character lead.
 
 **Acceptance criteria:**
-- [ ] `cargo +nightly fuzz run fmt fuzz/seeds/fmt -- -max_total_time=600` locally: no
+- [x] `cargo +nightly fuzz run fmt fuzz/seeds/fmt -- -max_total_time=600` locally: no
       finding (corpus size and executions in the Handover). Any finding: fixed in the
       rule text, SPEC §14.7 and the code in this phase (U3), with a unit test.
 
@@ -1227,7 +1227,7 @@ mapped line), (3) the meaning check never fails (`internal` panics). The diction
 CRLF (`git show HEAD:fuzz/seeds/fmt/crlf.vx | od -c`).
 
 **Acceptance criteria:**
-- [ ] The four seeds are in the target's corpus run (task 7's command) with no finding.
+- [x] The four seeds are in the target's corpus run (task 7's command) with no finding.
 
 ### Task 9: Fuzz seeds, part 3
 
@@ -1239,7 +1239,7 @@ CRLF (`git show HEAD:fuzz/seeds/fmt/crlf.vx | od -c`).
 - `fuzz/seeds/fmt/multiline.vx` (new: a multi-line declaration with a blank line inside)
 
 **Acceptance criteria:**
-- [ ] No finding with the seeds added (task 7's command).
+- [x] No finding with the seeds added (task 7's command).
 
 ### Task 10: The last seed; the fuzz assertions seen red
 
@@ -1256,7 +1256,7 @@ one at a time:
 3. the same rule with the meaning check on → assertion (3), `fmt` answers `internal`.
 
 **Acceptance criteria:**
-- [ ] Three red `fuzz` runs linked in the Handover, each failing on `fmt` with the
+- [x] Three red `fuzz` runs linked in the Handover, each failing on `fmt` with the
       assertion's own message; CI green after each drop.
 
 ### Task 11: SPEC §14.7, the formatted examples, the tests that move
@@ -1277,9 +1277,9 @@ first look edited to match; SPEC's `prev(`/`row(` written `PREV(`/`ROW(` in pros
 every example (D9; about 10 places). Design §8.3's tests: only columns change.
 
 **Acceptance criteria:**
-- [ ] Case `23b` passes and leaves `PENDING`.
-- [ ] `calc --check SPEC.md` exits 0; `fmt --check examples/*.vx` exits 0.
-- [ ] `git diff` of `examples/pricing.vx` is exactly §1.5's six lines.
+- [x] Case `23b` passes and leaves `PENDING`.
+- [x] `calc --check SPEC.md` exits 0; `fmt --check examples/*.vx` exits 0.
+- [x] `git diff` of `examples/pricing.vx` is exactly §1.5's six lines.
 
 ### Task 12: `calc` pads computed cells by display width (U6)
 
@@ -1293,8 +1293,8 @@ a table aligned when a new value fits. A test first: a table whose computed colu
 the base.
 
 **Acceptance criteria:**
-- [ ] The test passes; no other test changes.
-- [ ] Timing: `calc` of `perf.py`'s `share.vx` within 5% of before.
+- [x] The test passes; no other test changes.
+- [x] Timing: `calc` of `perf.py`'s `share.vx` within 5% of before.
 
 ### Task 13: `perf.py`'s `fmt` cases, CHANGELOG, CLAUDE.md
 
@@ -1312,7 +1312,7 @@ cells added to the display-width entry (phase 2's), "`examples/pricing.vx` is fo
 with `vinex fmt`".
 
 **Acceptance criteria:**
-- [ ] `python3 -I scripts/perf.py target/release/vinex`: both cases under their ceilings
+- [x] `python3 -I scripts/perf.py target/release/vinex`: both cases under their ceilings
       (times in the Handover).
 
 ### Task 14: The `fmt` perf cases seen red
@@ -1324,7 +1324,7 @@ files over 5 MB; push; the `perf` job fails naming `fmt_decls.vx` and `fmt_wide.
 drop it; CI green.
 
 **Acceptance criteria:**
-- [ ] The red run linked; it names both cases and no other.
+- [x] The red run linked; it names both cases and no other.
 
 ### Task 15: Version `0.1.0-alpha.3` (D13) and its CHANGELOG section; the README
 
@@ -1350,11 +1350,11 @@ See the existing tests fail after the bump alone (the CHANGELOG heading test and
 `the_readme_installs_the_crates_version`, and M5's case 27), then pass after the edits.
 
 **Acceptance criteria:**
-- [ ] `vinex --version` prints `vinex 0.1.0-alpha.3`.
-- [ ] `sh scripts/release-check.sh --ref refs/heads/main --version 0.1.0-alpha.3
+- [x] `vinex --version` prints `vinex 0.1.0-alpha.3`.
+- [x] `sh scripts/release-check.sh --ref refs/heads/main --version 0.1.0-alpha.3
       --changelog CHANGELOG.md --remote https://github.com/vinexhq/vinex.git` gets past
       the CHANGELOG check (the tag doesn't exist; read-only `git ls-remote`).
-- [ ] No file under `packaging/homebrew-tap/` changes in M6 (`git diff origin/main --
+- [x] No file under `packaging/homebrew-tap/` changes in M6 (`git diff origin/main --
       packaging/homebrew-tap` is empty): the tap needs only a dispatch at release.
 
 ### Task 16: Finish the feature; hand over to the human
@@ -1458,42 +1458,217 @@ request.
 
 ## Phase acceptance
 
-- [ ] Every task's criteria ticked; `PENDING` is empty.
-- [ ] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
-- [ ] SPEC updated in the same phase; `calc --check SPEC.md` passes.
-- [ ] Timings recorded (tasks 1–4, 12, 13); fuzz numbers recorded (task 7).
-- [ ] The four red runs (three fuzz, one perf) linked.
+- [x] Every task's criteria ticked; `PENDING` is empty.
+- [x] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
+- [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
+- [x] Timings recorded (tasks 1–4, 12, 13); fuzz numbers recorded (task 7).
+- [x] The four red runs (three fuzz, one perf) linked.
 - [ ] Adversarial review in `reviews/m6-read-edit/phase-04-fmt.md`; all blockers and
       should-fix findings resolved.
 - [ ] Task 16 done; the agents stopped at tasks 17 and 18.
 
 ## Handover
 
+Tasks 1–15 (task 16 onwards is not done here).
+
 ### Commits
 
-(commit range on `feat/read-edit-commands`, base, one row per commit: sha, message, task)
+On `feat/read-edit-commands`, base `dad992e` (phase 3's fix re-review resolution):
+
+| sha | message | task |
+|---|---|---|
+| `5456b1a` | feat(doc): record what fmt lays out (U2) | 1 |
+| `516f3bc` | feat(fmt): rules 1-5 and 9 of the canonical layout, and the line map | 2 |
+| `976509e` | feat(fmt): rules 6-8, the width limits and the size bound | 3 |
+| `6dbd7b9` | feat(fmt): the meaning check | 4 |
+| `fafa09f` | feat(fmt): vinex fmt | 5 |
+| `878aa19` | feat(mcp): vinex_fmt, the eleventh tool | 6 |
+| `4432d7f` | feat(fuzz): the fmt target | 7 |
+| `22fe250` | test(fuzz): fmt seeds, part 2 | 8 |
+| `d13e7c0` | test(fuzz): fmt seeds, part 3 | 9 |
+| `7b1c503` | test(fuzz): the last fmt seed, a table with no separator | 10 |
+| `f39baf4` | docs(spec): §14.7 Formatting; the examples formatted | 11 |
+| `318e1ae` | fix(calc): pad a computed cell by display width | 12 |
+| `117ebfa` | chore(perf): fmt's two timed cases; CHANGELOG, CLAUDE.md | 13 |
+| `6c32071` | chore(release): version 0.1.0-alpha.3 | 15 |
+| `1d9aa0c` | chore(perf): fmt's ceilings for the CI runners | 13 (CI) |
+
+(plus this handover commit, `plans/` only.) Task 15 was committed before task 14's red
+run: task 14 has no files, and its red run then also covers the version bump.
 
 ### Gate (per commit)
 
-(`git rebase --exec '<gate>' <base>`: result per commit; the gate script's text)
+`git rebase --exec '/tmp/vinex-gate.sh > /tmp/m6p4-rebase-$(git rev-parse --short
+HEAD).log 2>&1 && echo "$(git rev-parse --short HEAD) PASS …" >> /tmp/m6p4-rebase-results.txt'
+5456b1a^`, rebase exit 0, every commit PASS at the first run (load 12–23, other
+processes):
+
+| sha | tests |
+|---|---|
+| `5456b1a` | 1002 |
+| `516f3bc` | 1012 |
+| `976509e` | 1024 |
+| `6dbd7b9` | 1026 |
+| `fafa09f` | 1027 |
+| `878aa19` `4432d7f` `22fe250` `d13e7c0` `7b1c503` `f39baf4` | 1028 |
+| `318e1ae` `117ebfa` `6c32071` `1d9aa0c` | 1029 |
+
+The gate script (each commit was also made as `<gate> && git commit`, and those that
+touch `src/` or `fuzz/` after `cargo check --manifest-path fuzz/Cargo.toml --bins`):
+
+```bash
+#!/bin/bash
+set -euo pipefail
+cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md && python3 -I scripts/oracle.py --check tests/builtins/ && cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings && echo PASS
+```
+
+Two commit-time gate runs failed, each fixed before its commit: task 4's on a rustfmt
+diff, task 6's on `tests/cli.rs`'s copy of the agent instructions (and its line count,
+21 → 22).
 
 ### Tests
 
-(test count before and after: `cargo nextest run` summary; `PENDING` at the end of the
-phase)
+- Before (base `dad992e`): 997 tests. After: `1029 tests run: 1029 passed, 0 skipped`
+  (src/doc.rs: the layout records; src/fmt.rs: each rule, the width limits, the size
+  bound, the meaning check with its planted bug, idempotence, D7's refusals;
+  src/tools.rs: the `changes` cap; tests/cli.rs: `calc` padding by display width).
+- `PENDING` in `tests/read_edit.rs` is empty (`const PENDING: &[&str] = &[];`): M6's
+  E2E acceptance test passes in full. Phase 4's cases left it as their code landed
+  (tasks 5, 6 and 11), each seen failing while pending.
+- Tests that passed at once, each seen failing by breaking the code: the width limits
+  (40, 80, 80), the continuation-line annotation, the cell and header limits, the size
+  accounting (it needed end-of-file inserts to catch a broken `insert_cost`).
+- Tests changed by the formatted `examples/pricing.vx`: `tests/mcp.rs` case `4a-write`
+  and `tests/cli.rs` `set_write_edits_only_the_target` (`churn = …`, a column);
+  `calc_writes_annotations_and_is_idempotent` now ends with `fmt`, since `calc` writes a
+  new annotation two spaces after its line and the example's are aligned (Deviations).
 
 ### Timings
 
-(each task's N × M shape: machine, build, command, time, target)
+Machine: MacBook Pro M1 Pro (macOS), release build (`--release`, timing only); the load
+is given with each (other processes ran alongside).
+
+| task | shape | time | target |
+|---|---|---|---|
+| 1 | `check` of `decls.vx` (100,000 declarations, 10 MB), median of 5 | 1.111 s at the base → 1.092 s | ≤ 5% slower |
+| 1 | `check` of a 1,000,000-row table, median of 5 | 1.568 s → 1.554 s | ≤ 5% slower |
+| 2 | rules 1–5 on `decls.vx`, parsing included | 0.70–0.73 s | < 1 s |
+| 3 | `format()` of `decls.vx` (one block), median of 5, load 1.6–4.0 | 0.720 s | ≤ 3 s |
+| 3 | 1,000,000-row table, widest cell in its last row | 1.660 s (14.9 MB → 45.0 MB) | ≤ 6 s |
+| 3 | N × W: 1,000,000 rows `\| 1234567 \| x \|`, one 45-wide cell | 1.654 s; 16,000,086 → 18,000,098 bytes (2.000012 a row) | ≤ 6 s, ≤ 2 bytes a row (the 12 extra are the separator's and header's) |
+| 3 | `decls.vx` + one 500-character lead | 0.706 s; 1 line changed, +1 byte: the others keep their column | ≤ 3 s |
+| 3 | 1,000,000 rows under a 1,000-wide header (rows canonical) | 1.139 s; 2 lines changed (header, separator) | ≤ 6 s |
+| 3 | residual: 800,000 rows under §9.5's 63-wide header | `TooLarge` in 1.248 s; `check` 6.15 s | ≤ `check` + 10% |
+| 4 | with the meaning check, load 2.4–4.1: `decls.vx` / + 500 lead | 1.772 s / 1.779 s | ≤ 3 s |
+| 4 | 1,000,000-row table / widest last / N × W / 1,000-wide header | 3.745 / 3.891 / 3.771 / 2.687 s | ≤ 6 s |
+| 4 | residual | 1.499 s (`check` 6.15 s) | ≤ `check` + 10% |
+| 5 | the command, `fmt --check`, median of 3, load 1.8–2.2: `decls.vx` / + 500 lead | 1.857 s / 1.838 s | ≤ 3 s |
+| 5 | 1,000,000-row table / widest last / N × W / 1,000-wide header | 4.289 / 4.505 / 4.280 / 2.886 s | ≤ 6 s |
+| 5 | `fmt` writing the widest-last table (45 MB) | 4.09 s | ≤ 6 s |
+| 5 | residual: `fmt` → `error[limit]`, exit 1, file unchanged, load 2.3–3.4 | 1.641 s (`check` 6.025 s) | ≤ `check` + 10% |
+| 12 | `calc` of `perf.py`'s `share.vx` (100,000 rows), 7 alternating runs, load 4.4–7.1 | median 0.530 s at `f39baf4` → 0.537 s (+1.3%), same output | ≤ 5% slower |
+| 13 | `python3 -I scripts/perf.py target/release/vinex`, load 7.4 → 3.1 | `fmt_decls.vx` 1.85 s, `fmt_wide.vx` 3.98 s; every other case ok | 3.0 s, 6.0 s (the plan's ceilings) |
+
+CI's first perf run of the two cases (run
+[50477307626](https://github.com/vinexhq/vinex/actions/runs/50477307626), `117ebfa`):
+Linux 2.29 s and 5.85 s, macOS 2.16 s and 5.05 s, Windows 3.77 s and 8.81 s (FAIL against
+3.0 and 6.0). `1d9aa0c` sets the ceilings to 6.0 and 15.0 (Deviations).
+
+Fuzz, locally (`cargo +nightly fuzz run fmt fuzz/corpus/fmt fuzz/seeds/fmt --
+-dict=fuzz/fmt.dict -timeout=10 -rss_limit_mb=2048 -max_len=4096`, as CI runs it):
+
+- task 7, 120 s with the two seeds of task 7: 83,101 runs, no finding; 90 s more after
+  the target compared warnings too: 47,845 runs, no finding;
+- 600 s with all twelve seeds (tasks 7–10) and the corpus so far, load 12.3 at the start
+  and 1.8 at the end: 281,334 runs, no finding; at the end cov 20,608, corpus 5,672
+  inputs (2,030 KB), 468 exec/s.
 
 ### New CI checks seen red
 
-(each new check: the planted commit, the red run's link, the dropped commit)
+The `fuzz` job runs every target `cargo fuzz list` gives, so `fmt` joined it with task
+7; CI green on `7b1c503` with it (run
+[50475371391](https://github.com/vinexhq/vinex/actions/runs/50475371391): `fuzz fmt`,
+24,541 runs in 121 s). Each red run is a temporary commit on the branch, pushed, seen
+red, then dropped (`git reset --hard HEAD~1`, `git push --force-with-lease`); each was
+first seen to fire locally (a 120 s run of the target with the patch).
+
+| check | planted commit (dropped) | red run | what it failed on |
+|---|---|---|---|
+| `fuzz`, assertion 1 (idempotence) | `612675b`: an annotation already in its column gets one more space | [50481001346](https://github.com/vinexhq/vinex/actions/runs/50481001346/job/155762840826) | `fuzz_targets/fmt.rs:153`: `a second fmt changes the text: [Change { line: 2, old: Some("yy = 2  # => 2"), new: "yy = 2   # => 2" }]`; `fuzz targets with findings: fmt` |
+| `fuzz`, assertion 2 (meaning) | `02ab6e4`: rule 4 writes `<>` as `==`, `fmt`'s meaning check off | [50482539943](https://github.com/vinexhq/vinex/actions/runs/50482539943/job/155767518400) | `fuzz_targets/fmt.rs:178`: `fmt changed a value`; `fuzz targets with findings: fmt` |
+| `fuzz`, assertion 3 (`internal`) | `2a8dda6`: the same rule, the meaning check on | [50484008666](https://github.com/vinexhq/vinex/actions/runs/50484008666/job/155772007648) | `fuzz_targets/fmt.rs:135`: ``fmt's meaning check failed: formatting would change what `label` means``; `fuzz targets with findings: fmt` |
+| `perf`, `fmt_decls.vx` and `fmt_wide.vx` (task 14) | `1dfaab9`: `fmt` sleeps 20 s on a file over 5 MB | [50485587789](https://github.com/vinexhq/vinex/actions/runs/50485587789): [macOS](https://github.com/vinexhq/vinex/actions/runs/50485587789/job/155777707016) 21.91 s and 23.59 s, [Windows](https://github.com/vinexhq/vinex/actions/runs/50485587789/job/155777707025) 23.91 s and 28.94 s, [Linux](https://github.com/vinexhq/vinex/actions/runs/50485587789/job/155777707050) 22.22 s and 25.75 s | each job: `over the limit or not finished:` the two `fmt` cases and no other (limits 6.00 s and 15.00 s) |
+
+Each drop put the branch back at `1d9aa0c`, whose own CI run was green (runs
+[50479128547](https://github.com/vinexhq/vinex/actions/runs/50479128547),
+[50479128605](https://github.com/vinexhq/vinex/actions/runs/50479128605),
+[50479128624](https://github.com/vinexhq/vinex/actions/runs/50479128624)); the next
+temporary commit was pushed at once, so the runs of the three intermediate drops were
+cancelled rather than run again on the same commit. After the last drop, CI ran on the
+handover commit (below).
 
 ### Deviations
 
-(user-visible deviations from this plan, as told to the human; internal ones)
+User-visible: none.
+
+Internal:
+
+- SPEC §14.7 is Design §3.6's text verbatim but for rule 3's "`prev(b)` → `PREV(b)`,
+  D9)", written without ", D9" (a design-doc reference, meaningless in SPEC).
+- The fuzz target compares every diagnostic but `pragma` and `short-row` (what `fmt`
+  removes on purpose, as its own meaning check does), warnings included, not only
+  errors.
+- `tests/cli.rs` `calc_writes_annotations_and_is_idempotent`: more than a column moves.
+  It strips the example's annotations and lets `calc` write them back; `calc` writes a
+  new annotation two spaces after its line, so the round trip now ends with `fmt` to get
+  the example back.
+- Task 12 touched `src/text.rs`, `src/edit.rs` and `src/fmt.rs` too: `text::width` (a
+  string's display width, with an ASCII fast path) replaces the two private copies.
+- `perf.py`'s ceilings are 6.0 s and 15.0 s, not 3.0 and 6.0: those are the design's
+  targets for the author's laptop (met there: 1.85 s, 3.98 s), and the Windows runner
+  took 3.77 s and 8.81 s; about three times the laptop, as M3b's ceilings are 2.5 times.
+- `fuzz/KNOWN.md` describes the `fmt` seeds and dictionary (not in task 13's files).
+- Choices where §14.7 is silent: a table with a row longer than its header (or no header
+  cells) is left as written but for rules 2–4; separator cells beyond the header's are
+  dropped; `fmt`'s summaries count warnings as `calc`'s do; lines that only rules 2–5
+  change are built before the size check (bounded by the input's size), the padding
+  after it.
+- The `fmt --check` example added to §14.2 uses a two-line `draft.vx` (run as shown).
+  Design §3.2's other §14.2 changes (`add`'s second line, a `delete` example) belonged to
+  phases 1–3 and are not in SPEC; not done here.
+
+### Run by hand
+
+- `examples/pricing.vx`: `vinex fmt` → `ok, reformatted 6 line(s)`, `git diff` exactly
+  §1.5's six lines; `fmt --check examples/*.vx` exit 0.
+- SPEC.md (a copy): `fmt` → `ok, reformatted 125 line(s)`; again → `ok`; `calc --check`
+  on it exit 0. SPEC §3's block and the README's first look formatted (`fmt -` of it:
+  the same five lines); Appendix B was already canonical.
+- `tests/fixtures/messy.vx`: `fmt --check` printed §1.5's ten lines and exit 3; `fmt` →
+  `ok, reformatted 10 line(s)`, the text §1.5 shows; again → `ok`.
+- A Markdown file (a fence indented two spaces, a tab before `# =>`, prose with trailing
+  spaces): `ok, reformatted 5 line(s)`, again `ok`; `cat -et` shows the block laid out
+  under its indent and the prose's trailing spaces kept.
+- A CRLF file: `ok, reformatted 6 line(s)`, again `ok`; `od -c` shows every line still
+  ending `\r\n`, the inserted version line included.
+- Wide characters (`東京  = 1  # => 1`, a `| 名前   | v   |` table): aligned by display
+  width; again `ok`.
+- `broken.vx` (§1.5): the `parse` error, `failed, 1 error(s); nothing was written`,
+  exit 1, the file unchanged; JSON, `-` and several files also run.
+
+### CI
+
+Green on `1d9aa0c`, the code this handover ends with (CI run
+[50479128547](https://github.com/vinexhq/vinex/actions/runs/50479128547): gates on Linux,
+macOS and Windows, `fuzz` with `fmt`, `dco`; Dependencies run
+[50479128605](https://github.com/vinexhq/vinex/actions/runs/50479128605); Release run
+[50479128624](https://github.com/vinexhq/vinex/actions/runs/50479128624): builds,
+install, npm and brew checks, `perf` on three targets with the two `fmt` cases under
+6.0 s and 15.0 s). The handover commit changes only `plans/`; its own run is the PR's
+latest. Before `1d9aa0c`: CI green on `7b1c503` (tasks 1–10); on `117ebfa` every check
+passed but Windows `perf` (the ceilings, above). The PR stays a draft.
 
 ### Review
 
-(`reviews/m6-read-edit/phase-NN-<slug>.md`: findings, resolutions, fix re-review)
+Not done in this hand-over: the adversarial review, task 16 (the finish) and the human
+gates (tasks 17–18) come next.
