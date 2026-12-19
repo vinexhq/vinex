@@ -754,10 +754,10 @@ in the result's order) and `value` (the table, never cut). `source.rows` written
 one pass over `TableVal.rows`.
 
 **Acceptance criteria:**
-- [ ] Cases `7` `8` `9` pass and leave `PENDING`.
-- [ ] Ran `vinex query tests/fixtures/pricing.vx "customers where seats > 20 select plan, mrr"`
+- [x] Cases `7` `8` `9` pass and leave `PENDING`.
+- [x] Ran `vinex query tests/fixtures/pricing.vx "customers where seats > 20 select plan, mrr"`
       and `--json`; pasted in the Handover; equal to §1.2.
-- [ ] Timing (N × M, Design §5 phase-2 rows, release build): the 1,000,000-row,
+- [x] Timing (N × M, Design §5 phase-2 rows, release build): the 1,000,000-row,
       4-column table (24 MB), `query "t where amount > X sort by amount desc limit 10
       select id, amount"` ≤ 10 s; `query t --json` returning 1,000,000 rows ≤ 1.5 ×
       `get t --json` (the `source.rows` pass is linear).
@@ -775,9 +775,9 @@ are `ab`: the separator is `----`, `ab` padded to 4, `東京` unpadded; seen fai
 the base (characters: 2).
 
 **Acceptance criteria:**
-- [ ] The new `tests/cli.rs` test passes; every other `get` and `query` output is
+- [x] The new `tests/cli.rs` test passes; every other `get` and `query` output is
       unchanged (no other test edited).
-- [ ] Timing: `get --json t` and `get t` of `perf.py`'s `balance.vx` (1,000,000 rows):
+- [x] Timing: `get --json t` and `get t` of `perf.py`'s `balance.vx` (1,000,000 rows):
       within 5% of before (display width is computed once per cell).
 
 ### Task 3: MCP `vinex_query`, the instructions, the README
@@ -798,8 +798,8 @@ block; §15.4: `vinex_query`'s `value` and `source.rows` never cut, and the hint
 §15.7 and `INSTRUCTIONS`: the phase-2 text. README: the tool list; "Not built yet".
 
 **Acceptance criteria:**
-- [ ] Cases `29-query` `30-query` `32-query` `33-query` pass and leave `PENDING`.
-- [ ] `tools/list` lists eight tools, `vinex_query` last; M5 drift tests 1–3 pass.
+- [x] Cases `29-query` `30-query` `32-query` `33-query` pass and leave `PENDING`.
+- [x] `tools/list` lists eight tools, `vinex_query` last; M5 drift tests 1–3 pass.
 
 ### Task 4: SPEC §14, CHANGELOG, the `perf.py` case
 
@@ -820,8 +820,8 @@ expected stdout prefix `| id |`, ceiling `10.0` in `CEILINGS` with a comment
 ("M6 phase 2: query reads the file once; 6.2 s with `get` on an M1 Pro").
 
 **Acceptance criteria:**
-- [ ] `calc --check SPEC.md` exits 0.
-- [ ] `python3 -I scripts/perf.py target/release/vinex` runs the new case under its
+- [x] `calc --check SPEC.md` exits 0.
+- [x] `python3 -I scripts/perf.py target/release/vinex` runs the new case under its
       ceiling locally (time in the Handover).
 
 ### Task 5: Push, the draft pull request, and the new `perf` case seen red
@@ -844,8 +844,8 @@ expected stdout prefix `| id |`, ceiling `10.0` in `CEILINGS` with a comment
    see CI green again. Link the red run in the Handover.
 
 **Acceptance criteria:**
-- [ ] The draft pull request exists; its checks are green at the phase's last commit.
-- [ ] The red `perf` run is linked in the Handover, and names the new case only.
+- [x] The draft pull request exists; its checks are green at the phase's last commit.
+- [x] The red `perf` run is linked in the Handover, and names the new case only.
 
 ## New CI checks
 
@@ -858,43 +858,175 @@ here.
 
 ## Phase acceptance
 
-- [ ] Every task's criteria ticked; `PENDING` holds exactly the phase 3 and 4 ids.
-- [ ] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
-- [ ] SPEC updated in the same phase; `calc --check SPEC.md` passes.
-- [ ] Timings recorded (tasks 1, 2, 4).
-- [ ] The draft pull request is open and green; the red `perf` run is linked.
+- [x] Every task's criteria ticked; `PENDING` holds exactly the phase 3 and 4 ids.
+- [x] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
+- [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
+- [x] Timings recorded (tasks 1, 2, 4).
+- [x] The draft pull request is open and green; the red `perf` run is linked.
 - [ ] Adversarial review in `reviews/m6-read-edit/phase-02-query.md` (a fresh reviewer,
       given the phase diff, this file and SPEC §7.4, §9.6, §14, §15.3–§15.7); all
       blockers and should-fix findings resolved.
-- [ ] User-visible deviations listed for the human.
+- [x] User-visible deviations listed for the human.
 
 ## Handover
 
 ### Commits
 
-(commit range on `feat/read-edit-commands`, base, one row per commit: sha, message, task)
+Base `703d51d` (phase 1's last commit); range `c5d7ab0..` the Handover commit on
+`feat/read-edit-commands`.
+
+| sha | message | task |
+|-----|---------|------|
+| `c5d7ab0` | feat(query): vinex query <file> <table-expr> | 1 |
+| `4b20e51` | feat(value): tables printed by get and query are padded by display width | 2 |
+| `238b1bb` | feat(query): the vinex_query MCP tool | 3 |
+| `8aea3c2` | docs(spec): query in SPEC §12.1 and §14, the CHANGELOG and perf.py | 4 |
+| `af4d2b9` | test(read-edit): drop the empty phase-2 heading from PENDING | 1 (cleanup) |
+| `fcddb96` | test(query): the refusal test names the file as a plain word on every OS | 1 (fix: Windows CI) |
+| `7660994` | docs(plans): M6 design §16, phase 2's deviations | — |
+| `616cf44` | test(read-edit): Unix-only cases are not run elsewhere | 5 (fix: Windows CI) |
+| (this commit) | docs(plans): M6 phase 2 handover | — |
+
+Temporary, pushed and dropped (task 5): `ce040aa` test(perf): TEMPORARY, query sleeps
+20 s on a 1,000,000-row table.
 
 ### Gate (per commit)
 
-(`git rebase --exec '<gate>' <base>`: result per commit; the gate script's text)
+`/tmp/vinex-gate.sh` (phase 1's script; seen to exit non-zero, 127, with `cargo` off
+the `PATH` before this phase relied on it):
+
+```bash
+#!/bin/bash
+set -euo pipefail
+cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md && python3 -I scripts/oracle.py --check tests/builtins/ && cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings && echo PASS
+```
+
+Every commit outside `plans/` was made with `<gate> && git commit` (PASS each time;
+`fcddb96` needed four attempts: `npm_launcher_exits_at_once_after_sigusr1` at 1.20 s,
+load average 19; `m5_acceptance` case 17a, an MCP call past 30 s at load average 63;
+then a real `needless_borrows_for_generic_args` clippy error in the new test, fixed; then
+PASS). The machine was shared and heavily loaded throughout (load averages 10 to 150).
+
+`git rebase --exec '/tmp/vinex-gate.sh > /tmp/m6p2-rebase.log 2>&1' c5d7ab0^` (before
+the first push):
+
+| sha | rebase --exec |
+|-----|---------------|
+| `c5d7ab0` | failed once on `running_out_of_a_resource_stops_the_work_at_once` (timing: 5.86 s with `--max-steps 1000` vs 10.31 s without, the test wants under half; load average ~20); the test passed 3 of 3 alone; gate re-run at the commit: PASS (963 tests) |
+| `4b20e51` | PASS (964) |
+| `238b1bb` | failed once on the same timing test (5.40 s vs 9.59 s; load average ~25); gate re-run at the commit: PASS (965) |
+| `8aea3c2` | PASS (965); SHAs unchanged |
+
+Then `git rebase --exec '<gate>' af4d2b9^` over the later commits: `af4d2b9` PASS (965),
+`fcddb96` PASS (965), `7660994` (plans only, no gate needed) failed on the timing test
+`npm_publish_gives_up_without_publishing_vinex` (5.25 s) at load average 55; SHAs
+unchanged. `616cf44` and `ce040aa` were each gated before their commit: PASS (965).
+
+The gate runs on macOS (with Windows clippy). On Windows, `c5d7ab0`..`af4d2b9` fail
+`tests/cli.rs`' `query_refuses_what_is_not_a_table_naming_its_type` (its temporary path
+is quoted there; fixed by `fcddb96`), and every commit before `616cf44`, phase 1's
+included, fails `m6_acceptance` (Unix-only pending cases; fixed by `616cf44`). Both were
+seen only on CI, the branch's first push.
 
 ### Tests
 
-(test count before and after: `cargo nextest run` summary; `PENDING` at the end of the
-phase)
+- Before (base `703d51d`): 961 tests. After: `965 tests run: 965 passed, 0 skipped`
+  (tests/cli.rs: `query_refuses_what_is_not_a_table_naming_its_type`,
+  `query_reports_errors_as_get_does`, `get_pads_table_cells_by_display_width`;
+  src/tools.rs: `querying_what_is_not_a_table_hints_the_mcp_call_to_read_it`).
+- `PENDING` at the end: exactly the 45 phase 3 and 4 ids of this file's list (checked by
+  script). Each phase-2 case left it one at a time and was seen failing first while
+  pending (7, 8, 9 before `query` existed or did JSON/refusals; 29-query before the hint,
+  with `hint: null`); 30-, 32- and 33-query were pending (so failing) until the tool
+  existed and left once it did.
+- Tests that passed at once were seen failing with the code briefly broken: the type name
+  and the shell quoting (refusal test), the JSON errors and the exit code (errors test),
+  the MCP hint (tools test), the file quoting (the space-in-name case).
 
 ### Timings
 
-(each task's N × M shape: machine, build, command, time, target)
+Release builds (`cargo build --release`) of the base `703d51d` and of `8aea3c2`, macOS
+arm64 (Apple M1 Pro), interleaved runs, shared machine.
+
+| task | shape | median | target |
+|------|-------|--------|--------|
+| 1 | `query query4.vx "t where amount > 999990 USD sort by amount desc limit 10 select id, amount"` (1,000,000 rows, 4 columns, 22.7 MB), 5 runs, load 15.0 → 5.4 | 3.40 s (`get` of the same: 3.41 s) | ≤ 10 s |
+| 1 | `query --json balance.vx t` (1,000,000 rows) vs `get --json balance.vx t`, 5 runs, same rounds | 4.78 s vs 4.72 s (1.01×) | ≤ 1.5 × `get` |
+| 2 | `get balance.vx t` (text), base vs phase, 11 runs, load 16.4 → 9.1 | 2.865 s vs 2.895 s (+1.0%; the 5-run set: +2.2%) | within 5% |
+| 2 | `get --json balance.vx t`, base vs phase, 5 runs | 4.76 s vs 4.72 s (`--json` doesn't use `table_markdown`) | within 5% |
+| 4 | `python3 -I scripts/perf.py target/release/vinex`: query4.vx, load 5.6 → 21.4 | 5.82 s; all 41 cases `ok` | under its 10 s ceiling |
+| 4 | CI `perf` job (release archives): query4.vx at `8aea3c2`; at `616cf44` | Linux 3.98 / 5.63 s, macOS 4.42 / 4.02 s, Windows 7.17 / 6.11 s | 10 s (provisional) |
 
 ### New CI checks seen red
 
-(each new check: the planted commit, the red run's link, the dropped commit)
+| New check | Planted commit | Red run | Dropped |
+|---|---|---|---|
+| `perf.py`'s `query4.vx` case, `perf` job, every target | `ce040aa`: `query` sleeps 20 s when the queried table's declared table has 1,000,000 rows or more (gated before its commit: PASS, 965) | [Release run 50439127864](https://github.com/vinexhq/vinex/actions/runs/50439127864): `perf` red on all three targets, each `over the limit or not finished:` naming only `1,000,000-row, 4-column table, `query` where, sort by, limit, select` (perf.py names a case by its label, not its file); query4 at 24.09 s (Linux), 24.66 s (macOS), 27.05 s (Windows), best of 3, against 10.00 s; every other job of the run green | `git reset --hard HEAD~1`, `git push --force-with-lease`; the branch back on `616cf44` plus the Handover commit |
 
 ### Deviations
 
-(user-visible deviations from this plan, as told to the human; internal ones)
+User-visible (for the human; also in the design's §16):
+
+1. The not-a-table refusal names the type with `a` for every type (`is a row`, `is a
+   bool`, `is a blank`), and its CLI hint quotes the file and the expression for a POSIX
+   shell unless they are plain words (`` read it with `vinex get pricing.vx "t[1]"` ``).
+2. `vinex_query` over `--max-output`: the message every tool gives, and the hint
+   `` the table is never cut; narrow the query with `select` and `limit` `` (the design
+   gave only its end).
+3. `query --json` of an expression that is an error: `source` `null`, `value` the error
+   value (as `get` gives it), exit 1.
+4. SPEC §12.1's `usage` row now names `explain`'s refusals too (phase 1 left it).
+
+Internal:
+
+- Task 1 also touched `tests/cli.rs` (two tests) and `tests/common/mod.rs` (`query` in
+  the validated commands) and the schema's top and `request-error` descriptions; task 3
+  also `tests/cli.rs` (the instructions' copy, now 19 lines); task 4 also SPEC §12.1.
+- perf.py's expected stdout: the plan's `| id |` can't match (`id` is all numbers, so
+  right-aligned, and 7 wide): the case expects the header, separator and first row
+  (`| 1,000,000 | 1,000,000 USD |`, which also checks the descending sort). The
+  generator writes rows without padding: 22.7 MB, not 24.
+- Two fixes found by the first Windows CI run of the branch: the refusal test assumed a
+  temporary path is a plain word (`fcddb96`); phase 1's harness made the Unix-only
+  cases 24 and 27 pass vacuously off Unix, so pending ones "passed" on Windows
+  (`616cf44`, `UNIX_ONLY`).
+- Timing tests outside this phase's code failed under heavy load (see Gate).
+- **No adversarial review**: this run's instructions said not to spawn a reviewer; the
+  review (`reviews/m6-read-edit/phase-02-query.md`) is still to do.
+
+Run by hand (debug build) and seen: `query tests/fixtures/pricing.vx` with §1.2's three
+expressions (equal to §1.2), its `--json` (equal to §1.2's JSON), `ltv` (refusal,
+exit 2), `big --json`, `--max-steps 3` (resource, exit 2); a `# vinex 9` file (the same
+`parse` error as `get`, exit 1); `notes.md`; stdin `-` with a stale annotation (the
+warning on stderr, exit 0); an empty query (`parse`, exit 1, as `get`); a padded one;
+MCP `vinex_query` with a sorted query, `ltv` (the `vinex_get` hint), `big.vx` `t` under
+`--max-output 1K` (`resource` with the hint) and a filtered `select`.
+
+```console
+$ vinex query tests/fixtures/pricing.vx "customers where seats > 20 select plan, mrr"
+| plan |             mrr |
+| ---- | --------------: |
+| team |   928 USD/month |
+| ent  | 3,000 USD/month |
+$ vinex query tests/fixtures/pricing.vx "customers where seats > 20 select plan, mrr" --json
+{"schema":1,"ok":true,"errors":[],"warnings":[],"source":{"rows":[2,3],"table":"customers"},"value":{"columns":["plan","mrr"],"display":"table (2 rows)","rows":[[{"display":"\"team\"","type":"text","value":"team"},{"display":"928 USD/month","display_hint":null,"exact":true,"fraction":"928/1","type":"number","unit":"USD/month","value":"928"}],[{"display":"\"ent\"","type":"text","value":"ent"},{"display":"3,000 USD/month","display_hint":null,"exact":true,"fraction":"3000/1","type":"number","unit":"USD/month","value":"3000"}]],"truncated":false,"type":"table"}}
+```
+
+### Pull request
+
+Draft [#13](https://github.com/vinexhq/vinex/pull/13), "feat: read and edit commands, M6",
+`feat/read-edit-commands` → `main` (no rebase needed: `main` at `5b52405` is an ancestor).
+
+CI by pushed commit:
+
+| commit | runs | result |
+|---|---|---|
+| `8aea3c2` | [CI 50426146124](https://github.com/vinexhq/vinex/actions/runs/50426146124), [Release 50426146215](https://github.com/vinexhq/vinex/actions/runs/50426146215) | `gates (windows-latest)` red (the refusal test's Windows path, fixed in `fcddb96`); everything else green; `perf` green (query4: Linux 3.98 s, macOS 4.42 s, Windows 7.17 s) |
+| `fcddb96` | [CI 50427684056](https://github.com/vinexhq/vinex/actions/runs/50427684056), [Release 50427683745](https://github.com/vinexhq/vinex/actions/runs/50427683745) | `gates (windows-latest)` red (`m6_acceptance`: the Unix-only pending cases "passed" on Windows, fixed in `616cf44`); everything else green |
+| `616cf44` | [CI 50437499246](https://github.com/vinexhq/vinex/actions/runs/50437499246), [Release 50437499302](https://github.com/vinexhq/vinex/actions/runs/50437499302), [Dependencies 50437499233](https://github.com/vinexhq/vinex/actions/runs/50437499233) | **all green** (`build (x86_64-apple-darwin)` first failed in "Set up job", a DNS failure on the runner fetching an action, and passed on `gh run rerun --failed`); `perf` query4: Linux 5.63 s, macOS 4.02 s, Windows 6.11 s |
+| `ce040aa` (planted) | [Release 50439127864](https://github.com/vinexhq/vinex/actions/runs/50439127864) | `perf` red as planned (above) |
+| Handover commit | see the PR | plans only, on the code of `616cf44` |
 
 ### Review
 
-(`reviews/m6-read-edit/phase-NN-<slug>.md`: findings, resolutions, fix re-review)
+Not done in this run (see Deviations).
