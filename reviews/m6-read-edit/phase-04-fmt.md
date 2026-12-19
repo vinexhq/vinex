@@ -170,3 +170,9 @@ That is acceptable for this PR, but it should be recorded as a known issue rathe
 - add it to the roadmap's risks or to a tracked issue, with the shape and the times;
 - note that it also lets one MCP call overrun the 30 s default on a file of a few MB with one very wide row;
 - schedule a fix (charge or bound the parse per cell) before the 0.1 contract freezes.
+
+### Fix re-review resolution
+
+- **R1** fixed in `67b479f`: a table with a computed cell that is only `#` keeps its layout, rules 2–4 aside, until `calc` rewrites the cell. Quoting it as `"#"`, the reviewer's first option, would make a stale cell up to date where its column gives the text `#` (`| a | b = "#" |` with `|#|`: `calc --check` exit 3 before, 0 with `"#"`), so data cells alone are quoted. Unit test `a_computed_cell_that_is_a_lone_hash_keeps_its_tables_layout`, seen failing with `internal`; seed `fuzz/seeds/fmt/hash-computed.vx`; SPEC §14.7 rule 7 and design §16 updated.
+- **Wide-row parse time** recorded in `e958188`: `fuzz/KNOWN.md` ("Known issues found outside fuzzing", with the shape, the times and the MCP overrun) and roadmap §13's risks, to fix before the 0.1 contract freezes. Not fixed here.
+- Gate: `git rebase --exec '<gate> …' b7aff6a`: `67b479f` PASS (1033 tests), `e958188` PASS (1033), rebase exit 0.

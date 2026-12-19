@@ -1720,3 +1720,11 @@ collected (`perf.py`'s docstring):
 (Speeds: macOS 0.79, Linux 0.73, Windows 1.02 times the observed medians.) Windows'
 `fmt_decls.vx` took 3.77 s on the first run and 4.67 s on this one, 78% of its limit:
 the closest of the three to its ceiling.
+
+Fix re-review (`b7aff6a`): R1, a computed cell that is only `#`, fixed in `67b479f` (its
+table keeps its layout; quoting it would change whether it is stale); gate PASS, 1033
+tests. Known issue, recorded in `e958188` (`fuzz/KNOWN.md`, roadmap §13), not fixed: one
+row of 128,000 cells parses in about 20 s whatever `--timeout` says (`check` 21.0 s,
+`fmt --check` 41.1 s; with `--timeout 2s` 20.8 s and 20.4 s), so a file of a few MB
+with such a row can hold one `vinex mcp` call past its 30 s default; to fix before the
+0.1 contract freezes.
