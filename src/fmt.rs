@@ -2,7 +2,9 @@
 //! (SPEC §14.7).
 
 use crate::ast::{BinOp, Expr, Node};
-use crate::doc::{parse_doc, CellContent, DeclLayout, Doc};
+use crate::doc::{
+    parse_doc, row_cells, row_pipes, Align, CellContent, DeclLayout, Doc, SrcLine, TableLayout,
+};
 use crate::files::{File, Place};
 use crate::functions::BUILTINS;
 use crate::lexer::{Lexer, Tok};
@@ -36,46 +38,630 @@ pub struct Formatted {
 pub enum FmtError {
     /// Out of a resource limit (`limits::exceeded` says which).
     Resource,
+    /// The text would be larger than the file limit (§14.7, "Size").
+    TooLarge,
 }
 
 /// The version line rule 1 adds.
 const VERSION_LINE: &str = "# vinex 0.1";
 
+/// Names wider than this aren't padded and don't set their block's width
+/// (rule 6, D15).
+const NAME_MAX: usize = 40;
+
+/// Annotations after a lead wider than this aren't aligned, and the lead
+/// doesn't set its block's column (rules 6 and 8, D15).
+const LEAD_MAX: usize = 80;
+
+/// A data cell wider than this doesn't set its column's width; a header
+/// wider than [`HEADER_MAX`] sets only its own cell's and the separator's
+/// (rule 7, D15).
+const CELL_MAX: usize = 40;
+const HEADER_MAX: usize = 80;
+
 /// `file` laid out canonically (SPEC §14.7).
 pub fn format(file: &File) -> Result<Formatted, FmtError> {
+    format_within(file, crate::files::MAX_INPUT)
+}
+
+/// [`format`], refusing a text larger than `max` bytes (§14.7, "Size"):
+/// its size is summed from the widths before any of it is built.
+pub fn format_within(file: &File, max: u64) -> Result<Formatted, FmtError> {
     let mut lines = Lines {
         new: vec![None; file.lines.len()],
         inserts: Vec::new(),
+        grow: 0,
     };
+    // What each file line is, for the rules that lay out several lines.
+    let mut kind = vec![Kind::Other; file.lines.len()];
+    let mut units = Vec::with_capacity(file.units.len());
     for unit in &file.units {
-        let doc = parse_doc(&unit.lines);
-        // Rule 1: a `.vx` file without its version line gets one, as `calc`
-        // adds it.
-        if !file.markdown && !doc.pragma && doc.refused.is_none() {
-            lines.inserts.push((0, VERSION_LINE.to_string()));
-        }
-        let mut spelled = spelling(&doc);
-        let firsts: HashMap<usize, &DeclLayout> =
-            doc.layout.decls.iter().map(|d| (d.first, d)).collect();
-        for l in &unit.lines {
-            // A step per line laid out (§14.6): the limits reach `fmt`,
-            // which evaluates nothing.
-            if !crate::limits::step(1) {
-                return Err(FmtError::Resource);
-            }
-            // Only lines `calc` writes into: not a block it can't map back.
-            let Some(&Place::At(col)) = file.places.get(l.no) else {
-                continue;
-            };
-            let reps = spelled.remove(&l.no).unwrap_or_default();
-            let text = match firsts.get(&l.no) {
-                Some(d) => declared(&l.text, d, &reps),
-                None => respelled(&l.text, 0, &reps).into_owned(),
-            };
-            lines.set(file, l.no, col, trimmed(&text));
-        }
+        units.push(plan(file, &unit.lines, &mut kind, &mut lines)?);
+    }
+    let mut size = 3 * i128::from(file.bom);
+    for (l, e) in file.lines.iter().zip(&file.endings) {
+        size += (l.len() + e.len()) as i128;
+    }
+    size += lines.grow;
+    for (before, text) in &lines.inserts {
+        size += insert_cost(file, *before, text.len());
+    }
+    for u in &units {
+        size += u.growth(file);
+    }
+    if size > i128::from(max) {
+        return Err(FmtError::TooLarge);
+    }
+    for u in units {
+        u.render(file, &mut lines);
     }
     Ok(lines.build(file))
+}
+
+/// The bytes a line of `len` bytes inserted before line `before` adds,
+/// its ending included, as [`Lines::build`] writes it.
+fn insert_cost(file: &File, before: usize, len: usize) -> i128 {
+    let first = first_ending(file);
+    let prev = before.checked_sub(1).map_or(first, |k| file.endings[k]);
+    let ending = match prev {
+        "\n" | "\r\n" => prev,
+        // After a last line without an ending (or a lone `\r`), which then
+        // takes the first line's: as much as that one.
+        _ => first,
+    };
+    (len + ending.len()) as i128
+}
+
+/// The ending a new line takes: the first line's, or `\n`.
+fn first_ending(file: &File) -> &'static str {
+    match file.endings.first() {
+        Some(&"\r\n") => "\r\n",
+        _ => "\n",
+    }
+}
+
+/// A unit's layout, planned: what rules 6–8 write, not written yet.
+struct Planned<'a> {
+    lines: &'a [SrcLine],
+    pieces: Vec<Piece>,
+    tables: Vec<Table>,
+    spelled: HashMap<usize, Vec<Rep>>,
+}
+
+/// Rules 1–8 on a unit: the lines no other line sets the layout of are set
+/// in `out`; the others are planned.
+fn plan<'a>(
+    file: &File,
+    unit: &'a [SrcLine],
+    kind: &mut [Kind],
+    out: &mut Lines,
+) -> Result<Planned<'a>, FmtError> {
+    let doc = parse_doc(unit);
+    // Rule 1: a `.vx` file without its version line gets one, as `calc`
+    // adds it.
+    if !file.markdown && !doc.pragma && doc.refused.is_none() {
+        out.inserts.push((0, VERSION_LINE.to_string()));
+    }
+    let mut spelled = spelling(&doc);
+    let mut firsts: HashMap<usize, &DeclLayout> = HashMap::new();
+    // A declaration's last line, where its annotation starts.
+    let mut lasts: HashMap<usize, usize> = HashMap::new();
+    for d in &doc.layout.decls {
+        firsts.insert(d.first, d);
+        if let Some(at) = d.annot {
+            lasts.insert(d.last, at);
+        }
+        for k in kind.iter_mut().take(d.last + 1).skip(d.first) {
+            *k = Kind::Decl;
+        }
+    }
+    for t in &doc.layout.tables {
+        for no in table_lines(t) {
+            kind[no] = Kind::Table;
+        }
+    }
+    let mut groups = 0;
+    // Rule 8: a grid's cell lines, each with its run's group and where its
+    // annotation starts.
+    let mut cells: HashMap<usize, (usize, Option<usize>)> = HashMap::new();
+    for run in doc.layout.grids.iter().flat_map(|g| &g.runs) {
+        for &(no, at) in run {
+            cells.insert(no, (groups, at));
+        }
+        groups += 1;
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut block: Option<usize> = None;
+    // Each table header's line in the unit.
+    let mut headers: HashMap<usize, usize> = HashMap::new();
+    for (i, l) in unit.iter().enumerate() {
+        // A step per line laid out (§14.6): the limits reach `fmt`, which
+        // evaluates nothing.
+        if !crate::limits::step(1) {
+            return Err(FmtError::Resource);
+        }
+        // Only lines `calc` writes into: not a block it can't map back.
+        let Some(&Place::At(col)) = file.places.get(l.no) else {
+            block = None;
+            continue;
+        };
+        // Tables are laid out after the other lines (rule 7).
+        if kind[l.no] == Kind::Table {
+            block = None;
+            headers.insert(l.no, i);
+            continue;
+        }
+        let reps = spelled.remove(&l.no).unwrap_or_default();
+        let t = &l.text;
+        let trim = t.trim();
+        let comment = trim.starts_with('#')
+            && (t.starts_with(char::is_whitespace) || !trim.starts_with("##"));
+        if let Some(&(group, Some(at))) = cells.get(&l.no) {
+            block = None;
+            let text = trimmed(&respelled(&t[..at], 0, &reps)).to_string();
+            pieces.push(Piece {
+                no: l.no,
+                col,
+                lead_w: width(&text),
+                text,
+                name: 0,
+                name_w: None,
+                name_pad: 0,
+                annot: Some(trimmed(&t[at..]).to_string()),
+                annot_pad: 0,
+                group,
+            });
+            continue;
+        }
+        if kind[l.no] != Kind::Decl && !comment {
+            // Rule 6: a blank line, a heading or any other line ends a
+            // block.
+            block = None;
+            out.set(file, l.no, col, trimmed(&respelled(t, 0, &reps)));
+            continue;
+        }
+        let group = *block.get_or_insert_with(|| {
+            groups += 1;
+            groups - 1
+        });
+        let first = firsts.get(&l.no).copied();
+        // The annotation, after the code (and, on a first line, after its
+        // `=`).
+        let at = lasts
+            .get(&l.no)
+            .copied()
+            .filter(|&a| first.is_none_or(|d| a >= d.eq));
+        if first.is_none() && at.is_none() {
+            out.set(file, l.no, col, trimmed(&respelled(t, 0, &reps)));
+            continue;
+        }
+        let code = &t[..at.unwrap_or(t.len())];
+        let text = match first {
+            Some(d) => declared(code, d, &reps),
+            None => trimmed(&respelled(code, 0, &reps)).to_string(),
+        };
+        pieces.push(Piece {
+            no: l.no,
+            col,
+            lead_w: width(&text),
+            text,
+            name: first.map_or(0, |d| d.name),
+            name_w: first.map(|d| width(&t[..d.name])),
+            name_pad: 0,
+            annot: at.map(|a| trimmed(&t[a..]).to_string()),
+            annot_pad: 0,
+            group,
+        });
+    }
+    align(&mut pieces, groups);
+    let mut tables = Vec::new();
+    for t in &doc.layout.tables {
+        if let Some(&h) = headers.get(&t.header) {
+            let planned = plan_table(file, &unit[h..], t, &spelled, out);
+            tables.extend(planned.map(|t| Table { h, ..t }));
+        }
+    }
+    Ok(Planned {
+        lines: unit,
+        pieces,
+        tables,
+        spelled,
+    })
+}
+
+impl Planned<'_> {
+    fn reps(&self, no: usize) -> &[Rep] {
+        self.spelled.get(&no).map_or(&[], Vec::as_slice)
+    }
+
+    /// How many bytes larger the file gets from what is planned.
+    fn growth(&self, file: &File) -> i128 {
+        let mut grow = 0;
+        for p in &self.pieces {
+            let len = p.col + p.text.len() + p.name_pad;
+            let annot = p.annot.as_ref().map_or(0, |a| p.annot_pad + a.len());
+            grow += (len + annot) as i128 - file.lines[p.no].len() as i128;
+        }
+        let mut buf = Vec::new();
+        for t in &self.tables {
+            let mut count = Count(0);
+            t.each_line(self, &mut buf, |no, line| {
+                count.0 = 0;
+                line(&mut count);
+                let len = col_of(file, no.unwrap_or(t.layout.header)) + count.0;
+                grow += match no {
+                    Some(no) => len as i128 - file.lines[no].len() as i128,
+                    None => insert_cost(file, t.layout.header + 1, len),
+                };
+            });
+        }
+        grow
+    }
+
+    /// What is planned, written into `out`.
+    fn render(self, file: &File, out: &mut Lines) {
+        let mut buf = Vec::new();
+        let mut text = String::new();
+        for t in &self.tables {
+            t.each_line(&self, &mut buf, |no, line| {
+                text.clear();
+                line(&mut text);
+                match no {
+                    Some(no) => out.set(file, no, col_of(file, no), &text),
+                    None => {
+                        let h = t.layout.header;
+                        let indent = &file.lines[h][..col_of(file, Some(h))];
+                        out.inserts.push((h + 1, format!("{indent}{text}")));
+                    }
+                }
+            });
+        }
+        for p in self.pieces {
+            let mut text = p.text;
+            text.insert_str(p.name, &" ".repeat(p.name_pad));
+            if let Some(a) = &p.annot {
+                text.extend(std::iter::repeat_n(' ', p.annot_pad));
+                text.push_str(a);
+            }
+            out.set(file, p.no, p.col, &text);
+        }
+    }
+}
+
+/// The byte column line `no`'s unit text starts at.
+fn col_of(file: &File, no: impl Into<Option<usize>>) -> usize {
+    match no.into().and_then(|no| file.places.get(no)) {
+        Some(&Place::At(col)) => col,
+        _ => 0,
+    }
+}
+
+/// A table's header, separator and data rows, by file line.
+fn table_lines(t: &TableLayout) -> impl Iterator<Item = usize> + '_ {
+    let sep = t.sep.as_ref().map(|s| s.0);
+    [t.header]
+        .into_iter()
+        .chain(sep)
+        .chain(t.rows.iter().copied())
+}
+
+/// A table planned (rule 7): each column's width, its separator cell's,
+/// and its alignment.
+struct Table {
+    layout: TableLayout,
+    /// Its header's line in the unit.
+    h: usize,
+    widths: Vec<usize>,
+    seps: Vec<usize>,
+    aligns: Vec<Align>,
+}
+
+/// Somewhere a line is written: a string, or a count of its bytes.
+trait Sink {
+    fn text(&mut self, s: &str);
+    fn spaces(&mut self, n: usize);
+}
+
+impl Sink for String {
+    fn text(&mut self, s: &str) {
+        self.push_str(s);
+    }
+    fn spaces(&mut self, n: usize) {
+        self.extend(std::iter::repeat_n(' ', n));
+    }
+}
+
+/// A line's length, counted without building it.
+struct Count(usize);
+
+impl Sink for Count {
+    fn text(&mut self, s: &str) {
+        self.0 += s.len();
+    }
+    fn spaces(&mut self, n: usize) {
+        self.0 += n;
+    }
+}
+
+impl Table {
+    /// Each of its lines laid out: its file line (`None` for a separator
+    /// row inserted after the header) and what writes it.
+    fn each_line(
+        &self,
+        unit: &Planned,
+        buf: &mut Vec<(usize, usize)>,
+        mut each: impl FnMut(Option<usize>, &mut dyn FnMut(&mut dyn Sink)),
+    ) {
+        let t = &self.layout;
+        let lines = &unit.lines[self.h..];
+        let head = &lines[0].text;
+        let mut texts: Vec<Cow<str>> = row_cells(head)
+            .into_iter()
+            .map(|c| cell(head, c, unit.reps(t.header)))
+            .collect();
+        let comment = row_pipes(head).1.map(|c| &head[c..]);
+        each(Some(t.header), &mut |s| {
+            write_row(s, &texts, &self.widths, &self.aligns, comment)
+        });
+        let start = match &t.sep {
+            Some((no, _)) => {
+                let text = &lines[1].text;
+                let comment = row_pipes(text).1.map(|c| &text[c..]);
+                each(Some(*no), &mut |s| {
+                    write_separator(s, &self.seps, &self.aligns, comment)
+                });
+                2
+            }
+            None => {
+                each(None, &mut |s| {
+                    write_separator(s, &self.seps, &self.aligns, None)
+                });
+                1
+            }
+        };
+        let n = self.widths.len();
+        for l in &lines[start..start + t.rows.len()] {
+            let Some(c) = data_cells(&l.text, n, buf) else {
+                continue;
+            };
+            texts.clear();
+            texts.extend(buf.iter().map(|&b| cell(&l.text, b, unit.reps(l.no))));
+            let comment = c.map(|c| &l.text[c..]);
+            each(Some(l.no), &mut |s| {
+                write_row(s, &texts, &self.widths, &self.aligns, comment)
+            });
+        }
+    }
+}
+
+/// Rule 7: the table `t`, whose header is `lines[0]`, planned. A table
+/// with a row of more cells than its header (a `parse` error where the
+/// document reads it) keeps its layout, rules 2–4 aside: those are set in
+/// `out` now.
+fn plan_table(
+    file: &File,
+    lines: &[SrcLine],
+    t: &TableLayout,
+    spelled: &HashMap<usize, Vec<Rep>>,
+    out: &mut Lines,
+) -> Option<Table> {
+    let reps = |no: usize| spelled.get(&no).map_or(&[][..], Vec::as_slice);
+    let start = 1 + usize::from(t.sep.is_some());
+    // Its lines, in the unit, as the layout records them.
+    let all = lines.get(..start + t.rows.len())?;
+    if all.iter().zip(table_lines(t)).any(|(l, no)| l.no != no) {
+        return None;
+    }
+    let head = &all[0].text;
+    let header = row_cells(head);
+    let n = header.len();
+    let mut widths = vec![3; n];
+    let mut seps = vec![3; n];
+    for (k, &c) in header.iter().enumerate() {
+        let w = width(&cell(head, c, reps(t.header)));
+        if w <= HEADER_MAX {
+            widths[k] = widths[k].max(w);
+        }
+        seps[k] = w;
+    }
+    let mut buf = Vec::new();
+    let mut laid = n > 0;
+    for l in &all[start..] {
+        if data_cells(&l.text, n, &mut buf).is_none() {
+            laid = false;
+            break;
+        }
+        for (k, &c) in buf.iter().enumerate() {
+            let w = width(&cell(&l.text, c, reps(l.no)));
+            if w <= CELL_MAX {
+                widths[k] = widths[k].max(w);
+            }
+        }
+    }
+    if !laid {
+        for l in all {
+            let text = respelled(&l.text, 0, reps(l.no));
+            out.set(file, l.no, col_of(file, l.no), trimmed(&text));
+        }
+        return None;
+    }
+    for (s, &w) in seps.iter_mut().zip(&widths) {
+        *s = w.max(*s);
+    }
+    let cells = t.sep.as_ref().map_or(&[][..], |s| &s.1[..]);
+    let aligns = (0..n)
+        .map(|k| cells.get(k).map_or(Align::Plain, |c| c.0))
+        .collect();
+    Some(Table {
+        layout: t.clone(),
+        h: 0,
+        widths,
+        seps,
+        aligns,
+    })
+}
+
+/// A data row's cells (at most `n`; byte ranges) into `out`, as the
+/// document reads them (§9.1), and where its row comment starts; `None`
+/// when it has more cells than the header.
+fn data_cells(t: &str, n: usize, out: &mut Vec<(usize, usize)>) -> Option<Option<usize>> {
+    let (p, comment) = row_pipes(t);
+    let code_end = comment.unwrap_or(t.len());
+    out.clear();
+    let used = p.len().min(n + 1);
+    for w in p[..used].windows(2) {
+        out.push((w[0] + 1, w[1]));
+    }
+    let after = p.get(used.checked_sub(1)?).map_or(t.len(), |x| x + 1);
+    if !t[after..code_end].trim().is_empty() {
+        if out.len() < n && comment.is_none() {
+            // A row may omit its closing pipe.
+            out.push((after, t.trim_end().len()));
+        } else {
+            return None;
+        }
+    }
+    Some(comment)
+}
+
+/// Bytes `a..b` of `t` (rules 3 and 4 written in) without the spaces and
+/// tabs around them.
+fn cell<'a>(t: &'a str, (a, b): (usize, usize), reps: &[Rep]) -> Cow<'a, str> {
+    let reps: Vec<Rep> = reps
+        .iter()
+        .copied()
+        .filter(|r| r.0 >= a && r.1 <= b)
+        .collect();
+    match respelled(&t[..b], a, &reps) {
+        Cow::Borrowed(s) => Cow::Borrowed(s.trim_matches([' ', '\t'])),
+        Cow::Owned(s) => Cow::Owned(s.trim_matches([' ', '\t']).to_string()),
+    }
+}
+
+/// A table row: each cell padded to its column's width as its alignment
+/// says (one space each side; a cell too wide isn't padded), missing cells
+/// empty, then the row comment `comment` two spaces after the closing
+/// pipe.
+fn write_row(
+    out: &mut dyn Sink,
+    cells: &[Cow<str>],
+    widths: &[usize],
+    aligns: &[Align],
+    comment: Option<&str>,
+) {
+    out.text("|");
+    for (k, (&w, &align)) in widths.iter().zip(aligns).enumerate() {
+        let text = cells.get(k).map_or("", |c| c);
+        let pad = w.saturating_sub(width(text));
+        let (left, right) = match align {
+            Align::Plain | Align::Left => (0, pad),
+            Align::Right => (pad, 0),
+            Align::Center => (pad / 2, pad - pad / 2),
+        };
+        out.spaces(1 + left);
+        out.text(text);
+        out.spaces(right);
+        out.text(" |");
+    }
+    row_comment(out, comment);
+}
+
+/// A row comment, two spaces after the closing pipe.
+fn row_comment(out: &mut dyn Sink, comment: Option<&str>) {
+    if let Some(c) = comment {
+        out.spaces(2);
+        out.text(trimmed(c));
+    }
+}
+
+/// A separator row: dashes to each column's width, with its colons; then
+/// its row comment.
+fn write_separator(out: &mut dyn Sink, widths: &[usize], aligns: &[Align], comment: Option<&str>) {
+    out.text("|");
+    for (&w, &align) in widths.iter().zip(aligns) {
+        let (l, r) = match align {
+            Align::Plain => ("-", "-"),
+            Align::Left => (":", "-"),
+            Align::Right => ("-", ":"),
+            Align::Center => (":", ":"),
+        };
+        out.spaces(1);
+        out.text(l);
+        for _ in 2..w {
+            out.text("-");
+        }
+        out.text(r);
+        out.text(" |");
+    }
+    row_comment(out, comment);
+}
+
+/// What a line is, for rules 6–8.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Other,
+    /// A line of a value declaration.
+    Decl,
+    /// A table's header, separator or data row.
+    Table,
+}
+
+/// A line laid out with others (rules 6 and 8): its text after rules 2–5
+/// (before its annotation, without the spaces that end it), and what
+/// aligns it with the other lines of its group.
+struct Piece {
+    no: usize,
+    col: usize,
+    text: String,
+    lead_w: usize,
+    /// Bytes `0..name` of `text` write a declaration's name, `name_w` wide.
+    name: usize,
+    name_w: Option<usize>,
+    name_pad: usize,
+    /// Its annotation, written `annot_pad` spaces after the text.
+    annot: Option<String>,
+    annot_pad: usize,
+    group: usize,
+}
+
+/// Rule 6: each name padded to the widest of its group, of [`NAME_MAX`] or
+/// less; each annotation two spaces after the widest lead, of [`LEAD_MAX`]
+/// or less (after its own lead when that is wider).
+fn align(pieces: &mut [Piece], groups: usize) {
+    let mut widest = vec![0; groups];
+    for p in pieces.iter() {
+        if let Some(w) = p.name_w.filter(|&w| w <= NAME_MAX) {
+            widest[p.group] = widest[p.group].max(w);
+        }
+    }
+    for p in pieces.iter_mut() {
+        if let Some(w) = p.name_w.filter(|&w| w <= NAME_MAX) {
+            p.name_pad = widest[p.group] - w;
+        }
+    }
+    let mut column = vec![0; groups];
+    for p in pieces.iter().filter(|p| p.annot.is_some()) {
+        let lead = p.lead_w + p.name_pad;
+        if lead <= LEAD_MAX {
+            column[p.group] = column[p.group].max(lead);
+        }
+    }
+    for p in pieces.iter_mut().filter(|p| p.annot.is_some()) {
+        let lead = p.lead_w + p.name_pad;
+        p.annot_pad = 2 + if lead <= LEAD_MAX {
+            column[p.group] - lead
+        } else {
+            0
+        };
+    }
+}
+
+/// The display width of `s` (§14.7): East Asian wide characters count two.
+fn width(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.len();
+    }
+    s.chars().map(crate::text::display_width).sum()
 }
 
 /// Bytes `.0..1` of a line's unit text written `.2` instead.
@@ -202,6 +788,8 @@ fn trimmed(s: &str) -> &str {
 struct Lines {
     new: Vec<Option<String>>,
     inserts: Vec<(usize, String)>,
+    /// How many bytes larger the lines set make the file.
+    grow: i128,
 }
 
 impl Lines {
@@ -215,6 +803,7 @@ impl Lines {
         } else {
             format!("{}{text}", &old[..col.min(old.len())])
         };
+        self.grow += line.len() as i128 - old.len() as i128;
         if line != *old {
             self.new[no] = Some(line);
         }
@@ -345,21 +934,24 @@ mod tests {
         std::fs::read_to_string(format!("{dir}{name}")).unwrap()
     }
 
+    /// `messy.vx` laid out (§1.5).
+    const MESSY: &str = "# vinex 0.1
+price     = 29 USD/month
+discount  = 10%
+net_price = price*(1-discount)                            # => 26.10 USD/month
+label     = IF(net_price != price, \"discounted\", \"full\")  # => \"discounted\"
+
+table plans
+| name | seats | total = seats*net_price |
+| ---- | ----- | ----------------------- |
+| pro  | 12    | 313.20 USD/month        |
+| team | 40    |                         |
+big = ROWS(plans where seats > 20)  # => 1
+";
+
     #[test]
-    fn messy_declarations_take_rules_one_to_five() {
-        let f = vx(&fixture("messy.vx"));
-        let lines: Vec<&str> = f.lines().collect();
-        assert_eq!(
-            lines[..5],
-            [
-                "# vinex 0.1",
-                "price = 29 USD/month",
-                "discount = 10%",
-                "net_price = price*(1-discount)  # => 26.10 USD/month",
-                "label = IF(net_price != price, \"discounted\", \"full\")  # => \"discounted\"",
-            ]
-        );
-        assert_eq!(lines[10], "big = ROWS(plans where seats > 20)  # => 1");
+    fn messy_is_laid_out_as_the_design_shows() {
+        assert_eq!(vx(&fixture("messy.vx")), MESSY);
     }
 
     /// `text` as a Markdown file, laid out.
@@ -399,6 +991,177 @@ mod tests {
             ]
         );
         assert_eq!(f.map, [1, 2, 3]);
+    }
+
+    #[test]
+    fn names_in_a_block_are_padded_to_the_widest() {
+        let text = "# vinex 0.1\nprice = 1\n# a comment\nnet_price = 2\n\nx = 3\n## Section\nlonger = 4\ny = 5\nfn f(a) = a\nz = 6\n";
+        let want = "# vinex 0.1\nprice     = 1\n# a comment\nnet_price = 2\n\nx = 3\n## Section\nlonger = 4\ny      = 5\nfn f(a) = a\nz = 6\n";
+        assert_eq!(vx(text), want);
+    }
+
+    #[test]
+    fn annotations_in_a_block_start_two_spaces_after_the_widest_lead() {
+        let text = "# vinex 0.1\na = 1 # => 1\nlonger = 2 + 2    # => 4\nc = 3\n# note  # => x\n\nd = 5\t# => 5\n";
+        let want = "# vinex 0.1\na      = 1      # => 1\nlonger = 2 + 2  # => 4\nc      = 3\n# note  # => x\n\nd = 5  # => 5\n";
+        assert_eq!(vx(text), want);
+    }
+
+    #[test]
+    fn a_name_over_40_or_a_lead_over_80_is_left_out_of_the_alignment() {
+        let long = "n".repeat(41);
+        let list = format!("[{}]", "1, ".repeat(30));
+        let text = format!(
+            "# vinex 0.1\na = 1\nbb = 2\n{long} = 3\n\nd = 1 # => 1\nee = 2  # => 2\nf = {list} # => x\n"
+        );
+        let want = format!(
+            "# vinex 0.1\na  = 1\nbb = 2\n{long} = 3\n\nd  = 1  # => 1\nee = 2  # => 2\nf  = {list}  # => x\n"
+        );
+        assert_eq!(vx(&text), want);
+    }
+
+    #[test]
+    fn widths_are_display_widths() {
+        let text = "# vinex 0.1\n東京 = 1  # => 1\nabcde = 2 # => 2\n";
+        let want = "# vinex 0.1\n東京  = 1  # => 1\nabcde = 2  # => 2\n";
+        assert_eq!(vx(text), want);
+    }
+
+    #[test]
+    fn an_annotation_on_a_continuation_line_aligns_and_a_stray_one_is_kept() {
+        // Case 23e: the annotations at column 22.
+        let want = "# vinex 0.1\na           = 2 * 1  # => 2\nb           = (2 +\n  3)                 # => 5\nlonger_name = a + b  # => 7\n";
+        assert_eq!(vx(&fixture("ml.vx")), want);
+        // An annotation on another line of a declaration is kept as written.
+        let text = "# vinex 0.1\nb = (2 +   # => 9\n  3)  # => 5\ncc = 1 # => 1\n";
+        let want = "# vinex 0.1\nb  = (2 +   # => 9\n  3)    # => 5\ncc = 1  # => 1\n";
+        assert_eq!(vx(text), want);
+    }
+
+    #[test]
+    fn grid_annotations_line_up_in_each_run() {
+        let text = "# vinex 0.1\ngrid g\n  A1: 5  # => 5\n  A2: = sum([A1, 1]) # => 6\n  # note\n  B1: =A1*2   # => 10\n\n  C1: 1 # => 1\nx = 1 # => 1\n";
+        let want = "# vinex 0.1\ngrid g\n  A1: 5               # => 5\n  A2: = SUM([A1, 1])  # => 6\n  # note\n  B1: =A1*2           # => 10\n\n  C1: 1  # => 1\nx = 1  # => 1\n";
+        assert_eq!(vx(text), want);
+    }
+
+    #[test]
+    fn table_cells_are_padded_to_their_column_as_the_separator_aligns_them() {
+        let text = "# vinex 0.1\ntable t\n| a | bb | c = a * 2 | d |\n| --- | ---: | :-: | :-- |\n| 1 | 2 |  | xxxxx |\n|10|3|=7|y|   # note\t\n";
+        let want = "# vinex 0.1\ntable t\n\
+                    | a   |  bb | c = a * 2 | d     |\n\
+                    | --- | --: | :-------: | :---- |\n\
+                    | 1   |   2 |           | xxxxx |\n\
+                    | 10  |   3 |    =7     | y     |  # note\n";
+        assert_eq!(vx(text), want);
+    }
+
+    #[test]
+    fn a_cell_over_40_is_left_out_of_its_columns_width() {
+        // Case 23f.
+        let wide = "y".repeat(45);
+        let mut text = String::from("# vinex 0.1\ntable t\n| id | v |\n| -- | - |\n");
+        for i in 1..=9 {
+            text.push_str(&format!("| {i} | x |\n"));
+        }
+        text.push_str(&format!("| 10 | {wide} |\n"));
+        let f = vx(&text);
+        let lines: Vec<&str> = f.lines().collect();
+        assert_eq!(
+            lines[2..5],
+            ["| id  | v   |", "| --- | --- |", "| 1   | x   |"]
+        );
+        assert_eq!(lines[13], format!("| 10  | {wide} |"));
+    }
+
+    #[test]
+    fn a_header_over_80_sets_only_its_own_cell_and_the_separator() {
+        let header = format!("c = a + {}", "1 + ".repeat(44) + "1");
+        assert_eq!(header.len(), 185);
+        let mut text = format!("# vinex 0.1\ntable t\n| a | b | {header} |\n| - | - | - |\n");
+        for _ in 0..200 {
+            text.push_str("| 1 | x | =3 |\n");
+        }
+        let f = vx(&text);
+        let lines: Vec<&str> = f.lines().collect();
+        assert_eq!(lines[2], format!("| a   | b   | {header} |"));
+        assert_eq!(lines[3], format!("| --- | --- | {} |", "-".repeat(185)));
+        assert!(
+            lines[4..].iter().all(|l| *l == "| 1   | x   | =3  |"),
+            "{}",
+            lines[4]
+        );
+    }
+
+    #[test]
+    fn pricing_changes_on_six_lines() {
+        let file = crate::files::from_text(Path::new("p.vx"), &fixture("pricing.vx"), false);
+        let f = format(&file).unwrap();
+        let changed: Vec<(usize, &str)> = f
+            .changes
+            .iter()
+            .map(|c| (c.line + 1, c.new.as_str()))
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                (6, "price = 29 USD/month"),
+                (8, "churn = 4%/month"),
+                (9, "cac   = 180 USD"),
+                (15, "payback = cac / price    # => 6.2069 months"),
+                (16, "ltv_cac = ltv / cac      # => 4.0278"),
+                (
+                    27,
+                    "total_mrr = SUM(customers.mrr)          # => 4,276 USD/month"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_format_changes_nothing() {
+        let wide = format!("| 10 | {} |\n", "y".repeat(45));
+        let header = format!("| a | b | c = a + {}1 |\n", "1 + ".repeat(44));
+        let inputs = [
+            fixture("messy.vx"),
+            fixture("pricing.vx"),
+            fixture("ml.vx"),
+            fixture("conf.vx"),
+            fixture("c.vx"),
+            format!("table t\n| id | v |\n| -- | - |\n| 1 | x |\n{wide}"),
+            format!("table t\n{header}| - | - | - |\n| 1 | x | =3 |\n"),
+            "grid g\n  A1: 5  # => 5\n  A2: = sum([A1, 1]) # => 6\n\n  C1: 1 # => 1\n".into(),
+            "table t\n| a | b |\n| 1 |  # c\n| 東京 | x \\| y |\n".into(),
+        ];
+        for text in inputs {
+            let once = vx(&text);
+            let file = crate::files::from_text(Path::new("t.vx"), &once, false);
+            let twice = format(&file).unwrap();
+            assert_eq!(twice.changes, [], "{once}");
+        }
+        let notes = md(&fixture("notes.md"));
+        let file = crate::files::from_text(Path::new("t.md"), &notes, true);
+        assert_eq!(format(&file).unwrap().changes, [], "{notes}");
+    }
+
+    #[test]
+    fn formatted_text_over_the_size_limit_is_refused() {
+        let inputs = [
+            (fixture("messy.vx"), false),
+            ("\u{feff}x=1 \r\ny=2\nz=3".into(), false),
+            ("table t\n| a | b |\r\n| 1 |".into(), false),
+            ("table t\n| a | b |\n| 1 |\r".into(), false),
+            ("table t\n| a | b |".into(), false),
+            ("table t\r\n| a | b |\r".into(), false),
+            (fixture("notes.md"), true),
+        ];
+        for (text, markdown) in inputs {
+            let file = crate::files::from_text(Path::new("t"), &text, markdown);
+            let size = format(&file).unwrap().text.len() as u64;
+            assert!(format_within(&file, size).is_ok(), "{text}");
+            let r = format_within(&file, size - 1);
+            assert!(matches!(r, Err(FmtError::TooLarge)), "{text}: {r:?}");
+        }
     }
 
     #[test]

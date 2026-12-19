@@ -879,7 +879,7 @@ fn pipes(text: &str) -> Vec<usize> {
 /// comment starts (§9.1): an unquoted `#` that is the first non-space
 /// character after a pipe starts it when a space, a tab or the end of the
 /// line follows, or when no `|` follows it on the line.
-fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
+pub(crate) fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
     let all = pipes(text);
     let b = text.as_bytes();
     for (k, &p) in all.iter().enumerate() {
@@ -899,7 +899,7 @@ fn row_pipes(text: &str) -> (Vec<usize>, Option<usize>) {
 /// A header or separator row's cells (byte ranges), before its row
 /// comment: between pipes, and after the last one when the row omits its
 /// closing pipe (§9.1).
-fn row_cells(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn row_cells(text: &str) -> Vec<(usize, usize)> {
     let (p, comment) = row_pipes(text);
     let end = comment.unwrap_or(text.len());
     let mut cells: Vec<(usize, usize)> = p.windows(2).map(|w| (w[0] + 1, w[1])).collect();
