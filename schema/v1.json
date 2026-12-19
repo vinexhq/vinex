@@ -575,7 +575,7 @@
       "type": "object",
       "properties": {
         "text": { "description": "As written", "type": "string" },
-        "name": { "description": "As get names it; null when it has none (`prev(balance)` before the first row, `row()`)", "type": ["string", "null"] },
+        "name": { "description": "As get names it (an item of a value's list, `h[2]`, by the value it is read from, `h`); null when it has none (`prev(balance)` before the first row, `row()`)", "type": ["string", "null"] },
         "display": { "description": "Cut at 200 characters with `…`", "type": "string" },
         "file": { "type": ["string", "null"] },
         "line": { "$ref": "#/$defs/Position" },

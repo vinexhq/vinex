@@ -338,16 +338,31 @@ impl Recorder {
     /// substituted (a reference inside another one substituted isn't).
     fn record(&self, refs: &[Reference], text: &str, ev: &Evaluator) -> Vec<Option<Read>> {
         let seen = self.seen.borrow();
+        // What the chain starting where `refs[i]` does was read from (`h`
+        // for `h[2]`, `big` for `big[1].seats`): the longest of the
+        // references inside it that start there and read a key.
+        let base = |i: usize| {
+            let start = refs[i].span.0;
+            refs[i + 1..]
+                .iter()
+                .zip(&seen[i + 1..])
+                .take_while(|(r, _)| r.span.0 == start)
+                .find_map(|(_, s)| match s {
+                    Seen::One(_, key) => *key,
+                    _ => None,
+                })
+        };
         let mut end = 0;
         refs.iter()
             .zip(seen.iter())
-            .map(|(r, s)| match s {
+            .enumerate()
+            .map(|(i, (r, s))| match s {
                 Seen::One(v, key) if r.span.0 >= end => {
                     end = r.span.1;
                     ev.load_cells(v);
                     Some(Read {
                         text: one_line(text.get(r.span.0..r.span.1).unwrap_or("")),
-                        key: *key,
+                        key: key.or_else(|| base(i)),
                         value: v.clone(),
                         display: crate::value::display_within(v, &ev.reg, SHOWN),
                     })
@@ -547,6 +562,21 @@ mod tests {
         let x = explain(&mut ev, Key::Cell(t, r, c));
         assert_eq!(x.substituted.as_deref(), Some("40 * 23.20 USD/month"));
         assert_eq!(x.reads.len(), 2);
+    }
+
+    #[test]
+    fn an_item_of_a_value_is_named_by_the_value_it_is_read_from() {
+        // What to explain next is `h` (`h[2]` is an expression); a row of a
+        // value holding a table reads the table's own cell.
+        let text = format!("{PRICING}h = [7, 8]\ny = h[2] + $h[1]\nbig = customers where seats > 20\nz = big[1].seats\n");
+        assert_eq!(
+            explained(&text, "y").1,
+            triples(&[["h[2]", "h", "8"], ["$h[1]", "h", "7"]])
+        );
+        assert_eq!(
+            explained(&text, "z").1,
+            triples(&[["big[1].seats", "customers[2].seats", "40"]])
+        );
     }
 
     #[test]
