@@ -231,10 +231,12 @@ error[usage]: t[since > d].k: comparison with a blank value
   itself), or `null` when there is no such name (`prev(balance)` in row 1, `display`
   `blank`; `row()`, `display` the row number); `display` (cut at 200 characters with
   `…`, as substituted); and where it is declared (a column: its header; `null` with a
-  `null` name). A table is listed (`display` `table (3 rows)`) but never substituted
-  in the text.
-- `value` is what was asked for, never cut (M5 D15); `reads` is bounded by the formula's
-  length. `description` and `section` are `null` when absent, `description`'s lines
+  `null` name). A table or a grid is neither substituted nor listed (case 4a; see
+  §16): `explain` refuses one, so it is not something to explain next. An item of a
+  value's list (`h[2]`) is named by the value it is read from (`h`), with its place.
+- `value` is what was asked for, never cut (M5 D15); `reads` holds one entry per
+  reference, each display at most 200 characters, and in `vinex mcp` results keeps its
+  first 1,000 with `reads_omitted` counting the rest (M5 D15's by-product lists; §16). `description` and `section` are `null` when absent, `description`'s lines
   joined by a space (as `inputs`).
 
 ### 1.2 `vinex query <file> <table-expr>`
@@ -1505,3 +1507,33 @@ None needed: M6's scope and acceptance are as the roadmap states. `tests/fixture
 created as the roadmap names it (M5 had used `examples/pricing.vx` instead, M5 §17).
 `CLAUDE.md`'s layout table gains `src/explain.rs`, `src/fmt.rs`, `tests/read_edit.rs`
 and `tests/fixtures/` as they appear.
+
+## 16. Deviations (recorded as each phase ends)
+
+Deviations from this signed-off design, found while building it. The user-visible ones
+are put to the human at the end of their phase; the internal ones are listed in full in
+each phase file's Handover and not repeated here.
+
+**Phase 1** (`phase-01-explain.md`; accepted by its review, `reviews/m6-read-edit/
+phase-01-explain.md`):
+- **Tables and grids are not in `reads`.** §1.1 said a table is listed but never
+  substituted; case 4a expects `reads: []` for a formula reading a table, and the case
+  was followed: a table is neither listed nor substituted (§1.1 amended; SPEC §14.3).
+- Messages this design didn't spell out, written in the style of those it does:
+  `` `double` is a function; explain a value that calls it ``; `` `g` is a grid; explain
+  takes a value or a table cell `` (and `a grid cell` for `g.B1`); `` `t[` is not a
+  value or a table cell in f.vx `` (a name that doesn't parse); `` the name is empty;
+  explain takes a value or a table cell ``; `set`'s `` no table `t` `` and `` no column
+  `c` in `t` ``, with `` `big` is a value; explain it, or a cell of a table `` as the
+  hint when `big` is a value. The expression hint quotes the expression for a POSIX
+  shell: double quotes, or single ones when it holds `"`, `$`, `` ` ``, `\` or `!`
+  (`vinex eval -f pricing.vx '$ltv'`). Blanks around the name are ignored, as `set`'s
+  targets (SPEC §14.1).
+- A blank data cell's formula is `blank` (`t[2].b = blank`; SPEC §14.1).
+- A file written for another vinex version stops `explain` before the name is looked
+  up: its `parse` error names nothing (`names: []`, no `affects:` line), with no
+  `explain` field, exit 1 (SPEC §4.1, §14.3, the schema's `request-error`).
+- An item of a value's list in `reads` (`h[2]`) is named by that value (`h`) and placed
+  at its declaration, so it says what to explain next (review F7; SPEC §14.3).
+- `vinex_explain` keeps the first 1,000 `reads` with `reads_omitted` (review F5; SPEC
+  §14.3, §15.4).
