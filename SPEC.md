@@ -2665,7 +2665,10 @@ writes anyway, and the exit code is then 1. Positions are in the file as it is
 when the command ends; an error in a new row that wasn't written has no
 position and is named by its cell (`staff[3].rate`). A value or cell holding
 an error in a list counts, named by its path (`l[1]`, `t[2].b[1]`), as
-[§14.4](#144-exit-codes) counts it. A static error the file had is matched
+[§14.4](#144-exit-codes) counts it; an error the list held already is matched
+by where it comes from (the value or cell it passed through last, followed
+through the edit, else where it arose), not by its position, which the edit can
+move (`l = t.b` after deleting `t[1]`). A static error the file had is matched
 by its code, the name it is reported for and its line, followed through the
 edit, never by its message (`rate-conflict` cites lines). Only errors are compared:
 a value that reads the table by position (`staff[1].cost`) and now reads

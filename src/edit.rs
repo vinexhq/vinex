@@ -4,7 +4,7 @@
 
 use crate::doc::{Diag, Sev};
 use crate::eval::Evaluator;
-use crate::value::Value;
+use crate::value::{Frame, Value};
 use std::collections::{HashMap, HashSet};
 
 /// How the rows of the edited table move between the file before the edit
@@ -34,13 +34,14 @@ pub enum NewError {
 /// held twice would need twice the memory).
 #[derive(Default)]
 pub struct Before {
-    /// Values that are errors or hold one, by the name `check` gives
-    /// them (`x`, `l[2]`).
-    values: HashSet<String>,
-    tables: HashMap<String, TableErrors>,
-    /// Each grid cell that is an error or holds one: its grid's name, row,
-    /// column and the path in it (`""`, `"[2]"`).
-    grids: HashSet<(String, usize, usize, String)>,
+    /// The values, cells and grid cells that are errors themselves.
+    errors: HashSet<Spot>,
+    /// The errors lists hold, by the value or cell holding the list and
+    /// where each error came from (not its position, which an edit moves:
+    /// a deleted row shifts a column's items), and how many of each.
+    items: HashMap<(Spot, Spot), usize>,
+    /// The tables, by name: their index as read.
+    tables: HashMap<String, usize>,
     /// The static errors, by code, name and line (a message can cite
     /// lines, which an edit moves: `rate-conflict`), and how many of each.
     statics: HashMap<StaticKey, usize>,
@@ -50,13 +51,63 @@ pub struct Before {
 /// reported for, and its line in the file as read.
 type StaticKey = (String, Option<String>, usize);
 
-/// A table of the file as read, found by name: its index, its columns by
-/// name, and its cells (row, column, the path in the cell: `""` for the
-/// cell, `"[2]"` for an item of a list in it) that are errors.
-struct TableErrors {
-    index: usize,
-    cols: HashMap<String, usize>,
-    errors: HashSet<(usize, usize, String)>,
+/// A place in the file as read, by name: a value; a table cell (table, row,
+/// column); a grid cell (grid, row, column); or, for an error that passed
+/// through none, where it arose: its code, and line and column.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Spot {
+    Value(String),
+    Cell(String, usize, String),
+    Grid(String, usize, usize),
+    Origin(&'static str, Option<(usize, usize)>),
+}
+
+/// How positions of the file evaluated map to the file as read: a table's
+/// row (by the table's name), and a line. `None` for one the edit wrote.
+struct AsRead<'a> {
+    row: &'a dyn Fn(&str, usize) -> Option<usize>,
+    line: &'a dyn Fn(usize) -> Option<usize>,
+}
+
+impl AsRead<'_> {
+    /// Place `p` of `ev`'s file, in the file as read.
+    fn spot(&self, ev: &Evaluator, p: &Place) -> Option<Spot> {
+        let doc = ev.doc;
+        Some(match *p {
+            Place::Value(name) => Spot::Value(name.to_string()),
+            Place::Cell(t, r, c) => {
+                let table = &doc.tables[t];
+                let r = (self.row)(&table.name, r)?;
+                Spot::Cell(table.name.clone(), r, table.cols[c].name.clone())
+            }
+            Place::Grid(g, row, col) => Spot::Grid(doc.grids[g].name.clone(), row, col),
+        })
+    }
+
+    /// Where error `e`, an item of a list of `ev`'s file, came from, in the
+    /// file as read: the place it last passed through, else where it arose.
+    fn source(&self, ev: &Evaluator, e: &Value) -> Option<Spot> {
+        let Value::Error(x) = e else {
+            return None;
+        };
+        let doc = ev.doc;
+        let n = |i: u32| i as usize;
+        match x.head() {
+            Some(Frame::Value(i)) => self.spot(ev, &Place::Value(&doc.values[n(*i)].name)),
+            Some(Frame::Cell(t, r, c)) => self.spot(ev, &Place::Cell(n(*t), n(*r), n(*c))),
+            Some(Frame::GridCell(g, r, c)) => self.spot(ev, &Place::Grid(n(*g), n(*r), n(*c))),
+            Some(Frame::Call(_)) | None => {
+                let at = match x.origin {
+                    Some((src, span)) if src < doc.sources.len() => {
+                        let (line, col) = ev.source(src).loc(span.0);
+                        Some(((self.line)(line)?, col))
+                    }
+                    _ => None,
+                };
+                Some(Spot::Origin(x.code, at))
+            }
+        }
+    }
 }
 
 /// A value, table cell (table, row, column) or grid cell (grid, row,
@@ -118,33 +169,25 @@ fn out_of() -> bool {
 /// Evaluates every value, table cell and grid cell of `ev`'s file, and
 /// records which are errors or hold one.
 pub fn errors_before(ev: &Evaluator) -> Before {
-    let mut b = Before::default();
-    for (t, table) in ev.doc.tables.iter().enumerate() {
-        let cols = table
-            .cols
-            .iter()
-            .enumerate()
-            .map(|(c, col)| (col.name.clone(), c))
-            .collect();
-        let te = TableErrors {
-            index: t,
-            cols,
-            errors: HashSet::new(),
-        };
-        b.tables.insert(table.name.clone(), te);
-    }
     let doc = ev.doc;
-    let done = each_error(ev, |place, path, _| match place {
-        Place::Value(name) => {
-            b.values.insert(format!("{name}{path}"));
-        }
-        Place::Cell(t, r, c) => {
-            if let Some(te) = b.tables.get_mut(&doc.tables[t].name) {
-                te.errors.insert((r, c, path));
-            }
-        }
-        Place::Grid(g, row, col) => {
-            b.grids.insert((doc.grids[g].name.clone(), row, col, path));
+    let mut b = Before {
+        tables: (doc.tables.iter().enumerate())
+            .map(|(t, table)| (table.name.clone(), t))
+            .collect(),
+        ..Before::default()
+    };
+    let as_read = AsRead {
+        row: &|_, r| Some(r),
+        line: &Some,
+    };
+    let done = each_error(ev, |place, path, e| {
+        let Some(at) = as_read.spot(ev, &place) else {
+            return;
+        };
+        if path.is_empty() {
+            b.errors.insert(at);
+        } else if let Some(from) = as_read.source(ev, &e) {
+            *b.items.entry((at, from)).or_default() += 1;
         }
     });
     if !done {
@@ -163,7 +206,8 @@ pub fn errors_before(ev: &Evaluator) -> Before {
 /// of a row the edit added always new; and the static errors `after`'s
 /// file gains: one is the one it was when its code and name are, at its
 /// line as read (`back` maps a line of `after`'s file to it; `None` for a
-/// line the edit wrote).
+/// line the edit wrote). An error a list holds is the one it was when the
+/// same value or cell holds it, come from the same place (§14.1).
 pub fn new_errors(
     before: &Before,
     after: &Evaluator,
@@ -172,32 +216,41 @@ pub fn new_errors(
 ) -> Vec<NewError> {
     let mut out = Vec::new();
     let doc = after.doc;
+    let row = |name: &str, r: usize| match before.tables.get(name) {
+        Some(&bt) => rows.before(bt, r),
+        None => Some(r),
+    };
+    let as_read = AsRead {
+        row: &row,
+        line: back,
+    };
+    let mut items = before.items.clone();
     each_error(after, |place, path, e| {
-        let (was, name) = match place {
-            Place::Value(name) => {
-                let name = format!("{name}{path}");
-                (before.values.contains(&name), name)
-            }
-            Place::Cell(t, r, c) => {
-                let table = &doc.tables[t];
-                let col = &table.cols[c].name;
-                let was = before.tables.get(&table.name).is_some_and(|te| {
-                    rows.before(te.index, r).is_some_and(|br| {
-                        te.cols
-                            .get(col)
-                            .is_some_and(|&bc| te.errors.contains(&(br, bc, path.clone())))
-                    })
-                });
-                (was, format!("{}[{}].{col}{path}", table.name, r + 1))
-            }
-            Place::Grid(g, row, col) => {
-                let grid = &doc.grids[g];
-                let key = (grid.name.clone(), row, col, path.clone());
-                let name = format!("{}.{}{path}", grid.name, grid.cells[&(row, col)].0);
-                (before.grids.contains(&key), name)
-            }
+        let at = as_read.spot(after, &place);
+        let was = match (&at, path.is_empty()) {
+            (Some(at), true) => before.errors.contains(at),
+            (Some(at), false) => as_read
+                .source(after, &e)
+                .and_then(|from| items.get_mut(&(at.clone(), from)))
+                .is_some_and(|n| {
+                    let had = *n > 0;
+                    *n = n.saturating_sub(1);
+                    had
+                }),
+            (None, _) => false,
         };
         if !was {
+            let name = match place {
+                Place::Value(name) => format!("{name}{path}"),
+                Place::Cell(t, r, c) => {
+                    let table = &doc.tables[t];
+                    format!("{}[{}].{}{path}", table.name, r + 1, table.cols[c].name)
+                }
+                Place::Grid(g, row, col) => {
+                    let grid = &doc.grids[g];
+                    format!("{}.{}{path}", grid.name, grid.cells[&(row, col)].0)
+                }
+            };
             out.push(NewError::Value(name, e));
         }
     });
@@ -578,6 +631,22 @@ total    = SUM(staff.cost)            # => 1,300 USD
             ),
             ["t[2].b[1] div-zero 3"]
         );
+    }
+
+    #[test]
+    fn an_error_a_list_held_is_not_new_at_another_position() {
+        let before = "# vinex 0.1\ntable t\n| a | b = 10 / (a - 3) |\n| - | ---------------- |\n| 1 | |\n| 2 | |\n| 3 | |\n| 4 | |\n\nl = t.b\n";
+        let after = before.replacen("| 1 | |\n", "", 1);
+        let deleted = RowMap::Deleted {
+            table: 0,
+            rows: vec![0],
+        };
+        assert_eq!(compare(before, &after, deleted), Vec::<String>::new());
+        // An added row that sorts first moves it too.
+        let before = "# vinex 0.1\ntable t\n| a | b = 10 / (a - 3) |\n| - | ---------------- |\n| 1 | |\n| 3 | |\n\ntop = (t sort by a desc).b\n";
+        let after = insert_line(before, 7, "| 9 | |");
+        let added = RowMap::Added { table: 0, row: 2 };
+        assert_eq!(compare(before, &after, added), Vec::<String>::new());
     }
 
     /// Every value's and cell's display, and the static errors (code,
