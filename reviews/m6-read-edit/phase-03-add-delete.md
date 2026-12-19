@@ -1,0 +1,114 @@
+# Phase 3: `add` and `delete`
+
+- **Reviewer:** fresh adversarial reviewer agent (Claude Opus 5.5), not the author
+- **Commits:** 196c74a..9b57150 (base 11bee63; 3305781 is plans only)
+- **Date:** 2026-12-19
+
+## Changes
+- src/files.rs (modified: `Kind { Replace, Insert, Remove }`, one-pass `apply`, Markdown inserts, `unwritable`)
+- src/edit.rs (new: `errors_before`, `new_errors`, `RowMap`, `LineMap`, `row_text`)
+- src/commands.rs (modified: `add`, `delete`, `finish_row_edit`, `read_cell` shared with `set`)
+- src/main.rs, src/tools.rs, src/doc.rs (`TableDecl::sep`), src/eval.rs (`select_rows`), src/report.rs, src/lib.rs
+- schema/v1.json (`$defs/add`, `$defs/delete`), SPEC.md, CHANGELOG.md, README.md, CLAUDE.md, scripts/perf.py
+- tests/read_edit.rs (cases out of `PENDING`), tests/mcp.rs, tests/cli.rs, tests/common/mod.rs, fuzz/fuzz_targets/calc.rs
+
+## Gates
+- Author's Handover: `git rebase --exec` gate PASS on every commit 196c74a..2f9df16, 9b57150 gated after the CI fuzz-build failure; 984 tests (965 before); `PENDING` holds exactly phase 4's ids; perf cases seen red in run 50454523070. Not re-run by the reviewer.
+- Reviewer ran: `cargo build` (debug), a release build in a scratch target dir for the timing suspicions below, and the binary on scratch copies only.
+
+## Checklist
+- [x] Delivers what the phase file asks for (with the findings below)
+- [x] TDD compliance: the E2E cases were written in phase 1 and left `PENDING` as code landed; edit.rs/files.rs behaviours have unit tests
+- [ ] Matches SPEC.md: B1 (a list holding an error isn't a new error for D4), S2 (a file over 50 MB written), S3 (`delete - --json` without `content`)
+- [x] Edge cases tried and correct: CRLF, BOM, last line without an ending (insert and remove), tables with and without a separator, compact `|---|`, `--:`, escaped pipes, `#` and `|` in text cells, trailing spaces and tabs, empty tables, a table at end of file, a table followed directly by a declaration, comment lines after a table, wide characters (`日本` in a 4-wide column), ESC and U+202E written as escapes, Markdown blocks (tilde fences, 4-backtick fences, fences indented 2 and 3 spaces, several blocks, `isolated`/`skip` blocks not touched, blocks in a list or blockquote refused as not evaluated), `-` with `--markdown`
+- [x] Wrong rows: `[0]`, `[-3]`, `[-4]`, `[1.5]`, `[1+1]`, `[ROWS(t)]`, `[[1,2]]`, `[true]`, `["pro"]`, `(customers)[1]`, conditions matching 0/1/many, `--all`, conditions erroring (`1/0`, blank, `ROW()`), duplicates: all right rows or the right refusal, file unchanged on every refusal
+- [x] Write safety: symlinked file and symlinked directory under `--root` refused, outside paths refused, the D7 pause hook refuses a rewrite during the pause, `--timeout`/`--max-steps` swept across their boundaries (every run either refused with the file byte-identical or wrote exactly the unlimited result), MCP `--max-output` refuses before writing
+- [ ] Errors: B1, S1
+- [x] No panics found; `RowMap::before` checked for a quadratic path (deleting the first half of 100,000 rows with error cells): it is O(D log N) (harmonic), 0.29 s release
+
+## Findings
+
+### B1 — blocker: D4 misses a list holding an error; `add`/`delete` exit 0, then `check` exits 1
+
+`edit::is_error` only matches a top-level `Value::Error`. SPEC §14.4 row 1 counts "a list holding an error at any depth … as a value or in a cell" as an error of the file, and `--force`'s exit 1 is defined by the same words ("the edit made a value or cell an error"), so the D4 promise is broken for list values, list cells and list grid cells.
+
+```
+# vinex 0.1
+table t
+| a |
+| - |
+| 1 |
+| 2 |
+
+l = [10 / (SUM(t.a) - 8)]
+```
+`vinex check lh.vx` → `ok`, exit 0. `vinex add lh.vx t a=5` → `added row 3 to t`, saved, **exit 0**. `vinex check lh.vx` → `9:6: error[div-zero]`, exit 1. The same with `delete`: `l = [10 / (SUM(t.a) - 3)]` over rows `1`, `3`; `delete lh2.vx 't[1]'` exits 0 and the file then has a `div-zero`. Expected: refused (`usage`, exit 2) with the error named by its path (`l[1]`), as `check` names it. `errors_before`/`new_errors` should use the same "holds an error" walk as `check` (`ListErrors`), keyed by path.
+
+### S1 — should-fix: a pre-existing `rate-conflict` makes every edit above it "add 1 error to the file"
+
+Static errors are matched by `(code, message)`, and `rate-conflict`'s message cites lines (`EUR → USD (line 7), …`, doc.rs:1323). Any `add`/`delete` before the rates moves those lines, so the unchanged error looks new.
+
+```
+# vinex 0.1
+table t
+| a |
+| - |
+| 1 |
+
+rate EUR = 1.1 USD
+rate GBP = 1.2 EUR
+rate USD = 0.5 GBP
+x = 1
+```
+`vinex add rl3.vx t a=2` → exit 2, `error[usage]: adding this row to t would add 1 error to the file; nothing was written`. With `--force` it writes and exits 1, reporting a pre-existing error as made. The refusal also prints the after-edit message (`line 8`, `line 9`, `line 10`) under the as-read position `9:6`, so the two disagree; the `delete rl4.vx 't[1]' --json` refusal shows `line: 9` with `(line 6) … (line 8)`. Fix: compare static errors by code and position mapped through `LineMap` (or by code and a line-free key), not by message text. `set --write` doesn't have this problem (it compares counts).
+
+### S2 — should-fix: `add` writes a file larger than 50 MB, which vinex then refuses to read
+
+SPEC §14.6 **Size**: a file over 50 MB "is never written", and D4 says the command refuses when "the file would gain a static error"; the 50 MB `limit` is a static error at line 1. `apply`'s output isn't checked against `files::MAX_INPUT`, and `from_text` doesn't apply it.
+
+Scenario: a table of 1,003-byte rows padded to 52,427,851 bytes (949 under 50 MiB); `vinex add huge2.vx t a=<1,000 z>` → `added row 52273 to t`, saved, exit 0, file 52,428,856 bytes; `vinex check huge2.vx` → `1:1: error[limit]: the input is larger than 50 MB, the most vinex reads`. Expected: `limit` (or the D4 refusal), nothing written. `set --write` has the same gap (a 1,000-character value into `huge3.vx` writes 52,428,856 bytes, exit 1); it predates this phase, but `add` is the command most likely to grow a file, so the size check belongs in the shared write path.
+
+### S3 — should-fix: `delete - … --all --json` with no match omits `content` and `stdout`
+
+Text mode prints the document on stdout in this case (commands.rs, the `found.is_empty()` branch), but the JSON branch prints only `deleted`, `table`, `written`. SPEC §14.1 (`delete -` writes the updated document to stdout; with `--json` it is `content`, with `"stdout": true`) and §14.3's `content`, `stdout` row make no exception.
+
+`vinex delete - 'customers[plan == "zz"]' --all --json < pricing.vx` → `{"schema":1,"ok":true,"errors":[],"warnings":[],"deleted":[],"table":"customers","written":false}`. A pipeline `… | jq -r .content > out.vx` writes `null`. Expected: `content` (the document unchanged) and `"stdout": true`, as the one-row case gives.
+
+### S4 — should-fix: the 1,000,000-row `delete` misses its target in one of two runs, with thin memory margin
+
+Design §5: `delete 't[id == 999999]'` over 1,000,000 rows ≤ 2 × `get`. Handover: 1.97× and **2.04×**, peak RSS 1.63 GB against the 2G default `--max-memory` (a 24 MB file). The Handover calls it "within noise", but the criterion is ticked on a run that fails it. Either reduce the cost (U5's fallback: evaluate only the values and cells that read the edited table, which also lowers memory) or list a revised target as a deviation for the human to accept. Not re-timed by the reviewer.
+
+### N1 — nit: stale warnings after `delete` name the row as read, at the line after the edit
+
+`ps2.vx` = `pricing.vx` with row 2's `mrr` cell `999 USD/month`; `delete ps2.vx 'customers[1]' --json` → warning `"line":23`, `"names":["customers[2].mrr"]`. After the write, line 23 is `customers[1]`. An agent that follows `names` (`explain 'customers[2].mrr'`) looks at `ent`. Rename through `RowMap`, or say in SPEC §11.1 that names are as read.
+
+### N2 — nit: refusal wording at the edges
+
+- Empty table: `delete em.vx e` → `` `e` is not a row; name one: `e[1]` ``, then `delete em.vx 'e[1]'` → `e[1]: row 1 is out of range (1 to 0)`. Suggest saying the table has no rows.
+- Empty target: `delete pricing.vx ''` → ``error[usage]: `` is not a table row, …``.
+- A column: `delete pricing.vx customers.mrr` → "is not a table row, like `t[2]`…"; a "`customers.mrr` is a column; name a row: `customers[2]`" message would match the cell case.
+- `add tb.vx t k=c 'since==d'` → `` `since==d` is not an assignment; write `column=value` `` with no hint; `set` hints ``to write an override, write `x= =x` `` for the same mistake.
+
+### N3 — nit: process
+
+- Commits 0715989 and 31d4056 touch 7 files each, 5 allowed. phases.md's exception is "a type change that can't compile in fewer files". The recorded reasons (the validated-commands list, the `doc.rs`/`eval.rs` helpers) aren't that kind of change; they could have been their own commits.
+- The gate doesn't build `fuzz/`, so the `Edit::insert` → `kind` change broke `fuzz_targets/calc.rs` and only CI caught it (9b57150). When a phase changes a public type, add `cargo +nightly fuzz build` (or a `cargo check` of the fuzz crate) to its gate.
+- README's "Implemented from the spec" list names neither `add`/`delete` nor phase 1–2's `explain`/`query`; the feature's definition of done needs it before the PR.
+
+### Tried and found correct (no finding)
+- Line endings: CRLF kept (`| 3   |     6 |\r\n`), BOM kept, the last line without an ending gets the first line's ending when a row follows, and the new row ends without one; a removed last line leaves the previous line's ending.
+- D6 padding: `|---|` width 3, `--------:` right-aligned, wide characters by display width, values wider than the column unpadded.
+- Computed cells filled as `calc` writes them: `!div-zero` with `--force`, `"= 5 # x"` quoted, `a\|b` escaped; read back by `get`.
+- D4: pre-existing errors, warnings and stale annotations don't block; rows after a deleted row are matched by their new numbers; positions in a refused edit are in the file as read, in `.vx` and Markdown (`n2.md:6:7`); the new row's errors have no position and are named `t[3].since`.
+- MCP: argument checks (`cells` empty, non-text, list), duplicate JSON keys refused, `"plan=x"` as a column name refused, wording rows (`set "force": true`, `set "all": true`, `give "mrr": "= 600"`), `--max-output` refuses before writing, `../` and absolute paths outside the root refused.
+- A refusal that names 50,000 new errors prints one diagnostic with `affects: … and 49,980 more` (493 bytes). The 541 s it took on 50,000 × 50,000 rows is the file's own `t[id == k]` lookups: `check` costs the same (4.6 s at 5,000 rows, as `delete --all` does).
+
+## Deviations (the author's user-visible list)
+
+1. **Delete-a-cell and not-a-row messages:** accept. The cell message names the row to give, which is what an agent needs. The generic `t[2]` in the not-a-row message is fine; see N2 for the edge cases.
+2. **"would add 1 error to the file" / "would make 2 values an error and add 1 error to the file":** accept. It reads well and keeps §1.3's form when only values are involved. S1 is a bug in what gets counted, not in the wording.
+3. **`delete --all` with no match: `deleted: []`, `written: false`:** accept for a file. Change it for `-`: the JSON must also carry `content` and `"stdout": true` (S3).
+4. **CHANGELOG says ten tools:** accept. It is true at this phase's commit, and phase 4's plan already changes it to eleven (phase-04-fmt.md, its CHANGELOG entry and case 31).
+
+## Resolution
+
