@@ -1334,9 +1334,9 @@ Changed:
 E2E test (task 3) reads them.
 
 **Acceptance criteria:**
-- [ ] `git show 5b52405:examples/pricing.vx | cmp - tests/fixtures/pricing.vx` exits 0.
-- [ ] `vinex calc --check` exits 0 on `pricing.vx`, `team.vx` and `cash.vx`.
-- [ ] `vinex get tests/fixtures/c.vx total` prints the `div-zero` error and exits 1;
+- [x] `git show 5b52405:examples/pricing.vx | cmp - tests/fixtures/pricing.vx` exits 0.
+- [x] `vinex calc --check` exits 0 on `pricing.vx`, `team.vx` and `cash.vx`.
+- [x] `vinex get tests/fixtures/c.vx total` prints the `div-zero` error and exits 1;
       `vinex get tests/fixtures/if.vx x a` prints `x = 0` and `a = -5`.
 
 ### Task 2: Fixtures, part 2
@@ -1356,9 +1356,9 @@ The repository's `.gitattributes` (`* text=auto eol=lf`) keeps LF endings and tr
 spaces; check `git diff --cached` shows the three spaces.
 
 **Acceptance criteria:**
-- [ ] `head -1 tests/fixtures/messy.vx | od -c` shows three spaces before the LF.
-- [ ] `vinex check broken.vx` reports `error[parse]` at 2:5, exit 1.
-- [ ] `vinex calc --check notes.md` exits 0; `vinex get tb.vx 't[since > d]'` exits 1 with
+- [x] `head -1 tests/fixtures/messy.vx | od -c` shows three spaces before the LF.
+- [x] `vinex check broken.vx` reports `error[parse]` at 2:5, exit 1.
+- [x] `vinex calc --check notes.md` exits 0; `vinex get tb.vx 't[since > d]'` exits 1 with
       `error[blank]`; `vinex get u.vx n 'u[2].a'` prints `n = 2`, `u[2].a = "-"`.
 
 ### Task 3: The E2E acceptance test, red, and the M5 tests it moves
@@ -1395,12 +1395,12 @@ Write the cases from Design §8.2 and §1 exactly; where a case says "§1.3's ou
 the expected text is that section's console block, line for line.
 
 **Acceptance criteria:**
-- [ ] `cargo nextest run --test read_edit` passes with every case pending, and each case
+- [x] `cargo nextest run --test read_edit` passes with every case pending, and each case
       fails when run alone outside `PENDING` (check a sample of five by hand, one per
       phase, and say which in the Handover).
-- [ ] Removing one id from `PENDING` makes the test fail and name it.
-- [ ] `cargo nextest run --test mcp` passes; case 23's request names `vinex_nosuch`.
-- [ ] Timing: the whole `read_edit` test with everything pending takes under 60 s on the
+- [x] Removing one id from `PENDING` makes the test fail and name it.
+- [x] `cargo nextest run --test mcp` passes; case 23's request names `vinex_nosuch`.
+- [x] Timing: the whole `read_edit` test with everything pending takes under 60 s on the
       debug build (pending cases are bounded by `PENDING_LIMIT`).
 
 ### Task 4: `src/explain.rs`: references and the read recorder
@@ -1443,18 +1443,18 @@ failing test for `cash[2].balance`'s `opening` (not recorded) and `if.vx`'s `b` 
 recorded).
 
 **Acceptance criteria:**
-- [ ] Unit tests: `cash[2].balance` records `prev(balance)` (5,000 USD, name
+- [x] Unit tests: `cash[2].balance` records `prev(balance)` (5,000 USD, name
       `cash[1].balance`) and `flow` (1,200 USD), not `opening`; `cash[1].balance` records
       `prev(balance)` (`blank`, name `None`), `opening`, `flow` (`-5,000 USD`, shown
       `(-5,000 USD)`); `if.vx`'s `x` records `a` only (shown `(-5)`); `active.vx`'s
       `active` records nothing (`customer` and `id` resolve to tested rows); `customers[2].mrr`
       records `seats` (`customers[2].seats`) and `seat_price`; a reference reached twice
       with different values is dropped; `row()` records the row number.
-- [ ] Unit test: the formula text of `b = (2 +` / `  3)  # => 5` is `(2 + 3)`.
-- [ ] Timing (N × M: the recorder's check at every reference node of every evaluation):
+- [x] Unit test: the formula text of `b = (2 +` / `  3)  # => 5` is `(2 + 3)`.
+- [x] Timing (N × M: the recorder's check at every reference node of every evaluation):
       `get` on `perf.py`'s `share.vx` (100,000 rows) and `balance.vx` (1,000,000 rows),
       release build, median of 5: no more than 2% slower than at the base.
-- [ ] Timing: `explain x` with `x = ROWS(t where amount > 5)` over a 1,000,000-row table
+- [x] Timing: `explain x` with `x = ROWS(t where amount > 5)` over a 1,000,000-row table
       evaluates the filter once (the step count equals `get x`'s: `--max-steps` set to
       exactly what `get x` needs is enough for `explain x`).
 
@@ -1490,11 +1490,11 @@ name: &str, json: bool) -> u8`, and the clap subcommand `explain <file> <name>` 
 - `schema/v1.json`: `$defs/explain` (closed, as the overlay requires).
 
 **Acceptance criteria:**
-- [ ] Cases `1` `2` `3` `4` `4a` `5` `5a` `6` pass and leave `PENDING`.
-- [ ] `set`'s target-row messages are unchanged (`tests/cli.rs` passes untouched).
-- [ ] Ran `vinex explain tests/fixtures/pricing.vx ltv` and `… --json` on the debug build;
+- [x] Cases `1` `2` `3` `4` `4a` `5` `5a` `6` pass and leave `PENDING`.
+- [x] `set`'s target-row messages are unchanged (`tests/cli.rs` passes untouched).
+- [x] Ran `vinex explain tests/fixtures/pricing.vx ltv` and `… --json` on the debug build;
       the output, pasted in the Handover, equals §1.1.
-- [ ] Timing (Design §5, phase-1 rows, release build): `explain x` with `x = SUM(t.v)`
+- [x] Timing (Design §5, phase-1 rows, release build): `explain x` with `x = SUM(t.v)`
       over a 1,000,000-row column and 10,000 annotated readers ≤ 1.2 × `get x`, JSON
       under 2 KB; `explain 't[-1].balance'` at the end of a 1,000,000-row `prev()` chain
       ≤ 1.2 × `get` of the same cell; `explain x` with `x = ROWS(t where amount > 5)` over
@@ -1518,11 +1518,11 @@ block after `vinex_inputs`'; §15.4: `vinex_explain`'s `value` never cut; §15.7
 "Not built yet" no longer lists `explain`.
 
 **Acceptance criteria:**
-- [ ] Cases `30-explain` and `32-explain` pass and leave `PENDING`.
-- [ ] `tools/list` (both eras) lists seven tools, `vinex_explain` last, with the
+- [x] Cases `30-explain` and `32-explain` pass and leave `PENDING`.
+- [x] `tools/list` (both eras) lists seven tools, `vinex_explain` last, with the
       annotations above; M5's drift tests 1, 2 and 3 pass (each seen failing once while
       SPEC or the README lagged).
-- [ ] `vinex agent-instructions` prints the phase-1 text.
+- [x] `vinex agent-instructions` prints the phase-1 text.
 
 ### Task 7: SPEC §14, CHANGELOG, CLAUDE.md
 
@@ -1541,9 +1541,9 @@ read and edit commands through the binary (`PENDING` lists the cases not deliver
 yet)"), `tests/fixtures/` ("files the M6 acceptance test copies").
 
 **Acceptance criteria:**
-- [ ] `cargo run -q -- calc --check SPEC.md` exits 0; the corrected §14.2 example is a
+- [x] `cargo run -q -- calc --check SPEC.md` exits 0; the corrected §14.2 example is a
       `vinex skip` console block equal to `vinex explain` on §3's file.
-- [ ] `PENDING` holds exactly the phase 2, 3 and 4 ids of the table above.
+- [x] `PENDING` holds exactly the phase 2, 3 and 4 ids of the table above.
 
 ## New CI checks
 
@@ -1552,43 +1552,140 @@ every pull request; it first runs in CI when phase 2 opens the draft pull reques
 
 ## Phase acceptance
 
-- [ ] Every task's criteria ticked; `PENDING` holds exactly the phase 2–4 ids.
-- [ ] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
-- [ ] SPEC updated in the same phase; `calc --check SPEC.md` passes.
-- [ ] Timings recorded (tasks 3, 4, 5).
+- [x] Every task's criteria ticked; `PENDING` holds exactly the phase 2–4 ids.
+- [x] Every commit green on its own: `git rebase --exec '<gate>' <phase base>`.
+- [x] SPEC updated in the same phase; `calc --check SPEC.md` passes.
+- [x] Timings recorded (tasks 3, 4, 5).
 - [ ] Adversarial review in `reviews/m6-read-edit/phase-01-explain.md` (a fresh reviewer,
       given `git diff <first>^..<last>`, this file and SPEC §9.5, §11.1, §12.1, §14,
       §15.3–§15.7; not your summary); all blockers and should-fix findings resolved; a
       scoped fix re-review if there were blockers.
-- [ ] User-visible deviations listed for the human.
+- [x] User-visible deviations listed for the human.
 
 ## Handover
 
 ### Commits
 
-(commit range on `feat/read-edit-commands`, base, one row per commit: sha, message, task)
+Base `64d01a8`; range `e70eb7b..fba5948` on `feat/read-edit-commands`.
+
+| sha | message | task |
+|-----|---------|------|
+| `e70eb7b` | test(fixtures): M6 fixtures, part 1 | 1 |
+| `32d35af` | test(fixtures): M6 fixtures, part 2 | 2 |
+| `dcb99c6` | test(read-edit): M6 acceptance test, every case pending | 3 |
+| `df08060` | feat(explain): references and the read recorder | 4 |
+| `d3ade0f` | feat(explain): vinex explain <file> <name> | 5 |
+| `d8a3617` | feat(explain): the vinex_explain MCP tool | 6 |
+| `fba5948` | docs(spec): explain in SPEC §14, the CHANGELOG and CLAUDE.md | 7 |
 
 ### Gate (per commit)
 
-(`git rebase --exec '<gate>' <base>`: result per commit; the gate script's text)
+`/tmp/vinex-gate.sh`:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+cargo nextest run && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check && cargo run -q -- calc --check SPEC.md && python3 -I scripts/oracle.py --check tests/builtins/ && cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings && echo PASS
+```
+
+Every commit was made with `<gate> && git commit` (PASS each time). Then
+`git rebase --exec '/tmp/vinex-gate.sh > /tmp/m6p1-rebase.log 2>&1' e70eb7b^`:
+
+| sha | rebase --exec |
+|-----|---------------|
+| `e70eb7b` | PASS |
+| `32d35af` | PASS |
+| `dcb99c6` | PASS |
+| `df08060` | failed once on `npm_launcher_exits_at_once_after_sigusr1` (a timing test; load average 22–28 on the machine at the time; it also failed 1 run in 3 alone at this commit, which doesn't touch the launcher); gate re-run at the commit: PASS (951 tests) |
+| `d3ade0f` | PASS |
+| `d8a3617` | failed once on `running_out_of_a_resource_stops_the_work_at_once` (timing; passed 3 of 3 alone); gate re-run at the commit: PASS (952 tests) |
+| `fba5948` | PASS (952 tests); rebase ended clean, SHAs unchanged |
 
 ### Tests
 
-(test count before and after: `cargo nextest run` summary; `PENDING` at the end of the
-phase)
+- Before (base `64d01a8`): 938 tests. After (`fba5948`): `952 tests run: 952 passed,
+  0 skipped` (11 unit tests in `src/explain.rs`, 1 in `src/tools.rs`, `read_edit`'s
+  `m6_acceptance`, plus the M5 tests moved by task 3).
+- `PENDING` at the end: exactly the phase 2, 3 and 4 ids of the table (52 ids, checked by
+  script against the table).
+- Pending cases fail when run alone outside `PENDING` (sample of five, one per phase):
+  `1` and `30-explain` (phase 1) at `dcb99c6`, before `explain` existed; `7` (phase 2),
+  `10` (phase 3), `21` (phase 4) at `fba5948`: each fails with exit 2 (the command
+  doesn't exist yet), and the test names each case. Removing an id makes the test fail
+  and name it ("case N now passes — remove it from PENDING" for a delivered one).
 
 ### Timings
 
-(each task's N × M shape: machine, build, command, time, target)
+Machine: macOS arm64 (Apple silicon), **debug build** (the instructions for this phase
+said debug; the phase file says release for tasks 4 and 5), medians of 5, while the
+machine was shared (load average around 20).
+
+| shape | command | time | target |
+|-------|---------|------|--------|
+| task 3: `read_edit` with everything pending | `cargo nextest run --test read_edit` | 1.9 s | < 60 s |
+| task 4: recorder's check at every reference node | `check share.vx` (100,000 rows, `perf.py`) | base 3.547 s, phase 3.534 s | ≤ 2% slower |
+| task 4: same | `get balance.vx 't[-1].balance'` (1,000,000 rows) | base 14.173 s, phase 14.220 s (+0.3%) | ≤ 2% slower |
+| task 4: filter evaluated once | `x = ROWS(t where amount > 5)`, 1,000,000 rows | `get x` needs exactly `--max-steps 3948453`; `explain x` passes with it; both fail at 3,948,452 | equal step counts |
+| task 5: `x = SUM(t.v)`, 1,000,000-row column, 10,000 annotated readers | `get x` / `explain x` / `explain x --json` | 7.55 / 7.57 / 7.55 s; JSON 530 B | ≤ 1.2 × get; JSON < 2 KB |
+| task 5: end of a 1,000,000-row `prev()` chain | `get` / `explain 't[-1].balance'` | 14.12 / 14.49 s (1.03×) | ≤ 1.2 × get |
+| task 5: `x = ROWS(t where amount > 5)`, 1,000,000 rows | `get x` / `explain x` | 8.26 / 8.52 s (1.03×) | ≤ 1.2 × get |
+| extra: one formula with 200,000 references | `get` / `explain` / `explain --json` | 1.35 / 1.90 / 2.01 s | (none; checks the reference walk, the dedupe and the substitution stay linear) |
 
 ### New CI checks seen red
 
-(each new check: the planted commit, the red run's link, the dropped commit)
+None (the phase adds none).
 
 ### Deviations
 
-(user-visible deviations from this plan, as told to the human; internal ones)
+User-visible (for the human):
+
+1. **Tables are not listed in `reads`.** Design §1.1 says a table "is listed… but never
+   substituted", but case `4a` expects `reads: []` for a formula that reads a table; the
+   case wins (tables and grids are neither substituted nor listed). One of the two
+   should change in the design.
+2. Messages the design doesn't spell out, filled in the style of the ones it does:
+   refusing a function, a grid and a grid cell; an unparseable name ("`x` is not a value
+   or a table cell in <file>"); the expression hint quotes the expression in single
+   quotes on the CLI when it holds `"`, `$`, `` ` ``, `\` or `!`
+   (`vinex eval -f pricing.vx '$ltv'`).
+3. A blank data cell's formula line shows `blank` (`t[2].a = blank`).
+4. A file refused for its version (`# vinex 9`) is reported as `get` reports it: errors
+   only, no `explain` field, exit 1.
+
+Internal:
+
+- Task 4 also touched `src/value.rs` (`display_within`, the 200-character cut) and
+  `src/doc.rs` (`TableDecl.header`, the header line for a cell's `line`); task 5 also
+  `src/explain.rs` and `tests/common/mod.rs` (`explain` in the validated commands);
+  task 6 also `src/commands.rs` (the MCP hint), `tests/cli.rs` (the instructions copy, now
+  18 lines) and `tests/mcp.rs` case 5c (counts `tool_order()` instead of a fixed number).
+- References carry spans only; `substitute` takes the formula text and its offset.
+- Timings on a debug build (see Timings).
+- Two timing tests outside this phase's code are flaky under heavy machine load (see
+  Gate).
+
+Run by hand and seen (debug build): `explain pricing.vx` `ltv`, `total_mrr`,
+`'customers[2].mrr'`, `'customers[plan == "ent"].mrr'` (with the override note),
+`'customers[2].seat_price'`, `churn`: equal to §1.1 line for line; `explain pricing.vx
+ltv --json`: equal to §1.1's JSON; `c.vx total` (`!div-zero`, exit 1); `cash.vx
+'cash[1].balance' --json`; the override `--json` (`col` 50, as `check --overrides`);
+`notes.md` `total` and `'timesheet[1].cost' --json`; a `# vinex 9` file; the refusals
+(no table, no column, a table, a row, a column, unparseable, an expression with and
+without shell-special characters); `--max-steps 3` (resource error); SPEC §3's model
+`explain ltv` equal to the corrected §14.2 block; `vinex agent-instructions`.
+
+```console
+$ vinex explain pricing.vx ltv
+## Unit economics
+# Lifetime value of one customer
+ltv = price / churn
+    = 29 USD/month / 4%/month
+    = 725 USD
+```
 
 ### Review
 
-(`reviews/m6-read-edit/phase-NN-<slug>.md`: findings, resolutions, fix re-review)
+Not done in this run: the instructions for this phase forbade spawning a reviewer. The
+phase's adversarial review (`reviews/m6-read-edit/phase-01-explain.md`, a fresh
+reviewer given `git diff e70eb7b^..fba5948`, this file and the SPEC sections listed
+under Phase acceptance) is still to do.
